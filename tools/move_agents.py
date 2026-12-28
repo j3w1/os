@@ -593,8 +593,16 @@ def main(state, mode, on_aside=None):
                     write(home / rel, info, raw, text)
             if mode == 'plan' and fields:
                 plan[rel] = fields
-        except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
-            issues.append(rel)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
+            if type(exc) is ValueError and str(exc):
+                issues.append(f'{rel} (ValueError: {exc})')
+            else:
+                lineno = getattr(exc, 'lineno', None)
+                if lineno is None and type(exc).__name__ == 'TOMLDecodeError':
+                    hit = re.search(r'\bline (\d+)\b', str(exc))
+                    lineno = int(hit.group(1)) if hit else None
+                detail = f'{type(exc).__name__} line {lineno}' if isinstance(lineno, int) else type(exc).__name__
+                issues.append(f'{rel} ({detail})')
     if mode == 'plan':
         kept = {rel: row['kept_projects'] for rel, row in plan.items() if row.get('kept_projects')}
         if kept:

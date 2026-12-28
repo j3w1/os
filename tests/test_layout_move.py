@@ -146,7 +146,7 @@ class LegacyNames(unittest.TestCase):
             if rel == 'kit/lib/om_auth.py':
                 allowed |= {'ce-devctl'}
             if rel == 'docs/run/MAINTAIN.md':
-                allowed |= {'ce-devctl'}
+                allowed |= {'ce-devctl', 'ce-govx'}
             if rel in ('kit/lib/om_agent_questions.py', 'tests/test_agent_questions.py'):
                 # Previously shipped hook bytes and the removed managed marker.
                 allowed |= {'CE_DEV_OWNER_SESSION', 'CE_AGENT_UNIT', 'CE_CONTEXT', 'ce-agent-question-hook',

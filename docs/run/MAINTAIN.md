@@ -157,7 +157,10 @@ first. Keep every other update and configuration writer stopped until verificati
    contents before executing anything. Confirm the installed release has a clean
    integrity report, the independent backup has been read back, and there are no open
    protected cards (`ce-devctl tasks needs-you`) and no open operations
-   (`ce-devctl host admin ops`) before starting.
+   (`ce-devctl host admin ops`) before starting. Pre-move finished operation results
+   remain in `/var/lib/private/ce-govx` (not moved; finished operations keep their
+   recorded state without needing that folder) and are removed only during
+   post-acceptance cleanup, not by the mover.
 2. From the owner's original SSH session, run the first command below. Review the
    commit against the approval. The move records its plan, saves the original SSH
    configuration, stages the new access files and pauses for a fresh login. Check the

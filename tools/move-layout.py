@@ -315,15 +315,16 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
         if not isinstance(val, str) or not val:
             errors.append(f'Missing {key} in stored record {path}')
             return
-        seen.append(f'{path.name}:{key}={val}')
         if val != expected:
             errors.append(f'Unknown {key} {val!r} in {path} (expected {expected!r})')
+            return
+        seen.append(f'{path.name}:{key}={val}')
 
     check_field(pm_dir / 'store.json', 'format', om_pm_store.FORMAT)
     check_field(pm_dir / 'backup.json', 'branch', om_pm_store.BACKUP_BRANCH)
     for rec_path, ok_kinds, ok_branch in (
-        (var / 'password-manager/records.jsonl', {'backup', 'commit', om_pm_preserve.RECORD_KIND}, om_pm_store.BACKUP_BRANCH),
-        (var / 'browser/records.jsonl', {'backup', 'commit'}, om_browser_preserve.BRANCH),
+        (var / 'password-manager/preservation.jsonl', {'backup', 'commit', 'import', 'restore'}, om_pm_store.BACKUP_BRANCH),
+        (var / 'browser/preservation.jsonl', {'backup', 'commit', 'import', 'restore'}, om_browser_preserve.BRANCH),
     ):
         if not exists(rec_path):
             continue
@@ -345,15 +346,15 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
             if not isinstance(kind, str) or not kind:
                 errors.append(f'Missing kind on line {idx} in {rec_path}')
                 break
-            seen.append(f'{rec_path.name}:kind={kind}')
             if kind not in ok_kinds:
                 errors.append(f'Unknown kind {kind!r} in {rec_path}')
                 break
+            seen.append(f'{rec_path.name}:kind={kind}')
             if branch is not None:
-                seen.append(f'{rec_path.name}:branch={branch}')
                 if branch != ok_branch:
                     errors.append(f'Unknown branch {branch!r} in {rec_path} (expected {ok_branch!r})')
                     break
+                seen.append(f'{rec_path.name}:branch={branch}')
     if exists(hermes_home / '.hermes/cron/jobs.json'):
         marker = hermes_home / '.hermes' / om_hermes_state.JOBS_REVIEWED
         if exists(marker):
@@ -375,21 +376,43 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
             if doc is not None:
                 prun = (doc.get('proposer') or {}).get('run') if isinstance(doc.get('proposer'), dict) else None
                 if isinstance(prun, str) and prun.startswith(('ce-recover:', 'om-recover:')):
-                    seen.append(f'{rf.name}:proposer.run={prun.split(":", 1)[0]}')
                     if not om_decisions.RECOVER_RUN.fullmatch(prun):
                         errors.append(f'Unknown recover proposer prefix in {rf}')
+                    else:
+                        seen.append(f'{rf.name}:proposer.run={prun.split(":", 1)[0]}')
     notices = tg_dir / 'notices.json'
     if exists(notices):
         doc = load_json(notices)
         if doc is not None:
             for k in doc:
                 if isinstance(k, str) and 'digest:' in k:
-                    seen.append(f'notices.json:digest={k.split(":", 1)[0]}')
                     if not om_telegram_relay.OM_DIGEST_KEY.fullmatch(k):
                         errors.append(f'Unknown digest key prefix in {notices}')
                         break
+                    seen.append(f'notices.json:digest={k.split(":", 1)[0]}')
     if seen:
         print('Stored formats verified: ' + ', '.join(sorted(set(seen))), flush=True)
+    return errors
+
+
+def check_open_ops(var=Path('/var/lib/ce-dev')):
+    """Read-only check: stop before renaming when any admin operation is open, unknown, or unreadable."""
+    import om_admin_store as st
+    ops_dir = Path(var) / 'admin/ops'
+    if not exists(ops_dir) or not ops_dir.is_dir():
+        return []
+    errors = []
+    for path in sorted(ops_dir.glob('op-*.json')):
+        if not st.OP_ID.fullmatch(path.name[:-len('.json')]):
+            continue
+        try:
+            doc = json.loads(path.read_bytes())
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            errors.append(f'Unreadable admin operation {path.stem}: {type(exc).__name__}')
+            continue
+        state = doc.get('state') if isinstance(doc, dict) else None
+        if state not in st.TERMINAL:
+            errors.append(f'Open or unknown admin operation blocks move: {path.stem} (state={state})')
     return errors
 
 
@@ -576,6 +599,8 @@ def preflight(proof):
           'Missing /var/lib/ce-telegram store.')
     for fmt_err in check_stored_formats(home):
         check(False, fmt_err)
+    for op_err in check_open_ops():
+        check(False, op_err)
     for set_err in check_settings_paths(home):
         check(False, set_err)
     for sp_err in check_backup_space(home):
@@ -1146,17 +1171,33 @@ def forward(state, proof):
     try:
         once(state, 'backup', lambda: backup(state))
     except Exception:
+        enabled = list(state.get('enabled', ()))
+        active = list(state.get('active', ()))
         restart_failed = []
-        for unit in state.get('enabled', ()):
+        if enabled:
             try:
-                control('enable', [unit])
-            except Exception as restart_exc:
-                restart_failed.append(f'enable {unit}: {restart_exc}')
-        for unit in state.get('active', ()):
+                control('enable', enabled)
+            except Exception:
+                for unit in enabled:
+                    try:
+                        control('enable', [unit])
+                    except Exception as restart_exc:
+                        restart_failed.append(f'enable {unit}: {restart_exc}')
+        if active:
             try:
-                control('start', [unit])
-            except Exception as restart_exc:
-                restart_failed.append(f'start {unit}: {restart_exc}')
+                control('start', active)
+            except Exception:
+                for unit in active:
+                    if unit_active(unit) != 'active':
+                        try:
+                            control('start', [unit])
+                        except Exception as restart_exc:
+                            restart_failed.append(f'start {unit}: {restart_exc}')
+            for unit in active:
+                st = unit_active(unit)
+                if st != 'active':
+                    if not any(f'start {unit}:' in item for item in restart_failed):
+                        restart_failed.append(f'start {unit}: state={st}')
         if restart_failed:
             print('Backup failed; could not restart stopped service(s): ' + '; '.join(restart_failed),
                   file=sys.stderr, flush=True)
