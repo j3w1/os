@@ -10,7 +10,10 @@ import unittest
 from unittest.mock import Mock,patch
 import om_secrets as s
 import om_secrets_setup as setup
+import om_settings
 from test_secrets import catalog
+
+MAIN = om_settings.core_snapshot()['secrets']['main_project']
 
 
 class SetupTests(unittest.TestCase):
@@ -140,17 +143,17 @@ class DomainGrantTests(unittest.TestCase):
             with self.assertRaises(s.Refusal):s.checked_catalog(old)
         changes=[lambda c:c['domain_access'].update({'owner-recovery':{'environments':['dev'],'writable':True}}),
                  lambda c:c['domain_access'].update({'unknown':{'environments':['dev'],'writable':True}}),
-                 lambda c:c['domain_access'].update({'example':{'environments':[],'writable':True}})]
+                 lambda c:c['domain_access'].update({MAIN:{'environments':[],'writable':True}})]
         for field,value in [('environments',['dev','dev']),('environments',['bad environment']),
                             ('environments',['ENV']),('environments',['a'*33]),('environments',['env'+str(i) for i in range(9)]),
                             ('environments','dev'),('environments',[None]),('writable',1),('reference','x'*257),
                             ('reference','bad\x00text'),('unexpected','field')]:
-            changes.append(lambda c,f=field,v=value:c['domain_access']['example'].update({f:v}))
+            changes.append(lambda c,f=field,v=value:c['domain_access'][MAIN].update({f:v}))
         for change in changes:
             with self.subTest(change=changes.index(change)):
                 current=copy.deepcopy(base);change(current)
                 with self.assertRaises(s.Refusal):s.checked_catalog(current)
-        base['domain_access']['example']['reference']='Member observed in synthetic fixture'
+        base['domain_access'][MAIN]['reference']='Member observed in synthetic fixture'
         self.assertIs(s.checked_catalog(base),base)
         base.pop('domain_access');self.assertIs(s.checked_catalog(base),base)
 
@@ -162,7 +165,7 @@ class DomainGrantTests(unittest.TestCase):
                 current['password_manager']={'project_id':'00000000-0000-0000-0000-000000000007','environments':['prod']}
             with self.subTest(version=version),patch.object(s,'protected_json',side_effect=[current,boot]), \
                     patch.object(setup,'transact',return_value={'catalog_changes':True}) as transact,patch('builtins.print') as printed:
-                self.assertEqual(setup.bind_domain('example',['dev','prod'],True,'fixture readback',False),0)
+                self.assertEqual(setup.bind_domain(MAIN,['dev','prod'],True,'fixture readback',False),0)
                 data,apply=transact.call_args.args
                 self.assertFalse(apply);self.assertEqual(data['bootstrap'],boot)
                 self.assertEqual({k:v for k,v in data['catalog'].items() if k not in ('schema_version','domain_access')},
@@ -184,9 +187,9 @@ class DomainGrantTests(unittest.TestCase):
             with patch.object(s,'CONFIG',p/'catalog.json'),patch.object(s,'BOOTSTRAP',p/'bootstrap.json'), \
                     patch.object(s,'protected_json',side_effect=protected),patch.object(setup,'directory',side_effect=lambda create:os.open(p,os.O_RDONLY|os.O_DIRECTORY)), \
                     patch.object(setup.os,'fstat',side_effect=stat_root),patch.object(setup,'run'),patch('builtins.print'):
-                self.assertEqual(setup.bind_domain('example',['dev'],True,apply=True),0)
+                self.assertEqual(setup.bind_domain(MAIN,['dev'],True,apply=True),0)
                 after=protected(p/'catalog.json');self.assertEqual(after['schema_version'],5)
-                self.assertEqual(after['domain_access'],{'example':{'environments':['dev'],'writable':True}})
+                self.assertEqual(after['domain_access'],{MAIN:{'environments':['dev'],'writable':True}})
                 previous=list(p.glob('.catalog.previous.*.json'));self.assertEqual(len(previous),1)
                 self.assertEqual(json.loads(previous[0].read_text()),current)
                 self.assertEqual((p/'bootstrap.json').read_bytes(),before);self.assertEqual((p/'bootstrap.json').stat().st_ino,inode)
@@ -194,8 +197,8 @@ class DomainGrantTests(unittest.TestCase):
 
     def test_domain_refusals_do_not_transact(self):
         for domain,envs,writable in [('owner-recovery',['dev'],True),('unknown',['dev'],True),
-                                     ('example',[],True),('example',['dev','dev'],True),
-                                     ('example',['../prod'],True),('example',['dev'],'yes')]:
+                                     (MAIN,[],True),(MAIN,['dev','dev'],True),
+                                     (MAIN,['../prod'],True),(MAIN,['dev'],'yes')]:
             with self.subTest(domain=domain,envs=envs),patch.object(s,'protected_json',side_effect=[catalog(),{'clientId':'synthetic','clientSecret':'synthetic'}]), \
                     patch.object(setup,'transact') as transact:
                 with self.assertRaises(s.Refusal):setup.bind_domain(domain,envs,writable,apply=True)
@@ -211,9 +214,9 @@ class DomainGrantTests(unittest.TestCase):
             self.assertEqual(s.pm_binding(updated,'password-manager'),('00000000-0000-0000-0000-000000000007','prod'))
 
     def test_domain_cli_requires_root_and_routes_flags(self):
-        argv=['domain','example','--environments','dev,prod','--writable','yes','--reference','fixture','apply']
+        argv=['domain',MAIN,'--environments','dev,prod','--writable','yes','--reference','fixture','apply']
         with patch.object(setup,'require_host'),patch.object(setup.os,'getuid',return_value=0),patch.object(setup.os,'geteuid',return_value=0),patch.object(setup,'bind_domain',return_value=0) as bind:
-            self.assertEqual(setup.main(argv),0);bind.assert_called_once_with('example',['dev','prod'],True,'fixture',True)
+            self.assertEqual(setup.main(argv),0);bind.assert_called_once_with(MAIN,['dev','prod'],True,'fixture',True)
         with patch.object(setup,'require_host'),patch.object(setup.os,'getuid',return_value=1000),patch.object(setup,'bind_domain') as bind,patch('builtins.print'):
             self.assertEqual(setup.main(argv),3);bind.assert_not_called()
 
