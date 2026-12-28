@@ -5101,14 +5101,13 @@ def profile(admin_state) -> dict | None:
     return dict(PROFILE, **{k: v for k, v in m.items() if k in PROFILE and k != 'interval_s'}) if m.get('state') == 'active' else None
 
 
-def look_for_release(admin_state, state, now):
-    """Look once for a newer release while the owner lets OS install by itself."""
-    if not st.installs_on(admin_state):
-        state.pop('found_release', None)
-        return
-    import om_kit
+def look_for_release(admin_state, path, now):
+    """Look once for a newer release while the owner lets OS install by itself. The answer has its own file."""
     with contextlib.suppress(Exception):   # The round goes on. The next one looks again.
-        state['found_release'] = om_kit.find_release(state.get('found_release'), now)
+        if not st.installs_on(admin_state):
+            return path.unlink(missing_ok=True)
+        import om_kit
+        st.write_atomic(path, st.canonical(om_kit.find_release(om_kit.read_release_note(path, now), now)))
 
 
 def monitor_peer():
@@ -5266,10 +5265,6 @@ class Monitor:
         if isinstance(state.get('quota_handoff'), dict):
             for key in ('implementation', 'implementation_resume'):
                 state['quota_handoff'].pop(key, None)
-        try:
-            st.canonical(state.get('found_release'))
-        except (ValueError, RecursionError):
-            del state['found_release']     # JSON can hold what cannot be saved again; the next look starts anew
         state.setdefault('outbox', [])
         state.setdefault('investigations', {'launched': [], 'running': None, 'history': []})
         state.setdefault('counters', {'sweeps': 0, 'model_launches': 0, 'notices_sent': 0, 'repairs_requested': 0})
@@ -10905,7 +10900,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             current_boot = st.boot_id()
             findings, covers, extra = self.collect(state)
             step_done('checks')
-            look_for_release(admin_state, state, now)
+            look_for_release(admin_state, self.root / 'found-release.json', now)
             disk_out = None
             disk_forecasts: dict[str, dict] = {}
             if self._disk_check is not None or self.collectors is None:
