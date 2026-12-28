@@ -28,7 +28,7 @@ class WorkspaceMigrationTests(unittest.TestCase):
         self.dropins = self.home / 'absent-dropins'
         self.ledger = self.home / 'project-migrations.jsonl'
         self.reloads = []
-        self.cfg = {'version': 2, 'owner': 'j3w1', 'repos': ['demo'],
+        self.cfg = {'version': 2, 'owner': c.OWNER, 'repos': ['demo'],
                     'writable_profiles': ['.local/state/demo', '.cache'],
                     'home_entries': ['dev', 'worktrees']}
         for parent in ('dev', 'worktrees'):
@@ -170,7 +170,7 @@ class WorkspaceMigrationTests(unittest.TestCase):
             with patch.object(c, 'uidgid', return_value=owner), \
                  self.assertRaises(ValueError) as caught:
                 w.migrate_plan('demo', 'renamed', self.cfg)
-            self.assertIn('not owned by j3w1', str(caught.exception))
+            self.assertIn(f'not owned by {c.OWNER}', str(caught.exception))
         self.assertTrue((root / 'file.txt').is_file())
         self.assertFalse((self.home / 'dev/renamed/file.txt').exists())
 
@@ -185,7 +185,7 @@ class WorkspaceMigrationTests(unittest.TestCase):
             return info
         with patch.object(w.os, 'lstat', lie), self.assertRaises(ValueError) as caught:
             w.migrate_plan('demo', 'renamed', self.cfg)
-        self.assertIn('not owned by j3w1', str(caught.exception))
+        self.assertIn(f'not owned by {c.OWNER}', str(caught.exception))
         self.assertIn(str(foreign), str(caught.exception))
 
     def test_target_symlink_refuses(self):

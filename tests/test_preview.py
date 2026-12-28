@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import socket
 import ssl
 import subprocess
@@ -16,6 +17,18 @@ from unittest.mock import MagicMock, patch
 
 import support
 import http.client
+import om_core
+
+
+GATEWAY = om_core.EDGE_HOST or 'test-gateway'
+
+
+def enable_gateway(test):
+    gateway = dict(om_core._DEPLOY['gateway'], enabled=True, host=GATEWAY, lan=om_core.EDGE_LAN or '192.0.2.21')
+    test.enterContext(patch.object(om_core, '_DEPLOY', dict(om_core._DEPLOY, gateway=gateway)))
+    test.enterContext(patch.object(om_core, 'EDGE_HOST', GATEWAY))
+    test.enterContext(patch.object(om_core, 'EDGE_LAN', gateway['lan']))
+    test.enterContext(patch.object(om_core, 'HOSTS', dict(om_core.HOSTS, edge=GATEWAY)))
 
 
 class PreviewUnitTests(unittest.TestCase):
@@ -24,11 +37,14 @@ class PreviewUnitTests(unittest.TestCase):
 
         preview = {'id': 'demo', 'root': '/srv/projects/demo', 'writable_paths': ['cache']}
         default = om_preview.unit(preview)
-        with patch.object(om_preview, 'OWNER', 'alex', create=True):
+        other = 'alex' if om_core.OWNER != 'alex' else 'bob'
+        with patch.object(om_preview, 'OWNER', other):
             alternate = om_preview.unit(preview)
-        self.assertIn('User=j3w1\nGroup=j3w1\n', default)
-        self.assertIn('User=alex\nGroup=alex\n', alternate)
-        self.assertEqual(alternate, default.replace('User=j3w1\nGroup=j3w1\n', 'User=alex\nGroup=alex\n'))
+        account = f'User={om_core.OWNER}\nGroup={om_core.OWNER}\n'
+        replacement = f'User={other}\nGroup={other}\n'
+        self.assertIn(account, default)
+        self.assertIn(replacement, alternate)
+        self.assertEqual(alternate, default.replace(account, replacement))
 
 
 class PreviewCleanupTests(unittest.TestCase):
@@ -54,7 +70,7 @@ class PreviewCleanupTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.mod.remove('demo')
         self.assertTrue((self.reg/'demo.json').exists())
     def test_public_preview_hides_home_credentials(self):
-        d={'id':'demo','root':'/home/j3w1/dev/demo'};unit=self.mod.unit(d)
+        d={'id':'demo','root':str(om_core.HOME / 'dev/demo')};unit=self.mod.unit(d)
         self.assertIn('ProtectHome=tmpfs',unit);self.assertNotIn('.config/neon',unit);self.assertNotIn('EnvironmentFile=/etc/om/environment',unit)
 
 
@@ -65,11 +81,13 @@ class UnreachableEdgeTests(unittest.TestCase):
 
     def setUp(self):
         import om_preview;self.mod=om_preview
+        enable_gateway(self)
 
     def deploy(self, *argv):
         def fake_run(args,**kw):
             if argv[0]=='down' and args[-1]=='list':
-                return subprocess.CompletedProcess(args,0,stdout='{"id":"demo","hostname":"demo.dev.example.com"}\n')
+                row = {'id': 'demo', 'hostname': f'demo.{om_core.PREVIEW_DOMAIN}'}
+                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(row) + '\n')
             print('[]',flush=True);return None
         out,err=io.StringIO(),io.StringIO()
         with patch.object(self.mod,'edge_call',side_effect=subprocess.CalledProcessError(1,['ssh'])), \
@@ -106,12 +124,11 @@ class UnreachableEdgeTests(unittest.TestCase):
 class ReservedNameTests(unittest.TestCase):
     """PES #147: the private viewer's name is never a preview's, whether dev plans it or edge is sent it."""
     def setUp(self):
-        import om_core
         self.t=tempfile.TemporaryDirectory();self.home=pathlib.Path(self.t.name)
         self.root=self.home/'dev'/'demo';(self.root/'.ce').mkdir(parents=True)
         self.manifest=self.root/'.ce'/'deploy.yaml'
         self.manifest.write_text('\n'.join(['schema_version: 1','project: demo','deployment:','  id: demo','  type: ephemeral',
-            '  target: forge','  hostname: '+om_core.VIEWER_NAME,'  port: 20001','  ttl_minutes: 10',
+            '  target: '+om_core.DEV_HOST,'  hostname: '+om_core.VIEWER_NAME,'  port: 20001','  ttl_minutes: 60',
             '  health_path: /','  working_directory: .','  command: [python, app.py]','  access: public',''])
         )
         self.p=patch.object(om_core,'HOME',self.home);self.p.start()
@@ -119,15 +136,12 @@ class ReservedNameTests(unittest.TestCase):
     def test_dev_refuses_to_plan_it(self):
         import om_preview
         with patch.object(om_preview,'config',return_value={'repos':['demo']}), \
-             self.assertRaisesRegex(ValueError,'dev.example.com is reserved for the private OM Browser viewer'):
+             self.assertRaisesRegex(ValueError, re.escape(om_core.VIEWER_NAME) + ' is reserved for the private OM Browser viewer'):
             om_preview.load(str(self.manifest))
     def test_retired_viewer_names_are_reserved_on_dev_and_edge(self):
-        import datetime as dt
-        import json
-        import om_core
         import om_preview
         template = self.manifest.read_text()
-        for hostname in ('browser.dev.example.com',):
+        for hostname in (f'browser.{om_core.PREVIEW_DOMAIN}',):
             self.manifest.write_text(template.replace('hostname: ' + om_core.VIEWER_NAME,
                                                      'hostname: ' + hostname))
             with self.subTest(hostname=hostname, role='dev'), \
@@ -198,8 +212,8 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
     """ce-edge/v1 contract at 6b9de17: nginx+gateway answers, after checks, real HTTPS probe and guarded undo."""
 
     def setUp(self):
-        import om_core
         import om_preview
+        enable_gateway(self)
         self.core = om_core
         self.preview = om_preview
         self.record = {
@@ -534,7 +548,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
             root = home / 'dev' / 'demo'
             (root / '.ce').mkdir(parents=True)
             manifest = root / '.ce' / 'deploy.yaml'
-            host = 'demo.dev.example.com'
+            host = f'demo.{om_core.PREVIEW_DOMAIN}'
             manifest.write_text('\n'.join([
                 'schema_version: 1',
                 'project: demo',
@@ -554,7 +568,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
             after_row = {
                 'id': host, 'hostname': host, 'owner': 'team', 'kind': 'preview',
                 'visibility': 'public', 'target': '192.0.2.1:20001', 'health_path': '/ready',
-                'expires_at': 1800007200, 'certificate': 'dev.example.com', 'dns': {'mode': 'external'},
+                'expires_at': 1800007200, 'certificate': om_core.PREVIEW_DOMAIN, 'dns': {'mode': 'external'},
             }
             plan_reply = {
                 'operation': 'route.preview.set', 'before': None,
@@ -663,11 +677,11 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
 
     def test_publish_and_close_preview_serialize_so_completed_close_cannot_be_reversed(self):
         import om_admin_fam_edge as admin_edge
-        from test_admin_edge import EDGE, KEY, SMOKE
+        from test_admin_edge import EDGE, KEY
 
-        host = SMOKE
+        host = f'smoke.{om_core.PREVIEW_DOMAIN}'
         route = dict(self.contract_route, id=host, hostname=host, target='192.0.2.1:20000',
-                     certificate='dev.example.com')
+                     certificate=om_core.PREVIEW_DOMAIN)
         planned = self.core.edge_route(route)
         record = dict(self.record, hostname=host)
 
@@ -839,7 +853,14 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
         import om_admin_exec as ex
         import om_admin_store as st
         from test_admin import Clock, OWNER_TG, REGISTERED, Relay, Runner, SERVED_BASE
-        from test_admin_edge import EDGE, FakeSsh, KEY, MESSAGE, OWNER, SMOKE, removal_answers
+        from test_admin_edge import CLOSE, CLOSED, CLOSE_PLAN, EDGE, FakeSsh, KEY, LIST, MESSAGE, OWNER, ROUTE, listing
+
+        host = f'smoke.{om_core.PREVIEW_DOMAIN}'
+        route = dict(ROUTE, id=host, hostname=host, certificate=om_core.PREVIEW_DOMAIN)
+
+        def removal_answers():
+            return {LIST: [listing(route), listing()],
+                    CLOSE: [dict(CLOSE_PLAN, before=route), dict(CLOSED, changed=host)]}
 
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -848,7 +869,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
             store.update_state(lambda s: s.update(setup={'at': '2026-10-05T00:00:00+00:00', 'by': 'owner',
                                                          'journal': 'j-test', 'release': '4.0.0'}, mode='normal'))
             policy_path = base / 'admin.json'
-            policy_path.write_text(json.dumps({'owner': OWNER, 'edge': EDGE}))
+            policy_path.write_text(json.dumps({'owner': dict(OWNER, login=om_core.GITHUB_USER), 'edge': EDGE}))
             clock, inner_relay, runner = Clock(), Relay(), Runner()
 
             def relay(req):
@@ -877,7 +898,7 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                                   now_ns=clock, wall=lambda: 1790003600)
                 admin.ctx['store'] = store
                 who = {'kind': 'admission', 'peer': 'owner', 'unit': None, 'scope': None}
-                req = support.named({'v': 3, 'capability': 'edge.preview.remove', 'args': {'id': SMOKE},
+                req = support.named({'v': 3, 'capability': 'edge.preview.remove', 'args': {'id': host},
                                      'source': {'kind': 'telegram'}})
                 reply = admin.request(req, who)
                 op = store.read(reply['op']['id'])
@@ -911,18 +932,17 @@ class GatewayCallRefusalWithoutGatewayTests(unittest.TestCase):
     """os#2 c1: gateway calls fail closed before any SSH/subprocess connection when no gateway is configured."""
 
     def test_edge_call_and_preview_operations_refuse_before_connection_without_gateway(self):
-        import om_core
         import om_preview
 
         record = {
-            'hostname': 'demo.dev.example.com',
+            'hostname': f'demo.{om_core.PREVIEW_DOMAIN}',
             'port': 20001,
-            'owner': 'j3w1',
+            'owner': om_core.OWNER,
             'ttl_minutes': 120,
             'expires_at': 2000000000,
             'health_path': '/health',
         }
-        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+        for enabled, edge_host in ((False, ''), (False, GATEWAY), (True, '')):
             deploy = dict(om_core._DEPLOY, gateway=dict(om_core._DEPLOY['gateway'], enabled=enabled, host=edge_host))
             with self.subTest(enabled=enabled, edge_host=edge_host), \
                     patch.object(om_core, '_DEPLOY', deploy), \
@@ -941,12 +961,11 @@ class GatewayCallRefusalWithoutGatewayTests(unittest.TestCase):
                 popen.assert_not_called()
 
     def test_doctor_and_net_probes_report_not_configured_without_gateway(self):
-        import om_core
         import om_doctor
         from omctl import net_probes as probes
 
         sudo_hint = 'not inspected under sudo; run without sudo'
-        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+        for enabled, edge_host in ((False, ''), (False, GATEWAY), (True, '')):
             deploy = dict(om_core._DEPLOY, gateway=dict(om_core._DEPLOY['gateway'], enabled=enabled, host=edge_host))
             with self.subTest(enabled=enabled, edge_host=edge_host), \
                     patch.object(om_core, '_DEPLOY', deploy), \
@@ -972,9 +991,9 @@ class GatewayCallRefusalWithoutGatewayTests(unittest.TestCase):
                 popen.assert_not_called()
 
         # When a gateway IS configured, the sudo hint precedes the gateway call.
-        enabled_deploy = dict(om_core._DEPLOY, gateway=dict(om_core._DEPLOY['gateway'], enabled=True, host='ce-edge'))
+        enabled_deploy = dict(om_core._DEPLOY, gateway=dict(om_core._DEPLOY['gateway'], enabled=True, host=GATEWAY))
         with patch.object(om_core, '_DEPLOY', enabled_deploy), \
-                patch.object(om_core, 'EDGE_HOST', 'ce-edge'), \
+                patch.object(om_core, 'EDGE_HOST', GATEWAY), \
                 patch.object(om_doctor, 'edge_ssh_unavailable_for_root', return_value=sudo_hint), \
                 patch.object(probes, 'edge_ssh_unavailable_for_root', return_value=sudo_hint), \
                 patch.object(om_core.subprocess, 'Popen', side_effect=AssertionError('connection attempted')) as popen:
@@ -984,14 +1003,13 @@ class GatewayCallRefusalWithoutGatewayTests(unittest.TestCase):
             popen.assert_not_called()
 
     def test_edge_call_reaches_transport_identically_when_gateway_enabled(self):
-        import om_core
 
         class _TransportReached(RuntimeError):
             pass
 
-        deploy = dict(om_core._DEPLOY, gateway=dict(om_core._DEPLOY['gateway'], enabled=True, host='ce-edge'))
+        deploy = dict(om_core._DEPLOY, gateway=dict(om_core._DEPLOY['gateway'], enabled=True, host=GATEWAY))
         with patch.object(om_core, '_DEPLOY', deploy), \
-                patch.object(om_core, 'EDGE_HOST', 'ce-edge'), \
+                patch.object(om_core, 'EDGE_HOST', GATEWAY), \
                 patch.object(om_core.subprocess, 'Popen', side_effect=_TransportReached) as popen:
             with self.assertRaises(_TransportReached):
                 om_core.edge_call('route.list', {})
