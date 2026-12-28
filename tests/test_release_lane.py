@@ -3509,6 +3509,12 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                 }) + '\n')
                 os.chmod(rec, 0o600)
                 self.assertEqual(lane.read_record()[0], 'unreadable')
+                # Numeric 32-digit transaction_id must be rejected as unreadable
+                rec.write_text(json.dumps({
+                    'schema': 1, 'transaction_id': 10 ** 31, 'status': 'HOLD',
+                }) + '\n')
+                os.chmod(rec, 0o600)
+                self.assertEqual(lane.read_record()[0], 'unreadable')
                 rec.unlink()
 
                 # a2.3: archived stopped_before_exchange HOLD with snapshot=None has no rollback dependency
@@ -3584,6 +3590,62 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                     self.assertEqual(h.tx()['status'], 'stopped')
                     self.assertEqual(lane.load()['reason'], 'stopped_before_exchange')
                     self.assertIsNone(lane.highest_attempted())
+
+            # Maintenance hold (StageDHoldError) at first and second before_exchange call (full & identity-only)
+            import om_hold
+            for hold_call in (1, 2):
+                for identity_only in (False, True):
+                    rec.unlink(missing_ok=True)
+                    for p in rollback.glob('release-lane-*'):
+                        p.unlink()
+                    promote_calls = {'n': 0}
+
+                    def arm_hold(boundary=''):
+                        if boundary == 'release.promote':
+                            promote_calls['n'] += 1
+                            if promote_calls['n'] >= hold_call + 1:
+                                raise om_hold.StageDHoldError('Maintenance hold active')
+
+                    plan = a_plan([] if identity_only else [SOURCE_CHANGE])
+                    plan.from_version, plan.to_version = '4.1.635', '4.1.636'
+                    with contextlib.ExitStack() as stack:
+                        for target, attr, val in (
+                            (lane, 'INSTALL_LANE_ENABLED', True), (lane, 'INSTALLED', installed),
+                            (lane, 'ROLLBACK', rollback), (lane, 'RECORD', rec),
+                            (lane, 'ROOT_UID', os.getuid()),
+                            (om_install, 'KIT', kit_src), (om_install, 'DEST', installed),
+                            (om_install, 'ROLLBACK', rollback), (om_install, 'BINDIR', base / 'bin'),
+                        ):
+                            stack.enter_context(patch.object(target, attr, val))
+                        stack.enter_context(patch.object(lane, '_prepare_units', return_value={}))
+                        stack.enter_context(patch.object(lane, 'baseline', return_value={
+                            'failing': [], 'coverage': [], 'observed': [], 'excluded': {},
+                            'excluded_pass_count': 0, 'hermes': 'pass', 'digest': '0' * 64,
+                        }))
+                        stack.enter_context(patch.object(om_admin_setup, 'store', return_value=store))
+                        stack.enter_context(patch.object(store, 'state', return_value={'mode': 'normal', 'epoch': 1}))
+                        stack.enter_context(patch.object(om_install, 'release_document', return_value={
+                            'schema_version': 1, 'version': '4.1.636', 'source_commit': 'b' * 40, 'manifest_digest': '2' * 64,
+                        }))
+                        ex = stack.enter_context(patch.object(om_install, 'exchange_dirs'))
+                        stack.enter_context(patch.object(om_install, 'policy_sources', return_value={}))
+                        stack.enter_context(patch.object(om_install, 'confirm'))
+                        stack.enter_context(patch.object(om_install, '_precompile_stage'))
+                        stack.enter_context(patch.object(om_install, 'fsync_tree'))
+                        stack.enter_context(patch.object(om_install, 'fsync_directory'))
+                        stack.enter_context(patch.object(om_install, 'changed_paths', return_value={}))
+                        stack.enter_context(patch('om_kit.integrity', return_value=([], False)))
+                        stack.enter_context(patch('om_hold.assert_no_hold', side_effect=arm_hold))
+                        h = stack.enter_context(Harness(plan))
+                        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                        h.mocks['sync_source'].side_effect = lambda role, orca_recovery=False, **kw: om_install._sync_source(role, **kw)
+                        h.mocks['sync_release_identity'].side_effect = lambda role, orca_recovery=False, **kw: (om_install._sync_source(role, identity_only=True, **kw), True)[1]
+                        with self.assertRaises(om_hold.StageDHoldError):
+                            om_release.apply('dev')
+                        ex.assert_not_called()
+                        self.assertEqual(lane.load()['status'], 'HOLD')
+                        self.assertEqual(lane.load()['reason'], 'stopped_before_exchange')
+                        self.assertIsNone(lane.highest_attempted())
 
 
 if __name__ == '__main__':
