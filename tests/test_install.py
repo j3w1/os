@@ -26,6 +26,19 @@ import om_policy as p
 import om_protected_tree as pt
 
 
+def _expected_profiles():
+    text = (ROOT / 'kit/templates/PROFILES.md').read_text()
+    # The theme is a product name. Only the person overriding it changes.
+    return text.replace('unless j3w1 overrides', f"unless {c._DEPLOY['owner_name']} overrides")
+
+
+def _expected_plugin_rules():
+    policy = (ROOT / 'kit/templates/AGENTS.md').read_text()
+    replacements = {'/home/j3w1': str(c.HOME), 'j3w1': c._DEPLOY['owner_name']}
+    policy = re.sub(r'/home/j3w1|j3w1', lambda match: replacements[match[0]], policy)
+    return policy.rstrip() + '\n\n' + _expected_profiles()
+
+
 class RecoveryBootstrapTests(unittest.TestCase):
     def test_reviewed_recovery_uses_its_own_runner_from_an_old_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -296,14 +309,14 @@ class ShellConfigurationTests(unittest.TestCase):
         self.assertNotIn('.hermes', inst.PROFILES)
         self.assertFalse(hasattr(inst, 'configure_director_profile'))
         doc = {'repos': ['demo'], 'writable_profiles': inst.PROFILES}
-        self.assertFalse(p.confined_can_write(pathlib.Path('/home/j3w1/.hermes/profiles/director/config.yaml'),
-                                             doc, pathlib.Path('/home/j3w1')))
+        self.assertFalse(p.confined_can_write(c.HOME / '.hermes/profiles/director/config.yaml',
+                                             doc, c.HOME))
 
     def test_oh_my_zsh_is_never_agent_writable(self):
         """writable_profiles becomes ReadWritePaths verbatim, so an agent-writable
         oh-my-zsh is code a sandboxed agent can run in the owner's login shell."""
         self.assertNotIn('.oh-my-zsh',inst.PROFILES)
-        paths=p.agent_paths({'repos':['demo'],'writable_profiles':inst.PROFILES},pathlib.Path('/home/j3w1'))
+        paths=p.agent_paths({'repos':['demo'],'writable_profiles':inst.PROFILES},c.HOME)
         self.assertFalse([x for x in paths if x.endswith('/.oh-my-zsh')])
 
     def test_standard_shell_and_secret_tool_config_are_expected_home_entries(self):
@@ -342,7 +355,7 @@ class ShellConfigurationTests(unittest.TestCase):
         for existing,repos,profiles in (
                 ({'repos':['mine'],'writable_profiles':['.mine'],'home_entries':['.mine']},
                  ['mine'],['.mine']),
-                ({'version':2,'owner':'j3w1','repos':['orchestrate'],
+                ({'version':2,'owner':c.OWNER,'repos':['orchestrate'],
                   'writable_profiles':['.local/state/orchestrate'],'home_entries':['dev','worktrees']},
                  ['orchestrate'],['.local/state/orchestrate'])):
             with self.subTest(existing=existing), patch.object(inst,'CONFIG') as cfg, \
@@ -459,7 +472,7 @@ class ShellConfigurationTests(unittest.TestCase):
             self.assertEqual(writes[profile],expected)
 
     def test_theme_installer_state_is_registered_for_orca_and_workers(self):
-        home=pathlib.Path('/home/j3w1')
+        home=c.HOME
         existing={'repos':['demo'],'writable_profiles':['.mine'],'home_entries':[]}
         with patch.object(inst,'CONFIG') as cfg,patch.object(inst,'config',return_value=existing):
             cfg.exists.return_value=True
@@ -468,7 +481,7 @@ class ShellConfigurationTests(unittest.TestCase):
         self.assertIn(state,inst.PROFILES)
         self.assertIn(state,doc['writable_profiles'])
         self.assertIn('.mine',doc['writable_profiles'])
-        self.assertIn('ReadWritePaths=/home/j3w1/'+state+'\n',
+        self.assertIn(f'ReadWritePaths={c.HOME}/'+state+'\n',
                       '\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,home))+'\n')
         self.assertIn(str(home/state),p.agent_paths(doc,home,'demo'))
         self.assertTrue(p.confined_can_write(home/state/'pins.json',doc,home))
@@ -482,9 +495,9 @@ class ShellConfigurationTests(unittest.TestCase):
         self.assertEqual(doc['repos'].count('demo-app'),1)
         self.assertNotIn('om-metadata',doc['repos'])
         self.assertNotIn('om-metadata-reconciler',doc['repos'])
-        rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,pathlib.Path('/home/j3w1')))+'\n'
+        rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,c.HOME))+'\n'
         self.assertNotIn('/om-metadata-reconciler',rendered)
-        self.assertIn('ReadWritePaths=/home/j3w1/dev/demo-app\n',rendered)
+        self.assertIn(f'ReadWritePaths={c.HOME}/dev/demo-app\n',rendered)
 
     def test_fresh_configure_omits_retired_metadata_repos(self):
         with patch.object(inst,'CONFIG') as cfg:
@@ -504,9 +517,9 @@ class ShellConfigurationTests(unittest.TestCase):
         self.assertIn('om-metadata-reconciler',doc['repos'])
         self.assertEqual(doc['repos'].count('om-metadata'),1)
         self.assertEqual(doc['repos'].count('demo-app'),1)
-        rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,pathlib.Path('/home/j3w1')))+'\n'
+        rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,c.HOME))+'\n'
         for repo in ('om-metadata-reconciler','om-metadata','demo-app'):
-            self.assertIn('ReadWritePaths=/home/j3w1/dev/'+repo+'\n',rendered)
+            self.assertIn(f'ReadWritePaths={c.HOME}/dev/'+repo+'\n',rendered)
 
     def test_deferred_restart_hint_names_the_current_command(self):
         src=(ROOT/'kit/lib/om_release.py').read_text()
@@ -519,7 +532,7 @@ class ShellConfigurationTests(unittest.TestCase):
         profile. It reaches both sandboxes: the standalone worker's ReadWritePaths
         and, through the same agent_paths(), the orca-serve workspace drop-in that
         governs Orca's native children."""
-        home=pathlib.Path('/home/j3w1')
+        home=c.HOME
         cfg={'repos':['demo'],'writable_profiles':inst.PROFILES}
         self.assertIn('evidence',inst.PROFILES)
         self.assertIn(str(home/'evidence'),p.agent_paths(cfg,home,'demo'))
@@ -540,7 +553,7 @@ class ShellConfigurationTests(unittest.TestCase):
         proof of anything."""
         import om_agent as agent
         self.assertTrue(str(agent.ACCEPTANCE).startswith('/var/lib/om/'))
-        home=pathlib.Path('/home/j3w1')
+        home=c.HOME
         cfg={'repos':['demo'],'writable_profiles':inst.PROFILES}
         self.assertFalse(p.confined_can_write(agent.ACCEPTANCE,cfg,home),
                          'the acceptance record must stay outside every writable profile')
@@ -622,7 +635,7 @@ class ShellConfigurationTests(unittest.TestCase):
         """Orca exports HISTFILE per pty under ~/.config/orca, a directory its hardened
         unit can write. Overwriting it pointed zsh at a path ProtectHome keeps read-only,
         so every Orca terminal opened with `locking failed ...: read-only file system`."""
-        host='/home/j3w1/.config/orca/terminal-history/deadbeef/zsh_history'
+        host=f'{c.HOME}/.config/orca/terminal-history/deadbeef/zsh_history'
         for shell in self.shells():
             with self.subTest(shell=shell):
                 self.assertEqual(self.source_profile(shell,inherited=host),host)
@@ -640,18 +653,18 @@ class ShellConfigurationTests(unittest.TestCase):
                 self.assertEqual(r.stdout.strip(),'gonegone',shell+' leaked a helper variable')
 
     def test_login_shell_change_is_idempotent(self):
-        with patch.object(inst,'capture',return_value=(0,'j3w1:x:1000:1000::/home/j3w1:/usr/bin/zsh')), \
+        with patch.object(inst,'capture',return_value=(0,f'{c.OWNER}:x:1000:1000::{c.HOME}:/usr/bin/zsh')), \
              patch.object(inst,'run') as r,patch.object(inst.pathlib.Path,'exists',return_value=True), \
              patch.object(inst,'managed_write'),contextlib.redirect_stdout(io.StringIO()):
             inst.ensure_login_shell()
         r.assert_not_called()
 
     def test_login_shell_is_set_when_it_differs(self):
-        with patch.object(inst,'capture',return_value=(0,'j3w1:x:1000:1000::/home/j3w1:/usr/bin/bash')), \
+        with patch.object(inst,'capture',return_value=(0,f'{c.OWNER}:x:1000:1000::{c.HOME}:/usr/bin/bash')), \
              patch.object(inst,'run') as r,patch.object(inst.pathlib.Path,'exists',return_value=True), \
              patch.object(inst,'managed_write'),contextlib.redirect_stdout(io.StringIO()):
             inst.ensure_login_shell()
-        r.assert_called_once_with(['chsh','-s','/usr/bin/zsh','j3w1'])
+        r.assert_called_once_with(['chsh','-s','/usr/bin/zsh',c.OWNER])
 
 
 class ShellThemeTests(unittest.TestCase):
@@ -794,7 +807,7 @@ class ShellThemeTests(unittest.TestCase):
         follow oh-my-zsh, which defines the function, and still name any other user."""
         import re, shutil
         text = ShellConfigurationTests.template(self)
-        self.assertIn('DEFAULT_USER=j3w1', text)
+        self.assertIn(f'DEFAULT_USER={c.OWNER}', text)
         self.assertLess(text.index('source "$ZSH/oh-my-zsh.sh"'), text.index('prompt_context() {'))
         body = re.search(r'^prompt_context\(\) \{\n.*?^\}', text, re.S | re.M).group(0)
         self.assertNotIn('SSH_CLIENT', body)
@@ -894,7 +907,7 @@ class StorageContractTests(unittest.TestCase):
     archive was only an approved home entry. ~/.local/state/om/tasks was the agents'
     output folder until 2.20.0. Removing it from PROFILES alone would not retire it, because
     the config merge carries every installed entry forward."""
-    home=pathlib.Path('/home/j3w1')
+    home=c.HOME
     retired='.local/state/om/tasks'
 
     def document(self,profiles):
@@ -908,19 +921,19 @@ class StorageContractTests(unittest.TestCase):
         self.assertIn('archive',inst.PROFILES)
         doc=self.document([])
         rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,self.home))+'\n'
-        self.assertIn('ReadWritePaths=/home/j3w1/evidence\n',rendered)
-        self.assertIn('ReadWritePaths=/home/j3w1/archive\n',rendered)
-        self.assertTrue(p.confined_can_write('/home/j3w1/archive/pod/codex-session-01a0d54e.md',doc,self.home))
+        self.assertIn(f'ReadWritePaths={c.HOME}/evidence\n',rendered)
+        self.assertIn(f'ReadWritePaths={c.HOME}/archive\n',rendered)
+        self.assertTrue(p.confined_can_write(f'{c.HOME}/archive/pod/codex-session-01a0d54e.md',doc,self.home))
         worker=' '.join(c.sandbox_props(doc,'demo'))
-        self.assertIn('/home/j3w1/archive',worker)
-        self.assertIn('/home/j3w1/evidence',worker)
+        self.assertIn(f'{c.HOME}/archive',worker)
+        self.assertIn(f'{c.HOME}/evidence',worker)
 
     def test_the_grant_stops_at_archive(self):
         doc=self.document([])
         self.assertNotIn('reference',inst.PROFILES)
-        self.assertFalse(p.confined_can_write('/home/j3w1/reference/notes.md',doc,self.home))
-        self.assertFalse(p.confined_can_write('/home/j3w1/archive-copy',doc,self.home))
-        self.assertFalse(p.confined_can_write('/home/j3w1/new-folder',doc,self.home))
+        self.assertFalse(p.confined_can_write(f'{c.HOME}/reference/notes.md',doc,self.home))
+        self.assertFalse(p.confined_can_write(f'{c.HOME}/archive-copy',doc,self.home))
+        self.assertFalse(p.confined_can_write(f'{c.HOME}/new-folder',doc,self.home))
 
     def test_the_owner_gets_every_state_folder_its_processes_write_on_a_fresh_install(self):
         """4.3.0 e2e acceptance: on a fresh install ~/.local/state/om is root's, so an owner-run process
@@ -953,7 +966,7 @@ class StorageContractTests(unittest.TestCase):
                          ['.mine','.cache','.theirs'],'operator entries survive, in their order')
         rendered='\n'.join('ReadWritePaths='+v for v in p.agent_paths(doc,self.home))+'\n'
         self.assertNotIn('om/tasks',rendered)
-        self.assertFalse(p.confined_can_write('/home/j3w1/.local/state/om/tasks/demo/x',doc,self.home))
+        self.assertFalse(p.confined_can_write(f'{c.HOME}/.local/state/om/tasks/demo/x',doc,self.home))
 
     def test_only_the_exact_retired_entry_is_dropped(self):
         """A narrower or neighbouring folder an operator granted is theirs to keep."""
@@ -965,7 +978,7 @@ class StorageContractTests(unittest.TestCase):
 class LauncherOwnershipTests(unittest.TestCase):
     """2.24.0: what the owner runs is not writable by sandboxed workers. The owner PATH began with
     ~/.local/share/pnpm, and ~/.local/bin/claude and junie ran code from folders workers could write."""
-    home = pathlib.Path('/home/j3w1')
+    home = c.HOME
 
     def writable(self, path, profiles):
         return any(path == self.home / prof or self.home / prof in path.parents for prof in profiles)
@@ -999,7 +1012,7 @@ class LauncherOwnershipTests(unittest.TestCase):
         self.assertNotIn('.local/share/junie', doc['writable_profiles'])
         self.assertIn('.mine', doc['writable_profiles'], 'operator grants survive')
         self.assertIn('.local/share/pnpm', doc['writable_profiles'], 'the pnpm cache stays writable, only off PATH')
-        self.assertFalse(p.confined_can_write('/home/j3w1/.local/share/claude/versions/9.9.9', doc, self.home))
+        self.assertFalse(p.confined_can_write(f'{c.HOME}/.local/share/claude/versions/9.9.9', doc, self.home))
 
     def test_the_self_updaters_that_would_need_those_folders_are_off(self):
         env = c.env_values()
@@ -1202,7 +1215,7 @@ class ClaudePolicyImportTests(unittest.TestCase):
             pass
 
         path = '/etc/om/PROFILES.md'
-        text = (ROOT / 'kit/templates/PROFILES.md').read_text()
+        text = _expected_profiles()
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
             codex = home / '.local/state/codex/config.toml'
@@ -1495,12 +1508,15 @@ class FoundationTests(unittest.TestCase):
         for engine in ('postgresql', 'mariadb'):
             with self.subTest(engine=engine):
                 directory = pathlib.Path('/srv/om-db') / engine
-                default = om_database.unit(engine, directory)
-                with patch.object(om_database, 'OWNER', 'alex'):
+                active = om_database.unit(engine, directory)
+                other = 'dbowner' if c.OWNER != 'dbowner' else 'alternate'
+                with patch.object(om_database, 'OWNER', other):
                     alternate = om_database.unit(engine, directory)
-                self.assertIn('User=j3w1\nGroup=j3w1\n', default)
-                self.assertIn('User=alex\nGroup=alex\n', alternate)
-                self.assertEqual(alternate, default.replace('User=j3w1\nGroup=j3w1\n', 'User=alex\nGroup=alex\n'))
+                account = f'User={c.OWNER}\nGroup={c.OWNER}\n'
+                other_account = f'User={other}\nGroup={other}\n'
+                self.assertIn(account, active)
+                self.assertIn(other_account, alternate)
+                self.assertEqual(alternate, active.replace(account, other_account))
 
     def test_mariadb_initialization_uses_the_configured_account(self):
         import om_database
@@ -1623,14 +1639,14 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertEqual(enables[0][3:], list(inst._inventory.SERVICES['dev']))
         self.assertLess(argvs.index(['systemctl', 'daemon-reload']), argvs.index(enables[0]))
         written = {c[1]: c[2] for c in calls if c[0] == 'write'}
-        # FB-14: daily User=j3w1 disk hygiene + User=root paccache/rollback hygiene units & timers are installed and managed.
+        # FB-14: daily owner disk hygiene + User=root paccache/rollback hygiene units & timers are installed and managed.
         self.assertIn('/etc/systemd/system/om-disk-hygiene.service', written)
         self.assertIn('/etc/systemd/system/om-disk-hygiene.timer', written)
         self.assertIn('/etc/systemd/system/om-root-hygiene.service', written)
         self.assertIn('/etc/systemd/system/om-root-hygiene.timer', written)
         svc = written['/etc/systemd/system/om-disk-hygiene.service']
         tmr = written['/etc/systemd/system/om-disk-hygiene.timer']
-        self.assertIn('User=j3w1', svc)
+        self.assertIn(f'User={c.OWNER}', svc)
         self.assertIn('Nice=19', svc)
         self.assertIn('IOSchedulingClass=idle', svc)
         self.assertIn('--user-hygiene', svc)
@@ -1673,7 +1689,7 @@ class BrowserStagingTests(unittest.TestCase):
                          om_browser.documents(ROOT / 'kit/templates', 62.8))
         mount_unit = written[str(cap.MOUNT_UNIT_PATH)]
         self.assertIn('What=/home/.om-browser-downloads/downloads.img\n', mount_unit)
-        self.assertIn('Where=/home/j3w1/Downloads/om-browser\n', mount_unit)
+        self.assertIn(f'Where={c.HOME}/Downloads/om-browser\n', mount_unit)
         self.assertIn('Options=loop,rw,nodev,nosuid,noexec,nodiscard\n', mount_unit)
         udev_rule = written[str(cap.UDEV_RULE_PATH)]
         self.assertIn('ATTR{loop/backing_file}=="/home/.om-browser-downloads/downloads.img"', udev_rule)
@@ -1950,10 +1966,10 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertEqual(sorted(docs), ['/etc/systemd/system/' + name for name in sorted(
             ('om-secrets-broker.socket', 'om-secrets-broker@.service', 'om-secrets-relay.socket',
              'om-secrets-relay@.service', 'om-pm-adopt.service'))])
-        import om_settings
         for path, text in docs.items():
-            self.assertEqual(text, om_settings.render_unit_template((ROOT / 'kit/templates' / pathlib.Path(path).name).read_text()))
-        self.assertIn('SocketGroup=j3w1\n', docs['/etc/systemd/system/om-secrets-broker.socket'])
+            template = (ROOT / 'kit/templates' / pathlib.Path(path).name).read_text()
+            self.assertEqual(text, template.replace('@LINUX_USER@', c.OWNER))
+        self.assertIn(f'SocketGroup={c.OWNER}\n', docs['/etc/systemd/system/om-secrets-broker.socket'])
         import om_release
         with patch.object(om_release, 'visible_memory_gib', return_value=78.0):
             generated = om_release.generated_documents('dev')
@@ -2549,8 +2565,7 @@ class AgyPolicyPluginTests(unittest.TestCase):
             self.assertIn('/etc/om/AGENTS.md', data['description'])
             rules_text = rules.read_text()
             self.assertFalse(rules_text.startswith('---'), 'rules/AGENTS.md must be plain markdown with no frontmatter')
-            templates = ROOT / 'kit/templates'
-            expected = (templates / 'AGENTS.md').read_text().rstrip() + '\n\n' + (templates / 'PROFILES.md').read_text()
+            expected = _expected_plugin_rules()
             non_git_cwd = home / 'analyst-root'
             non_git_cwd.mkdir()
             with contextlib.chdir(non_git_cwd):
@@ -2662,8 +2677,7 @@ class AgyPolicyPluginTests(unittest.TestCase):
             rules.write_text('stale\n')
             changed, _ = self.run_plugin(home)
             self.assertEqual(changed, [rules])
-            templates = ROOT / 'kit/templates'
-            expected = (templates / 'AGENTS.md').read_text().rstrip() + '\n\n' + (templates / 'PROFILES.md').read_text()
+            expected = _expected_plugin_rules()
             self.assertEqual(rules.read_text(), expected)
 
     def test_escaping_symlink_is_refused_without_writing(self):
@@ -2725,7 +2739,7 @@ class AgySurveySettingTests(unittest.TestCase):
             initial = {
                 'model': 'Gemini Neon (Medium)',
                 'toolPermission': 'always-proceed',
-                'trustedWorkspaces': ['/home/j3w1/dev/os'],
+                'trustedWorkspaces': [f'{c.HOME}/dev/os'],
             }
             settings.write_text(json.dumps(initial, indent=2) + '\n', encoding='utf-8')
             os.chmod(settings, 0o640)

@@ -9,6 +9,7 @@ import asyncio
 import datetime as dt
 import errno
 import functools
+import importlib.util
 import json
 import os
 import pathlib
@@ -23,10 +24,30 @@ import om_browser_instances as instances
 import om_core
 import om_monitor
 import test_browser_ui as browser
-from om_browser_ui import previews, server, system_view
+from om_browser_ui import previews, server, settings as ui_settings, system_view
 from test_browser_ui_layout import chromium_reason
 
 _, CHROMIUM_SKIP = chromium_reason()
+DEV_BIND = str(om_core.HOME / 'dev')
+HOME_FS_BIND = DEV_BIND.removeprefix('/home')
+# Online and offline peers are separate cases even with a shorter configured inventory.
+ROSTER = om_core.WORKSTATIONS if len(om_core.WORKSTATIONS) >= 2 else ('client-a', 'client-b')
+FIRST, SECOND = ROSTER[:2]
+
+
+def _fresh(module):
+    """Build import-time inventory without reloading modules shared with the UI harness."""
+    fresh = importlib.util.module_from_spec(module.__spec__)
+    module.__spec__.loader.exec_module(fresh)
+    return fresh
+
+
+def _gateway_view(case):
+    host = om_core.EDGE_HOST or 'gateway-fixture'
+    case.enterContext(patch.dict(om_core._DEPLOY['gateway'], enabled=True, host=host))
+    case.enterContext(patch.dict(om_core.HOSTS, edge=host))
+    case.enterContext(patch.multiple(om_core, EDGE_HOST=host, WORKSTATIONS=ROSTER))
+    return _fresh(system_view)
 
 
 def _vfs(total_gib, free_gib, frsize=4096):
@@ -152,7 +173,7 @@ class DiskMountinfoGateTests(unittest.TestCase):
             '28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n'
             '44 28 259:1 / /boot rw,relatime shared:2 - vfat /dev/nvme0n1p1 rw\n'
             '88 28 0:51 / /home ro,nosuid,nodev - tmpfs tmpfs ro,mode=755\n'
-            '89 88 259:9 /j3w1/dev /home/j3w1/dev ro,relatime - ext4 /dev/sdb1 rw\n'
+            f'89 88 259:9 {HOME_FS_BIND} {DEV_BIND} ro,relatime - ext4 /dev/sdb1 rw\n'
         )
         seen_paths = []
 
@@ -162,7 +183,7 @@ class DiskMountinfoGateTests(unittest.TestCase):
                 return _vfs(80, 14)   # 82.5% -> WARN
             if path == '/boot':
                 return _vfs(1, 0.95)  # 5.0% -> PASS
-            if path == '/home/j3w1/dev':
+            if path == DEV_BIND:
                 return _vfs(600, 24)  # 96.0% -> FAIL
             raise AssertionError(f'unexpected statvfs path: {path}')
 
@@ -172,7 +193,7 @@ class DiskMountinfoGateTests(unittest.TestCase):
             disks = system_view.read_disks(proc, statvfs=fake_statvfs)
 
         self.assertNotIn('/home', seen_paths)
-        self.assertIn('/home/j3w1/dev', seen_paths)
+        self.assertIn(DEV_BIND, seen_paths)
         self.assertEqual(disks['/']['status'], 'ok')
         self.assertEqual(disks['/']['level'], 'WARN')
         self.assertEqual(disks['/boot']['status'], 'ok')
@@ -187,7 +208,7 @@ class DiskMountinfoGateTests(unittest.TestCase):
             '28 1 253:42 / / rw,relatime - ext4 /dev/mapper/root rw\n'
             '44 28 253:1 / /boot rw,relatime - ext4 /dev/vda1 rw\n'
             '88 28 0:51 / /home ro - tmpfs tmpfs ro\n'
-            '89 88 253:42 /home/j3w1/dev /home/j3w1/dev ro,relatime - ext4 /dev/mapper/root rw\n'
+            f'89 88 253:42 {DEV_BIND} {DEV_BIND} ro,relatime - ext4 /dev/mapper/root rw\n'
         )
         seen_paths = []
 
@@ -208,15 +229,15 @@ class DiskMountinfoGateTests(unittest.TestCase):
             'missing_bind': '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n88 28 0:51 / /home ro - tmpfs tmpfs ro\n',
             'tmpfs_bind': (
                 '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n'
-                '89 88 0:51 /j3w1/dev /home/j3w1/dev ro - tmpfs tmpfs ro\n'
+                f'89 88 0:51 {HOME_FS_BIND} {DEV_BIND} ro - tmpfs tmpfs ro\n'
             ),
             'wrong_root': (
                 '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n'
-                '89 88 259:9 /other/path /home/j3w1/dev ro - ext4 /dev/sdb1 rw\n'
+                f'89 88 259:9 /other/path {DEV_BIND} ro - ext4 /dev/sdb1 rw\n'
             ),
             'mismatched_dev_for_home_on_root': (
                 '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n'
-                '89 88 259:9 /home/j3w1/dev /home/j3w1/dev ro - ext4 /dev/sdb1 rw\n'
+                f'89 88 259:9 {DEV_BIND} {DEV_BIND} ro - ext4 /dev/sdb1 rw\n'
             ),
         }
         for label, mountinfo in cases.items():
@@ -231,11 +252,11 @@ class DiskMountinfoGateTests(unittest.TestCase):
     def test_r3_refused_statvfs_only_marks_that_mount_not_checked(self):
         mountinfo = (
             '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n'
-            '89 88 259:9 /j3w1/dev /home/j3w1/dev ro - ext4 /dev/sdb1 rw\n'
+            f'89 88 259:9 {HOME_FS_BIND} {DEV_BIND} ro - ext4 /dev/sdb1 rw\n'
         )
 
         def fake_statvfs(path):
-            if path in ('/boot', '/home/j3w1/dev'):
+            if path in ('/boot', DEV_BIND):
                 raise PermissionError('sandbox refused')
             return _vfs(80, 40)
 
@@ -320,39 +341,41 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
                                  [(good['key'], good['words'])])
 
     def test_tailscale_matches_managed_nodes_and_ignores_go_zero_lastseen(self):
+        view = _gateway_view(self)
         doc = {
             'BackendState': 'Running',
-            'Self': {'HostName': 'forge', 'Online': True, 'LastSeen': '0001-01-01T00:00:00Z'},
+            'Self': {'HostName': om_core.DEV_HOST, 'Online': True, 'LastSeen': '0001-01-01T00:00:00Z'},
             'Peer': {
-                'k1': {'HostName': 'ce-edge', 'DNSName': 'ce-edge.tail.ts.net.', 'Online': True,
+                'k1': {'HostName': om_core.EDGE_HOST, 'DNSName': f'{om_core.EDGE_HOST}.tail.ts.net.', 'Online': True,
                        'LastSeen': '2026-12-04T08:15:00Z', 'TailscaleIPs': ['100.64.0.16']},
-                'k2': {'HostName': 'laptop-1', 'DNSName': 'laptop-1.tail.ts.net.', 'Online': True,
+                'k2': {'HostName': FIRST, 'DNSName': f'{FIRST}.tail.ts.net.', 'Online': True,
                        'LastSeen': '2026-12-04T08:16:00Z', 'TailscaleIPs': ['100.64.0.22']},
-                'k3': {'HostName': 'laptop-2', 'DNSName': 'laptop-2.tail.ts.net.', 'Online': False,
+                'k3': {'HostName': SECOND, 'DNSName': f'{SECOND}.tail.ts.net.', 'Online': False,
                        'LastSeen': '2026-12-04T06:04:00Z', 'TailscaleIPs': ['100.64.0.32']},
                 'k4': {'HostName': 'phone', 'DNSName': 'phone.tail.ts.net.', 'Online': True,
                        'LastSeen': '2026-12-04T08:17:00Z', 'TailscaleIPs': ['100.64.0.35']},
             },
         }
-        parsed = system_view.parse_tailscale_nodes(doc, fold_address='100.64.0.35')
+        parsed = view.parse_tailscale_nodes(doc, fold_address='100.64.0.35')
         self.assertTrue(parsed['checked'])
         self.assertEqual(parsed['nodes']['dev'], {'checked': True, 'online': True, 'last_seen': None})
         self.assertTrue(parsed['nodes']['edge']['online'])
-        self.assertTrue(parsed['nodes']['laptop-1']['online'])
-        self.assertFalse(parsed['nodes']['laptop-2']['online'])
-        self.assertIsNotNone(parsed['nodes']['laptop-2']['last_seen'])
+        self.assertTrue(parsed['nodes'][FIRST]['online'])
+        self.assertFalse(parsed['nodes'][SECOND]['online'])
+        self.assertIsNotNone(parsed['nodes'][SECOND]['last_seen'])
         self.assertTrue(parsed['nodes']['fold']['online'])
 
         # Without fold_address configured, fold is not guessed.
-        unconfigured = system_view.parse_tailscale_nodes(doc, fold_address=None)
+        unconfigured = view.parse_tailscale_nodes(doc, fold_address=None)
         self.assertEqual(unconfigured['nodes']['fold'], {'checked': False, 'online': None, 'last_seen': None})
 
     def test_om_reads_both_release_versions_without_behind_count_and_without_monitor_findings(self):
+        view = _gateway_view(self)
         now = 1796390280.0
         with tempfile.TemporaryDirectory() as tmp:
             om_path = pathlib.Path(tmp) / 'om.json'
             om_path.write_text(json.dumps(_om_doc(now, working=4)))
-            res = system_view.read_om_system(om_path, now=now + 5)
+            res = view.read_om_system(om_path, now=now + 5)
             self.assertEqual(res['releases'], {
                 'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': '5.0.206',
             })
@@ -361,7 +384,7 @@ class TailscaleOmAndMonitorFindingsTests(unittest.TestCase):
             self.assertNotIn('monitor_findings', res)
 
             # Expired om.json suppresses releases and agents.
-            expired = system_view.read_om_system(om_path, now=now + 605)
+            expired = view.read_om_system(om_path, now=now + 605)
             self.assertFalse(expired['releases']['available'])
             self.assertFalse(expired['agents']['available'])
 
@@ -634,7 +657,7 @@ class OnRequestAndCoalescingTests(unittest.IsolatedAsyncioTestCase):
             expires_iso = dt.datetime.fromtimestamp(wall[0] + 2.0, dt.timezone.utc).isoformat()
             (root / 'soon.json').write_text(json.dumps({
                 'id': 'soon-app', 'project': 'demo', 'type': 'ephemeral',
-                'hostname': 'soon-app.dev.example.com', 'port': 20001,
+                'hostname': f'soon-app.{om_core.PREVIEW_DOMAIN}', 'port': 20001,
                 'access': 'public', 'ttl_minutes': 60, 'expires_at': expires_iso,
             }))
             view = system_view.SystemView(
@@ -850,6 +873,15 @@ class OnRequestAndCoalescingTests(unittest.IsolatedAsyncioTestCase):
 
 class SystemAPITests(browser.Harness):
     async def start_ui(self):
+        view = _gateway_view(self)
+        # The route table is built at import time. Keep the harness's isolated paths and peer UID.
+        inventory = _fresh(ui_settings)
+        self.enterContext(patch.multiple(ui_settings, KIT_MACHINES=inventory.KIT_MACHINES,
+                                         KIT_PEERS=inventory.KIT_PEERS, GATEWAY_ENABLED=True))
+        configured = _fresh(server)
+        self.enterContext(patch.multiple(server, KIT_MACHINES=configured.KIT_MACHINES, KIT_PEERS=configured.KIT_PEERS,
+                                         SYSTEM_ROUTES=configured.SYSTEM_ROUTES, RENOVATION_ROUTES=configured.RENOVATION_ROUTES))
+        self.settings = dict(self.settings, refused_peers={om_core.EDGE_HOST: ['100.64.0.16']})
         self.ts_calls = 0
         self.mem_calls = 0
         self.tailnet_waiting = asyncio.Event()
@@ -867,7 +899,7 @@ class SystemAPITests(browser.Harness):
         for ident, port in (('demo', 20001), ('test-app', 20002)):
             (self.preview_registry / f'{ident}.json').write_text(json.dumps({
                 'id': ident, 'project': 'demo', 'type': 'ephemeral',
-                'hostname': f'{ident}.dev.example.com', 'port': port,
+                'hostname': f'{ident}.{om_core.PREVIEW_DOMAIN}', 'port': port,
                 'access': 'public', 'ttl_minutes': 60, 'expires_at': expires_at,
             }))
         self.enterContext(patch.object(previews, 'LOCAL_REG', self.preview_registry))
@@ -881,9 +913,9 @@ class SystemAPITests(browser.Harness):
             return {
                 'Self': {'Online': True, 'LastSeen': '0001-01-01T00:00:00Z'},
                 'Peer': {
-                    'e': {'HostName': 'ce-edge', 'Online': True, 'LastSeen': '2026-12-04T08:15:00Z', 'TailscaleIPs': ['100.64.0.16']},
-                    'a': {'HostName': 'laptop-1', 'Online': True, 'LastSeen': '2026-12-04T08:16:00Z', 'TailscaleIPs': ['100.64.0.22']},
-                    'z': {'HostName': 'laptop-2', 'Online': False, 'LastSeen': '2026-12-04T06:04:00Z', 'TailscaleIPs': ['100.64.0.32']},
+                    'e': {'HostName': om_core.EDGE_HOST, 'Online': True, 'LastSeen': '2026-12-04T08:15:00Z', 'TailscaleIPs': ['100.64.0.16']},
+                    'a': {'HostName': FIRST, 'Online': True, 'LastSeen': '2026-12-04T08:16:00Z', 'TailscaleIPs': ['100.64.0.22']},
+                    'z': {'HostName': SECOND, 'Online': False, 'LastSeen': '2026-12-04T06:04:00Z', 'TailscaleIPs': ['100.64.0.32']},
                     'f': {'HostName': 'fold', 'Online': True, 'LastSeen': '2026-12-04T08:17:00Z', 'TailscaleIPs': ['100.64.0.35']},
                 },
             }
@@ -892,7 +924,7 @@ class SystemAPITests(browser.Harness):
             self.mem_calls += 1
             return {'checked': True, 'memory_bytes': {'MemTotal': 62 * 1024 ** 3, 'MemAvailable': 37 * 1024 ** 3}}
 
-        self.system_view = system_view.SystemView(
+        self.system_view = view.SystemView(
             om_path=lambda: server.OM_PROJECTION_PATH,
             findings_path=lambda: self.findings_path,
             proc=proc,
@@ -954,6 +986,11 @@ class SystemAPITests(browser.Harness):
 
     async def _run_served_isolation(self, options, *, early_signal=False, timeout_s=120, argv=None, timeout_event=None):
         root = support.ROOT
+        if argv is None:
+            # The shared Node driver opens /system/forge. Give just that driver an alias
+            # to the real dev page. The route test below uses only the configured URLs.
+            dev_page = server.RENOVATION_ROUTES[f'/system/{om_core.DEV_HOST}']
+            self.enterContext(patch.dict(server.RENOVATION_ROUTES, {'/system/forge': dev_page}))
         cmd = argv or (
             'node', str(root / 'tests/ui/system.mjs'), 'served-isolation', json.dumps(options),
         )
@@ -1138,7 +1175,7 @@ class SystemAPITests(browser.Harness):
 
         self.assertTrue(doc['tailnet']['checked'])
         self.assertTrue(doc['tailnet']['nodes']['fold']['online'])
-        self.assertFalse(doc['tailnet']['nodes']['laptop-2']['online'])
+        self.assertFalse(doc['tailnet']['nodes'][SECOND]['online'])
         self.assertEqual(doc['releases'], {'available': True, 'dev': '5.0.208', 'orca': '1.12.1', 'edge': '5.0.206'})
         self.assertEqual(doc['agents'], {'available': True, 'working': 5})
         self.assertEqual(doc['previews']['running_count'], 2)
@@ -1172,8 +1209,8 @@ class SystemAPITests(browser.Harness):
             reads.assert_called_once()
 
     async def test_system_page_routes_served_with_strict_csp(self):
-        for route in ('/system', '/system/forge', '/system/ce-edge',
-                      '/system/laptop-1', '/system/laptop-2', '/system/phone', '/system/machine'):
+        hosts = (om_core.DEV_HOST, om_core.EDGE_HOST, *om_core.WORKSTATIONS)
+        for route in ('/system', *(f'/system/{host}' for host in hosts), '/system/phone', '/system/machine'):
             with self.subTest(route=route):
                 status, headers, body = await self.call('GET', route)
                 self.assertEqual(status, 200)
@@ -1481,16 +1518,19 @@ class MemoryBreakdownTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ResolveTailscalePeerTargetsTests(unittest.TestCase):
+    def setUp(self):
+        self.view = _gateway_view(self)
+
     def test_exact_four_peer_identities_and_tailscale_ip_validation(self):
         doc = {
-            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
+            'Self': {'HostName': om_core.DEV_HOST, 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
             'Peer': {
                 'k1': {
-                    'HostName': 'laptop-1', 'DNSName': 'laptop-1.tailnet.ts.net.', 'Online': True,
+                    'HostName': FIRST, 'DNSName': f'{FIRST}.tailnet.ts.net.', 'Online': True,
                     'TailscaleIPs': ['192.168.99.29', 'fd7a:115c:a1e0::1', '100.64.0.12'],
                 },
                 'k2': {
-                    'HostName': 'laptop-2', 'Online': False, 'LastSeen': '2026-12-06T06:00:00Z',
+                    'HostName': SECOND, 'Online': False, 'LastSeen': '2026-12-06T06:00:00Z',
                     'TailscaleIPs': ['fd7a:115c:a1e0::2'],
                 },
                 'k3': {
@@ -1498,7 +1538,7 @@ class ResolveTailscalePeerTargetsTests(unittest.TestCase):
                     'TailscaleIPs': ['100.64.0.11', '100.64.0.17'],
                 },
                 'k4': {
-                    'HostName': 'ce-edge', 'Online': True,
+                    'HostName': om_core.EDGE_HOST, 'Online': True,
                     'TailscaleIPs': ['100.64.0.26'],
                 },
                 'k5': {
@@ -1507,32 +1547,32 @@ class ResolveTailscalePeerTargetsTests(unittest.TestCase):
                 },
             },
         }
-        targets = system_view.resolve_tailscale_peer_targets(doc, fold_address='100.64.0.17')
-        self.assertEqual(tuple(targets.keys()), ('laptop-1', 'laptop-2', 'fold', 'edge'))
-        self.assertEqual(targets['laptop-1']['label'], 'laptop-1')
-        self.assertEqual(targets['laptop-1']['ip'], '100.64.0.12')  # prefers IPv4 tailnet over IPv6/LAN
-        self.assertEqual(targets['laptop-2']['label'], 'laptop-2')
-        self.assertEqual(targets['laptop-2']['ip'], 'fd7a:115c:a1e0::2')  # IPv6 ULA fallback
-        self.assertFalse(targets['laptop-2']['online'])
+        targets = self.view.resolve_tailscale_peer_targets(doc, fold_address='100.64.0.17')
+        self.assertEqual(tuple(targets.keys()), (*om_core.WORKSTATIONS, 'fold', 'edge'))
+        self.assertEqual(targets[FIRST]['label'], FIRST)
+        self.assertEqual(targets[FIRST]['ip'], '100.64.0.12')  # prefers IPv4 tailnet over IPv6/LAN
+        self.assertEqual(targets[SECOND]['label'], SECOND)
+        self.assertEqual(targets[SECOND]['ip'], 'fd7a:115c:a1e0::2')  # IPv6 ULA fallback
+        self.assertFalse(targets[SECOND]['online'])
         self.assertEqual(targets['fold']['label'], 'phone')
         self.assertEqual(targets['fold']['ip'], '100.64.0.17')  # skips Self IP 100.64.0.11
-        self.assertEqual(targets['edge']['label'], 'ce-edge')
+        self.assertEqual(targets['edge']['label'], om_core.EDGE_HOST)
         self.assertEqual(targets['edge']['ip'], '100.64.0.26')
 
     def test_rejects_non_tailnet_ips_and_malformed_status(self):
         doc = {
-            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
+            'Self': {'HostName': om_core.DEV_HOST, 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
             'Peer': {
-                'k1': {'HostName': 'laptop-1', 'Online': True, 'TailscaleIPs': ['127.0.0.1', '10.0.0.5', '100.64.0.11']},
+                'k1': {'HostName': FIRST, 'Online': True, 'TailscaleIPs': ['127.0.0.1', '10.0.0.5', '100.64.0.11']},
             },
         }
-        targets = system_view.resolve_tailscale_peer_targets(doc)
-        self.assertTrue(targets['laptop-1']['found'])
-        self.assertIsNone(targets['laptop-1']['ip'])
+        targets = self.view.resolve_tailscale_peer_targets(doc)
+        self.assertTrue(targets[FIRST]['found'])
+        self.assertIsNone(targets[FIRST]['ip'])
         self.assertFalse(targets['fold']['found'])
 
-        empty = system_view.resolve_tailscale_peer_targets('not-a-dict')
-        self.assertEqual(tuple(empty.keys()), ('laptop-1', 'laptop-2', 'fold', 'edge'))
+        empty = self.view.resolve_tailscale_peer_targets('not-a-dict')
+        self.assertEqual(tuple(empty.keys()), (*om_core.WORKSTATIONS, 'fold', 'edge'))
         self.assertTrue(all(not t['found'] and t['ip'] is None for t in empty.values()))
 
 

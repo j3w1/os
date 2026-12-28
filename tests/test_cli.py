@@ -19,11 +19,24 @@ import support
 from celive import requires_live
 from support import RETIRED_COMMANDS, ROOT, PROJECTS, fake_live
 import om_access
+import om_core as c
 import om_install
 from omctl import cli, completion, handlers, live, model, registry
 from omctl.model import Usage
 
 DEV = registry.DEV
+
+
+@contextlib.contextmanager
+def _gateway(enabled=True, host=None):
+    """Keep the live probes and the fleet's import-time snapshot in sync."""
+    from omctl import net_machines as machines
+    if host is None:
+        host = c.EDGE_HOST or 'gateway-fixture'
+    with patch.dict(c._DEPLOY['gateway'], enabled=enabled, host=host), \
+            patch.object(c, 'EDGE_HOST', host), \
+            patch.multiple(machines, GATEWAY_ENABLED=enabled, EDGE_HOST=host):
+        yield
 
 
 class RegistryIntegrityTests(unittest.TestCase):
@@ -125,15 +138,15 @@ class RegistryIntegrityTests(unittest.TestCase):
                 patch('sys.stdout', new_callable=io.StringIO), \
                 patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_self', 'ORCA_PANE_KEY': 'tab:leaf'}), \
                 patch.object(om_operation_cli, 'exchange', return_value={'ok': True, 'state': 'recorded'}) as send:
-            self.assertEqual(cli.run(['tasks', 'wake', '--ci-run', '49431232223', '--repo', 'j3w1/os', '--json']), 0)
+            self.assertEqual(cli.run(['tasks', 'wake', '--ci-run', '49431232223', '--repo', c.owner_repo('os'), '--json']), 0)
             request = send.call_args.args[1]
             self.assertEqual(request['ci_run'], '49431232223')
-            self.assertEqual(request['repo'], 'j3w1/os')
+            self.assertEqual(request['repo'], c.owner_repo('os'))
         with patch.object(cli, 'detect_role', return_value=DEV), \
                 patch('sys.stderr', new_callable=io.StringIO), \
                 patch.object(om_operation_cli, 'exchange') as send, \
                 self.assertRaises(SystemExit) as bad_combo:
-            cli.run(['tasks', 'wake', '--at', '2026-11-14T09:00:00+08:00', '--repo', 'j3w1/os'])
+            cli.run(['tasks', 'wake', '--at', '2026-11-14T09:00:00+08:00', '--repo', c.owner_repo('os')])
         self.assertEqual(bad_combo.exception.code, 2)
         send.assert_not_called()
 
@@ -320,12 +333,13 @@ class RegistryIntegrityTests(unittest.TestCase):
         """The Director's fresh start reads the cached OS status view without sudo: the same `work.status` read /om uses."""
         import om_owner_request_cli as requests
         from om_owner_requests import SOCKET
+        status = f"OS status — fixture\nNeeds {c._DEPLOY['owner_name']}:"
         with patch.object(cli, 'detect_role', return_value=DEV), \
-                patch.object(requests, 'exchange', return_value={'ok': True, 'text': 'OS status — fixture\nNeeds j3w1:'}) as exchange, \
+                patch.object(requests, 'exchange', return_value={'ok': True, 'text': status}) as exchange, \
                 patch('sys.stdout', new_callable=io.StringIO) as out:
             self.assertEqual(cli.run(['tasks', 'status']), 0)
         self.assertEqual(exchange.call_args.args[:2], (SOCKET, {'v': 1, 'op': 'work.status'}))
-        self.assertEqual(out.getvalue(), 'OS status — fixture\nNeeds j3w1:\n')
+        self.assertEqual(out.getvalue(), status + '\n')
         refused = {'ok': False, 'error': 'refused', 'message': 'Use the authenticated owner-request endpoint.'}
         with patch.object(requests, 'exchange', return_value=refused), \
                 patch('sys.stdout', new_callable=io.StringIO) as out, patch('sys.stderr', new_callable=io.StringIO) as err:
@@ -592,9 +606,9 @@ class ResolutionTests(unittest.TestCase):
 
 
     def test_resolves_a_leaf(self):
-        spec, rest = cli.resolve(['agents', 'run', 'example.com', 'codex'], DEV)
+        spec, rest = cli.resolve(['agents', 'run', PROJECTS[0], 'codex'], DEV)
         self.assertEqual(spec.path, ('agents', 'run'))
-        self.assertEqual(rest, ['example.com', 'codex'])
+        self.assertEqual(rest, [PROJECTS[0], 'codex'])
 
     def test_typo_suggests_the_command(self):
         with self.assertRaises(Usage) as e:
@@ -637,9 +651,9 @@ class GuidanceTests(unittest.TestCase):
         self.assertIn('PROJECT', guidance)
         self.assertIn('AGENT_TOOL', guidance)
         self.assertIn('~/dev/<project>', guidance)
-        self.assertIn('example.com', guidance)          # live values
+        self.assertIn(PROJECTS[0], guidance)          # live values
         self.assertIn('claude, codex, junie, agy, bash', guidance)
-        self.assertIn('omctl agents run example.com codex', guidance)
+        self.assertIn(f'omctl agents run {c.DOMAIN} codex', guidance)
         self.assertIn('omctl help agents run', guidance)
 
     def test_unknown_project_suggests_the_near_match(self):
@@ -650,7 +664,7 @@ class GuidanceTests(unittest.TestCase):
         self.assertIn('demo-intake', e.exception.guidance)
 
     def test_unknown_tool_suggests_the_near_match(self):
-        spec, rest = cli.resolve(['agents', 'run', 'example.com', 'codez'], DEV)
+        spec, rest = cli.resolve(['agents', 'run', PROJECTS[0], 'codez'], DEV)
         with self.assertRaises(Usage) as e:
             cli.check_arguments(spec, rest)
         self.assertIn('Unknown agent tool: codez', str(e.exception))
@@ -664,14 +678,14 @@ class GuidanceTests(unittest.TestCase):
             cli.check_arguments(spec, rest)
 
     def test_optional_and_repeating_arguments_are_not_required(self):
-        spec, rest = cli.resolve(['agents', 'run', 'example.com', 'bash'], DEV)
+        spec, rest = cli.resolve(['agents', 'run', PROJECTS[0], 'bash'], DEV)
         cli.check_arguments(spec, rest)
-        spec, rest = cli.resolve(['tasks', 'add', 'example.com', 'OM-1'], DEV)
+        spec, rest = cli.resolve(['tasks', 'add', PROJECTS[0], 'OM-1'], DEV)
         cli.check_arguments(spec, rest)
 
     def test_help_flag_after_a_repeating_argument_belongs_to_the_tool(self):
         spec = registry.by_path(('agents', 'run'))
-        self.assertFalse(cli.wants_help(spec, ['example.com', 'bash', '--help']))
+        self.assertFalse(cli.wants_help(spec, [PROJECTS[0], 'bash', '--help']))
         self.assertTrue(cli.wants_help(spec, ['--help']))
 
 
@@ -859,16 +873,16 @@ class PublicApplyContractTests(unittest.TestCase):
              patch.object(cli, 'dispatch', return_value=0) as dispatched, \
              patch('sys.stdout', new_callable=io.StringIO), \
              patch('sys.stderr', new_callable=io.StringIO) as errors:
-            self.assertEqual(cli.run(['agents', 'run', 'apply', 'example.com', 'bash', '--help']), 0,
+            self.assertEqual(cli.run(['agents', 'run', 'apply', PROJECTS[0], 'bash', '--help']), 0,
                              errors.getvalue())
-        self.assertEqual(dispatched.call_args.args[1], ['example.com', 'bash', '--help'])
+        self.assertEqual(dispatched.call_args.args[1], [PROJECTS[0], 'bash', '--help'])
 
     def test_gate_does_not_fill_in_a_missing_required_argument(self):
         with patch.object(cli, 'detect_role', return_value=DEV), \
              patch.object(live, 'values', side_effect=fake_live), \
              patch.object(cli, 'dispatch') as dispatched, \
              patch('sys.stderr', new_callable=io.StringIO) as errors:
-            self.assertEqual(cli.run(['tasks', 'add', 'example.com', 'apply']), 2)
+            self.assertEqual(cli.run(['tasks', 'add', PROJECTS[0], 'apply']), 2)
         self.assertIn('needs PROJECT TASK', errors.getvalue())
         dispatched.assert_not_called()
 
@@ -1287,8 +1301,8 @@ class CompletionTests(unittest.TestCase):
 
     def test_static_and_live_values(self):
         with patch.object(live, 'values', side_effect=fake_live):
-            self.assertIn('example.com', completion.complete(['agents', 'run', ''], DEV))
-        self.assertIn('codex', completion.complete(['agents', 'run', 'example.com', ''], DEV))
+            self.assertIn(PROJECTS[0], completion.complete(['agents', 'run', ''], DEV))
+        self.assertIn('codex', completion.complete(['agents', 'run', PROJECTS[0], ''], DEV))
 
     def test_flags(self):
         self.assertIn('--json', completion.complete(['net', 'status', '--'], DEV))
@@ -1296,7 +1310,7 @@ class CompletionTests(unittest.TestCase):
         self.assertNotIn('apply', completion.complete(['tasks', 'add', 'a', ''], DEV), 'TASK comes first')
         with patch.object(live, 'values', side_effect=fake_live):
             self.assertIn('apply', completion.complete(['agents', 'run', ''], DEV))
-            self.assertNotIn('apply', completion.complete(['agents', 'run', 'example.com', ''], DEV))
+            self.assertNotIn('apply', completion.complete(['agents', 'run', PROJECTS[0], ''], DEV))
         self.assertNotIn('--apply', completion.complete(['tasks', 'add', 'a', 'b', '--'], DEV))
         self.assertIn('--branch', completion.complete(['tasks', 'add', 'a', 'b', '--'], DEV))
         self.assertIn('--branch-prefix', completion.complete(['tasks', 'add', 'a', 'b', '--'], DEV))
@@ -1487,8 +1501,8 @@ class JsonEnvelopeContractTests(unittest.TestCase):
     def payload(self):
         from omctl import handlers, net_probes as probes, net_report as report
 
-        fleet = {'forge': type('M', (), {
-            'name': 'forge', 'link': type('L', (), {'state': 'UP'})(),
+        fleet = {c.DEV_HOST: type('M', (), {
+            'name': c.DEV_HOST, 'link': type('L', (), {'state': 'UP'})(),
             'level': lambda self=None: probes.OK, 'probes': {}, 'note': ''})()}
         ctx = probes.Probe('context', probes.OK, 'OWNER SHELL', [], {'owner': True})
         printed = []
@@ -1691,7 +1705,7 @@ class TaskNameHintTests(unittest.TestCase):
 
 class MachineRoleTests(unittest.TestCase):
     def test_the_hostname_decides_the_role(self):
-        for host, role in (('forge', DEV), ('forge.example.test', DEV)):
+        for host, role in ((c.DEV_HOST, DEV), (f'{c.DEV_HOST}.example.test', DEV)):
             with patch.object(cli.socket, 'gethostname', return_value=host):
                 self.assertEqual(cli.detect_role(), role)
 
@@ -1765,7 +1779,9 @@ class LiveStatusTests(unittest.TestCase):
         payload = json.loads(r.stdout)
         self.assertEqual(payload['command'], 'status')
         self.assertIn('machines', payload['data'])
-        self.assertIn('ce-edge', payload['data']['machines'])
+        self.assertIn(c.DEV_HOST, payload['data']['machines'])
+        self.assertEqual(c.EDGE_HOST in payload['data']['machines'],
+                         bool(c._DEPLOY['gateway']['enabled'] and c.EDGE_HOST))
 
 
 class EntryPointTests(unittest.TestCase):
@@ -2003,7 +2019,7 @@ class AuthProbeTests(unittest.TestCase):
         for row in result.rows:
             self.assertEqual(probes.auth_level(row), probes.OK if row['verifiable'] else probes.NA)
         fleet = machines.fleet()
-        fleet['forge'].probes['auth'] = result
+        fleet[c.DEV_HOST].probes['auth'] = result
         self.assertNotIn('auth-unhealthy', [c['id'] for c in machines.conditions(fleet)])
 
     def test_advisory_only_for_repairable_required_or_verifiable_faults(self):
@@ -2021,7 +2037,7 @@ class AuthProbeTests(unittest.TestCase):
                                 'summary': auth_registry.summary([row])}
                         fleet = machines.fleet()
                         result = self.check({'data': data})
-                        fleet['forge'].probes['auth'] = result
+                        fleet[c.DEV_HOST].probes['auth'] = result
                         if state == auth_registry.NOT_TESTED and not verifiable:
                             self.assertEqual(result.level, probes.OK)
                         expected = state in auth_registry.REPAIRABLE or \
@@ -2063,6 +2079,7 @@ class AuthProbeTests(unittest.TestCase):
     def test_periodic_checks_cache_for_ten_minutes_and_explicit_checks_force_refresh(self):
         from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
+        dev = fleet[c.DEV_HOST]
         now = [1000.0]
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews',
@@ -2072,34 +2089,34 @@ class AuthProbeTests(unittest.TestCase):
              patch.object(machines.time, 'monotonic', side_effect=lambda: now[0]), \
              patch.object(probes, 'capture', return_value=(1, json.dumps(self.fixture()))) as run:
             machines.snapshot(fleet, True)
-            self.assertTrue(fleet['forge'].auth_due())
-            fleet['forge'].refresh_auth()
-            first = fleet['forge'].probes['auth']
+            self.assertTrue(dev.auth_due())
+            dev.refresh_auth()
+            first = dev.probes['auth']
             for offset in range(30, 600, 30):
                 now[0] = 1000.0 + offset
                 machines.snapshot(fleet, True)
-                self.assertFalse(fleet['forge'].auth_due())
-                fleet['forge'].refresh_auth()
+                self.assertFalse(dev.auth_due())
+                dev.refresh_auth()
             self.assertEqual(run.call_count, 1)
-            self.assertIs(fleet['forge'].probes['auth'], first)
+            self.assertIs(dev.probes['auth'], first)
             now[0] = 1600.0
             machines.snapshot(fleet, True)
-            self.assertTrue(fleet['forge'].auth_due())
-            fleet['forge'].refresh_auth()
+            self.assertTrue(dev.auth_due())
+            dev.refresh_auth()
             self.assertEqual(run.call_count, 2)
-            fleet['forge'].refresh_auth(force=True)
+            dev.refresh_auth(force=True)
             self.assertEqual(run.call_count, 3)
             now[0] += 30
             machines.snapshot(fleet, True)
-            self.assertFalse(fleet['forge'].auth_due())
-            fleet['forge'].refresh_auth()
+            self.assertFalse(dev.auth_due())
+            dev.refresh_auth()
             self.assertEqual(run.call_count, 3, 'the explicit check refreshes the sweep cache too')
-            machines.fleet()['forge'].refresh_auth()
+            machines.fleet()[c.DEV_HOST].refresh_auth()
             self.assertEqual(run.call_count, 4, 'another fleet instance has its own first check')
 
     def test_refused_answer_is_cached_until_a_forced_check(self):
         from omctl import net_machines as machines, net_probes as probes
-        dev = machines.fleet()['forge']
+        dev = machines.fleet()[c.DEV_HOST]
         with patch.object(probes, 'capture', side_effect=[(1, BUS), (1, json.dumps(self.fixture()))]) as run:
             self.assertEqual(dev.refresh_auth().level, probes.NA)
             self.assertEqual(dev.refresh_auth().level, probes.NA)
@@ -2109,7 +2126,7 @@ class AuthProbeTests(unittest.TestCase):
     def test_overlapping_cached_reads_share_one_completed_probe(self):
         import concurrent.futures, threading
         from omctl import net_machines as machines, net_probes as probes
-        dev = machines.fleet()['forge']
+        dev = machines.fleet()[c.DEV_HOST]
         entered, release = threading.Event(), threading.Event()
         result = probes.Probe('auth', probes.OK, 'healthy')
 
@@ -2130,6 +2147,7 @@ class AuthProbeTests(unittest.TestCase):
             self.assertIs(second.result(timeout=5), result)
             self.assertEqual(check.call_count, 1)
 
+    @_gateway()
     def test_snapshot_returns_while_cached_or_explicit_auth_refresh_is_running(self):
         import concurrent.futures, threading
         from omctl import net_machines as machines, net_probes as probes
@@ -2139,7 +2157,7 @@ class AuthProbeTests(unittest.TestCase):
         for force in (False, True):
             with self.subTest(force=force):
                 fleet = machines.fleet()
-                dev = fleet['forge']
+                dev = fleet[c.DEV_HOST]
                 previous = probes.Probe('auth', probes.OK, 'last published check')
                 if force:
                     dev.probes['auth'] = previous
@@ -2162,7 +2180,7 @@ class AuthProbeTests(unittest.TestCase):
                         sweep = pool.submit(machines.snapshot, fleet, True)
                         sweep.result(timeout=0.5)
                         self.assertFalse(refresh.done(), 'the sweep waited for authentication')
-                        self.assertEqual(fleet['ce-edge'].link.state, machines.UP)
+                        self.assertEqual(fleet[c.EDGE_HOST].link.state, machines.UP)
                         if force:
                             self.assertIs(dev.probes['auth'], previous)
                         else:
@@ -2179,7 +2197,7 @@ class AuthProbeTests(unittest.TestCase):
         from collections.abc import Mapping
         from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
-        dev = fleet['forge']
+        dev = fleet[c.DEV_HOST]
         previous = dev.probes['auth']
         copied_auth, release_snapshot, checked = threading.Event(), threading.Event(), threading.Event()
         sweep_thread = []
@@ -2376,7 +2394,7 @@ class ProbeTests(unittest.TestCase):
     def test_stranded_workspace_content_fails_the_orca_probe(self):
         from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
-            {'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
+            {'profile': 'local-default', 'path': f'{c.HOME}/orca/workspaces',
              'source': 'client default', 'usable': False, 'in_use': True}])
         with patch.object(probes, 'capture', return_value=(0, payload)):
             p = probes.orca()
@@ -2386,7 +2404,7 @@ class ProbeTests(unittest.TestCase):
     def test_unused_local_default_is_only_a_warning(self):
         from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
-            {'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
+            {'profile': 'local-default', 'path': f'{c.HOME}/orca/workspaces',
              'source': 'client default', 'usable': False, 'in_use': False, 'reachable': True}])
         with patch.object(probes, 'capture', return_value=(0, payload)):
             p = probes.orca()
@@ -2395,18 +2413,18 @@ class ProbeTests(unittest.TestCase):
     def test_an_unreachable_local_default_is_a_row_but_not_a_warning(self):
         from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
-            {'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
+            {'profile': 'local-default', 'path': f'{c.HOME}/orca/workspaces',
              'source': 'client default', 'usable': False, 'in_use': False, 'reachable': False}])
         with patch.object(probes, 'capture', return_value=(0, payload)):
             p = probes.orca()
         self.assertEqual(p.level, probes.OK)
         self.assertNotIn('unusable', p.summary)
-        self.assertIn('/home/j3w1/orca/workspaces', [r[1].split(' (')[0] for r in p.rows])
+        self.assertIn(f'{c.HOME}/orca/workspaces', [r[1].split(' (')[0] for r in p.rows])
 
     def test_an_unusable_reachable_root_warns(self):
         from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
-            {'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
+            {'profile': 'local-default', 'path': f'{c.HOME}/orca/workspaces',
              'source': 'client default', 'usable': False, 'in_use': False, 'reachable': True}])
         with patch.object(probes, 'capture', return_value=(0, payload)):
             self.assertEqual(probes.orca().level, probes.WARN)
@@ -2414,8 +2432,8 @@ class ProbeTests(unittest.TestCase):
     def test_usable_workspace_root_keeps_the_probe_clean(self):
         from omctl import net_probes as probes
         payload = self.orca_payload(workspace_roots=[
-            {'profile': 'local-default', 'path': '/home/j3w1/worktrees',
-             'source': 'host override for forge', 'usable': True, 'in_use': True}])
+            {'profile': 'local-default', 'path': f'{c.HOME}/worktrees',
+             'source': f'host override for {c.DEV_HOST}', 'usable': True, 'in_use': True}])
         with patch.object(probes, 'capture', return_value=(0, payload)):
             p = probes.orca()
         self.assertEqual(p.level, probes.OK)
@@ -2438,6 +2456,7 @@ class ProbeTests(unittest.TestCase):
 
     LISTING = ('LOCAL\n{"expires_at": "2026-09-20T00:00:00Z", "id": "demo"}\nEDGE\n')
 
+    @_gateway()
     def test_an_unreachable_edge_does_not_discard_the_local_previews(self):
         from omctl import net_probes as probes
         out = self.LISTING + _probes_edge_unavailable() + '\nThe edge appliance did not answer'
@@ -2448,6 +2467,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIn('gateway list could not be verified', p.summary)
         self.assertIn(('local', 'demo', '2026-09-20T00:00:00Z'), p.rows)
 
+    @_gateway()
     def test_a_healthy_fleet_lists_both_halves(self):
         from omctl import net_probes as probes
         out = self.LISTING + '{"expires_at": "2026-09-20T00:00:00Z", "id": "demo"}\n{"id": "two"}'
@@ -2456,6 +2476,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(p.level, probes.INFO)
         self.assertEqual(p.summary, '1 local, 2 edge')
 
+    @_gateway()
     def test_the_listing_the_preview_command_prints_is_the_listing_the_probes_read(self):
         import om_preview
         from omctl import net_probes as probes
@@ -2464,7 +2485,7 @@ class ProbeTests(unittest.TestCase):
             routes = {}
             for ident in ('one', 'two'):
                 (reg / (ident + '.json')).write_text(json.dumps({'id': ident, 'expires_at': 'x'}, indent=2))
-                routes[ident + '.dev.example.com'] = {'kind': 'preview', 'expires_at': 2000000000}
+                routes[f'{ident}.{c.PREVIEW_DOMAIN}'] = {'kind': 'preview', 'expires_at': 2000000000}
             buf = io.StringIO()
             with patch.object(om_preview, 'LOCAL_REG', reg), patch.object(om_preview, 'require_host'), \
                  patch.object(om_preview, 'lock', lambda *a, **k: contextlib.nullcontext()), \
@@ -2528,10 +2549,14 @@ class ProbeTests(unittest.TestCase):
 class RestrictedNetworkTests(unittest.TestCase):
     """What a context cannot read is not a remote outage; what an authorized one sees is not hidden."""
 
+    # Exercise two distinct peers and mixed-case lookup even with a shorter inventory.
+    clients = tuple(name.lower() for name in c.WORKSTATIONS[:2]) if len(c.WORKSTATIONS) >= 2 else ('client-a', 'client-b')
+    extra_client = 'DESK2' if 'desk2' not in clients else 'EXTRA-CLIENT'
+
     def test_workstation_reachability_uses_observed_addresses_without_credentials(self):
         from omctl import net_probes as probes
         peers = {name.lower(): {'online': True, 'ips': ['100.64.0.' + str(i)]}
-                 for i, name in enumerate(('laptop-1', 'laptop-2', 'DESK2'), 1)}
+                 for i, name in enumerate((*self.clients, self.extra_client), 1)}
         with patch.object(probes.socket, 'create_connection') as connect, \
              patch.object(probes, '_ssh_identity', side_effect=AssertionError('no credential inspection')), \
              patch.object(probes, '_run', side_effect=AssertionError('no SSH command')), \
@@ -2550,7 +2575,7 @@ class RestrictedNetworkTests(unittest.TestCase):
         with patch.object(probes.socket, 'create_connection', side_effect=OSError('closed')), \
              patch.object(probes, '_run', side_effect=AssertionError('no SSH command')), \
              patch.object(probes, 'capture', side_effect=AssertionError('no credential lookup')):
-            p = probes.workstation('laptop-2', {'laptop-2': {'online': True, 'ips': ['198.51.100.16']}})
+            p = probes.workstation(self.clients[1], {self.clients[1]: {'online': True, 'ips': ['198.51.100.16']}})
         self.assertEqual(p.data['tcp22'], 'unreachable')
         self.assertEqual(p.level, probes.WARN)
         self.assertNotIn('SSH', p.summary)
@@ -2560,16 +2585,17 @@ class RestrictedNetworkTests(unittest.TestCase):
         with patch.object(probes.socket, 'create_connection', side_effect=AssertionError('no TCP probe')), \
              patch.object(probes, '_run', side_effect=AssertionError('no SSH command')), \
              patch.object(probes, 'capture', side_effect=AssertionError('no credential lookup')):
-            for peers in ({}, {'laptop-2': {'online': True}},
-                          {'laptop-2': {'online': False, 'ips': ['198.51.100.16']}}):
-                p = probes.workstation('laptop-2', peers)
+            for peers in ({}, {self.clients[1]: {'online': True}},
+                          {self.clients[1]: {'online': False, 'ips': ['198.51.100.16']}}):
+                p = probes.workstation(self.clients[1], peers)
                 self.assertEqual(p.data['tcp22'], 'untested')
                 self.assertNotIn('ssh', p.data)
-            self.assertIsNone(probes.workstation('laptop-2', {}).data['ip'])
+            self.assertIsNone(probes.workstation(self.clients[1], {}).data['ip'])
 
+    @_gateway()
     def test_roster_snapshot_uses_no_legacy_workstation_credentials_and_never_probes_apps(self):
         from omctl import net_machines as machines, net_probes as probes
-        roster = ('laptop-1', 'laptop-2', 'DESK2')
+        roster = (*self.clients, self.extra_client)
         peers = {name.lower(): {'online': True, 'ips': [address]}
                  for name, address in zip(roster, ('198.51.100.10', '198.51.100.16', '198.51.100.22'), strict=True)}
         ordinary = ('context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
@@ -2585,24 +2611,24 @@ class RestrictedNetworkTests(unittest.TestCase):
              patch.object(probes.socket, 'create_connection') as connect:
             fleet = machines.fleet()
             machines.snapshot(fleet, True)
-        self.assertEqual({m.name for m in fleet.values() if m.kind == 'client'}, {'laptop-1', 'laptop-2', 'desk2'})
+        self.assertEqual({m.name for m in fleet.values() if m.kind == 'client'}, {*self.clients, self.extra_client.lower()})
         self.assertEqual([call.args[0] for call in connect.call_args_list],
                          [('198.51.100.10', 22), ('198.51.100.16', 22), ('198.51.100.22', 22)])
         for name in peers:
             self.assertEqual(fleet[name].probes[name].data['tcp22'], 'reachable')
             self.assertNotIn('hostname', fleet[name].probes[name].data)
-        self.assertEqual(set(fleet), {'forge', 'ce-edge', 'laptop-1', 'laptop-2', 'desk2'})
+        self.assertEqual(set(fleet), {c.DEV_HOST, c.EDGE_HOST, *peers})
 
     def test_unavailable_tailnet_and_missing_roster_members_stay_not_tested(self):
         from omctl import net_machines as machines, net_probes as probes
         ordinary = ('context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                     'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources',
                     'previews', 'edge_checks')
-        observed_offline = {'laptop-2': {'online': False, 'ips': ['198.51.100.16']}}
+        observed_offline = {self.clients[1]: {'online': False, 'ips': ['198.51.100.16']}}
         for level, peers in ((probes.FAIL, observed_offline), (probes.NA, observed_offline),
                              (probes.OK, {}), (probes.OK, observed_offline)):
             with self.subTest(level=level, peers=peers), \
-                 patch.object(machines, 'WORKSTATIONS', ('laptop-1', 'laptop-2')), \
+                 patch.object(machines, 'WORKSTATIONS', self.clients), \
                  patch.object(probes, 'tailscale', return_value=probes.Probe('tailnet', level, 'status', data={'peers': peers})), \
                  patch.multiple(probes, **{name: lambda *a, **k: probes.Probe('mock', probes.OK, 'ok') for name in ordinary}), \
                  patch.object(probes.socket, 'create_connection', side_effect=AssertionError('no TCP probe')), \
@@ -2612,9 +2638,9 @@ class RestrictedNetworkTests(unittest.TestCase):
                     for machine in fleet.values():
                         machine.link.next_try = 0
                     machines.snapshot(fleet, True)
-                self.assertEqual(fleet['laptop-1'].link.state, machines.NOT_TESTED)
-                self.assertEqual(fleet['laptop-1'].probes['laptop-1'].level, probes.NA)
-                self.assertEqual(fleet['laptop-2'].link.state,
+                self.assertEqual(fleet[self.clients[0]].link.state, machines.NOT_TESTED)
+                self.assertEqual(fleet[self.clients[0]].probes[self.clients[0]].level, probes.NA)
+                self.assertEqual(fleet[self.clients[1]].link.state,
                                  machines.DOWN if level == probes.OK and peers else machines.NOT_TESTED)
 
     def ssh(self, config):
@@ -2626,6 +2652,7 @@ class RestrictedNetworkTests(unittest.TestCase):
             (home / '.ssh/config').write_text(config)
         return d, patch.object(probes, 'HOME', home)
 
+    @_gateway()
     def test_a_rejected_key_in_an_owner_context_is_a_real_edge_failure(self):
         from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as tmp:
@@ -2663,6 +2690,7 @@ class RestrictedNetworkTests(unittest.TestCase):
             self.assertEqual(p_bad.level, probes.FAIL)
             self.assertIn(('fail', 'nginx', ''), p_bad.rows)
 
+    @_gateway()
     def test_no_identity_here_means_the_edge_was_not_inspected(self):
         from omctl import net_probes as probes
         with tempfile.TemporaryDirectory() as tmp:
@@ -2704,13 +2732,16 @@ class RestrictedNetworkTests(unittest.TestCase):
         class Port:
             def __enter__(self): return self
             def __exit__(self, *a): return False
-        with d, home, patch.object(probes.socket, 'create_connection', return_value=Port()), \
+        roster = c.WORKSTATIONS or ('fixture-client',)
+        with d, home, patch.object(probes, 'WORKSTATIONS', roster), \
+             patch.object(probes.socket, 'create_connection', return_value=Port()), \
              patch.object(probes, 'capture', side_effect=AssertionError('no ssh without an identity')):
-            p = probes.workstation_probe({'laptop-1': {'online': True, 'ips': ['198.51.100.10']}})
+            p = probes.workstation_probe({roster[0].lower(): {'online': True, 'ips': ['198.51.100.10']}})
         acceptance = [r for r in p.rows if r[0] == 'acceptance'][0][1]
         self.assertIn('not tested', acceptance)
         self.assertNotIn('FAILED', acceptance)
 
+    @_gateway()
     def test_gateway_checks_under_sudo_report_not_tested_and_name_unprivileged_command(self):
         import om_doctor as doctor
         from omctl import net_probes as probes
@@ -2817,7 +2848,7 @@ class WorkspaceConditionTests(unittest.TestCase):
     def machine_with(self, roots):
         from omctl import net_machines as machines, net_probes as probes
         m = machines.fleet()
-        m['forge'].probes['orca'] = probes.Probe(
+        m[c.DEV_HOST].probes['orca'] = probes.Probe(
             'orca', probes.FAIL, 's', [],
             {'inspected': True, 'service': {'ActiveState': 'active'}, 'errors': [],
              'pending_activation': None, 'workspace_roots': roots})
@@ -2826,22 +2857,22 @@ class WorkspaceConditionTests(unittest.TestCase):
     def test_condition_raised_only_when_content_is_stranded(self):
         from omctl import net_machines as machines
         conds = machines.conditions(self.machine_with(
-            [{'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
+            [{'profile': 'local-default', 'path': f'{c.HOME}/orca/workspaces',
               'source': 'client default', 'usable': False, 'in_use': True}]))
         self.assertIn('orca-workspace-unwritable', [c['id'] for c in conds])
 
     def test_no_condition_for_an_unused_local_default(self):
         from omctl import net_machines as machines
         conds = machines.conditions(self.machine_with(
-            [{'profile': 'local-default', 'path': '/home/j3w1/orca/workspaces',
+            [{'profile': 'local-default', 'path': f'{c.HOME}/orca/workspaces',
               'source': 'client default', 'usable': False, 'in_use': False}]))
         self.assertNotIn('orca-workspace-unwritable', [c['id'] for c in conds])
 
     def test_no_condition_when_root_is_usable(self):
         from omctl import net_machines as machines
         conds = machines.conditions(self.machine_with(
-            [{'profile': 'local-default', 'path': '/home/j3w1/worktrees',
-              'source': 'host override for forge', 'usable': True, 'in_use': True}]))
+            [{'profile': 'local-default', 'path': f'{c.HOME}/worktrees',
+              'source': f'host override for {c.DEV_HOST}', 'usable': True, 'in_use': True}]))
         self.assertNotIn('orca-workspace-unwritable', [c['id'] for c in conds])
 
     def test_tool_prefers_sibling_kit_bin(self):
@@ -2853,7 +2884,7 @@ class WorkspaceConditionTests(unittest.TestCase):
     def test_kit_drift_condition_comes_from_the_lifecycle_integrity_verdict(self):
         from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
-        dev = fleet['forge']
+        dev = fleet[c.DEV_HOST]
         dev.probes['lifecycle'] = probes.Probe('lifecycle', probes.FAIL, 's', data={
             'release': {'integrity': 'FAIL', 'failures': ['Installed source drift: lib/x.py']}})
         conds = [c for c in machines.conditions(fleet) if c['id'] == 'kit-drift']
@@ -2864,11 +2895,11 @@ class WorkspaceConditionTests(unittest.TestCase):
     def test_workspace_findings_become_the_right_conditions(self):
         from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
-        dev = fleet['forge']
+        dev = fleet[c.DEV_HOST]
         dev.probes['projects-check'] = probes.Probe('projects-check', probes.WARN, '', data={
             'schema_version': 2, 'summary': {}, 'findings': [
                 {'id': 'orca-workspace-policy', 'domain': 'runtime_policy', 'status': 'DRIFT', 'detail': 'd', 'subject': '', 'blocks': [], 'repairable_by': ''},
-                {'id': 'unexpected-home-entry', 'domain': 'layout', 'status': 'FAIL', 'detail': '/home/j3w1/x', 'subject': '/home/j3w1/x', 'blocks': [], 'repairable_by': ''},
+                {'id': 'unexpected-home-entry', 'domain': 'layout', 'status': 'FAIL', 'detail': f'{c.HOME}/x', 'subject': f'{c.HOME}/x', 'blocks': [], 'repairable_by': ''},
                 {'id': 'orca-policy-activation', 'domain': 'runtime_policy', 'status': 'WARN', 'detail': 'pending', 'subject': '', 'blocks': [], 'repairable_by': ''},
                 {'id': 'git-in-tool-state', 'domain': 'advisory', 'status': 'WARN', 'detail': 'x', 'subject': '', 'blocks': [], 'repairable_by': ''}]})
         conds = {x['id'] for x in machines.conditions(fleet)}
@@ -2879,7 +2910,7 @@ class WorkspaceConditionTests(unittest.TestCase):
     def test_conditions_from_snapshot(self):
         from omctl import net_machines as machines, net_probes as probes
         fleet = machines.fleet()
-        dev = fleet['forge']
+        dev = fleet[c.DEV_HOST]
         dev.probes['orca'] = probes.Probe('orca', probes.WARN, 'inactive', data={
             'inspected': True, 'service': {'ActiveState': 'inactive'}, 'errors': []})
         dev.probes['projects'] = probes.Probe('projects', probes.WARN, '', data=[
@@ -2896,10 +2927,10 @@ class WorkspaceConditionTests(unittest.TestCase):
                                   data={'link': 'up', 'checks': {'nginx-active': '1', 'tls-renewal': '0', 'expiry': '0'}})
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews', 'workstation')
-        with patch.object(machines, 'GATEWAY_ENABLED', True), patch.object(machines, 'EDGE_HOST', 'ce-edge'):
+        with _gateway():
             fleet = machines.fleet()
-            self.assertIn('ce-edge', fleet)
-            self.assertEqual(fleet['ce-edge'].kind, 'ssh')
+            self.assertIn(c.EDGE_HOST, fleet)
+            self.assertEqual(fleet[c.EDGE_HOST].kind, 'ssh')
             with contextlib.ExitStack() as stack:
                 for name in other:
                     stack.enter_context(patch.object(probes, name, return_value=ok_probe))
@@ -2907,21 +2938,20 @@ class WorkspaceConditionTests(unittest.TestCase):
                 machines.snapshot(fleet, None)
             edge_call.assert_called_once()
             conds = machines.conditions(fleet)
-            self.assertIn({'id': 'edge-nginx-down', 'machine': 'ce-edge', 'detail': 'nginx not active'}, conds)
+            self.assertIn({'id': 'edge-nginx-down', 'machine': c.EDGE_HOST, 'detail': 'nginx not active'}, conds)
 
     def test_gateway_free_fleet_omits_edge_machine_and_probes(self):
         from omctl import net_machines as machines, net_probes as probes
         ok_probe = probes.Probe('stub', probes.OK, 'ok', data={})
         other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
                  'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews', 'workstation')
-        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
-            with self.subTest(enabled=enabled, edge_host=edge_host), \
-                    patch.object(machines, 'GATEWAY_ENABLED', enabled), \
-                    patch.object(machines, 'EDGE_HOST', edge_host):
+        named_host = c.EDGE_HOST or 'gateway-fixture'
+        for enabled, edge_host in ((False, ''), (False, named_host), (True, '')):
+            with self.subTest(enabled=enabled, edge_host=edge_host), _gateway(enabled, edge_host):
                 fleet = machines.fleet()
-                self.assertIn(machines.DEV_HOST, fleet)
+                self.assertIn(c.DEV_HOST, fleet)
                 self.assertNotIn('', fleet)
-                self.assertNotIn('ce-edge', fleet)
+                self.assertNotIn(named_host, fleet)
                 self.assertFalse(any(m.kind == 'ssh' for m in fleet.values()))
                 with contextlib.ExitStack() as stack:
                     for name in other:
@@ -2942,7 +2972,7 @@ class ReportTests(unittest.TestCase):
              patch.object(machines, 'snapshot', return_value=[]), \
              patch.object(probes, 'auth', return_value=result) as check:
             fleet, _, conds, owner = report.gather()
-        self.assertIs(fleet['forge'].probes['auth'], result)
+        self.assertIs(fleet[c.DEV_HOST].probes['auth'], result)
         self.assertTrue(owner)
         self.assertIn('auth-unhealthy', [c['id'] for c in conds])
         check.assert_called_once()
@@ -2958,17 +2988,18 @@ class ReportTests(unittest.TestCase):
                                        for name in other}), patch.object(probes, 'internet', return_value=internet) as check:
             machines.snapshot(fleet, True)
         check.assert_called_once_with()
-        self.assertIs(fleet['forge'].probes['internet'], internet)
+        self.assertIs(fleet[c.DEV_HOST].probes['internet'], internet)
         reported = report.payload(fleet, probes.Probe('context', probes.INFO, 'owner'), [], True)
-        self.assertIn(internet.as_dict(), reported['machines']['forge']['probes'])
+        self.assertIn(internet.as_dict(), reported['machines'][c.DEV_HOST]['probes'])
 
+    @_gateway()
     def test_render_smoke(self):
         from omctl import net_machines as machines, net_probes as probes, net_report as report
         fleet = machines.fleet()
         ctx = probes.Probe('context', probes.NA, 'ORCA CONFINED — ACTIVATION PENDING', data={'owner': False})
         text = report.render(fleet, ctx, [{'id': 'x', 'detail': 'y'}], owner=False)
         self.assertIn('read-only observer', text)
-        self.assertIn('ce-edge', text)
+        self.assertIn(c.EDGE_HOST, text)
         self.assertIn('not inspectable', text)
 
 

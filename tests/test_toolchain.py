@@ -9,6 +9,10 @@ from unittest.mock import patch
 import support
 from celive import requires_live
 from support import ROOT
+import om_core as c
+
+# The registered checkout belongs to github_user. Published bytes come from the public upstream.
+POD_ORIGIN = f"https://github.com/{c.owner_repo('pod')}.git"
 
 
 class ToolchainPinTests(unittest.TestCase):
@@ -497,7 +501,7 @@ class PodPinTests(unittest.TestCase):
         self.record.parent.mkdir(parents=True)
         self.record.write_text(json.dumps({'schema': 'pod-install/v1', 'status': 'installed',
                                           'target': {'version': '0.8.0', 'digest': self.digest}}))
-        self.pin = {'repo': 'https://github.com/j3w1/pod.git', 'commit': 'a' * 40,
+        self.pin = {'repo': POD_ORIGIN, 'commit': 'a' * 40,
                     'version': '0.6.6', 'bundle_digest': 'b' * 64}
 
     def archive(self, files=None, version_link=None, root_version=None):
@@ -907,7 +911,7 @@ class PodPinTests(unittest.TestCase):
     def test_pin_lookup_matches_a_real_published_tree(self):
         """The recorded tree exercises file-list, regular-file, blob-ID and ancestry checks offline."""
         import om_machine_update as mu
-        pin = {'repo': 'https://github.com/j3w1/pod.git', 'commit': POD_023_COMMIT,
+        pin = {'repo': POD_ORIGIN, 'commit': POD_023_COMMIT,
                'version': '0.23.0', 'bundle_digest': POD_023_DIGEST}
         entries = [{'path': name[1:] if name.startswith('/') else 'skills/pod/' + name, 'mode': mode, 'type': kind,
                     'sha': sha} for name, mode, kind, sha in POD_023_TREE]

@@ -715,7 +715,7 @@ class UnknownActivationStateTests(unittest.TestCase):
 
 class WorkspaceIntegrationTests(unittest.TestCase):
     def misplaced(self):
-        return contract.finding('misplaced-worktree', 'FAIL', '/home/j3w1/x', '/home/j3w1/x')
+        return contract.finding('misplaced-worktree', 'FAIL', str(om_core.HOME / 'x'), str(om_core.HOME / 'x'))
 
     def test_source_only_release_ignores_unrelated_workspace_failures(self):
         with Harness(a_plan([SOURCE_CHANGE], findings=[self.misplaced()])) as h:
@@ -939,7 +939,7 @@ class BrowserDownloadCapReleaseTests(unittest.TestCase):
         uid = os.getuid()
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            mp = root / 'home/j3w1/Downloads/om-browser'
+            mp = root / om_core.HOME.relative_to('/') / 'Downloads/om-browser'
             mp.mkdir(parents=True)
             (mp / 'existing.pdf').write_bytes(b'uncapped-download')
             img = root / 'home/.om-browser-downloads/downloads.img'
@@ -3455,7 +3455,7 @@ class StatusModelTests(unittest.TestCase):
     def test_dev_still_shows_the_whole_picture(self):
         m, _ = self.model(role='dev')
         text = rel.render_status(m)
-        self.assertIn('forge', text)
+        self.assertIn(om_core.DEV_HOST, text)
         for section in ('Workspace contract', 'Runtime policy', 'orca'):
             self.assertIn(section, text)
         self.assertNotIn('not applicable', text)
