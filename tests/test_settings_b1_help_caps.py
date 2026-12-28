@@ -498,8 +498,7 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                         }
                         self.assertEqual(got_help, ED072FD0_HELP_DIGESTS)
                     else:
-                        joined = '
-'.join(outputs.values())
+                        joined = '\n'.join(outputs.values())
                         self.assertIn('Runs as alex, never as root.', joined)
                         self.assertIn('Only Alex starts it.', joined)
                         self.assertIn('GitHub account alex-dev', joined)
@@ -540,13 +539,55 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
 
                         # om_admin_cli.show_lines() renders Capability.summary.
                         import om_admin_cli
-                        shown = '
-'.join(om_admin_cli.show_lines({
+                        shown = '\n'.join(om_admin_cli.show_lines({
                             'id': 'op-1', 'capability': 'dev.release.install', 'class': 'M', 'state': 'queued',
                             'created_at': '2026-11-10T01:00:00Z',
                         }))
                         self.assertIn("Alex's Ship it card", shown)
                         self.assertNotIn('{owner}', shown)
+
+                        # Capability text fields render where read: Telegram cards (notice_label, _notice) and JSON.
+                        import om_admin
+                        import om_admin_store
+                        for cap in caps.CAPABILITIES:
+                            lbl = om_admin.notice_label(cap)
+                            for token in registry.HELP_PLACEHOLDERS:
+                                self.assertNotIn(token, lbl, f'leftover {token} in notice_label({cap.id})')
+                        self.assertIn("Alex's verified REPLACE", om_admin.notice_label(caps.get('dev.config.replace')))
+
+                        sent_cards = []
+                        store = om_admin_store.Store(root / 'admin-store', anchor=root / 'admin-anchor')
+                        store.init()
+                        op_rec = store.create({
+                            'id': 'op-a1b2c3d4e5f6',
+                            'capability': 'dev.orca.maintain',
+                            'class': 'D',
+                            'state': 'queued',
+                            'args': {},
+                            'created_at': '2026-11-10T01:00:00Z',
+                        })
+                        admin = om_admin.Admin(
+                            store,
+                            registered={},
+                            relay=lambda req: (sent_cards.append(req), {'ok': True, 'message_id': 77})[1],
+                        )
+                        disruptive_cap = caps.Capability(
+                            'dev.test.notice', 'D', 'Test {owner} summary.', 'D', 'required',
+                            {}, 'this machine', 'root', 'effect', 'readback',
+                            notice="Requires {owner}'s confirmation for {linux_user}.",
+                        )
+                        admin._notice(op_rec, disruptive_cap)
+                        self.assertEqual(len(sent_cards), 1)
+                        card_html = sent_cards[0]['text_html']
+                        self.assertIn('Alex', card_html)
+                        self.assertIn('alex', card_html)
+                        for token in registry.HELP_PLACEHOLDERS:
+                            self.assertNotIn(token, card_html, f'leftover {token} in Telegram notice card')
+
+                        # Public-defaults rendering still returns j3w1 even under second-owner settings.
+                        pub_cap = caps.get('dev.config.replace').describe(public_defaults=True)
+                        self.assertIn("j3w1's verified REPLACE", pub_cap['summary'])
+                        self.assertIn("j3w1's verified REPLACE", caps.get('dev.config.replace').rendered('summary', public_defaults=True))
 
                     cap_rows = caps.table()
                     for row in cap_rows:

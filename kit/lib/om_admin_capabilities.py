@@ -43,7 +43,7 @@ import om_agents
 import om_pm_api as pmapi
 import om_vault_api as vaultapi
 from om_core import DEV_HOST, EDGE_HOST, HOME, OWNER, _DEPLOY
-from omctl.registry import PINS_UNAVAILABLE, render_help_value
+from omctl.registry import PINS_UNAVAILABLE, render_help_text, render_help_value
 
 TEST_NET_1 = IPv4Network((bytes((192, 0, 2, 0)), 24))  # RFC 5737
 
@@ -137,6 +137,12 @@ class Field:
     choices: tuple = ()
     pattern: re.Pattern | None = None
     help: str = ''
+
+    def __getattribute__(self, name: str):
+        value = object.__getattribute__(self, name)
+        if name == 'help' and isinstance(value, str) and '{' in value:
+            return render_help_text(value)
+        return value
 
 
 def _control_free(value: str, *, newlines: bool) -> bool:
@@ -262,6 +268,9 @@ def check_field(name: str, spec: Field, value, ctx: dict):
 
 # ---------- the row ----------
 
+_RENDERED_STR_FIELDS = frozenset({'summary', 'targets', 'effect', 'readback', 'note', 'notice', 'ephemeral_out'})
+
+
 @dataclass(frozen=True)
 class Capability:
     id: str
@@ -361,19 +370,33 @@ class Capability:
         extra = ('orca',) if self.id == 'dev.system.maintain' and isinstance(args, dict) and args.get('reboot') is True else ()
         return tuple(sorted({*(t.format(**args) for t in self.locks), *extra}))
 
-    def describe(self) -> dict:
+    def __getattribute__(self, name: str):
+        value = object.__getattribute__(self, name)
+        if name in _RENDERED_STR_FIELDS and isinstance(value, str) and '{' in value:
+            return render_help_text(value)
+        if name == 'dependencies' and isinstance(value, tuple):
+            return render_help_value(value)
+        return value
+
+    def rendered(self, field: str, *, public_defaults: bool = False) -> str:
+        """Render one text field with live settings or public defaults (for generated docs)."""
+        return render_help_text(object.__getattribute__(self, field), public_defaults=public_defaults)
+
+    def describe(self, *, public_defaults: bool = False) -> dict:
         # Ephemeral inputs are listed with the inputs (that is what Hermes reads), marked as such.
         inputs = {k: _field_doc(v) for k, v in self.inputs.items()}
         inputs.update({k: dict(_field_doc(v), ephemeral=True) for k, v in (self.ephemeral_in or {}).items()})
+        raw = lambda field: object.__getattribute__(self, field)
         return render_help_value(
-            {'id': self.id, 'family': self.family, 'summary': self.summary, 'class': self.cls,
+            {'id': self.id, 'family': self.family, 'summary': raw('summary'), 'class': self.cls,
              'class_name': CLASS_NAMES[self.cls], 'status': self.status,
              'implemented': bool(self.implemented), 'planned': self.planned,
-             'inputs': inputs, 'ephemeral_output': self.ephemeral_out,
-             'targets': self.targets, 'profile': self.profile,
-             'audience': list(self.audience), 'dependencies': list(self.dependencies), 'locks': list(self.locks),
-             'effect': self.effect, 'readback': self.readback, 'idempotency': self.idempotency,
-             'cancel': self.cancel, 'peers': list(self.peers), 'notice': self.notice, 'note': self.note},
+             'inputs': inputs, 'ephemeral_output': raw('ephemeral_out'),
+             'targets': raw('targets'), 'profile': self.profile,
+             'audience': list(self.audience), 'dependencies': list(raw('dependencies')), 'locks': list(self.locks),
+             'effect': raw('effect'), 'readback': raw('readback'), 'idempotency': self.idempotency,
+             'cancel': self.cancel, 'peers': list(self.peers), 'notice': raw('notice'), 'note': raw('note')},
+            public_defaults=public_defaults,
         )
 
 
@@ -387,8 +410,9 @@ def _field_doc(spec: Field) -> dict:
         doc['choices'] = list(spec.choices)
     if spec.pattern is not None:
         doc['pattern'] = spec.pattern.pattern
-    if spec.help:
-        doc['help'] = spec.help
+    help_text = object.__getattribute__(spec, 'help')
+    if help_text:
+        doc['help'] = help_text
     return doc
 
 

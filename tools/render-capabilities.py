@@ -53,9 +53,8 @@ def render() -> str:
                 continue
             status = cap.status + ('' if cap.status == 'deferred' and not (cap.implemented or cap.planned)
                                    else ', ' + milestone(cap))
-            from omctl.registry import render_help_text
-            summary = render_help_text(cap.summary, public_defaults=True)
-            notice = render_help_text(cap.notice, public_defaults=True)
+            summary = cap.rendered('summary', public_defaults=True)
+            notice = cap.rendered('notice', public_defaults=True)
             lines.append('| `' + cap.id + '` | ' + cell(summary) + ' | ' + cap.cls + ' | ' + cap.profile + ' | '
                          + (', '.join('`' + a + '`' for a in cap.audience) or '—') + ' | ' + (cell(notice) or '—')
                          + ' | ' + status + ' |')
