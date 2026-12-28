@@ -208,6 +208,7 @@ class C1SecondSettingsListTests(unittest.TestCase):
                 'assert om_settings.core_snapshot()["owner_name"] == "alex"\n'
                 'assert om_settings.load_core()["owner_name"] == "alex"\n'
                 'orig = om_settings.SETTINGS_PATH\n'
+                'om_settings._REAL_SETTINGS_READ = False\n'
                 'om_settings.SETTINGS_PATH = orig.parent / "missing.toml"\n'
                 'delegated = om_settings.load_core()\n'
                 'assert delegated["owner_name"] != "alex"\n'

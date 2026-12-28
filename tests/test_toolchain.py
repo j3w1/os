@@ -911,7 +911,7 @@ class PodPinTests(unittest.TestCase):
     def test_pin_lookup_matches_a_real_published_tree(self):
         """The recorded tree exercises file-list, regular-file, blob-ID and ancestry checks offline."""
         import om_machine_update as mu
-        pin = {'repo': POD_ORIGIN, 'commit': POD_023_COMMIT,
+        pin = {'repo': self.pin['repo'], 'commit': POD_023_COMMIT,
                'version': '0.23.0', 'bundle_digest': POD_023_DIGEST}
         entries = [{'path': name[1:] if name.startswith('/') else 'skills/pod/' + name, 'mode': mode, 'type': kind,
                     'sha': sha} for name, mode, kind, sha in POD_023_TREE]

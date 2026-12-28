@@ -5214,13 +5214,16 @@ class LinkLatencyD63Tests(unittest.TestCase):
 
             import om_core as c
             ws0, ws1 = c.WORKSTATIONS[0], c.WORKSTATIONS[1]
+            gateway_enabled = bool(c._DEPLOY['gateway']['enabled'])
+            expected_keys = [ws0, ws1, 'fold', *(['edge'] if gateway_enabled else [])]
             self.assertEqual(probed_ips.count('100.64.0.13'), 3)
             self.assertNotIn('100.64.0.36', probed_ips)
             self.assertEqual(tick['status'], 'ok')
+            self.assertEqual(list(tick['links']), expected_keys)
             self.assertEqual(tick['links'][ws0]['s'], 'live')
             self.assertEqual(tick['links']['fold']['s'], 'warning')
             self.assertEqual(tick['links'][ws1]['s'], 'offline')
-            if 'edge' in link_latency.PEER_ORDER:
+            if gateway_enabled:
                 self.assertEqual(tick['links']['edge']['s'], 'live')
             else:
                 self.assertNotIn('edge', tick['links'])
@@ -5248,7 +5251,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
             self.assertLess(cpu_pct_of_core, 0.2, f'fixture sampler CPU {cpu_pct_of_core:.4f}% exceeded 0.2% budget')
 
             snap = sampler.snapshot_payload()
-            for key in ('laptop-1', 'laptop-2', 'fold', 'edge'):
+            self.assertEqual(list(snap['links']), expected_keys)
+            for key in expected_keys:
                 self.assertEqual(len(snap['links'][key]['samples']), link_latency.MAX_SAMPLES)
 
             # Explicit unavailable on daemon refusal.
@@ -5259,7 +5263,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
             ref_tick = await refused_sampler.sample_once()
             self.assertEqual(ref_tick['status'], 'unavailable')
             self.assertEqual(ref_tick['reason'], 'permission_denied')
-            for key in ('laptop-1', 'laptop-2', 'fold', 'edge'):
+            self.assertEqual(list(ref_tick['links']), expected_keys)
+            for key in expected_keys:
                 self.assertEqual(ref_tick['links'][key]['s'], 'unavailable')
                 self.assertIsNone(ref_tick['links'][key]['m'])
 

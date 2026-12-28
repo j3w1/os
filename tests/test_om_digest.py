@@ -41,8 +41,9 @@ class DigestTests(unittest.TestCase):
         from om_work.analyst_plans import OpenPlan
 
         self.plan_reader.return_value = [
-            OpenPlan('fixture', 'next-release', (('j3w1/fixture', 12), ('j3w1/fixture', 14),
-                                                ('other/fixture', 12)), True),
+            OpenPlan('fixture', 'next-release', ((status.c.owner_repo('fixture'), 12),
+                                                 (status.c.owner_repo('fixture'), 14),
+                                                 ('other/fixture', 12)), True),
             OpenPlan('fixture', 'forming', (), False),
         ]
         payload = {'data': {
@@ -109,7 +110,7 @@ class DigestTests(unittest.TestCase):
 
         slot = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
         output = status.scheduled_html(slot, [], [], [], {}, [], [{'host': 'dev', 'version': '5.0.145'}], [])
-        self.assertIn('href="https://dev.example.com/releases#evidence"', output)
+        self.assertIn(f'href="https://{status.c.VIEWER_NAME}/releases#evidence"', output)
 
     def test_exact_release_gate_wordings_match_the_linked_step(self):
         import datetime as dt
@@ -154,8 +155,8 @@ class DigestTests(unittest.TestCase):
         self.assertNotIn('owner:s0', visible)
         self.assertIn('/steps"', preview)
         self.assertIn('/steps/s0"', preview)
-        self.assertIn('href="https://dev.example.com/">Running 0', preview)
-        self.assertNotIn('dev.example.com/#now', digest)
+        self.assertIn(f'href="https://{status.c.VIEWER_NAME}/">Running 0', preview)
+        self.assertNotIn(f'{status.c.VIEWER_NAME}/#now', digest)
         self.assertIn(question, visible)
         self.assertNotIn(question, detail)
         self.assertIn(title, detail)
@@ -473,8 +474,9 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         self.assertLess(len(kept_lines), len(overflow_steps) - 1)
         omitted = (len(overflow_steps) - 1) - len(kept_lines)
         self.assertIn(f'Needs you · {len(kept_lines)} more (+{omitted} on Workboard)', detail_text)
+        owner_name = status.om_settings.core_snapshot()['owner_name']
         expected_kept = [
-            f'{idx + 3}. {overflow_steps[idx]["title"]} · ready for j3w1'
+            f'{idx + 3}. {overflow_steps[idx]["title"]} · ready for {owner_name}'
             for idx in range(1, 1 + len(kept_lines))
         ]
         self.assertEqual(kept_lines, expected_kept)
