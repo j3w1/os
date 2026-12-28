@@ -4160,7 +4160,9 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
             dest = self._make_tree(base / 'installed')
             rollback = base / 'rollback'
             rollback.mkdir()
-            record = base / 'tx.json'
+            state_dir = base / 'state'
+            state_dir.mkdir()
+            record = state_dir / 'tx.json'
             staged = dest.parent / '.om-stage-abandoned'
             staged.mkdir()
             self._preflight_ctx(stack, kit, dest, rollback, record)
@@ -4176,7 +4178,9 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
             dest = self._make_tree(base / 'installed', size=256 * 1024)
             rollback = base / 'rollback'
             rollback.mkdir()
-            record = base / 'tx.json'
+            state_dir = base / 'state'
+            state_dir.mkdir()
+            record = state_dir / 'tx.json'
             reserve = rel.STAGING_RESERVE_BYTES
             # Same disk: peak is 1.5x kit + reserve (not 2.5x); free sits strictly between 1.5x and 2.5x
             with contextlib.ExitStack() as stack:
@@ -4207,7 +4211,9 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
             dest = self._make_tree(base / 'installed')
             rollback = base / 'rollback'
             rollback.mkdir()
-            record = base / 'tx.json'
+            state_dir = base / 'state'
+            state_dir.mkdir()
+            record = state_dir / 'tx.json'
             php_ini = base / '60-om.ini'
             php_ini.write_text('memory_limit = 512M\n')
             state = base / 'managed.json'
@@ -4238,7 +4244,9 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
             dest = self._make_tree(base / 'installed')
             rollback = base / 'rollback'
             rollback.mkdir()
-            record = base / 'tx.json'
+            state_dir = base / 'state'
+            state_dir.mkdir()
+            record = state_dir / 'tx.json'
 
             # Maintenance hold reported ONCE (not duplicated by lifecycle_guard)
             with contextlib.ExitStack() as stack:
@@ -4285,7 +4293,9 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
             dest = self._make_tree(base / 'installed')
             rollback = base / 'rollback'
             rollback.mkdir()
-            record = base / 'tx.json'
+            state_dir = base / 'state'
+            state_dir.mkdir()
+            record = state_dir / 'tx.json'
             hold_active = False
 
             def check_hold(boundary=''):
