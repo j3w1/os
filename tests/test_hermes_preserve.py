@@ -28,6 +28,24 @@ SENTINELS = ('CE-SENTINEL-ENV', 'CE-SENTINEL-AUTH', 'CE-SENTINEL-PAIR', 'CE-SENT
 RECIPIENT = 'age1' + 'q' * 58
 
 
+SESSION_SCHEMA = """create table sessions(id text primary key, parent_session_id text);
+create table messages(id integer primary key, session_id text, role text, content text);
+create virtual table messages_fts using fts5(content);
+create trigger messages_fts_insert after insert on messages begin
+insert into messages_fts(rowid, content) values (new.id, new.content); end;
+insert into sessions values('s1', null);"""
+
+
+def say(home, text):
+    """One more message in the session database of `home`, which is made when it is missing."""
+    con = sqlite3.connect(home / 'state.db')
+    if not con.execute("select 1 from sqlite_master where name = 'messages'").fetchone():
+        con.executescript(SESSION_SCHEMA)
+    con.execute("insert into messages(session_id, role, content) values('s1', 'user', ?)", (text,))
+    con.commit()
+    con.close()
+
+
 def fake_seal(plain, recipient, out):
     out.write_bytes(b'age-encryption.org/v1\n-> X25519 FAKE\n' + hashlib.sha256(plain).digest() + os.urandom(32))
 
@@ -38,7 +56,7 @@ class ClassifyTests(unittest.TestCase):
                  'platforms/pairing/x.json': 'excluded', 'state-snapshots/a/.env': 'excluded', 'logs/agent.log': 'excluded',
                  'state.db-wal': 'excluded', 'state.db': 'db', 'cron/executions.db': 'db', 'sessions/saved/a.json': 'sessions',
                  'SOUL.md': 'personal', 'memories/MEMORY.md': 'personal', 'skills/x/SKILL.md': 'personal',
-                 '.ce-links.json': 'excluded',
+                 'memories/travel-journal': 'personal', 'skills/x/uv.lock': 'personal', 'kanban/x.lock': 'excluded',
                  'skills/x/.git/config': 'personal', 'skills/x/.lfsconfig': 'personal', 'kanban/board.json': 'supporting',
                  'config.yaml': 'supporting',
                  # 2.28.1: the running gateway's bookkeeping is runtime; its durable neighbours are not.
@@ -130,10 +148,7 @@ class PreserveRepoCase(unittest.TestCase):
         (h / 'platforms/pairing/p.json').write_text('CE-SENTINEL-PAIR-3')
         (h / 'sessions/saved').mkdir(parents=True)
         (h / 'sessions/saved/a.json').write_text('{"title": "CE-SENTINEL-TITLE-5"}')
-        con = sqlite3.connect(h / 'state.db')
-        con.execute('create table messages(body text)')
-        con.execute("insert into messages values('CE-SENTINEL-TRANSCRIPT-4')")
-        con.commit(); con.close()
+        say(h, 'CE-SENTINEL-TRANSCRIPT-4')
 
     def preserve(self):
         """One preserve apply, with the ce-hermes unit replaced by the same code in-process."""
@@ -174,7 +189,7 @@ class PublishTests(PreserveRepoCase):
 
     def test_no_sentinel_reaches_git_history(self):
         self.preserve()
-        con = sqlite3.connect(self.home / 'state.db'); con.execute("insert into messages values('more')"); con.commit(); con.close()
+        say(self.home, 'more')
         self.preserve()
         history = self.remote('log', '-p', '--all') + self.remote('show', 'main:manifest.json')
         for sentinel in SENTINELS:
@@ -188,7 +203,7 @@ class PublishTests(PreserveRepoCase):
     def test_a_changed_store_replaces_only_its_component(self):
         self.preserve()
         before = json.loads(self.remote('show', 'main:manifest.json'))['components']
-        con = sqlite3.connect(self.home / 'state.db'); con.execute("insert into messages values('new turn')"); con.commit(); con.close()
+        say(self.home, 'new turn')
         self.preserve()
         after = json.loads(self.remote('show', 'main:manifest.json'))['components']
         self.assertNotEqual(before['databases']['digest'], after['databases']['digest'])
@@ -213,7 +228,7 @@ class PublishTests(PreserveRepoCase):
                        check=True, env=env)
         subprocess.run(['git', '-C', str(other), 'push', '-q', 'origin', 'main'], check=True, env=env)
         owner = self.remote('rev-parse', 'main').strip()
-        con = sqlite3.connect(self.home / 'state.db'); con.execute("insert into messages values('x')"); con.commit(); con.close()
+        say(self.home, 'x')
         staging = pr.STAGING / 'moved'
         staging.parent.mkdir(parents=True, exist_ok=True)
         stale = pr.git('r', pr.REPO_DIR, 'rev-parse', 'HEAD').stdout.strip()
@@ -543,10 +558,7 @@ class ApplyCase(PreserveRepoCase):
         return pr.apply(self.settings, {'remote_head': pr.remote_head('j3w1/private-state', 'main')})
 
     def change(self, text='a new turn'):
-        con = sqlite3.connect(self.home / 'state.db')
-        con.execute('insert into messages values(?)', (text,))
-        con.commit()
-        con.close()
+        say(self.home, text)
 
     def head(self):
         return self.remote('rev-parse', 'main').strip()
@@ -651,7 +663,7 @@ class CopyCase(ApplyCase):
         self.assertEqual((home / 'auth.json').read_text(), 'the login of this machine', 'a login is never replaced')
         con = sqlite3.connect(home / 'state.db')
         try:
-            self.assertEqual(con.execute('select body from messages').fetchall(), [('CE-SENTINEL-TRANSCRIPT-4',)])
+            self.assertEqual(con.execute('select content from messages').fetchall(), [('CE-SENTINEL-TRANSCRIPT-4',)])
         finally:
             con.close()
 
@@ -704,21 +716,10 @@ class CopyFormatTests(CopyCase):
         self.assertEqual(pr.rebuild_lines({'exact': 5, 'newer': [], 'newer_skills': [], 'ce_newer': 2, 'missing': []}), [],
                          'CE records its own newer seed; nothing to tell')
 
-    def test_the_readable_files_of_an_older_copy_are_exactly_its_manifest(self):
-        for name, edit, reason in (
-                ('extra', lambda c: (c / 'readable/memories/extra.md').write_text('x\n'), 'not what the manifest'),
-                ('changed', lambda c: (c / 'readable/SOUL.md').write_text('changed\n'), 'not what the manifest'),
-                ('missing', lambda c: (c / 'readable/memories/MEMORY.md').unlink(), 'are missing')):
-            with self.subTest(name):
-                payload = self.copy(name, {}, readable=[('SOUL.md', 'a\n', False), ('memories/MEMORY.md', 'b\n', False)])
-                edit(payload)
-                with self.assertRaisesRegex(ValueError, reason):
-                    self.bring_back(payload)
-
 
 class SmallBackupTests(CopyCase):
-    """os#263, step 1: a few encrypted parts with fixed names, no name of anything outside them, and a restore that
-    stops before it moves a file. Every value is invented."""
+    """os#263, step 1: a few encrypted parts with fixed names, no name of anything outside them, and a restore
+    only into a new, empty folder. Every value is invented."""
 
     PARTS = ('databases', 'personal', 'sessions', 'supporting')
     MARK = 'ZZMARK'
@@ -778,14 +779,24 @@ class SmallBackupTests(CopyCase):
                        env=dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_LFS_SKIP_SMUDGE='1'))
         return out
 
-    def restore(self, payload, home):
-        """(exit code, answer) of the state program's restore into `home`."""
+    def restore(self, payload, home=None):
+        """(exit code, answer) of the state program reading a copy, into `home` when it is given."""
         out = io.StringIO()
-        with patch.object(st, 'HERMES_HOME', home), patch.object(st, 'search_probe', return_value={'messages': 1}), \
-             patch.object(st, '_decrypt', side_effect=lambda blob, identity, name: self.sealed[blob.read_bytes()]), \
+        with patch.object(st, '_decrypt', side_effect=lambda blob, identity, name: self.sealed[blob.read_bytes()]), \
              patch.object(sys, 'stdin', io.StringIO('AGE-SECRET-KEY-1X\n')), contextlib.redirect_stdout(out):
-            rc = st.main(['restore-apply', str(payload), str(self.base / ('rollback-' + home.name))])
+            rc = st.main(['restore-copy', str(payload), *([str(home)] if home else [])])
         return rc, json.loads(out.getvalue().splitlines()[-1])
+
+    def forge(self, payload, name, members):
+        """Another plain part in a fetched copy, with a manifest entry that fits it."""
+        plain, sealed = self.archive(members), b'age-encryption.org/v1\n-> X25519 FAKE\n' + os.urandom(32)
+        manifest = json.loads((payload / 'manifest.json').read_text())
+        entry = manifest['components'][name]
+        entry.update(digest='tar:' + hashlib.sha256(plain).hexdigest(), files=len(members), bytes=len(sealed),
+                     sha256=hashlib.sha256(sealed).hexdigest())
+        self.sealed[sealed] = plain
+        (payload / entry['file']).write_bytes(sealed)
+        (payload / 'manifest.json').write_text(json.dumps(manifest))
 
     def tree(self, root):
         return sorted((str(p.relative_to(root)), p.lstat().st_mode, p.lstat().st_size) for p in root.rglob('*'))
@@ -823,7 +834,7 @@ class SmallBackupTests(CopyCase):
         self.assertEqual(set(manifest), {'schema_version', 'layout', 'recipient_sha256', 'components'})
         self.assertEqual(set(manifest['components']), set(self.PARTS))
         for entry in manifest['components'].values():
-            self.assertEqual(set(entry), {'file', 'digest', 'bytes', 'files'})
+            self.assertEqual(set(entry), {'file', 'digest', 'bytes', 'files', 'sha256'})
         self.assertNotIn(sha('You are OM Hermes.\n'), json.dumps(manifest), 'no digest of one plain file')
         home = self.base / 'back'
         rc, result = self.restore(self.fetched(), home)
@@ -844,7 +855,7 @@ class SmallBackupTests(CopyCase):
             self.assertNotIn(secret.encode(), plain)
             with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
                 held |= set(tar.getnames())
-        self.assertEqual({rel for rel in held if st.classify(rel)[0] == 'excluded'}, {st.LINKS})
+        self.assertEqual({rel for rel in held if st.classify(rel)[0] == 'excluded'}, set())
         self.assertLessEqual({'SOUL.md', 'state.db', 'sessions/saved/a.json'}, held)
         for root in (hp.PRESERVE, hp.STATE, self.base / 'capture-tmp'):
             for path in root.rglob('*'):
@@ -861,18 +872,16 @@ class SmallBackupTests(CopyCase):
                 self.assertEqual(self.apply(), 0)
                 self.assertEqual([name for name in self.PARTS if self.object(name) == before[name]], [], 'all sealed again')
 
-    def test_a_script_stays_runnable_a_link_a_link_and_no_empty_folder_is_left(self):
+    def test_a_script_stays_runnable_and_a_link_a_link(self):
         self.file(self.home, 'scripts/run.sh', '#!/bin/sh\n', 0o700)
         (self.home / 'scripts/again.sh').symlink_to('run.sh')
         self.assertEqual(self.apply(), 0)
         home = self.base / 'back'
-        self.file(home, 'skills/gone/SKILL.md', 'not in the backup\n')
         rc, result = self.restore(self.fetched(), home)
-        self.assertEqual(rc, 0, result)
+        self.assertEqual((rc, result.get('links')), (0, 1), result)
         self.assertEqual(stat.S_IMODE((home / 'scripts/run.sh').stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((home / 'SOUL.md').stat().st_mode), 0o600)
         self.assertEqual(os.readlink(home / 'scripts/again.sh'), 'run.sh')
-        self.assertFalse((home / 'skills/gone').exists(), 'an empty folder reads to Hermes as a present skill')
 
     def test_a_change_after_a_zero_character_is_in_the_next_backup(self):
         self.database('notes.db', 'ab\0one')
@@ -913,24 +922,130 @@ class SmallBackupTests(CopyCase):
                 self.assertEqual(self.apply(), 0)
                 self.assertEqual({name for name in self.PARTS if self.object(name) != before[name]}, {part})
 
-    def test_a_restore_that_cannot_read_a_live_file_moves_nothing(self):
+    def test_a_copy_is_restored_only_into_a_new_empty_folder(self):
         self.assertEqual(self.apply(), 0)
-        for copy, payload in (('new', self.fetched()), ('older', self.copy('older', {}))):
-            for what, mode in (('memories/' + self.MARK + '.md', 0o200), ('kanban/' + self.MARK, 0)):
-                with self.subTest(copy=copy, what=what):
-                    home = self.base / ('live-' + copy + '-' + what.split('/')[0])
-                    self.file(home, 'SOUL.md', 'newer')
-                    if mode:
-                        self.file(home, what, 'newer', mode)
-                    else:
-                        (home / what).mkdir(parents=True)
-                        os.chmod(home / what, mode)
-                    before = self.tree(home)
-                    rc, result = self.restore(payload, home)
-                    self.assertEqual((rc, self.tree(home)), (1, before))
-                    self.assertNotIn(self.MARK, result['error'])
-                    self.assertEqual([what in name for name in result['names']], [True])
-                    os.chmod(home / what, 0o700)
+        payload, empty, full, link = self.fetched(), self.base / 'empty', self.base / 'full', self.base / 'link'
+        empty.mkdir()
+        self.file(full, 'SOUL.md', 'live')
+        link.symlink_to(empty)
+        for home in (full, link, full / 'SOUL.md'):
+            with self.subTest(home.name):
+                before = self.tree(self.base / 'full')
+                rc, result = self.restore(payload, home)
+                self.assertEqual((rc, self.tree(full), list(empty.iterdir())), (1, before, []))
+                self.assertIn('not new and empty', result['error'])
+        for command in ('restore-check', 'restore-apply'):
+            with self.subTest(command), patch.object(st, 'HERMES_HOME', full), contextlib.redirect_stdout(io.StringIO()) as out, \
+                 patch.object(sys, 'stdin', io.StringIO('AGE-SECRET-KEY-1X\n')):
+                self.assertEqual(st.main([command, str(payload), str(self.base / 'rollback')]), 1)
+                self.assertIn('only into a new folder', out.getvalue())
+                self.assertEqual(self.tree(full), before, 'the old way never sees a version 3 copy')
+        self.assertEqual(self.restore(payload, empty)[0], 0)
+        self.assertEqual(self.restore(payload)[0], 0)
+        self.assertFalse(st.RESTORE_TMP.exists(), 'a preview keeps nothing')
+
+    def test_every_field_of_a_version_3_manifest_is_checked(self):
+        self.assertEqual(self.apply(), 0)
+        good = json.loads((self.fetched() / 'manifest.json').read_text())
+        self.assertIsNone(pr.manifest_problem(good))
+
+        def part(**change):
+            return dict(good, components=dict(good['components'], databases=dict(good['components']['databases'], **change)))
+        for what, bad in {'an old digest': part(digest='rows:' + 'a' * 64), 'another file': part(file='payload/x.tar.zst.age'),
+                          'no object': part(sha256=None), 'a list of names': part(paths=['ZZMARK.db']),
+                          'readable files': dict(good, readable=[]), 'shipped files': dict(good, reconstructible=[]),
+                          'links': dict(good, links=[]), 'a part too few': dict(good, components={
+                              k: v for k, v in good['components'].items() if k != 'sessions'})}.items():
+            with self.subTest(what):
+                self.assertIsNotNone(pr.manifest_problem(bad))
+                payload = self.fetched()
+                (payload / 'manifest.json').write_text(json.dumps(bad))
+                rc, result = self.restore(payload, self.base / ('home-' + what.replace(' ', '-')))
+                self.assertEqual(rc, 1)
+                self.assertNotIn(self.MARK, json.dumps(result))
+
+    def test_a_backup_that_could_not_be_restored_is_refused(self):
+        def lost_parent():
+            con = sqlite3.connect(self.home / 'state.db')
+            con.execute("insert into sessions values('ZZMARK', 'gone')")
+            con.commit()
+            con.close()
+
+        def cron_link():
+            (self.base / 'elsewhere').mkdir()
+            (self.home / 'cron').symlink_to(self.base / 'elsewhere')
+        for what, make, undo in (
+                ('sessions the restore would refuse', lost_parent, lambda: say(self.home, 'x') or sqlite3.connect(
+                    self.home / 'state.db', isolation_level=None).execute("delete from sessions where id = 'ZZMARK'")),
+                ('cron is a link', cron_link, lambda: (self.home / 'cron').unlink()),
+                ('the name of the list of links', lambda: self.file(self.home, '.ce-links.json', '[]'),
+                 lambda: (self.home / '.ce-links.json').unlink()),
+                ('a folder of that name', lambda: self.file(self.home, '.ce-links.json/x', 'x'),
+                 lambda: shutil.rmtree(self.home / '.ce-links.json'))):
+            with self.subTest(what):
+                make()
+                said = self.refused()
+                self.assertNotIn(self.MARK, said)
+                self.assertRegex(said, r'\b1 file')
+                undo()
+        self.assertEqual(self.apply(), 0)
+
+    def test_a_reused_part_is_the_object_its_manifest_names(self):
+        self.assertEqual(self.apply(), 0)
+        first = self.remote('show', 'main:payload/personal.tar.zst.age')
+        self.file(self.home, 'SOUL.md', 'You are OM Hermes!\n')
+        self.assertEqual(self.apply(), 0)
+        note, env = self.base / 'note', dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_LFS_SKIP_SMUDGE='1')
+        subprocess.run(['git', 'clone', '-q', str(self.bare), str(note)], check=True, env=env)
+        (note / 'payload/personal.tar.zst.age').write_text(first)
+        for args in (['-c', 'filter.lfs.process=', '-c', 'filter.lfs.clean=cat', 'add', '-A'],
+                     ['-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-qm', 'an older part'], ['push', '-q', 'origin', 'main']):
+            subprocess.run(['git', '-C', str(note), *args], check=True, env=env)
+        self.assertEqual(self.remote('show', 'main:payload/personal.tar.zst.age'), first)
+        self.change()
+        self.assertEqual(self.apply(), 0)
+        rc, result = self.restore(self.fetched(), self.base / 'back')
+        self.assertEqual(rc, 0, result)
+        self.assertEqual((self.base / 'back/SOUL.md').read_text(), 'You are OM Hermes!\n')
+
+    def test_an_answer_that_lost_a_reused_part_is_refused(self):
+        self.assertEqual(self.apply(), 0)
+        for name in self.PARTS:
+            with self.subTest(name):
+                seen = []
+                self.tamper = lambda staging, result: seen.append(result['components'].pop(name))
+                self.refused('malformed')
+                self.assertTrue(seen[0].get('reused'))
+
+    def test_an_ignore_rule_never_drops_a_file_of_the_backup(self):
+        note, env = self.base / 'note', dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null')
+        subprocess.run(['git', 'clone', '-q', str(self.bare), str(note)], check=True, env=env)
+        (note / '.gitignore').write_text('manifest.json\n.gitattributes\npayload/\n*.age\n')
+        for args in (['add', '-A'], ['-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-qm', 'ignore'],
+                     ['push', '-q', 'origin', 'main']):
+            subprocess.run(['git', '-C', str(note), *args], check=True, env=env)
+        self.assertEqual(self.apply(), 0)
+        self.assertLessEqual({'manifest.json', '.gitattributes', *('payload/' + n + '.tar.zst.age' for n in self.PARTS)},
+                             set(self.remote('ls-tree', '-r', '--name-only', 'main').split()))
+        self.assertEqual(self.restore(self.fetched(), self.base / 'back')[0], 0)
+        real = pr.git
+
+        def other(repo, cwd, *args, **kw):
+            p = real(repo, cwd, *args, **kw)
+            return subprocess.CompletedProcess(p.args, 0, '{}\n', '') if args == ('show', ':manifest.json') else p
+        self.change()
+        with patch.object(pr, 'git', side_effect=other):
+            self.refused('not what was checked')
+
+    def test_the_order_of_links_depends_on_their_names_only(self):
+        outside = self.base / 'outside'
+        for name in ('a', 'b'):
+            (self.home / 'skills' / name).symlink_to(outside / name)
+        self.assertEqual(self.apply(), 0)
+        head = self.head()
+        (outside / 'a').mkdir(parents=True)
+        self.assertEqual(self.apply(), 0)
+        self.assertEqual(self.head(), head)
 
     def test_a_part_that_is_not_encrypted_is_refused(self):
         def forgot(plain, recipient, out):
@@ -973,7 +1088,18 @@ class SmallBackupTests(CopyCase):
             timer = threading.Timer(8, con.close)
             timer.start()
             return lambda: (timer.cancel(), timer.join(), con.close())
+
+        def side_file_name():
+            self.file(self.home, 'memories/ZZMARK.db-journal/note', 'x')
+            os.chmod(self.home / 'memories/ZZMARK.db-journal', 0o300)
+
+        def late():
+            self.file(self.home, 'kanban/ZZMARK', 'x', 0)
+            access = patch.object(os, 'access', return_value=True)
+            access.start()
+            return access.stop
         cases = {'a file': lambda: self.file(self.home, 'kanban/ZZMARK', 'x', 0), 'a folder': folder,
+                 'a folder named like a side file': side_file_name, 'a file that fails while it is read': late,
                  'a damaged database': lambda: self.file(self.home, 'ZZMARK.db', 'no database at all\n' * 99),
                  'a busy database': busy}
         for what, make in cases.items():
@@ -988,7 +1114,7 @@ class SmallBackupTests(CopyCase):
                 named = self.named()
                 self.assertEqual([stat.S_IMODE(p.stat().st_mode) for p in named], [0o600])
                 self.assertIn(str(named[0]), said, 'the message says where the names are')
-            for path in (self.home / 'kanban/ZZMARK', self.home / 'ZZMARK.db'):
+            for path in (self.home / 'kanban/ZZMARK', self.home / 'ZZMARK.db', self.home / 'memories/ZZMARK.db-journal'):
                 if path.exists():
                     os.chmod(path, 0o700)
                     shutil.rmtree(path) if path.is_dir() else path.unlink()
@@ -1054,16 +1180,29 @@ class SmallBackupTests(CopyCase):
 
     def test_a_restored_file_that_differs_from_the_backup_fails(self):
         self.file(self.home, 'config.yaml', 'model: x\n')
+        self.file(self.home, 'cron/jobs.json', '{"jobs": [{"id": "ZZMARK"}]}')
         self.assertEqual(self.apply(), 0)
-        real, home = st.make_inert, self.base / 'back'
+        real = st.search_probe
+        for number, rel in enumerate(('config.yaml', 'cron/restored-inert/1/jobs.json', 'cron/jobs.json')):
+            home = self.base / ('back-' + str(number))
 
-        def cut(target):
-            (target / 'config.yaml').write_text('cut')
-            return real(target)
-        with patch.object(st, 'make_inert', side_effect=cut):
-            rc, result = self.restore(self.fetched(), home)
-        self.assertEqual(rc, 1, 'a file that differs is no restore')
-        self.assertNotIn('config.yaml', result['error'])
+            def cut(rows, sessions=home, rel=rel):
+                if rel == 'config.yaml':
+                    (sessions / rel).write_text('cut')
+                return real(rows)
+
+            def rename(old, new, sessions=home, rel=rel):
+                os.replace(old, new)
+                if rel != 'config.yaml':
+                    pathlib.Path(new if 'inert' in rel else old).write_text('cut')
+            with self.subTest(rel), patch.object(st, 'search_probe', side_effect=cut), patch.object(os, 'rename', side_effect=rename):
+                rc, result = self.restore(self.fetched(), home)
+                if rel == 'cron/jobs.json':
+                    self.assertEqual((rc, (home / rel).read_text()), (0, hp.INERT_JOBS_TEXT), 'the empty store is written last')
+                    continue
+                self.assertEqual(rc, 1, 'a file that differs is no restore')
+                self.assertIn('1 restored file', result['error'])
+                self.assertNotIn(self.MARK, json.dumps(result))
 
     def test_a_link_list_is_checked_before_anything_is_replaced(self):
         self.assertEqual(self.apply(), 0)
@@ -1071,28 +1210,42 @@ class SmallBackupTests(CopyCase):
         cases = {'good': good, 'no list': {}, 'no target': [{'path': 'a'}], 'an absolute path': [{'path': '/a', 'target': 'b'}],
                  'a path out of the home': [{'path': '../a', 'target': 'b'}], 'twice': good + good[:1],
                  'below a link': good + [{'path': 'scripts/out/x', 'target': 'b'}],
-                 'a login': [{'path': 'auth.json', 'target': 'b'}], 'in place of a file': [{'path': 'config.yaml', 'target': 'b'}]}
+                 'a login': [{'path': 'auth.json', 'target': 'b'}], 'in place of a file': [{'path': 'config.yaml', 'target': 'b'}],
+                 'below a file': [{'path': 'config.yaml/ZZMARK', 'target': 'b'}], 'cron': [{'path': 'cron', 'target': 'vault'}],
+                 'the jobs store': [{'path': 'cron/jobs.json', 'target': 'b'}]}
         for what, links in cases.items():
             with self.subTest(what):
                 payload, home = self.fetched(), self.base / ('home-' + what.replace(' ', '-'))
-                self.file(home, 'SOUL.md', 'newer')
-                members = [('.ce-links.json', json.dumps(links).encode(), False), ('config.yaml', b'model: x\n', False)]
-                plain = self.archive(members)
-                manifest = json.loads((payload / 'manifest.json').read_text())
-                entry = manifest['components'].setdefault('supporting', {'file': 'payload/supporting.tar.zst.age'})
-                entry.update(digest='tar:' + hashlib.sha256(plain).hexdigest(), files=2)
-                sealed = b'age-encryption.org/v1\n-> X25519 FAKE\n' + os.urandom(32)
-                self.sealed[sealed] = plain
-                (payload / entry['file']).write_bytes(sealed)
-                (payload / 'manifest.json').write_text(json.dumps(manifest))
-                before = self.tree(home)
+                self.forge(payload, 'supporting', [('.ce-links.json', json.dumps(links).encode(), False),
+                                                   ('config.yaml', b'model: x\n', False)])
                 rc, result = self.restore(payload, home)
+                self.assertNotIn(self.MARK, json.dumps(dict(result, names=[])))
                 if what == 'good':
                     self.assertEqual(rc, 0, result)
                     self.assertEqual(os.readlink(home / 'scripts/out'), '/ZZMARK/x')
                     self.assertFalse((home / '.ce-links.json').exists())
                 else:
-                    self.assertEqual((rc, self.tree(home)), (1, before))
+                    self.assertEqual((rc, [p for p in home.rglob('*') if p.is_symlink()]), (1, []), 'no link was made')
+
+    def test_no_failure_of_a_restore_shows_a_name(self):
+        self.assertEqual(self.apply(), 0)
+        links = ('.ce-links.json', b'[]', False)
+        cases = {'a login': ('sessions', [('auth/ZZMARK', b'x', False)]), 'a path out of the home': ('sessions', [('../ZZMARK', b'x', False)]),
+                 'a link in a part': ('sessions', [('ZZMARK', 'x')]), 'a path held twice': ('sessions', [('SOUL.md', b'ZZMARK', False)]),
+                 'below a file': ('sessions', [('SOUL.md/ZZMARK', b'x', False)]), 'no list of links': ('supporting', [('ZZMARK', b'x', False)]),
+                 'a broken list': ('supporting', [('.ce-links.json', b'{ZZMARK', False)]),
+                 'a broken database': ('databases', [('ZZMARK.db', b'no database ' * 99, False)]),
+                 'a long name': ('sessions', [('ZZMARK' * 60, b'x', False)])}
+        for what, (part, members) in cases.items():
+            with self.subTest(what):
+                payload = self.fetched()
+                self.forge(payload, part, members)
+                rc, result = self.restore(payload, self.base / ('home-' + what.replace(' ', '-')))
+                self.assertEqual(rc, 1, result)
+                self.assertNotIn(self.MARK, result['error'])
+        payload = self.fetched()
+        self.forge(payload, 'supporting', [links, ('cron/restored-inert/\u00b2/ZZMARK', b'x', False)])
+        self.assertEqual(self.restore(payload, self.base / 'odd')[0], 0, 'a folder that only looks like a number')
 
 
 class DestinationTests(ApplyCase):
@@ -1389,7 +1542,7 @@ for args in (['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commi
 (home / 'memories/MEMORY.md').write_text('Casey prefers short answers.\n')
 (home / 'sessions').mkdir()
 (home / 'sessions/a.json').write_text('{}')
-con = sqlite3.connect(home / 'state.db'); con.execute('create table messages(body text)'); con.commit(); con.close()
+con = sqlite3.connect(home / 'state.db'); con.executescript(sys.argv[5]); con.commit(); con.close()
 key = subprocess.run(hp.classic_age_keygen(), capture_output=True, text=True, check=True).stdout
 recipient = subprocess.run(['age-keygen', '-y'], input=key, capture_output=True, text=True, check=True).stdout.strip()
 preserve = (small if scenario == 'write' else base) / 'preserve'
@@ -1468,7 +1621,7 @@ class RealDiskFullTests(unittest.TestCase):
             child.write_text(TMPFS_CHILD)
             lib = str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib')
             p = subprocess.run(['unshare', '-Urm', 'sh', '-c', 'mount -t tmpfs -o size=1m tmpfs "$1" && shift && exec "$@"',
-                                'sh', str(small), sys.executable, str(child), lib, str(base), str(small), scenario],
+                                'sh', str(small), sys.executable, str(child), lib, str(base), str(small), scenario, SESSION_SCHEMA],
                                capture_output=True, text=True, timeout=300)
             self.assertEqual(p.returncode, 0, p.stderr[-2000:])
             return json.loads(p.stdout.strip().splitlines()[-1])
@@ -1836,11 +1989,13 @@ class LatestPreservationTests(unittest.TestCase):
         self.assertIsNone(pr.manifest_problem(dict(self.MANIFEST, schema_version=2, reconstructible=[
             {'path': 'skills/a/SKILL.md', 'sha256': 'a' * 64, 'source': 'hermes'}])))
         self.assertEqual(pr.manifest_problem(dict(self.MANIFEST, schema_version=1)), 'older schema_version 1')
-        parts = {name: {'file': 'payload/' + name + '.tar.zst.age', 'digest': 'tar:' + '0' * 64} for name in st.PARTS}
-        self.assertIsNone(pr.manifest_problem({'schema_version': 3, 'components': parts}))
+        parts = {name: {'file': 'payload/' + name + '.tar.zst.age', 'digest': 'tar:' + '0' * 64, 'bytes': 1, 'files': 1,
+                        'sha256': '0' * 64} for name in st.PARTS}
+        newer = {'schema_version': 3, 'layout': 'x', 'recipient_sha256': '0' * 64, 'components': parts}
+        self.assertIsNone(pr.manifest_problem(newer))
         for broken in ({}, dict(self.MANIFEST, schema_version=3), dict(self.MANIFEST, schema_version=4),
-                       {'schema_version': 3, 'components': dict(parts, more=parts['personal'])},
-                       {'schema_version': 3, 'components': {'personal': parts['personal']}},
+                       dict(newer, components=dict(parts, more=parts['personal'])),
+                       dict(newer, components={'personal': parts['personal']}),
                        dict(self.MANIFEST, components={}),
                        dict(self.MANIFEST, schema_version=2, reconstructible={}),
                        dict(self.MANIFEST, schema_version=2, reconstructible=[{'path': 'SOUL.md', 'sha256': 'a' * 64,

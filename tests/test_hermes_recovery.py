@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -330,6 +331,42 @@ class RecoveryRepoCase(PreserveRepoCase):
         return subprocess.run(['age', '-r', recipient or self.settings['age_recipient']], input=z, capture_output=True,
                               check=True).stdout
 
+    def older(self):
+        """The published copy in format version 2, as 0.6.634 and earlier wrote it: readable files, one component per
+        database, and names in the manifest. Only its restore still exists."""
+        clone, plain = self.fetched(self.published()), {}
+        manifest = json.loads((clone / 'manifest.json').read_text())
+        for name, c in manifest['components'].items():
+            data = subprocess.run(['age', '-d', '-i', str(self.base / 'owner.key'), str(clone / c['file'])], capture_output=True,
+                                  check=True).stdout
+            data = subprocess.run(['zstd', '-q', '-d', '-c'], input=data, capture_output=True, check=True).stdout
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                plain[name] = {m.name: tar.extractfile(m).read() for m in tar.getmembers() if m.name != st.LINKS}
+            (clone / c['file']).unlink()
+        groups = {'sessions': plain['sessions'], 'supporting': plain['supporting'],
+                  **{'db-' + rel.replace('/', '__'): {rel: data} for rel, data in plain['databases'].items()}}
+        rows = []
+        for rel, data in plain['personal'].items():
+            path = clone / 'readable' / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            rows.append({'path': rel, 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)})
+        manifest.update(schema_version=2, layout='readable/ + payload/*.tar.zst.age (Git LFS)', readable=rows, reconstructible=[],
+                        stock_earlier=[], excluded=[], links=[],
+                        components={name: {'file': 'payload/' + name + '.tar.zst.age'} for name, files in groups.items() if files})
+        (clone / 'manifest.json').write_text(json.dumps(manifest))
+        for name in manifest['components']:
+            self.forge(clone, name, groups[name])
+        manifest = json.loads((clone / 'manifest.json').read_text())
+        for name, c in manifest['components'].items():
+            if name.startswith('db-'):
+                rel = next(iter(groups[name]))
+                c.update(paths=[rel], digest='rows:' + st.db_digest(self.base / 'forge' / rel))
+                c.pop('files')
+        (clone / 'manifest.json').write_text(json.dumps(manifest))
+        self.assertIsNone(pr.manifest_problem(manifest))
+        return clone
+
     def forge(self, clone, name, members, files=None):
         """Replace one component by other plaintext, with a manifest that matches it, as someone
         holding the deploy key and the public recipient could."""
@@ -392,7 +429,7 @@ class PlainTests(RecoveryRepoCase):
         revision = pr.remote_head('j3w1/private-state', 'first-backup')
         clone = pr.fetch_revision('j3w1/private-state', revision)
         manifest = json.loads((clone / 'manifest.json').read_text())
-        self.assertEqual(st.restore_check(clone, self.owner)['decrypted'], sorted(manifest['components']))
+        self.assertGreater(st.read_copy(clone, self.owner)['files'], len(manifest['components']))
 
     def test_a_pending_snapshot_rechecks_the_current_storage_cap(self):
         _, recipient = keypair(self.base, 'other.key')
@@ -422,14 +459,15 @@ class PlainTests(RecoveryRepoCase):
         manifest = json.loads((after / 'manifest.json').read_text())
         self.assertNotEqual(manifest['components']['sessions']['digest'], previous['components']['sessions']['digest'])
         self.assertEqual(manifest['components']['databases']['digest'], previous['components']['databases']['digest'])
-        self.assertEqual(st.restore_check(after, other)['decrypted'], sorted(manifest['components']))
+        self.assertGreater(st.read_copy(after, other)['files'], len(manifest['components']))
         self.assertEqual(manifest['recipient_sha256'], hashlib.sha256(recipient.encode('ascii')).hexdigest())
+        # These schema 2 reader paths also run in 80b0d030 and v0.6.630.
         self.assertIsNone(pr.manifest_problem(manifest))
-        self.assertEqual(st.restore_check(before, self.owner)['decrypted'], sorted(previous['components']))
+        self.assertGreater(st.read_copy(before, self.owner)['files'], len(previous['components']))
         self.assertEqual(self.remote('rev-parse', 'main^').strip(), self.published())
 
     def test_a_legacy_manifest_restores_and_then_every_component_is_refreshed_once(self):
-        before = self.fetched(self.published())
+        before, newest = self.older(), self.fetched(self.published())
         path = before / 'manifest.json'
         legacy = json.loads(path.read_text())
         legacy.pop('recipient_sha256', None)
@@ -441,8 +479,9 @@ class PlainTests(RecoveryRepoCase):
         revision = self.remote('rev-parse', 'main').strip()
         self.assertNotEqual(revision, self.published())
         refreshed = pr.fetch_revision('j3w1/private-state', revision)
-        for entry in legacy['components'].values():
-            self.assertNotEqual((refreshed / entry['file']).read_bytes(), (before / entry['file']).read_bytes())
+        for name in st.PARTS:
+            rel = 'payload/' + name + '.tar.zst.age'
+            self.assertNotEqual((refreshed / rel).read_bytes(), (newest / rel).read_bytes())
         self.assertEqual(self.preserve(), 0)
         self.assertEqual(self.remote('rev-parse', 'main').strip(), revision)
         self.assertEqual(self.records()[-1]['result'], 'no-change')
@@ -494,22 +533,22 @@ class PlainTests(RecoveryRepoCase):
                          json.loads(marker)['commit'])
 
     def test_a_real_preservation_decrypts_validates_and_answers_the_probe(self):
-        clone = self.fetched(self.published())
+        clone = self.older()
         check = st.restore_check(clone, self.owner)
         manifest = json.loads((clone / 'manifest.json').read_text())
         self.assertEqual(check['validated']['components'], len(manifest['components']))
-        self.assertEqual(check['validated']['files'], sum(entry['files'] for entry in manifest['components'].values()))
+        self.assertEqual(check['validated']['readable'], len(manifest['readable']))
         self.assertEqual(check['probe'], st.search_probe(self.home / 'state.db'), 'the candidate answers as the home did')
         self.assertEqual(check['probe']['found'], st.PROBE_SAMPLES)
 
     def test_another_identity_is_named(self):
-        clone = self.fetched(self.published())
+        clone = self.older()
         other, _ = keypair(self.base, 'other.key')
         with self.assertRaisesRegex(ValueError, 'does not decrypt with this identity'):
             st.restore_check(clone, other)
 
     def test_other_plaintext_under_a_component_is_refused(self):
-        clone = self.fetched(self.published())
+        clone = self.older()
         manifest = json.loads((clone / 'manifest.json').read_text())
         entry = manifest['components']['sessions']
         forged = st.tar_bytes([('sessions/saved/a.json', self.home / 'SOUL.md')])
@@ -518,22 +557,33 @@ class PlainTests(RecoveryRepoCase):
             st.restore_check(clone, self.owner)
 
     def test_a_credential_in_an_archive_is_refused_even_with_a_matching_manifest(self):
-        clone = self.fetched(self.published())
+        clone = self.older()
         self.forge(clone, 'sessions', {'sessions/saved/a.json': b'{}', '.env': b'OPENAI_API_KEY=planted\n'})
-        with self.assertRaisesRegex(ValueError, 'holds a credential path a restore never writes'):
+        with self.assertRaisesRegex(ValueError, r'holds \.env, a credential path a restore never writes'):
             st.restore_check(clone, self.owner)
 
     def test_a_count_that_differs_from_the_manifest_is_refused(self):
-        clone = self.fetched(self.published())
+        clone = self.older()
         self.forge(clone, 'sessions', {'sessions/saved/a.json': b'{}', 'sessions/saved/b.json': b'{}'}, files=1)
         with self.assertRaisesRegex(ValueError, 'holds 2 files; the manifest recorded 1'):
             st.restore_check(clone, self.owner)
 
     def test_a_path_held_twice_is_refused(self):
-        clone = self.fetched(self.published())
+        clone = self.older()
         self.forge(clone, 'sessions', {'SOUL.md': b'You are someone else.\n'})
         with self.assertRaisesRegex(ValueError, 'repeats a path'):
             st.restore_check(clone, self.owner)
+
+    def test_the_readable_tree_is_exactly_the_manifest(self):
+        for name, edit, reason in (
+                ('an extra file', lambda c: (c / 'readable/memories/extra.md').write_text('x\n'), 'not what the manifest'),
+                ('a changed file', lambda c: (c / 'readable/SOUL.md').write_text('changed\n'), 'not what the manifest'),
+                ('a missing file', lambda c: (c / 'readable/memories/MEMORY.md').unlink(), 'are missing')):
+            with self.subTest(name):
+                clone = self.older()
+                edit(clone)
+                with self.assertRaisesRegex(ValueError, reason):
+                    st.restore_check(clone, self.owner)
 
 
 class RestoredHomeTests(RecoveryRepoCase):
@@ -542,7 +592,7 @@ class RestoredHomeTests(RecoveryRepoCase):
     env protection needs."""
 
     def restore_into(self, home, **patches):
-        clone = self.fetched(self.published())
+        clone = self.older()
         with patch.object(st, 'HERMES_HOME', home), contextlib.ExitStack() as stack:
             for name, value in patches.items():
                 stack.enter_context(patch.object(st, name, value))
@@ -560,7 +610,7 @@ class RestoredHomeTests(RecoveryRepoCase):
         self.assertEqual(con.execute('SELECT state FROM deliveries').fetchall(), [('queued',)])
         con.close()
         self.assertEqual(result['verified']['probe'], st.search_probe(self.home / 'state.db'))
-        self.assertGreater(result['verified']['files'], 2)
+        self.assertGreater(result['verified']['readable'], 2)
         for rel in ('.env', '.op.env', 'profiles'):
             self.assertTrue((fresh / rel).exists(), rel + ': env protection can bind it without root creating it')
         self.assertEqual(stat.S_IMODE((fresh / 'SOUL.md').stat().st_mode), 0o600)
@@ -578,7 +628,7 @@ class RestoredHomeTests(RecoveryRepoCase):
             self.restore_into(self.base / 'fresh', search_probe=probe)
         self.assertEqual(len(calls), 2, 'once on the candidate before the replacement, once on the result')
 
-    def test_a_short_copy_of_a_file_fails(self):
+    def test_a_short_copy_of_a_readable_file_fails(self):
         real = shutil.copyfile
 
         def short(src, dst, *a, **kw):
@@ -587,8 +637,40 @@ class RestoredHomeTests(RecoveryRepoCase):
                 pathlib.Path(dst).write_text('cut')
             return out
         with patch.object(shutil, 'copyfile', side_effect=short), \
-             self.assertRaisesRegex(ValueError, 'A restored file differs from the backup'):
+             self.assertRaisesRegex(ValueError, 'memories/MEMORY.md does not hold the preserved bytes'):
             self.restore_into(self.base / 'fresh')
+
+
+class NewFolderTests(RecoveryRepoCase):
+    """A version 3 copy, sealed and opened with real age keys, read into a new and empty folder."""
+
+    def test_a_backup_comes_back_complete_and_old_jobs_stay_data(self):
+        home = self.base / 'new'
+        result = st.read_copy(self.fetched(self.published()), self.owner, home)
+        self.assertEqual(result['probe'], st.search_probe(self.home / 'state.db'), 'the sessions answer as at home')
+        self.assertEqual((result['jobs'], result['kept'], result['databases']), (2, 2, 2))
+        moved = {'cron/jobs.json': 'cron/restored-inert/1/jobs.json', 'cron/deliveries.db': 'cron/restored-inert/1/deliveries.db'}
+        kept = {rel: p for p, rel in st.walk(self.home) if st.classify(rel)[0] != 'excluded'}
+        self.assertEqual({rel for _, rel in st.walk(home)}, {moved.get(rel, rel) for rel in kept} | {'cron/jobs.json'})
+        self.assertEqual((home / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT, 'nothing restored runs')
+        for rel, path in kept.items():
+            back = home / moved.get(rel, rel)
+            with self.subTest(rel):
+                self.assertEqual(stat.S_IMODE(back.stat().st_mode), 0o600)
+                if rel.endswith('.db'):
+                    self.assertEqual(st.db_digest(back), st.db_digest(path))
+                else:
+                    self.assertEqual(back.read_bytes(), path.read_bytes())
+
+    def test_another_key_and_a_changed_part_are_refused_without_a_name(self):
+        other, _ = keypair(self.base, 'other.key')
+        with self.assertRaisesRegex(st.Said, 'The part databases does not decrypt with this key'):
+            st.read_copy(self.fetched(self.published()), other, self.base / 'a')
+        clone = self.fetched(self.published())
+        path = clone / 'payload/sessions.tar.zst.age'
+        path.write_bytes(self.encrypt(st.tar_bytes([('sessions/saved/a.json', self.home / 'SOUL.md')])))
+        with self.assertRaisesRegex(st.Said, 'The part sessions does not hold what its manifest records'):
+            st.read_copy(clone, self.owner, self.base / 'b')
 
 
 class InertTests(unittest.TestCase):
@@ -879,18 +961,23 @@ class ImportTests(RecoveryRepoCase):
             pr.import_prepare(self.revision)
         return pr.transport()['recipient']
 
-    def workstation_probe(self, recipient, folder=None, tamper=None):
+    def workstation_probe(self, recipient, folder=None, tamper=None, clone=None):
         """What Export-HermesRestore.ps1 writes: every component decrypted with the owner's identity
         and re-encrypted to the transport recipient, plus EXPORT.json."""
         folder = folder or self.base / ('export-' + os.urandom(3).hex())
         manifest_bytes = subprocess.run(['git', '--git-dir', str(self.bare), 'show', self.revision + ':manifest.json'],
                                         capture_output=True, check=True).stdout
+        if clone:
+            manifest_bytes = (clone / 'manifest.json').read_bytes()
         manifest = json.loads(manifest_bytes)
         files = {}
         for name, c in sorted(manifest['components'].items()):
-            pointer = self.remote('show', self.revision + ':' + c['file'])
-            oid = pointer.split('sha256:')[1].split()[0]
-            blob = (self.bare / 'lfs/objects' / oid[:2] / oid[2:4] / oid).read_bytes()
+            if clone:
+                blob = (clone / c['file']).read_bytes()
+            else:
+                pointer = self.remote('show', self.revision + ':' + c['file'])
+                oid = pointer.split('sha256:')[1].split()[0]
+                blob = (self.bare / 'lfs/objects' / oid[:2] / oid[2:4] / oid).read_bytes()
             plain = subprocess.run(['age', '-d', '-i', str(self.base / 'owner.key')], input=blob, capture_output=True,
                                    check=True).stdout
             if tamper and name == tamper:
@@ -904,6 +991,15 @@ class ImportTests(RecoveryRepoCase):
                          manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest())
         (folder / pr.EXPORT).write_text(json.dumps(doc, indent=2))
         return folder
+
+    def from_older(self, clone):
+        """Root's own fetch of the revision, answered with a version 2 copy."""
+        def fetch(repo, revision, check=None, lfs=True):
+            fetched = self.base / ('fetch-' + os.urandom(3).hex()) / 'c'
+            shutil.copytree(clone, fetched, copy_function=REAL_COPYFILE)
+            check(fetched)
+            return fetched
+        return patch.object(pr, 'fetch_revision', side_effect=fetch)
 
     def run_import(self, folder, target='scratch', apply=True, **kw):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -938,7 +1034,8 @@ class ImportTests(RecoveryRepoCase):
                          'old sessions, their lineage and search came back')
         self.assertEqual((scratch / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
         self.assertEqual(json.loads((scratch / 'cron/restored-inert/1/jobs.json').read_text()), JOBS)
-        self.assertIn('Kept as data only    2 cron job(s) and the cron delivery queue', out)
+        self.assertIn('Kept as data only    2 store(s) of old jobs and deliveries with 2 job(s); none of them runs', out)
+        self.assertIn('Put a restored copy in place', out)
         self.assertIn('The live home and Hermes were not touched', out)
         self.assertEqual(self.tree(self.home), self.live, 'the live home is untouched')
         with self.assertRaisesRegex(pr.Refused, 'No transport key'):
@@ -953,12 +1050,34 @@ class ImportTests(RecoveryRepoCase):
             self.assertFalse([p for p in unit['props'] if str(hp.HERMES_HOME) in p])
 
     def test_a_second_scratch_import_replaces_the_first_and_says_so(self):
-        self.run_import(self.workstation_probe(self.prepare()))
-        first = self.scratch_home()
-        code, out = self.run_import(self.workstation_probe(self.prepare()))
+        older = self.older()
+        with self.from_older(older):
+            self.run_import(self.workstation_probe(self.prepare(), clone=older))
+            first = self.scratch_home()
+            code, out = self.run_import(self.workstation_probe(self.prepare(), clone=older))
         self.assertEqual(code, 0)
         self.assertIn('Removed the earlier scratch import ' + str(first.parent), out)
         self.assertNotEqual(self.scratch_home(), first)
+
+    def test_a_restored_version_3_copy_is_never_deleted_by_the_next_import(self):
+        self.run_import(self.workstation_probe(self.prepare()))
+        first = self.scratch_home()
+        before, folder = self.tree(first), self.workstation_probe(self.prepare())
+        with self.assertRaisesRegex(pr.Refused, 'may be needed.*sudo rm -r ' + str(first.parent)):
+            self.run_import(folder)
+        self.assertEqual(self.tree(first), before)
+        self.assertTrue(pr.transport(), 'the key is still unused')
+        shutil.rmtree(first.parent)
+        self.assertEqual(self.run_import(folder)[0], 0)
+
+    def test_the_live_target_refuses_a_version_3_copy_before_anything_runs(self):
+        folder = self.workstation_probe(self.prepare())
+        for apply in (False, True):
+            with self.subTest(apply), patch.object(pr, 'restore_apply', side_effect=AssertionError('the live way')):
+                with self.assertRaisesRegex(pr.Refused, 'Nothing was changed.*by hand'):
+                    self.run_import(folder, target='live', apply=apply)
+        self.assertEqual(self.units, [])
+        self.assertTrue(pr.transport(), 'an unused key is kept')
 
     def test_an_export_for_another_key_is_refused_before_anything_decrypts(self):
         folder = self.workstation_probe(keypair(self.base, 'stranger.key')[1])
@@ -970,7 +1089,7 @@ class ImportTests(RecoveryRepoCase):
 
     def test_a_tampered_component_fails_validation_and_the_used_key_is_destroyed(self):
         folder = self.workstation_probe(self.prepare(), tamper='sessions')
-        with self.assertRaisesRegex(pr.Refused, 'did not decrypt and validate: .*Component sessions does not hold'):
+        with self.assertRaisesRegex(pr.Refused, 'did not decrypt and validate: .*The part sessions does not hold'):
             self.run_import(folder)
         with self.assertRaisesRegex(pr.Refused, 'No transport key'):
             pr.transport()
@@ -986,11 +1105,12 @@ class ImportTests(RecoveryRepoCase):
             self.run_import(folder)
 
     def test_the_live_target_is_the_ordinary_restore_apply(self):
-        folder = self.workstation_probe(self.prepare())
+        older = self.older()
+        folder = self.workstation_probe(self.prepare(), clone=older)
         identity = pr.transport()['identity']
         seen = []
         import ce_manage
-        with patch.object(ce_manage, 'confirm', side_effect=lambda message, phrase: seen.append(phrase)), \
+        with self.from_older(older), patch.object(ce_manage, 'confirm', side_effect=lambda message, phrase: seen.append(phrase)), \
              patch.object(pr, 'restore_apply', side_effect=lambda clone, ident, props, rev: seen.append(
                  (ident == identity, (clone / 'manifest.json').is_file(), props, rev)) or 0):
             code, _ = self.run_import(folder, target='live')
