@@ -135,8 +135,10 @@ def summary(row, output=None):
             print('<pre>' + html.escape('\n'.join(items)) + '</pre>\n', file=output)
 
 
-def verify_test_coverage(planned_all, started_all, skipped_rows, *, baseline_skipped=None):
-    """Check planned vs started/skipped test IDs by exact name (and reject extra skips when a baseline is given)."""
+def verify_test_coverage(
+    planned_all, started_all, skipped_rows, *, baseline_skipped=None, baseline_planned=None, modules=None
+):
+    """Check planned vs started/skipped test IDs by exact name (and reject missing planned tests or extra skips)."""
     skipped_ids = [item['id'] for item in skipped_rows]
     for label, ids in (('planned', planned_all), ('started', started_all), ('skipped', skipped_ids)):
         if len(ids) != len(set(ids)):
@@ -145,6 +147,17 @@ def verify_test_coverage(planned_all, started_all, skipped_rows, *, baseline_ski
     subtest_skipped = {tid for tid in skipped_ids if '@' in tid}
     started_set = set(started_all)
     planned_set = set(planned_all)
+    if baseline_planned is not None:
+        mod_set = set(modules) if modules is not None else None
+        expected_planned = {
+            tid for tid in baseline_planned if mod_set is None or tid.split('.', 1)[0] in mod_set
+        }
+        omitted = sorted(expected_planned - planned_set)
+        if omitted:
+            raise SystemExit(
+                f'Normal-run planned test(s) omitted under second settings ({len(omitted)}): '
+                + ', '.join(omitted[:10])
+            )
     if started_set | whole_skipped != planned_set:
         missing = sorted(planned_set - (started_set | whole_skipped))
         extra = sorted((started_set | whole_skipped) - planned_set)

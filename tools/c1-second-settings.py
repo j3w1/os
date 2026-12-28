@@ -289,7 +289,13 @@ def check_modules(root: pathlib.Path = ROOT) -> None:
         raise SystemExit('tools/c1-second-settings.py: unknown test modules: ' + ', '.join(missing))
 
 
-def run_variant(variant: str, jobs: int, timings_out: str | None, baseline_skipped_path: str | None = None) -> int:
+def run_variant(
+    variant: str,
+    jobs: int,
+    timings_out: str | None,
+    baseline_skipped_path: str | None = None,
+    baseline_planned_path: str | None = None,
+) -> int:
     check_modules()
     base_tmp = os.environ.get('RUNNER_TEMP') or None
     with tempfile.TemporaryDirectory(prefix=f'c1-{variant}-', dir=base_tmp) as tmp:
@@ -313,12 +319,12 @@ def run_variant(variant: str, jobs: int, timings_out: str | None, baseline_skipp
             'import sys, om_core, om_settings\n'
             'snap = om_settings.core_snapshot()\n'
             'builtin = om_settings.fallback_values()\n'
-            'assert om_core.OWNER == "alex", om_core.OWNER\n'
-            'assert om_core.GITHUB_USER == "alex-dev", om_core.GITHUB_USER\n'
-            'assert om_core.DEV_HOST == "anvil", om_core.DEV_HOST\n'
-            f'assert om_core.EDGE_HOST == {expected_edge!r}, om_core.EDGE_HOST\n'
+            'if om_core.OWNER != "alex": raise SystemExit(f"wrong OWNER: {om_core.OWNER!r}")\n'
+            'if om_core.GITHUB_USER != "alex-dev": raise SystemExit(f"wrong GITHUB_USER: {om_core.GITHUB_USER!r}")\n'
+            'if om_core.DEV_HOST != "anvil": raise SystemExit(f"wrong DEV_HOST: {om_core.DEV_HOST!r}")\n'
+            f'if om_core.EDGE_HOST != {expected_edge!r}: raise SystemExit(f"wrong EDGE_HOST: {{om_core.EDGE_HOST!r}}")\n'
             'gw = snap["gateway"]["enabled"]\n'
-            f'assert gw is {expected_gw!r}, snap["gateway"]\n'
+            f'if gw is not {expected_gw!r}: raise SystemExit(f"wrong gateway.enabled: {{gw!r}}")\n'
             'def _flat(d, prefix=""):\n'
             '    out = {}\n'
             '    for k, v in d.items():\n'
@@ -331,7 +337,7 @@ def run_variant(variant: str, jobs: int, timings_out: str | None, baseline_skipp
             'unchanged = sorted(k for k in fs if fs[k] == fb.get(k))\n'
             'for req in ("owner_name", "linux_user", "home", "machine_name", "github_user", '
             '"domain", "web_address", "dev_lan", "preview.address", "secrets.main_project"):\n'
-            '    assert fs[req] != fb[req], f"{req} equals built-in {fb[req]!r}"\n'
+            '    if fs[req] == fb[req]: raise SystemExit(f"{req} equals built-in {fb[req]!r}")\n'
             'print(f"PROVED c1 settings: owner={om_core.OWNER} github={om_core.GITHUB_USER} '
             'machine={om_core.DEV_HOST} gateway={gw}")\n'
             'print("PROVED changed vs built-in:", ", ".join(changed))\n'
@@ -346,6 +352,10 @@ def run_variant(variant: str, jobs: int, timings_out: str | None, baseline_skipp
 
         driver = (
             'import importlib, sys\n'
+            'import om_core, om_settings\n'
+            'if om_core.OWNER != "alex" or om_core.GITHUB_USER != "alex-dev" '
+            f'or om_settings.core_snapshot()["gateway"]["enabled"] is not {expected_gw!r}:\n'
+            '    raise SystemExit("c1 second-settings hook not active in test runner")\n'
             'sys.path.insert(0, "tools")\n'
             'runner = importlib.import_module("run-tests")\n'
             'runner.lower_priority()\n'
@@ -376,6 +386,14 @@ def run_variant(variant: str, jobs: int, timings_out: str | None, baseline_skipp
             rows = json.loads(pathlib.Path(baseline_skipped_path).read_text(encoding='utf-8'))
             baseline_ids = {item['id'] for item in rows}
 
+        baseline_planned_ids = None
+        if baseline_planned_path:
+            baseline_planned_ids = [
+                line.strip()
+                for line in pathlib.Path(baseline_planned_path).read_text(encoding='utf-8').splitlines()
+                if line.strip()
+            ]
+
         tools_dir = str(ROOT / 'tools')
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
@@ -386,6 +404,8 @@ def run_variant(variant: str, jobs: int, timings_out: str | None, baseline_skipp
             data.get('started_tests', []),
             skipped_rows,
             baseline_skipped=baseline_ids,
+            baseline_planned=baseline_planned_ids,
+            modules=MODULES,
         )
         if skipped_rows:
             print(f'Skipped tests ({len(skipped_rows)}, all matched normal baseline):')
@@ -408,12 +428,19 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument('--jobs', type=int, default=4)
     p_run.add_argument('--timings-out', default='')
     p_run.add_argument('--baseline-skipped', default='')
+    p_run.add_argument('--baseline-planned', default='')
     args = parser.parse_args(argv)
     if args.cmd == 'check':
         check_modules()
         print(f'PASS c1-second-settings: {len(MODULES)} modules')
         return 0
-    return run_variant(args.variant, args.jobs, args.timings_out or None, args.baseline_skipped or None)
+    return run_variant(
+        args.variant,
+        args.jobs,
+        args.timings_out or None,
+        args.baseline_skipped or None,
+        args.baseline_planned or None,
+    )
 
 
 if __name__ == '__main__':
