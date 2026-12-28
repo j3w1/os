@@ -408,7 +408,15 @@ class RepositoryTests(hermes_tests.ApplyCase):
     om-browser branch."""
 
     def setUp(self):
-        super().setUp()
+        # ApplyCase supplies its own repository literal before Machine can supply our settings.
+        validate = hp.validate_settings
+        state_repo = support.c.owner_repo('private-state')
+
+        def pm_settings(data, repos=None):
+            return validate(dict(data, state_repo=state_repo), repos)
+
+        with patch.object(hp, 'validate_settings', pm_settings):
+            super().setUp()
         self.m = Machine().__enter__()
         self.addCleanup(self.m.__exit__, None, None, None)
         self.key = self.m.owner_key()
@@ -419,6 +427,10 @@ class RepositoryTests(hermes_tests.ApplyCase):
         e = self.stack.enter_context
         e(patch.object(hp, 'DEPLOY_KEY', deploy))
         e(patch.object(pr, 'private', return_value=True))
+
+    def apply(self):
+        repo = self.settings['state_repo']
+        return pr.apply(self.settings, {'remote_head': pr.remote_head(repo, 'main')})
 
     def publish(self):
         return run_main('apply')

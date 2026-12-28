@@ -169,11 +169,14 @@ class DiskMountinfoGateTests(unittest.TestCase):
         (proc / 'self' / 'mountinfo').write_text(content)
 
     def test_r3_case_a_separate_home_filesystem_reads_bind_never_tmpfs_home(self):
+        own_fs_home = str(om_core.HOME) if system_view._home_own_fs_root() else f'/home/{om_core.OWNER}'
+        dev_bind = f'{own_fs_home}/dev'
+        home_fs_bind = dev_bind.removeprefix('/home')
         mountinfo = (
             '28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n'
             '44 28 259:1 / /boot rw,relatime shared:2 - vfat /dev/nvme0n1p1 rw\n'
             '88 28 0:51 / /home ro,nosuid,nodev - tmpfs tmpfs ro,mode=755\n'
-            f'89 88 259:9 {HOME_FS_BIND} {DEV_BIND} ro,relatime - ext4 /dev/sdb1 rw\n'
+            f'89 88 259:9 {home_fs_bind} {dev_bind} ro,relatime - ext4 /dev/sdb1 rw\n'
         )
         seen_paths = []
 
@@ -183,17 +186,19 @@ class DiskMountinfoGateTests(unittest.TestCase):
                 return _vfs(80, 14)   # 82.5% -> WARN
             if path == '/boot':
                 return _vfs(1, 0.95)  # 5.0% -> PASS
-            if path == DEV_BIND:
+            if path == dev_bind:
                 return _vfs(600, 24)  # 96.0% -> FAIL
             raise AssertionError(f'unexpected statvfs path: {path}')
 
-        with tempfile.TemporaryDirectory() as tmp:
+        snap = dict(system_view.om_settings.core_snapshot(), home=own_fs_home)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(system_view.om_settings, 'core_snapshot', return_value=snap):
             proc = pathlib.Path(tmp)
             self._write_mountinfo(proc, mountinfo)
             disks = system_view.read_disks(proc, statvfs=fake_statvfs)
 
         self.assertNotIn('/home', seen_paths)
-        self.assertIn(DEV_BIND, seen_paths)
+        self.assertIn(dev_bind, seen_paths)
         self.assertEqual(disks['/']['status'], 'ok')
         self.assertEqual(disks['/']['level'], 'WARN')
         self.assertEqual(disks['/boot']['status'], 'ok')
@@ -225,23 +230,28 @@ class DiskMountinfoGateTests(unittest.TestCase):
         self.assertEqual(disks['/home'], {'status': 'part_of_root', 'mount': '/home'})
 
     def test_r3_case_c_missing_tmpfs_or_mismatched_bind_reports_not_collected(self):
+        own_fs_home = str(om_core.HOME) if system_view._home_own_fs_root() else f'/home/{om_core.OWNER}'
+        dev_bind = f'{own_fs_home}/dev'
+        home_fs_bind = dev_bind.removeprefix('/home')
         cases = {
             'missing_bind': '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n88 28 0:51 / /home ro - tmpfs tmpfs ro\n',
             'tmpfs_bind': (
                 '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n'
-                f'89 88 0:51 {HOME_FS_BIND} {DEV_BIND} ro - tmpfs tmpfs ro\n'
+                f'89 88 0:51 {home_fs_bind} {dev_bind} ro - tmpfs tmpfs ro\n'
             ),
             'wrong_root': (
                 '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n'
-                f'89 88 259:9 /other/path {DEV_BIND} ro - ext4 /dev/sdb1 rw\n'
+                f'89 88 259:9 /other/path {dev_bind} ro - ext4 /dev/sdb1 rw\n'
             ),
             'mismatched_dev_for_home_on_root': (
                 '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n'
-                f'89 88 259:9 {DEV_BIND} {DEV_BIND} ro - ext4 /dev/sdb1 rw\n'
+                f'89 88 259:9 {dev_bind} {dev_bind} ro - ext4 /dev/sdb1 rw\n'
             ),
         }
+        snap = dict(system_view.om_settings.core_snapshot(), home=own_fs_home)
         for label, mountinfo in cases.items():
-            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(system_view.om_settings, 'core_snapshot', return_value=snap):
                 proc = pathlib.Path(tmp)
                 self._write_mountinfo(proc, mountinfo)
                 seen = []
@@ -250,17 +260,22 @@ class DiskMountinfoGateTests(unittest.TestCase):
                 self.assertEqual(disks['/home'], {'status': 'not_collected', 'mount': '/home'})
 
     def test_r3_refused_statvfs_only_marks_that_mount_not_checked(self):
+        own_fs_home = str(om_core.HOME) if system_view._home_own_fs_root() else f'/home/{om_core.OWNER}'
+        dev_bind = f'{own_fs_home}/dev'
+        home_fs_bind = dev_bind.removeprefix('/home')
         mountinfo = (
             '28 1 259:2 / / rw - ext4 /dev/sda2 rw\n'
-            f'89 88 259:9 {HOME_FS_BIND} {DEV_BIND} ro - ext4 /dev/sdb1 rw\n'
+            f'89 88 259:9 {home_fs_bind} {dev_bind} ro - ext4 /dev/sdb1 rw\n'
         )
 
         def fake_statvfs(path):
-            if path in ('/boot', DEV_BIND):
+            if path in ('/boot', dev_bind):
                 raise PermissionError('sandbox refused')
             return _vfs(80, 40)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        snap = dict(system_view.om_settings.core_snapshot(), home=own_fs_home)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(system_view.om_settings, 'core_snapshot', return_value=snap):
             proc = pathlib.Path(tmp)
             self._write_mountinfo(proc, mountinfo)
             disks = system_view.read_disks(proc, statvfs=fake_statvfs)

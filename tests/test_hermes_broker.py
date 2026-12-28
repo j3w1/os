@@ -1582,8 +1582,9 @@ class CanonicalOriginTests(unittest.TestCase):
         self.checkout('demo-intake', f'[remote "origin"]\n\turl = https://github.com/{c.GITHUB_USER}/demo-intake.git\n')
         self.assertEqual(self.problem(c.owner_repo('demo-new'), project='demo-intake'), 'pod_repository_mismatch')
         self.assertEqual(self.problem(c.owner_repo('other')), 'pod_repository_mismatch')
-        self.assertEqual(self.problem('someone/demo-new'), 'pod_repository_mismatch')
-        for url in ('https://github.com/someone/demo-new.git', f'https://gitlab.com/{c.GITHUB_USER}/demo-new.git',
+        foreign = 'someone' if c.GITHUB_USER.lower() != 'someone' else 'other-user'
+        self.assertEqual(self.problem(f'{foreign}/demo-new'), 'pod_repository_mismatch')
+        for url in (f'https://github.com/{foreign}/demo-new.git', f'https://gitlab.com/{c.GITHUB_USER}/demo-new.git',
                     f'https://github.com/{c.GITHUB_USER}/demo-new.git/', f'https://user@github.com/{c.GITHUB_USER}/demo-new.git',
                     f'git@github.com:{c.GITHUB_USER}/demo-new', f'ssh://git@github.com/{c.GITHUB_USER}/demo-new.git',
                     f'https://github.com/{c.GITHUB_USER}/demo-new/extra', f'https://github.com/{c.GITHUB_USER}/.hidden',

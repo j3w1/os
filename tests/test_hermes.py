@@ -398,7 +398,7 @@ class UnitTemplateTests(unittest.TestCase):
         self.assertEqual(env['PYTHONNOUSERSITE'], '1')
         self.assertEqual(st.REFUSED, om_hermes.GUARD_REFUSED)
         self.assertIn('RestartPreventExitStatus=3 78', lines)
-        self.assertFalse([l for l in lines if l.startswith(('CPUQuota', f'User={c.OWNER}', 'SupplementaryGroups'))])
+        self.assertFalse([l for l in lines if l == f'User={c.OWNER}' or l.startswith(('CPUQuota', 'SupplementaryGroups'))])
 
     def test_stop_sweep_does_not_inherit_the_writable_home_or_service_environment(self):
         import shlex
