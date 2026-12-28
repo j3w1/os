@@ -1296,6 +1296,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
     def _write_record(self, issue_num: int, *, state: str = 'launched',
                       handle: str | None = None, inc: str | None = 'inc_1'):
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (self.state_dir / 'os').mkdir(mode=0o700, parents=True, exist_ok=True)
         rec = {
             'schema': start_ready.RECORD_SCHEMA,
             'project': 'os',
@@ -1311,7 +1312,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'incarnation_id': inc,
             'lead_run': self.lead_run,
         }
-        path = self.state_dir / f'issue-{issue_num}.json'
+        path = self.state_dir / 'os' / f'issue-{issue_num}.json'
         path.write_text(json.dumps(rec, sort_keys=True) + '\n', encoding='utf-8')
         path.chmod(0o600)
         return path
@@ -1343,7 +1344,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             lead_run=self.lead_run,
             target='main',
         )
-        saved = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'launched')
         self.assertEqual(saved['terminal_handle'], 'term_coord-896')
 
@@ -1360,7 +1361,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(rc, 0, result)
         self.assertEqual(result['route']['effort'], 'high')
         self.assertEqual(launcher.call_args.args[1], result['route'])
-        receipt = json.loads((self.state_dir / 'issue-896.json').read_text())
+        receipt = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text())
         self.assertEqual(receipt['tier'], 'complex')
         self.assertEqual(receipt['route'], result['route'])
 
@@ -1378,12 +1379,12 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         rc_deep, res_deep = start_ready.run_start_issue(898, env=env)
         self.assertEqual(rc_deep, 0, res_deep)
         self.assertEqual(res_deep['route']['effort'], 'high')
-        self.assertEqual(json.loads((self.state_dir / 'issue-898.json').read_text())['tier'], 'complex')
+        self.assertEqual(json.loads((self.state_dir / 'os' / 'issue-898.json').read_text())['tier'], 'complex')
 
         rc_old, res_old = start_ready.run_start_issue(899, env=env)
         self.assertEqual(rc_old, 0, res_old)
         self.assertEqual(res_old['route']['effort'], 'medium')
-        self.assertEqual(json.loads((self.state_dir / 'issue-899.json').read_text())['tier'], 'standard')
+        self.assertEqual(json.loads((self.state_dir / 'os' / 'issue-899.json').read_text())['tier'], 'standard')
 
     def test_fresh_start_ready_refuses_unlabeled_complex_work(self):
         issue = dict(_gh_issue(896, '[Complex] Start ready issues', ['ready']), body='Tier: Complex')
@@ -1393,7 +1394,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(result['code'], 'coordinator_complex_label_required')
         self.assertIn('Add the `deep` label', result['message'])
         self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
-        self.assertFalse((self.state_dir / 'issue-896.json').exists())
+        self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
         launcher.assert_not_called()
 
     def test_fresh_start_ready_checks_the_cited_job_before_reserving(self):
@@ -1411,7 +1412,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             self.assertEqual(result['code'], 'coordinator_complex_label_required')
             self.assertNotIn('Could not verify', result['message'])
             self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
-            self.assertFalse((self.state_dir / 'issue-896.json').exists())
+            self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
             launcher.assert_not_called()
             issue['body'] = f'Brief: {brief} section Job B'
             self.assertEqual(start_ready._fresh_issue_tier(issue, env.project), 'standard')
@@ -1482,7 +1483,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             code, result = start_ready.run_start_issue(950, env=env)
         self.assertEqual(code, 3)
         self.assertIn('#949', result['message'])
-        self.assertFalse((self.state_dir / 'issue-950.json').exists())
+        self.assertFalse((self.state_dir / 'os' / 'issue-950.json').exists() or (self.state_dir / 'issue-950.json').exists())
         self.assertFalse(any(call[:3] == ['omctl', 'tasks', 'add'] for call in calls))
         launcher.assert_not_called()
 
@@ -1597,7 +1598,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(add.call_args.kwargs['display_name'], '#896 Next issue')
         self.assertTrue(launcher.call_args.kwargs['prepare_only'])
         self.assertEqual(launcher.call_args.kwargs['lead_run'], self.lead_run)
-        saved = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'unknown')
         self.assertEqual(saved['terminal_handle'], 'term_coord-896')
 
@@ -1614,10 +1615,10 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             for _ in range(3):
                 code, result = start_ready.prepare_watch_start(self.lead_run, env=env)
                 self.assertEqual((code, result['code'], result['unseen']), (3, 'coordinator_tabs_unseen', unseen), result)
-            self.assertFalse(path.exists() or (self.state_dir / 'issue-896.json').exists())
+            self.assertFalse(path.exists() or (self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
             launcher.assert_not_called()
             self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env, skip=['issue-896'])[1].get('issue'), 897)
-            (self.state_dir / 'issue-897.json').unlink()
+            (self.state_dir / 'os' / 'issue-897.json').unlink()
             self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env, seen=['term_left'])[1].get('issue'), 896)
 
     def test_a_tab_that_opens_in_the_folder_watch_just_made_does_not_lose_the_issue(self):
@@ -1646,7 +1647,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 else:
                     self.assertEqual((result.get('state'), result.get('issue')), ('prepared', 896), result)
                     path.rmdir()
-                    (self.state_dir / 'issue-896.json').unlink()
+                    (self.state_dir / 'os' / 'issue-896.json').unlink()
 
     def test_watch_starts_ready_issue_on_first_pass_after_its_dependency_closes(self):
         import ce_monitor as monitor
@@ -2215,7 +2216,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 env, calls, launcher = self._build_env(**kwargs)
                 code, result = start_ready.prepare_watch_start(lead_run, env=env)
                 self.assertEqual((code, result['code']), (3, failure))
-                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
                 add.assert_not_called()
                 launcher.assert_not_called()
@@ -2230,7 +2231,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual((code, result['code']), (3, failure))
                 self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env),
                                  (0, {'ok': True, 'state': 'none'}))
-                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
                 add.assert_not_called()
                 launcher.assert_not_called()
@@ -2270,7 +2271,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                              (0, {'ok': True, 'state': 'none'}))
             add.assert_not_called()
         self.assertEqual(start_ready.run_start_issue(896, env=env)[1]['code'], 'worktree_exists')
-        self.assertFalse((self.state_dir / 'issue-896.json').exists())
+        self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
         launcher.assert_not_called()
 
     def test_refuses_overlapping_invocation_when_lock_held(self):
@@ -2365,7 +2366,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                                  (0, {'ok': True, 'state': 'none'}))
                 self.assertFalse(any(call[:3] == ['omctl', 'tasks', 'add'] for call in calls))
                 launcher.assert_not_called()
-                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
 
     def test_preview_excludes_registered_canonical_worktree(self):
         path = self.worktrees_root / 'os' / 'issue-896'
@@ -2791,7 +2792,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['waiting_or_parked_coordinators'], 1)
         launcher_wait.assert_called_once()
 
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
 
         # Once the release wait is cleared, all 12 panes count as working.
         env_cleared, _, launcher_cleared = self._build_env(
@@ -2945,7 +2946,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             lead_run=self.lead_run,
             target='main',
         )
-        saved_n = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved_n = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved_n['route'], codex_route)
         self.assertEqual(saved_n['state'], 'launched')
 
@@ -2995,7 +2996,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual(res_x['code'], 'coordinator_no_eligible_route')
                 launcher_none.assert_not_called()
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls_none))
-                self.assertFalse((self.state_dir / 'issue-898.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-898.json').exists() or (self.state_dir / 'issue-898.json').exists())
 
     def test_refuses_pod_build_slots_low_and_capacity_unreadable(self):
         # 15 live implement workers against implement cap 16 -> only 1 free build slot (< 2 required).
@@ -3250,7 +3251,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
                 self.assertFalse(any(cmd and cmd[0] == 'git' for cmd in calls))
                 self.assertFalse(any(cmd[:3] == ['orca', 'worktree', 'show'] for cmd in calls))
-                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
 
                 if label == 'dirty_dir':
                     self.assertEqual((wt / 'notes.tmp').read_text(encoding='utf-8'), 'keep me\n')
@@ -3294,7 +3295,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(result['code'], 'worktree_add_failed')
         self.assertTrue(result['detail']['retained_unknown'])
         self.assertFalse(worktree.exists())
-        record = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        record = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(record['state'], 'unknown')
         self.assertIn('TimeoutExpired', record['detail'])
         self.assertTrue(any(call[:3] == ['omctl', 'tasks', 'add'] for call in calls))
@@ -3390,11 +3391,11 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res1['code'], 'worktree_add_failed')
         self.assertTrue(res1['detail']['retained_unknown'])
         launcher1.assert_not_called()
-        saved1 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved1 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved1['state'], 'unknown')
 
         # 2. Creation race leaves a directory behind on non-zero exit -> unknown, blocks retry, no launcher.
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
 
         def race_dir(_args):
             wt.mkdir(parents=True, exist_ok=True)
@@ -3406,12 +3407,12 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res2['code'], 'worktree_add_failed')
         self.assertTrue(res2['detail']['retained_unknown'])
         launcher2.assert_not_called()
-        saved2 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved2 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved2['state'], 'unknown')
         wt.rmdir()
 
         # 3. Creation race leaves a dangling symlink on non-zero exit -> detected via lstat as unknown, no launcher.
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
 
         def race_dangling(_args):
             wt.parent.mkdir(parents=True, exist_ok=True)
@@ -3424,18 +3425,18 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res3['code'], 'worktree_add_failed')
         self.assertTrue(res3['detail']['retained_unknown'])
         launcher3.assert_not_called()
-        saved3 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved3 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved3['state'], 'unknown')
         wt.unlink()
 
         # 4. Exit 4 (Orca metadata pending) -> unknown, no launcher.
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
         env4, _, launcher4 = self._build_env(tasks_add_rc=4)
         code4, res4 = start_ready.run_start_issue(896, env=env4)
         self.assertEqual(code4, 3)
         self.assertEqual(res4['code'], 'worktree_metadata_pending')
         launcher4.assert_not_called()
-        saved4 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved4 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved4['state'], 'unknown')
 
         # 5. Exit 0 but worktree is missing or a symlink -> unverified unknown, no launcher.
@@ -3444,7 +3445,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             ('symlink_after_exit_0', lambda _args: (wt.parent.mkdir(parents=True, exist_ok=True), wt.symlink_to(self.root / 'missing'), (0, 'done', ''))[-1]),
         ):
             with self.subTest(case=label):
-                (self.state_dir / 'issue-896.json').unlink()
+                (self.state_dir / 'os' / 'issue-896.json').unlink()
                 if wt.is_symlink():
                     wt.unlink()
                 env5, _, launcher5 = self._build_env(tasks_add_override=side_effect)
@@ -3452,7 +3453,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual(code5, 3)
                 self.assertEqual(res5['code'], 'worktree_add_unverified')
                 launcher5.assert_not_called()
-                saved5 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+                saved5 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
                 self.assertEqual(saved5['state'], 'unknown')
                 if wt.is_symlink():
                     wt.unlink()
@@ -3473,7 +3474,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res1['code'], 'coordinator_start_unconfirmed')
         launcher1.assert_called_once()
 
-        saved = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'unknown')
         self.assertEqual(saved['terminal_handle'], 'term_unconf-896')
 
@@ -3499,7 +3500,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code3, 3)
         self.assertEqual(res3['code'], 'worktree_exists')
         launcher3.assert_not_called()
-        settled = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        settled = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(settled['state'], 'failed_no_effect')
         self.assertEqual(settled['settled_from'], 'unknown')
         self.assertEqual(settled['settled_reason'], 'terminal_gone')
@@ -3550,7 +3551,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             (936, 'failed_no_effect', 'issue_closed'),
             (937, 'failed_no_effect', 'terminal_gone'),
         ):
-            rec = json.loads((self.state_dir / f'issue-{issue_num}.json').read_text(encoding='utf-8'))
+            rec = json.loads((self.state_dir / 'os' / f'issue-{issue_num}.json').read_text(encoding='utf-8'))
             self.assertEqual(rec['state'], expected_state)
             self.assertEqual(rec['settled_from'], 'unknown')
             self.assertEqual(rec['settled_reason'], expected_reason)
@@ -3576,7 +3577,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['resumable_coordinators'], 1)
         self.assertEqual(res['resumable_objectives'], [oid])
         self.assertEqual(res['settled_records'], [{'issue': 935, 'state': 'launched', 'reason': 'pod_objective_open'}])
-        saved = json.loads((self.state_dir / 'issue-935.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-935.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'launched')
         self.assertTrue(saved['confirmed'])
         self.assertEqual(saved['settled_reason'], 'pod_objective_open')
@@ -3630,10 +3631,10 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             code_bad, res_bad = start_ready.run_start_issue(896, env=env_bad)
         self.assertEqual(code_bad, 0)
         self.assertEqual(res_bad['settled_records'], [])
-        self.assertEqual(json.loads((self.state_dir / 'issue-935.json').read_text(encoding='utf-8'))['state'], 'unknown')
+        self.assertEqual(json.loads((self.state_dir / 'os' / 'issue-935.json').read_text(encoding='utf-8'))['state'], 'unknown')
 
         # Valid receipt with live pane settles to `launched` (`verified_receipt`) and keeps counting as working.
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
         (self.worktrees_root / 'os' / 'issue-896').rmdir()
         env_ok, _, _ = self._build_env(gh_issues=issues, live_terminals=[live_term])
         with patch.object(launch, 'coordinator_status_path', return_value=self.root / 'r.coordinator'), \
@@ -3642,7 +3643,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code_ok, 0)
         self.assertEqual(res_ok['working_coordinators'], 2)  # live #935 + newly started #896
         self.assertEqual(res_ok['settled_records'], [{'issue': 935, 'state': 'launched', 'reason': 'verified_receipt'}])
-        saved = json.loads((self.state_dir / 'issue-935.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-935.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'launched')
         self.assertEqual(saved['settled_reason'], 'verified_receipt')
 
@@ -3670,7 +3671,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['state'], 'unknown')
 
         # Once Watch's prepared pane is gone from Orca, it settles to failed_no_effect (terminal_gone).
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
         (self.worktrees_root / 'os' / 'issue-896').rmdir()
         env2, _, _ = self._build_env(
             gh_issues=issues,
@@ -3694,7 +3695,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(res['code'], 'orca_unavailable')
         launcher.assert_not_called()
-        self.assertEqual(json.loads((self.state_dir / 'issue-937.json').read_text(encoding='utf-8'))['state'], 'unknown')
+        self.assertEqual(json.loads((self.state_dir / 'os' / 'issue-937.json').read_text(encoding='utf-8'))['state'], 'unknown')
 
     def test_active_orca_workers_uses_detached_all_runs_subprocess_only(self):
         fake_env = {
@@ -3944,7 +3945,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         def reset_issue_896():
             import shutil
 
-            rec = self.state_dir / 'issue-896.json'
+            rec = self.state_dir / 'os' / 'issue-896.json'
             if rec.exists():
                 rec.unlink()
             wt = self.worktrees_root / 'os' / 'issue-896'
@@ -4718,7 +4719,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertFalse(res_sub['ok'])
         self.assertEqual(res_sub['code'], 'prepared_route_held')
         send_mock.assert_not_called()
-        saved = json.loads((self.state_dir / 'issue-971.json').read_text())
+        saved = json.loads((self.state_dir / 'os' / 'issue-971.json').read_text())
         self.assertFalse(saved.get('prompt_attempted'), 'Prepared pane must remain preserved while Claude is empty')
 
     def test_a2_6_restart_wins_tie_surfaces_weekly_error_on_both_branches(self):
@@ -4761,7 +4762,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         code, res = start_ready.run_start_issue(1148, env=env)
         self.assertEqual(code, 3, res)
         self.assertEqual(res['code'], 'reserved_role_worktree', res)
-        saved = json.loads((self.state_dir / 'issue-1148.json').read_text())
+        saved = json.loads((self.state_dir / 'os' / 'issue-1148.json').read_text())
         self.assertEqual(saved['state'], 'failed_no_effect')
 
     def test_1304_an_old_tab_that_stopped_the_start_is_named_and_owes_nothing(self):
@@ -4776,7 +4777,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 rc, res = start_ready.run_start_issue(number, env=env)
                 self.assertEqual((rc, res['code']), (3, code), res)
                 self.assertIn('term_old-1149', res['message'])
-                saved = json.loads((self.state_dir / f'issue-{number}.json').read_text())
+                saved = json.loads((self.state_dir / 'os' / f'issue-{number}.json').read_text())
                 self.assertEqual(saved['state'], 'failed_no_effect')
 
 

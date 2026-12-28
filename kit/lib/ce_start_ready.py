@@ -84,7 +84,9 @@ ORCA_CALLER_ENV_KEYS = frozenset({
 })
 MAX_STATE_FILES = 2048
 MAX_STATE_FILE_BYTES = 64 * 1024
+WATCH_DAMAGED_ROWS = 12
 
+PROJECT_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z')
 ISSUE_OBJECTIVE_RE = re.compile(r'issue-([1-9][0-9]{0,6})\Z')
 ISSUE_DISPLAY_RE = re.compile(r'^#([1-9][0-9]{0,6})(?=\s|$)|\s#([1-9][0-9]{0,6})$')
 ISSUE_RUN_RE = re.compile(r'Deliver #([1-9][0-9]{0,6})$|issue-([1-9][0-9]{0,6})(?=[:\s-]|$)')
@@ -787,81 +789,202 @@ def _start_ready_lock(env: StartReadyEnv):
             os.close(dir_fd)
 
 
-def _read_state_records(dir_fd: int, *, env: StartReadyEnv) -> list[dict[str, Any]]:
-    """Read and validate all `issue-*.json` reservation/launch records from `dir_fd`."""
-    owner_uid = env.expected_owner_uid()
+def _valid_project_name(project: Any) -> str:
+    if not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project):
+        raise StartReadyRefused(
+            'start_ready_state_unreadable',
+            f'start-ready project name {project!r} is invalid.',
+        )
+    return project
+
+
+def _open_project_state_dir(
+    dir_fd: int,
+    project: Any,
+    *,
+    owner_uid: int,
+    create: bool = False,
+) -> int | None:
+    """Safely open or create `<state_dir>/<project>` as an owner-owned 0700 directory without following symlinks."""
+    name = _valid_project_name(project)
     try:
-        names = sorted(os.listdir(dir_fd))
+        try:
+            proj_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if not create:
+                return None
+            try:
+                os.mkdir(name, 0o700, dir_fd=dir_fd)
+            except FileExistsError:
+                pass
+            proj_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    except OSError as exc:
+        raise StartReadyRefused(
+            'start_ready_state_unreadable',
+            f'Could not safely open start-ready project directory {name}: {exc}',
+        ) from None
+    try:
+        info = os.fstat(proj_fd)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            os.close(proj_fd)
+        raise StartReadyRefused(
+            'start_ready_state_unreadable',
+            f'Could not inspect start-ready project directory {name}: {exc}',
+        ) from None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid or (info.st_mode & 0o077):
+        os.close(proj_fd)
+        raise StartReadyRefused(
+            'start_ready_state_unreadable',
+            f'start-ready project directory {name} must be an owner-owned 0700 directory.',
+        )
+    return proj_fd
+
+
+def _damaged_state_record(issue_number: int, record_name: str, reason: str, *, env: StartReadyEnv) -> dict[str, Any]:
+    return {
+        'schema': RECORD_SCHEMA,
+        'project': env.project,
+        'repository': env.repo_slug,
+        'issue': issue_number,
+        'task_slug': f'issue-{issue_number}',
+        'worktree': str(env.resolved_worktrees_root() / env.project / f'issue-{issue_number}'),
+        'state': 'damaged',
+        'record': record_name,
+        'detail': _clean_title(reason)[:160] or 'unreadable or corrupt',
+    }
+
+
+def _read_one_state_record(
+    dir_fd: int,
+    name: str,
+    expected_issue: int,
+    *,
+    env: StartReadyEnv,
+    owner_uid: int,
+    legacy_flat: bool,
+) -> tuple[str, dict[str, Any] | None]:
+    """Read one `issue-<N>.json` file, isolating damaged own/unidentifiable records to that issue only."""
+    record_label = name if legacy_flat else f'{env.project}/{name}'
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != owner_uid
+                or (info.st_mode & 0o077)
+                or info.st_nlink != 1
+                or info.st_size > MAX_STATE_FILE_BYTES
+            ):
+                return 'damaged', _damaged_state_record(
+                    expected_issue, record_label, 'unsafe ownership, permissions, or size', env=env,
+                )
+            raw = stream.read(MAX_STATE_FILE_BYTES + 1)
+        if len(raw) > MAX_STATE_FILE_BYTES:
+            return 'damaged', _damaged_state_record(expected_issue, record_label, 'exceeds size bound', env=env)
+        rec = _parse_json_strict(raw.decode('utf-8', errors='strict'))
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError) as exc:
+        return 'damaged', _damaged_state_record(
+            expected_issue, record_label, f'unreadable or corrupt: {exc}', env=env,
+        )
+
+    if not isinstance(rec, dict):
+        return 'damaged', _damaged_state_record(expected_issue, record_label, 'failed schema validation', env=env)
+
+    rec_project = rec.get('project')
+    if legacy_flat:
+        if isinstance(rec_project, str) and rec_project.strip() and rec_project != env.project:
+            return 'skip', None
+        if not isinstance(rec_project, str) or not rec_project.strip():
+            return 'damaged', _damaged_state_record(
+                expected_issue, record_label, 'missing or invalid project', env=env,
+            )
+
+    if (
+        rec.get('schema') != RECORD_SCHEMA
+        or rec_project != env.project
+        or rec.get('issue') != expected_issue
+        or not isinstance(rec.get('worktree'), str)
+        or not rec['worktree'].startswith('/')
+    ):
+        return 'damaged', _damaged_state_record(expected_issue, record_label, 'failed schema validation', env=env)
+    if rec.get('state') == 'sequenced':
+        return 'skip', None
+    if rec.get('state') not in RECORD_STATES:
+        return 'damaged', _damaged_state_record(expected_issue, record_label, 'failed schema validation', env=env)
+    return 'ok', rec
+
+
+def _read_state_records(dir_fd: int, *, env: StartReadyEnv) -> list[dict[str, Any]]:
+    """Read `issue-*.json` records for `env.project` from `<state_dir>/<project>/` and legacy flat `<state_dir>/`.
+
+    Own-project folder records take precedence over legacy flat records. Legacy flat records belonging to other
+    projects are ignored and never modified. A damaged own-project record (or an unidentifiable damaged flat record
+    without an own-folder record) is returned in `state='damaged'` so it blocks only that issue. Unsafe or
+    unreadable directories still refuse everything.
+    """
+    owner_uid = env.expected_owner_uid()
+    records: list[dict[str, Any]] = []
+    seen_own_issues: set[int] = set()
+
+    proj_fd = _open_project_state_dir(dir_fd, env.project, owner_uid=owner_uid, create=False)
+    if proj_fd is not None:
+        try:
+            try:
+                proj_names = sorted(os.listdir(proj_fd))
+            except OSError as exc:
+                raise StartReadyRefused(
+                    'start_ready_state_unreadable',
+                    f'Could not list start-ready project directory {env.project}: {exc}',
+                ) from None
+            if len(proj_names) > MAX_STATE_FILES:
+                raise StartReadyRefused(
+                    'start_ready_state_unreadable',
+                    f'start-ready project directory {env.project} exceeds file bound.',
+                )
+            for name in proj_names:
+                if name.startswith('.tmp-'):
+                    continue
+                match = ISSUE_RECORD_FILE_RE.fullmatch(name)
+                if match is None:
+                    continue
+                expected_issue = int(match.group(1))
+                seen_own_issues.add(expected_issue)
+                status, rec = _read_one_state_record(
+                    proj_fd, name, expected_issue, env=env, owner_uid=owner_uid, legacy_flat=False,
+                )
+                if status in ('ok', 'damaged') and rec is not None:
+                    records.append(rec)
+        finally:
+            os.close(proj_fd)
+
+    try:
+        flat_names = sorted(os.listdir(dir_fd))
     except OSError as exc:
         raise StartReadyRefused(
             'start_ready_state_unreadable',
             f'Could not list start-ready state directory: {exc}',
         ) from None
-    if len(names) > MAX_STATE_FILES:
+    if len(flat_names) > MAX_STATE_FILES:
         raise StartReadyRefused('start_ready_state_unreadable', 'start-ready state directory exceeds file bound.')
 
-    records: list[dict[str, Any]] = []
-    for name in names:
+    for name in flat_names:
         if name == 'start-ready.lock' or name.startswith('.tmp-'):
             continue
         match = ISSUE_RECORD_FILE_RE.fullmatch(name)
         if match is None:
             continue
         expected_issue = int(match.group(1))
-        try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
-            with os.fdopen(fd, 'rb') as stream:
-                info = os.fstat(stream.fileno())
-                if (
-                    not stat.S_ISREG(info.st_mode)
-                    or info.st_uid != owner_uid
-                    or (info.st_mode & 0o077)
-                    or info.st_nlink != 1
-                    or info.st_size > MAX_STATE_FILE_BYTES
-                ):
-                    raise StartReadyRefused(
-                        'start_ready_state_unreadable',
-                        f'start-ready record {name} has unsafe ownership, permissions, or size.',
-                        {'record': name},
-                    )
-                raw = stream.read(MAX_STATE_FILE_BYTES + 1)
-            if len(raw) > MAX_STATE_FILE_BYTES:
-                raise StartReadyRefused(
-                    'start_ready_state_unreadable',
-                    f'start-ready record {name} exceeds size bound.',
-                    {'record': name},
-                )
-            rec = _parse_json_strict(raw.decode('utf-8', errors='strict'))
-        except StartReadyRefused:
-            raise
-        except (OSError, ValueError, UnicodeDecodeError, RecursionError) as exc:
-            raise StartReadyRefused(
-                'start_ready_state_unreadable',
-                f'start-ready record {name} is unreadable or corrupt: {exc}',
-                {'record': name},
-            ) from None
-        if (
-            not isinstance(rec, dict)
-            or rec.get('schema') != RECORD_SCHEMA
-            or rec.get('project') != env.project
-            or rec.get('issue') != expected_issue
-            or not isinstance(rec.get('worktree'), str)
-            or not rec['worktree'].startswith('/')
-        ):
-            raise StartReadyRefused(
-                'start_ready_state_unreadable',
-                f'start-ready record {name} failed schema validation.',
-                {'record': name},
-            )
-        if rec.get('state') == 'sequenced':
+        if expected_issue in seen_own_issues:
             continue
-        if rec.get('state') not in RECORD_STATES:
-            raise StartReadyRefused(
-                'start_ready_state_unreadable',
-                f'start-ready record {name} failed schema validation.',
-                {'record': name},
-            )
-        records.append(rec)
+        status, rec = _read_one_state_record(
+            dir_fd, name, expected_issue, env=env, owner_uid=owner_uid, legacy_flat=True,
+        )
+        if status in ('ok', 'damaged') and rec is not None:
+            records.append(rec)
+
+    records.sort(key=lambda item: item['issue'])
     return records
 
 
@@ -876,16 +999,29 @@ def _read_state_records_readonly(env: StartReadyEnv) -> list[dict[str, Any]]:
         os.close(dir_fd)
 
 
-def _write_state_record(dir_fd: int, issue_number: int, record: dict[str, Any]) -> None:
-    """Atomically persist `issue-<N>.json` in `dir_fd` with mode 0600."""
+def _write_state_record(
+    dir_fd: int,
+    issue_number: int,
+    record: dict[str, Any],
+    *,
+    env: StartReadyEnv | None = None,
+) -> None:
+    """Atomically persist `<project>/issue-<N>.json` in `dir_fd` with mode 0600."""
+    project = env.project if env is not None else record.get('project')
+    owner_uid = env.expected_owner_uid() if env is not None else os.fstat(dir_fd).st_uid
+    proj_fd = _open_project_state_dir(dir_fd, project, owner_uid=owner_uid, create=True)
+    assert proj_fd is not None
     try:
-        _write_state_json(dir_fd, f'issue-{issue_number}.json', record)
+        _write_state_json(proj_fd, f'issue-{issue_number}.json', record)
+        os.fsync(proj_fd)
     except OSError as exc:
         raise StartReadyRefused(
             'start_ready_state_unreadable',
             f'Could not persist start-ready record for issue #{issue_number}: {exc}',
             {'issue': issue_number},
         ) from None
+    finally:
+        os.close(proj_fd)
 
 
 def _write_state_json(dir_fd, filename, record):
@@ -1455,6 +1591,8 @@ def _count_working_coordinators(
     restart_objectives = covered_objectives.copy()
     restart_worktrees = covered_worktrees.copy()
     for rec in active_records:
+        if rec['state'] == 'damaged':
+            continue
         wt_path = rec.get('worktree')
         norm_wt = os.path.normpath(wt_path) if isinstance(wt_path, str) and wt_path else None
         obj_ids = open_by_issue.get(rec['issue'], [])
@@ -1687,7 +1825,7 @@ def _record_is_live(
 ) -> bool:
     """Return True if a command-started coordinator record still occupies a live slot or reservation."""
     state = rec['state']
-    if state in ('reserved', 'unknown'):
+    if state in ('reserved', 'unknown', 'damaged'):
         return True
     if state == 'failed_no_effect':
         return False
@@ -2403,15 +2541,17 @@ def run_dry_run(*, env: StartReadyEnv | None = None) -> tuple[int, dict[str, Any
     """Run the read-only dry-run start list for ready GitHub issues and coordinator counts."""
     env = env if env is not None else StartReadyEnv()
     attempt_box: list[AdmissionAttempt] = []
+    damaged_payload: dict[str, Any] = {}
     try:
         if env.effective_uid() == 0:
             raise StartReadyRefused('root_forbidden', 'omctl tasks start-ready runs as j3w1, never as root.')
         selection, pod_rows, open_by_issue = _select_ready_issues_with_pod(env)
         counts, active_records = _read_working_counts(env, pod_rows, open_by_issue)
         active_issues = {rec['issue'] for rec in active_records}
+        damaged_issues = {rec['issue'] for rec in active_records if rec.get('state') == 'damaged'}
         eligible = []
         for item in selection['eligible']:
-            blocker = _fresh_worktree_blocker(item['number'], active_issues, env)
+            blocker = _fresh_worktree_blocker(item['number'], active_issues, env, damaged_issues=damaged_issues)
             if blocker:
                 selection['excluded'].append({**item, 'position': None, 'reason': blocker,
                                               'reasons': [blocker], 'objectives': []})
@@ -2587,7 +2727,9 @@ def _fresh_issue_tier(issue, project, *, reserved=None):
     return tier
 
 
-def _fresh_worktree_blocker(number, active_issues, env):
+def _fresh_worktree_blocker(number, active_issues, env, *, damaged_issues=frozenset()):
+    if number in damaged_issues:
+        return 'damaged start-ready record'
     if number in active_issues:
         return 'start reserved'
     root = env.resolved_worktrees_root() / env.project
@@ -2921,7 +3063,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
             or not isinstance(lead_run, str) or not pod_reads.RUN.fullmatch(lead_run)
             or not launch.valid_coordinator_binding(binding)):
         return fail
-    path = env.resolved_worktrees_root() / DEFAULT_PROJECT / f'issue-{issue}'
+    path = env.resolved_worktrees_root() / env.project / f'issue-{issue}'
     handle = binding['handle']
     attempt_box: list[AdmissionAttempt] = []
     res: dict[str, Any] = fail
@@ -2964,7 +3106,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
                 return attempt.response
             _fresh_issue_tier(row, env.project, reserved=recorded_tier)
             record.update(prompt_attempted=True, detail='Watch prompt submission is unconfirmed.')
-            _write_state_record(fd, issue, record)
+            _write_state_record(fd, issue, record, env=env)
             prompt = launch._coordinator_start_prompt(
                 issue, route, lead_run=lead_run, target=DEFAULT_TARGET, skips=record.get('route_skips', ()),
             )
@@ -2980,7 +3122,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
                 return attempt.response
             record.update(state='launched', confirmed=True, prompt_sent=True)
             record.pop('detail', None)
-            _write_state_record(fd, issue, record)
+            _write_state_record(fd, issue, record, env=env)
             attempt.admitted = True
             attempt.response = {'ok': True, 'issue': issue, 'state': 'started'}
             return attempt.response
@@ -3004,6 +3146,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
     import ce_quota_handoff as qh
 
     attempt_box: list[AdmissionAttempt] = []
+    damaged_payload: dict[str, Any] = {}
     try:
         if env.effective_uid() == 0:
             raise StartReadyRefused('root_forbidden', 'omctl tasks start-ready runs as j3w1, never as root.')
@@ -3060,6 +3203,19 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 )
 
             records = _read_state_records(state_dir_fd, env=env)
+            damaged_rows = [
+                {
+                    'issue': rec['issue'],
+                    'record': rec['record'],
+                    'detail': _clean_title(rec.get('detail') or 'damaged')[:120],
+                }
+                for rec in records
+                if rec.get('state') == 'damaged'
+            ]
+            if prepare and damaged_rows:
+                damaged_payload = {'damaged': damaged_rows[:WATCH_DAMAGED_ROWS]}
+                if len(damaged_rows) > WATCH_DAMAGED_ROWS:
+                    damaged_payload['damaged_more'] = len(damaged_rows) - WATCH_DAMAGED_ROWS
             from ce_resume_stopped import (
                 _read_watch_restart_records, _settle_lost_watch_restarts, _settle_obsolete_watch_restarts,
             )
@@ -3107,7 +3263,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                         rec['detail'] = detail_msg
                         if new_state == 'launched':
                             rec['confirmed'] = True
-                        _write_state_record(state_dir_fd, rec['issue'], rec)
+                        _write_state_record(state_dir_fd, rec['issue'], rec, env=env)
                         settled_records.append({
                             'issue': rec['issue'],
                             'state': new_state,
@@ -3116,6 +3272,21 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 if _record_is_live(rec, live_terminals=live_terminals, open_by_issue=open_by_issue):
                     active_records.append(rec)
                     if rec['issue'] == issue_number:
+                        if rec.get('state') == 'damaged':
+                            raise StartReadyRefused(
+                                'start_ready_record_damaged',
+                                (
+                                    f'GitHub issue #{issue_number} has a damaged start-ready record '
+                                    f'({rec.get("record", f"issue-{issue_number}.json")}): '
+                                    f'{rec.get("detail", "unreadable")}.'
+                                ),
+                                {
+                                    'issue': issue_number,
+                                    'state': 'damaged',
+                                    'record': rec.get('record'),
+                                    'worktree': rec.get('worktree'),
+                                },
+                            )
                         raise StartReadyRefused(
                             'duplicate_issue_start',
                             (
@@ -3158,7 +3329,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                         elif held_reason is not None:
                             attempt.pass_state = 'held'
                             attempt.non_start_reason = held_reason
-                        attempt.response = {'ok': True, 'state': 'none'}
+                        attempt.response = {'ok': True, 'state': 'none', **damaged_payload}
                         return 0, attempt.response
                     restart_held: list[str] = []
                     restart_won = bool(pod_rows and _watch_restart_offer(
@@ -3176,7 +3347,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                     )
                     attempt.pass_state = info['queue_state']
                     attempt.non_start_reason = info['reason']
-                    attempt.response = {'ok': True, 'state': 'none', **info}
+                    attempt.response = {'ok': True, 'state': 'none', **info, **damaged_payload}
                     return 0, attempt.response
                 issue_number = issue_row['number']
                 attempt.candidate = issue_number
@@ -3198,7 +3369,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                     attempt.pass_state = 'restart'
                     attempt.non_start_reason = 'restart_won'
                     if not include_queue_state:
-                        attempt.response = {'ok': True, 'state': 'none'}
+                        attempt.response = {'ok': True, 'state': 'none', **damaged_payload}
                         return 0, attempt.response
                     attempt.response = {
                         'ok': True,
@@ -3207,6 +3378,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                         'reason': 'restart_won',
                         'eligible': len(attempt.eligible or ()),
                         'working': int(counts.working),
+                        **damaged_payload,
                     }
                     return 0, attempt.response
             if pending is not None:
@@ -3216,7 +3388,8 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 return 0, {'ok': True, 'state': 'prepared', 'issue': issue_number,
                            'terminal': pending['terminal'], 'route': pending['route'],
                            **({'recorded_tier': pending['tier']}
-                              if not _is_permanent_coordinator_route(pending['route']) else {})}
+                              if not _is_permanent_coordinator_route(pending['route']) else {}),
+                           **damaged_payload}
             pod_config = _read_pod_config(env)
             holds = qh.parse_pod_config_holds(pod_config, now=env.current_time())
             if not isinstance(holds, dict) or holds.get('ok') is not True:
@@ -3280,7 +3453,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             }
             if prepare:
                 record['source'] = 'watch'
-            _write_state_record(state_dir_fd, issue_number, record)
+            _write_state_record(state_dir_fd, issue_number, record, env=env)
 
             import ce_orca_names as metadata
 
@@ -3311,7 +3484,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             if add_rc == 4:
                 record['state'] = 'unknown'
                 record['detail'] = 'Worktree created; Orca metadata pending (exit 4).'
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 raise StartReadyRefused(
                     'worktree_metadata_pending',
                     f'Worktree {worktree_path} was created, but Orca metadata failed (exit 4); retained for diagnosis.',
@@ -3322,7 +3495,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 # work that outlives a timed-out command.
                 record['state'] = 'unknown'
                 record['detail'] = (add_err or add_out).strip()[:300] or f'omctl tasks add exited {add_rc}'
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 raise StartReadyRefused(
                     'worktree_add_failed',
                     f'omctl tasks add failed for {task_slug} (exit {add_rc}); creation outcome retained as unknown.',
@@ -3333,7 +3506,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             except OSError as exc:
                 record['state'] = 'unknown'
                 record['detail'] = f'omctl tasks add exited 0, but {worktree_path} could not be verified: {exc}'
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 raise StartReadyRefused(
                     'worktree_add_unverified',
                     f'omctl tasks add exited 0, but worktree {worktree_path} could not be verified; retained for diagnosis.',
@@ -3342,7 +3515,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             if stat.S_ISLNK(created_info.st_mode) or not stat.S_ISDIR(created_info.st_mode):
                 record['state'] = 'unknown'
                 record['detail'] = f'omctl tasks add exited 0, but {worktree_path} is not a real directory.'
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 raise StartReadyRefused(
                     'worktree_add_unverified',
                     f'omctl tasks add exited 0, but {worktree_path} is not a real directory; retained for diagnosis.',
@@ -3354,7 +3527,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             if reserved_detail is not None:
                 record['state'] = 'failed_no_effect'
                 record['detail'] = reserved_detail
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 raise StartReadyRefused(
                     'reserved_role_worktree',
                     reserved_detail,
@@ -3394,7 +3567,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 if exc.nothing_started or exc.code in ('coordinator_active', 'coordinator_lock_busy', 'reserved_role_worktree'):
                     record['state'] = 'failed_no_effect'
                     record['detail'] = exc.detail or exc.code
-                    _write_state_record(state_dir_fd, issue_number, record)
+                    _write_state_record(state_dir_fd, issue_number, record, env=env)
                     raise StartReadyRefused(exc.code, exc.detail or exc.code, {
                         'worktree': str(worktree_path),
                         # Twice in a row a tab opened here. No later sweep starts in this folder, so Watch says so.
@@ -3402,7 +3575,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                     }) from None
                 record['state'] = 'unknown'
                 record['detail'] = exc.detail or exc.code
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 raise StartReadyRefused(
                     'launch_unknown',
                     f'Coordinator launch for issue #{issue_number} failed ({exc.code}); state retained for diagnosis.',
@@ -3411,7 +3584,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             except Exception as exc:
                 record['state'] = 'unknown'
                 record['detail'] = f'{type(exc).__name__}: {exc}'
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 raise StartReadyRefused(
                     'launch_unknown',
                     f'Coordinator launch for issue #{issue_number} ended with unknown state ({type(exc).__name__}); retained for diagnosis.',
@@ -3430,7 +3603,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 )
                 record['state'] = 'unknown'
                 record['detail'] = detail_msg
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 raise StartReadyRefused(
                     code,
                     detail_msg,
@@ -3446,7 +3619,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             if prepare:
                 record.update(state='unknown', prepared=True, detail='Watch prepared a pane; receipt and prompt are unconfirmed.',
                               terminal=term_info)
-                _write_state_record(state_dir_fd, issue_number, record)
+                _write_state_record(state_dir_fd, issue_number, record, env=env)
                 attempt.admitted = True
                 attempt.defer_weekly = True
                 return 0, {
@@ -3455,12 +3628,13 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                     'state': 'prepared',
                     'terminal': term_info,
                     'route': dict(selected_route),
+                    **damaged_payload,
                 }
 
             record['state'] = 'launched'
             record['confirmed'] = True
             record['prompt_sent'] = bool(launched.get('prompt_sent'))
-            _write_state_record(state_dir_fd, issue_number, record)
+            _write_state_record(state_dir_fd, issue_number, record, env=env)
             attempt.admitted = True
 
             return 0, {
@@ -3502,6 +3676,8 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             body['queue_state'] = _classify_refusal_non_start(exc.code)
         if isinstance(exc.detail, dict) and exc.detail.get('unseen'):
             body['unseen'] = exc.detail['unseen']
+        if prepare and damaged_payload:
+            body.update(damaged_payload)
         if prepare and attempt_box:
             if attempt_box[0].eligible is not None:
                 body['eligible'] = len(attempt_box[0].eligible)

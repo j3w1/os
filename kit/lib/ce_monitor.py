@@ -178,6 +178,13 @@ WATCH_READY_START_CODE = (
     '    except (ValueError, RecursionError):\n'
     '        result = {"ok": False, "code": "watch_restart_state_unreadable"}\n'
     'out = dict(result) if result["ok"] else {"ok": False, "code": result["code"]}\n'
+    'if not result["ok"] and isinstance(result.get("message"), str):\n'
+    '    msg = " ".join("".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in result["message"]).split())[:240]\n'
+    '    if msg: out["message"] = msg\n'
+    'if not result["ok"] and result.get("damaged"):\n'
+    '    out["damaged"] = result["damaged"]\n'
+    'if not result["ok"] and result.get("damaged_more"):\n'
+    '    out["damaged_more"] = result["damaged_more"]\n'
     'if not result["ok"] and result.get("unseen"):\n'
     '    out["unseen"] = result["unseen"]\n'
     'if type(result.get("eligible")) is int:\n'
@@ -726,6 +733,24 @@ def _valid_never_started(rows):
 
     return (isinstance(rows, list) and 0 < len(rows) <= WATCH_NEVER_STARTED_ROWS
             and all(isinstance(row, str) and OBJECTIVE_ID_RE.fullmatch(row) for row in rows))
+
+
+def _valid_refusal_message(text):
+    return (isinstance(text, str) and 0 < len(text) <= 240
+            and all(ord(ch) >= 32 and ord(ch) != 127 for ch in text))
+
+
+def _valid_damaged_records(rows):
+    from ce_start_ready import WATCH_DAMAGED_ROWS
+
+    return (isinstance(rows, list) and 0 < len(rows) <= WATCH_DAMAGED_ROWS
+            and all(isinstance(row, dict) and set(row) == {'issue', 'record', 'detail'}
+                    and type(row['issue']) is int and 1 <= row['issue'] <= 9_999_999
+                    and isinstance(row['record'], str)
+                    and re.fullmatch(r'(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/)?issue-[1-9][0-9]{0,6}\.json', row['record'])
+                    and isinstance(row['detail'], str) and 0 < len(row['detail']) <= 160
+                    and all(ord(ch) >= 32 and ord(ch) != 127 for ch in row['detail'])
+                    for row in rows))
 
 
 def watch_change(store, mutate, now=None, *, blocking=True, admission=False, before_replace=None):
@@ -8012,12 +8037,19 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         except (OSError, ValueError, TypeError, RecursionError, subprocess.TimeoutExpired, Refusal):
             return unknown
         if isinstance(result, dict) and result.get('ok') is True:
-            return result
+            if (('damaged' not in result or _valid_damaged_records(result['damaged']))
+                    and _valid_more(result.get('damaged_more', 0))):
+                return result
+            return unknown
         if (isinstance(result, dict)
                 and {'ok', 'code'}.issubset(result)
-                and set(result).issubset({'ok', 'code', 'eligible', 'weekly_recorded', 'weekly_error', 'weekly_error_at', 'passed',
+                and set(result).issubset({'ok', 'code', 'message', 'damaged', 'damaged_more', 'eligible',
+                                           'weekly_recorded', 'weekly_error', 'weekly_error_at', 'passed',
                                            'never_started', 'never_started_more', 'unseen'})
                 and _valid_more(result.get('never_started_more', 0))
+                and _valid_more(result.get('damaged_more', 0))
+                and ('message' not in result or _valid_refusal_message(result['message']))
+                and ('damaged' not in result or _valid_damaged_records(result['damaged']))
                 and ('unseen' not in result or _valid_unseen(result['unseen']))
                 and ('passed' not in result or _valid_passed_restarts(result['passed']))
                 and ('never_started' not in result or _valid_never_started(result['never_started']))
@@ -8071,7 +8103,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         except (OSError, ValueError, st.StoreError):
             return {'ok': False, 'code': 'watch_control_unavailable'}
 
-    def _watch_start_ready(self, epoch, *, quota_state=None, on_accounting_gap=None):
+    def _watch_start_ready(self, epoch, *, quota_state=None, on_accounting_gap=None, project='os'):
         """Start at most one ready coordinator under the monitor service and its existing owner unit."""
         from ce_admin_fam_pod import Native
         import ce_coordinator_launch as launch
@@ -8111,12 +8143,26 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             import ce_orca_maintenance as om
             if om.maint_drain_hold_active(self.store, state=ctl):
                 return {'ok': False, 'code': 'maint_drain_hold_active'}
-        lead_run = self._dev_os_lead_run()
+        lead_run = self._dev_os_lead_run() if project == 'os' else self._project_lead_run(project)
         if lead_run is None:
             return {'ok': False, 'code': 'lead_run_unknown'}
         ext_args = self._watch_ext_handoff_args(quota_state)
-        prepared, _ = self._prepare_after_look(WATCH_READY_START_CODE, lead_run, ext_args, epoch, unit=owner_reply)
-        if prepared.get('ok') is False or (prepared.get('ok') is True and prepared.get('state') == 'none'):
+        prepared, _ = self._prepare_after_look(
+            WATCH_READY_START_CODE, lead_run, ext_args, epoch, unit=owner_reply, project=project,
+        )
+        damaged = prepared.pop('damaged', None)
+        damaged_more = prepared.pop('damaged_more', 0)
+        if _valid_damaged_records(damaged):
+            self._name_held_restarts(
+                (), (), lead_run, epoch,
+                damaged=damaged,
+                damaged_more=damaged_more if _valid_more(damaged_more) else 0,
+                project=project,
+            )
+        if prepared.get('ok') is False:
+            self._name_held_restarts((), (), lead_run, epoch, start_refusal=prepared, project=project)
+            return prepared
+        if prepared.get('ok') is True and prepared.get('state') == 'none':
             return prepared
         issue, terminal = prepared.get('issue'), prepared.get('terminal')
         route = prepared.get('route')
@@ -8346,7 +8392,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 self._stuck_jobs(lambda kept: kept.pop(job, None))
         return sorted(self._stuck_jobs()), list(still.values())
 
-    def _prepare_after_look(self, code, lead_run, ext_args, epoch, *, unit=None):
+    def _prepare_after_look(self, code, lead_run, ext_args, epoch, *, unit=None, project='os'):
         """Ask the owner unit to prepare one coordinator; look at each worktree it names, then ask again.
 
         A job whose old tab stays open is left out, here and in the next sweeps, until a look finds that tab gone. So
@@ -8366,7 +8412,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if job in looked or unseen.get('made'):
                 found = {'tabs': [], 'code': 'coordinator_tabs_unseen', 'detail': 'A new tab opened there during the start.'}
             else:
-                found = self._look_for_old_tabs(worktree, 'os', epoch)
+                found = self._look_for_old_tabs(worktree, project, epoch)
             looked.add(job)
             if found.get('code') == 'watch_inactive':
                 answer = {'ok': False, 'code': 'watch_inactive'}
@@ -8390,11 +8436,38 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         self._name_held_restarts((), (), lead_run, epoch, stuck=[*again, *stuck])
         return answer, stuck
 
-    def _name_held_restarts(self, passed, never_started, lead_run, epoch, *, stuck=(), more=0):
+    def _name_held_restarts(self, passed, never_started, lead_run, epoch, *, stuck=(), more=0,
+                            damaged=(), damaged_more=0, start_refusal=None, project='os'):
         """Tell the lead (once in eight days) why a coordinator is not started; the next sweep sends it.
 
-        An old tab is still open, or the job has no Run and no launch record that lets Watch start it (#1304)."""
+        An old tab is still open, the job has no Run and no launch record that lets Watch start it (#1304),
+        a start-ready record is damaged, or automatic starts are refused (#255)."""
         mails = []
+        for row in damaged:
+            mails.append((
+                ('damaged-record', project, row['record'], row['detail']),
+                f"issue-{row['issue']} skipped: damaged start-ready record",
+                f"Watch skipped issue-{row['issue']} in {project} because start-ready record "
+                f"{row['record']} is damaged ({row['detail']}). That issue will not be started "
+                f"twice; other ready issues still start."
+                + (f" {damaged_more} more damaged start-ready records are not named." if damaged_more else ''),
+            ))
+        if isinstance(start_refusal, dict) and start_refusal.get('ok') is False:
+            from ce_start_ready import _classify_refusal_non_start
+
+            code = start_refusal.get('code')
+            if (isinstance(code, str) and code
+                    and code not in ('watch_inactive', 'maint_drain_hold_active', 'lead_run_unknown',
+                                     'start_ready_busy', 'coordinator_tabs_unseen')
+                    and _classify_refusal_non_start(code) == 'unavailable'):
+                reason = start_refusal.get('message')
+                reason_text = reason.strip() if isinstance(reason, str) and reason.strip() else code
+                mails.append((
+                    ('start-ready-refused', project, code, reason_text),
+                    f'automatic starts stopped for {project}: {code}',
+                    f'Watch could not run automatic ready-issue starts for {project} ({code}): '
+                    f'{reason_text}. Automatic starts remain refused until this is fixed.',
+                ))
         for row in stuck:
             if not row['tabs'] and not row['made'] and self.clock() - row['since'] < WATCH_UNREAD_SECONDS:
                 continue
@@ -8433,7 +8506,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 if key not in watch['rows'] and key not in watch['seen'] and dropped not in watch['seen']:
                     watch['rows'][key] = mail
 
-            with contextlib.suppress(OSError, ValueError, st.StoreError):
+            with contextlib.suppress(OSError, ValueError, TypeError, st.StoreError):
                 watch_change(self.store, add, self.clock())
 
     def _watch_restart_next(self, epoch, passed, *, quota_state=None):
