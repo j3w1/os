@@ -20,6 +20,7 @@ import stat
 import time
 
 import om_core
+import om_settings
 import om_tailnet
 from om_work import status as work_status
 
@@ -37,8 +38,13 @@ MOUNTINFO_MAX_BYTES = 256 * 1024
 
 DISK_WARN_PERCENT = 80
 DISK_FAIL_PERCENT = 95
+def _configured_home() -> pathlib.Path:
+    """Return the validated owner home folder from settings at call time."""
+    return om_core.validated_home(om_settings.core_snapshot()['home'])
+
+
 def _home_own_fs_root(home=None) -> str:
-    h = om_core.validated_home() if home is None else om_core.validated_home(home)
+    h = _configured_home() if home is None else om_core.validated_home(home)
     try:
         rel = h.relative_to('/home')
     except ValueError:
@@ -258,19 +264,27 @@ def parse_mountinfo(text: str) -> dict[str, dict[str, str]]:
 def classify_home_bind(
     mountinfo_text: str | None,
     *,
-    bind_point: str = str(HOME_BIND_PATH),
-    own_root: str = HOME_OWN_FS_ROOT,
-    on_root: str = HOME_ON_ROOT_ROOT,
+    bind_point: str | None = None,
+    own_root: str | None = None,
+    on_root: str | None = None,
 ) -> str:
-    """R3 /home mountinfo gate: classify the pre-existing /home/j3w1/dev bind dynamically without hardcoding devices.
+    """R3 /home mountinfo gate: classify the owner's dev bind dynamically without hardcoding devices.
 
     Returns:
-      - 'own_fs': non-tmpfs mount at bind_point whose root field is /j3w1/dev (host's separate /home filesystem)
-      - 'part_of_root': non-tmpfs mount at bind_point with root /home/j3w1/dev and the same major:minor device as /
+      - 'own_fs': non-tmpfs mount at bind_point whose root field is /<rel>/dev (host's separate /home filesystem)
+      - 'part_of_root': non-tmpfs mount at bind_point with root <home>/dev and the same major:minor device as /
       - 'not_collected': missing bind, tmpfs, unreadable mountinfo, or any other root/device
     """
     if not mountinfo_text:
         return 'not_collected'
+    if bind_point is None or own_root is None or on_root is None:
+        home = _configured_home()
+        if bind_point is None:
+            bind_point = str(home / 'dev')
+        if own_root is None:
+            own_root = _home_own_fs_root(home)
+        if on_root is None:
+            on_root = str(home / 'dev')
     mounts = parse_mountinfo(mountinfo_text)
     bind = mounts.get(bind_point)
     root = mounts.get('/')
@@ -323,18 +337,19 @@ def _statvfs_disk(mount_label: str, path: str, *, statvfs=os.statvfs) -> dict:
 def read_disks(
     proc: pathlib.Path = pathlib.Path('/proc'),
     *,
-    home_bind: pathlib.Path = HOME_BIND_PATH,
+    home_bind: pathlib.Path | None = None,
     statvfs=os.statvfs,
 ) -> dict[str, dict]:
     """Read /, /home (only via R3 mountinfo-verified bind, never /home tmpfs) and /boot."""
+    effective_bind = (_configured_home() / 'dev') if home_bind is None else home_bind
     disks: dict[str, dict] = {
         '/': _statvfs_disk('/', '/', statvfs=statvfs),
         '/boot': _statvfs_disk('/boot', '/boot', statvfs=statvfs),
     }
     mountinfo = _read_bounded(proc / 'self' / 'mountinfo', MOUNTINFO_MAX_BYTES)
-    kind = classify_home_bind(mountinfo, bind_point=str(home_bind))
+    kind = classify_home_bind(mountinfo, bind_point=str(effective_bind))
     if kind == 'own_fs':
-        disks['/home'] = _statvfs_disk('/home', str(home_bind), statvfs=statvfs)
+        disks['/home'] = _statvfs_disk('/home', str(effective_bind), statvfs=statvfs)
     elif kind == 'part_of_root':
         disks['/home'] = {'status': 'part_of_root', 'mount': '/home'}
     else:
@@ -1501,7 +1516,7 @@ class SystemView:
         findings_path=None,
         storage_path=None,
         proc: pathlib.Path = pathlib.Path('/proc'),
-        home_bind: pathlib.Path = HOME_BIND_PATH,
+        home_bind: pathlib.Path | None = None,
         statvfs=os.statvfs,
         fold_address: str | None = None,
         fold_names: tuple[str, ...] = (),
@@ -1531,7 +1546,7 @@ class SystemView:
         else:
             self._storage_path = lambda: MONITOR_STORAGE_PATH
         self._proc = pathlib.Path(proc)
-        self._home_bind = pathlib.Path(home_bind)
+        self._home_bind = None if home_bind is None else pathlib.Path(home_bind)
         self._statvfs = statvfs
         self._fold_address = fold_address
         self._fold_names = tuple(fold_names)
