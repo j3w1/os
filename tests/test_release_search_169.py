@@ -20,7 +20,7 @@ def release(number):
 
 def too_deep(*args, loads=json.loads, **more):
     """json.loads as it answers nesting beyond its limit, which depends on the machine."""
-    if b'too deep' in args[0]:
+    if args[0] == b'too deep':
         raise RecursionError
     return loads(*args, **more)
 
