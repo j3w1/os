@@ -47,11 +47,14 @@ def main() -> int:
         print('FAIL manifest: run this inside the git checkout: ' + (unmerged.stderr.strip() or 'git unavailable'))
         return 1
     if unmerged.stdout:
-        paths = sorted({line.split('\t', 1)[1] for line in unmerged.stdout.split('\0') if '\t' in line})
-        shown = ', '.join(paths[:10]) + (f' and {len(paths) - 10} more' if len(paths) > 10 else '')
-        print('FAIL manifest: resolve unmerged files before regenerating SHA256SUMS'
-              + (': ' + shown if shown else '') + '.')
-        return 1
+        paths = sorted({
+            line.split('\t', 1)[1] for line in unmerged.stdout.split('\0')
+            if '\t' in line and line.split('\t', 1)[1] != 'SHA256SUMS'
+        })
+        if paths:
+            shown = ', '.join(paths[:10]) + (f' and {len(paths) - 10} more' if len(paths) > 10 else '')
+            print('FAIL manifest: resolve unmerged files before regenerating SHA256SUMS: ' + shown + '.')
+            return 1
     git = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, text=True)
     if git.returncode != 0:
         print('FAIL manifest: run this inside the git checkout: ' + (git.stderr.strip() or 'git unavailable'))

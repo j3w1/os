@@ -405,7 +405,8 @@ class ManifestTests(unittest.TestCase):
 
         support.git(root, 'checkout', '-q', '-b', 'side')
         (root / 'a.txt').write_text('side\n')
-        support.git(root, 'add', 'a.txt')
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        support.git(root, 'add', 'a.txt', 'SHA256SUMS')
         support.git(root, 'commit', '-q', '-m', 'side change')
 
         support.git(root, 'checkout', '-q', base_branch)
@@ -415,22 +416,27 @@ class ManifestTests(unittest.TestCase):
         support.git(root, 'commit', '-q', '-m', 'main change')
         before = (root / 'SHA256SUMS').read_text()
 
+        # Both SHA256SUMS and a.txt are unmerged: refused, names a.txt, leaves SHA256SUMS as it is.
         merge = subprocess.run(['git', '-C', str(root), 'merge', '--no-edit', 'side'],
                                capture_output=True, text=True)
         self.assertNotEqual(merge.returncode, 0)
+        before_conflict = (root / 'SHA256SUMS').read_text()
 
         result = self.run_tool(root, 'make-manifest.py')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('unmerged', result.stdout.lower())
         self.assertIn('a.txt', result.stdout)
-        self.assertEqual((root / 'SHA256SUMS').read_text(), before)
+        self.assertEqual((root / 'SHA256SUMS').read_text(), before_conflict)
 
+        # Resolve a.txt while leaving SHA256SUMS unmerged: make-manifest succeeds and drops all 3 SHA256SUMS entries.
         (root / 'a.txt').write_text('resolved\n')
         support.git(root, 'add', 'a.txt')
         resolved = self.run_tool(root, 'make-manifest.py')
         self.assertEqual(resolved.returncode, 0, resolved.stdout + resolved.stderr)
         paths = [line.split('  ', 1)[1] for line in (root / 'SHA256SUMS').read_text().splitlines()]
         self.assertEqual(len(paths), len(set(paths)))
+        self.assertNotIn('SHA256SUMS', paths)
+        self.assertNotEqual((root / 'SHA256SUMS').read_text(), before)
         self.assertEqual(self.run_tool(root, 'verify-release.py').returncode, 0)
 
     def test_make_manifest_refuses_duplicate_paths_and_verify_release_rejects_doubled_path(self):
