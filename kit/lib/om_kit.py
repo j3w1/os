@@ -319,6 +319,9 @@ RELEASE_WORKFLOW = RELEASE_REPO + '/.github/workflows/cut-release.yml'
 RELEASE_TAGS = 'refs/tags/v0.6.*'
 RELEASE_TAG_RE = re.compile(r'v(0\.6\.(?:0|[1-9][0-9]{0,3}))\Z')
 ASSET_DIGEST_RE = re.compile(r'sha256:([0-9a-f]{64})\Z')
+#: A tag line of `git ls-remote`. Names that Git itself forbids do not match.
+TAG_ROW = re.compile(r'([0-9a-f]{40})\trefs/tags/'
+                     r'([^\x00-\x20\x7f~^:?*\\\[]+)(?:\^\{\})?\Z')
 
 
 def _reader_root() -> bool:
@@ -623,10 +626,7 @@ def _public_bytes(url, *, archive=False):
 
 
 def _release_api(path):
-    try:
-        return json.loads(_public_bytes(f'https://api.github.com/repos/{RELEASE_REPO}/{path}'))
-    except RecursionError:
-        raise ValueError('GitHub gave an answer that is nested too deeply.') from None
+    return json.loads(_public_bytes(f'https://api.github.com/repos/{RELEASE_REPO}/{path}'))
 
 
 def release_ref(name):
@@ -695,6 +695,12 @@ def release_catalog():
     raise ValueError('Incomplete GitHub release list.')
 
 
+def _release(tag, commit, sha256):
+    if not (RELEASE_TAG_RE.fullmatch(tag) and SHA1.fullmatch(commit) and ASSET_DIGEST_RE.fullmatch('sha256:' + sha256)):
+        raise ValueError('Invalid release record for ' + tag)
+    return dict(tag=tag, version=tag[1:], commit=commit, archive_name=f'os-{tag[1:]}.tar.gz', archive_sha256=sha256)
+
+
 def _select_github_release(tag=None, commit=None):
     if tag is None:
         releases = release_catalog()
@@ -713,11 +719,10 @@ def _select_github_release(tag=None, commit=None):
     if (not isinstance(assets, list) or len(assets) != 1 or not isinstance(assets[0], dict)
             or assets[0].get('name') != name or assets[0].get('state') != 'uploaded'):
         raise ValueError('Expected exactly one uploaded archive named ' + name)
-    digest = ASSET_DIGEST_RE.fullmatch(str(assets[0].get('digest')))
-    if not digest:
+    digest = assets[0].get('digest')
+    if not ASSET_DIGEST_RE.fullmatch(str(digest)):
         raise ValueError('Missing or invalid release SHA-256 for ' + name)
-    return dict(tag=tag, version=tag[1:], commit=commit or release_ref('tags/' + tag), archive_name=name,
-                archive_sha256=digest[1])
+    return _release(tag, commit or release_ref('tags/' + tag), digest.removeprefix('sha256:'))
 
 
 def release_tags(*, run=None, as_root=None) -> dict[str, str]:
@@ -728,59 +733,62 @@ def release_tags(*, run=None, as_root=None) -> dict[str, str]:
         raise ValueError('GitHub gave no release tags (exit ' + str(p.returncode) + ')')
     tags = {}
     for line in lines:
-        row = re.fullmatch(r'([0-9a-f]{40})\trefs/tags/(\S+)', line)
+        row = TAG_ROW.match(line)
         if not row:
             raise ValueError("GitHub's answer for the release tags is malformed")
-        if RELEASE_TAG_RE.fullmatch(tag := row[2].removesuffix('^{}')):
-            tags[tag] = row[1]         # the ^{} line of an annotated tag comes second and names its commit
+        if RELEASE_TAG_RE.fullmatch(row[2]):
+            tags[row[2]] = row[1]      # the ^{} line of an annotated tag comes second and names its commit
     return dict(sorted(tags.items(), key=lambda item: os_version_key(item[0]), reverse=True))
-
-
-def _saved_release(value):
-    """A release kept in a note, only if it is complete."""
-    if not isinstance(value, dict) or not all(isinstance(text, str) for text in value.values()):
-        return None
-    tag, commit, sha256 = (value.get(key, '') for key in ('tag', 'commit', 'archive_sha256'))
-    whole = dict(tag=tag, version=tag[1:], commit=commit, archive_name=f'os-{tag[1:]}.tar.gz', archive_sha256=sha256)
-    good = RELEASE_TAG_RE.fullmatch(tag) and SHA1.fullmatch(commit) and ASSET_DIGEST_RE.fullmatch('sha256:' + sha256)
-    return value if good and value == whole else None
 
 
 #: Releases read in one look at most, and the longest wait after repeated errors.
 LOOK_TAGS = 3
 LOOK_WAIT_S = 3600
+#: What the search remembers, in a file of its own. A file with anything else in it counts as damaged.
+NOTE = dict(release=None, error=None, failures=0, failing_since=None, next_look=0, skip=0)
 
 
-def find_release(seen, now) -> dict:
-    """One look for a finished release above the installed one. `seen` is the previous answer.
+def read_release_note(path, now) -> dict:
+    """The note of the last look. A damaged one is an empty note with an error, whatever is in it."""
+    try:
+        with open(path, 'rb') as file:
+            data = file.read()
+        note = json.loads(data)
+        release, error, failures, since, due, skip = (note[key] for key in NOTE)
+        if (type(failures) is type(skip) is int and 0 <= failures <= 1000 and 0 <= skip < 10000
+                and all(type(value) in (int, float) and 0 <= value <= most
+                        for value, most in ((due, now + LOOK_WAIT_S), (since if failures else 0, now)))
+                and (len(error) <= 300 if failures else error is since is None)
+                and (release is None or release == _release(*(release[key] for key in ('tag', 'commit', 'archive_sha256'))))):
+            return note
+    except FileNotFoundError:
+        return dict(NOTE)
+    except (OSError, ValueError):
+        pass
+    return dict(NOTE, error='The note of the last look was damaged')
+
+
+def find_release(note, now) -> dict:
+    """One look for a finished release above the installed one. `note` is what read_release_note gave.
 
     What it offers is a hint: verified_release checks tag, archive and proof again before any use."""
     from om_core import os_version_key
-    seen = seen if isinstance(seen, dict) else {}
-    failures = seen.get('failures')
-    failures = failures if type(failures) is int and 0 < failures <= 1000 else 0
-    since = seen.get('failing_since')
-    since = since if failures and type(since) in (int, float) and 0 < since <= now else now
-    skip, kept, error = seen.get('skip'), _saved_release(seen.get('release')), None
     installed = installed_release()
     have = os_version_key(installed.get('version')) if installed.get('state') == 'ok' else ()
+    kept, failures, skip = note['release'], note['failures'], note['skip']
     if not have or kept and os_version_key(kept['version']) <= have:
         kept = None
-    due = seen.get('next_look')
-    # A later clock or a damaged note can never postpone a look beyond the longest wait.
-    if type(due) in (int, float) and now < due <= now + LOOK_WAIT_S:
-        return dict(seen, release=kept)
+    if note['next_look'] > now:
+        return dict(note, release=kept)
+    error = None if failures else note['error']
     try:
         if not have:
             raise ValueError('Cannot identify the installed release')
         tags = release_tags()
-        if kept and kept['tag'] not in tags:
-            error = kept['tag'] + ' is no longer among the tags'       # the install would refuse it
-        elif kept and tags[kept['tag']] != kept['commit']:
-            kept = None
-        above = [tag for tag in tags if os_version_key(tag) > (os_version_key(kept['tag']) if kept else have)]
+        if kept and tags.get(kept['tag']) != kept['commit']:
+            error = error or kept['tag'] + ' was withdrawn or moved'
+        above = [tag for tag in tags if os_version_key(tag) > have]
         # The newest tag is read in every look. Behind it the look goes on where the last one stopped.
-        skip = skip if type(skip) is int and 0 <= skip < len(above) else 0
         for tag in above[:1] + above[1 + skip:][:LOOK_TAGS - 1]:
             try:
                 kept, skip = _select_github_release(tag, tags[tag]), 0
@@ -792,11 +800,9 @@ def find_release(seen, now) -> dict:
     except ValueError as exc:
         error = str(exc)[:300]
     if error is None:
-        return dict(release=kept, error=None, failures=0, failing_since=None, next_look=now)
-    failures = min(failures + 1, 1000)
-    wait = 0 if failures == 1 else min(LOOK_WAIT_S, 300 * 2 ** min(failures - 1, 10))
-    return dict(release=kept, error=error, failures=failures, failing_since=since, next_look=now + wait,
-                skip=skip)
+        return dict(NOTE, release=kept, next_look=now)
+    return dict(release=kept, error=error, failures=min(failures + 1, 1000), failing_since=note['failing_since'] or now,
+                next_look=now + (min(LOOK_WAIT_S, 300 * 2 ** min(failures, 10)) if failures else 0), skip=skip)
 
 
 def _verify_provenance(archive, release):
