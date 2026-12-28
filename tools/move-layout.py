@@ -135,16 +135,19 @@ def _etc_needs_update():
         return rc == 0
     return False
 
-def _tmpfiles_dirs(conf_paths, roots):
+def _tmpfiles_dirs(conf_paths, roots, *, restrict=False):
     dirs, rset = set(), {Path(r) for r in roots}
+    if restrict and not rset:
+        return []
     for p in (Path(c) for c in conf_paths if Path(c).parent == TMPFILES and c.endswith('.conf')):
         if exists(p):
             for ln in p.read_text(encoding='utf-8', errors='replace').splitlines():
                 c = ln.split()
                 if len(c) >= 2 and c[0] == 'd' and c[1].startswith('/'):
                     cur = Path(c[1])
-                    dirs.add(cur)
-                    dirs.update(a for a in cur.parents if any(a == r or r in a.parents for r in rset))
+                    if not restrict or any(cur == r or r in cur.parents for r in rset):
+                        dirs.add(cur)
+                        dirs.update(a for a in cur.parents if any(a == r or r in a.parents for r in rset))
     return sorted(map(str, dirs), key=lambda s: len(Path(s).parts), reverse=True)
 
 def _rmdir_tmpfiles(paths):
@@ -1739,7 +1742,7 @@ def back(state):
                 if not u.endswith('.slice'):
                     st = unit_active(u)
                     require(st not in ('active', 'activating', 'deactivating'), f'Unit did not stop: {u} ({st})')
-        disable_units = [u for u in installed_units if not u.endswith('.slice')]
+        disable_units = [u for u in installed_units if not u.endswith('.slice')] + list(state.get('keep_enabled', ()))
         once(state, 'back-disable', lambda: control('disable', disable_units))
         once(state, 'back-stop', stop_ordered)
     # (5) Disable mapped .mount before unlink (even on interrupted enable), then unmount/stop it.
@@ -1805,7 +1808,9 @@ def back(state):
         if 'branch:' + folder in attempted:
             once(state, 'back-branch:' + folder, lambda: branch(state, folder, new, old))
     if boot_changed:
-        _rmdir_tmpfiles(_tmpfiles_dirs(state.get('originals', ()), [a for a, *_ in state['moves']]))
+        pending_old = [a for a, *_ in state['moves']
+                       if 'move:' + a in attempted and 'back-move:' + a not in state['done']]
+        _rmdir_tmpfiles(_tmpfiles_dirs(state.get('originals', ()), pending_old, restrict=True))
     if 'phone-store' in attempted and len(state.get('phone_store', ())) == 5:
         store_old, om_store, saved_store, dev, ino = state['phone_store']
         once(state, 'back-phone-store', lambda: rename(Path(saved_store), Path(om_store), dev, ino,
