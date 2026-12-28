@@ -1197,6 +1197,10 @@ kit/templates/ce-gov*
 docs/agents/ROLES.md
 ```
 
+Every change needs the deep review, except one of fewer than ten files that are all texts, tests or pictures on the
+short list in `ce_review_risk.py`. With `--pod` it answers for Pod by the list of the target base, so a change never
+judges itself; it takes effect when `.pod/config.yaml` names it as `review_risk`.
+
 ## Stop, pause and resume
 
 This is the single written home for the controls' meaning. `/ce_stop` remains the model-free

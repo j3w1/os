@@ -161,6 +161,8 @@ def options(table, args):
     return pairs, words
 
 
+PULL_REQUEST_AUTHORS = {(flag, 'pull_request_creation_policy=' + value) for flag in ('--field', '--raw-field')
+                        for value in ('all', 'collaborators_only')}
 RULESET = r'POST rulesets|PUT rulesets/\d+'
 REST = {
     r'POST issues|PATCH issues/\d+': 'title body state state_reason labels assignees milestone',
@@ -255,6 +257,13 @@ def gh_args(gh, args, exec_env=None):
         fields = {'--field', '--raw-field', '--input'} & flags.keys()
         method = flags.get('--method', 'POST' if fields else 'GET')
         if method == 'GET':
+            return args
+        if method == 'PATCH' and re.fullmatch('/?repos/' + SLUG, endpoint) and '..' not in endpoint:
+            # This address also changes visibility, name and security. One setting is allowed, alone, also on a
+            # private repository, so it is decided here, before the visibility check below.
+            wanted = [pair for pair in pairs if pair[0] not in ('--method', '--jq', '--silent', '--include')]
+            if len(wanted) != 1 or wanted[0] not in PULL_REQUEST_AUTHORS:
+                raise Refused(OPAQUE)
             return args
         match = re.fullmatch(r'/?repos/(' + SLUG + r'|\{owner\}/\{repo\})/(.+)', endpoint)
         if not match or '..' in endpoint or '%' in endpoint.split('?')[0]:
