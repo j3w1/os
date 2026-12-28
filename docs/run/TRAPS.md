@@ -10,7 +10,7 @@ Facts about this host's tools that cost hours when rediscovered. They are habits
 - `echo =====` fails in zsh (`=word` is a command lookup); quote it. An unmatched glob is an error.
 - `pkill -f PATTERN` can kill the shell that runs it (exit 144) and other sessions' identical commands.
 - A wait started with a trailing `&` is untracked, loses its output and never notifies; a background job is always its own tool call.
-- The host clock and file times are UTC-5; Orca's "done H:MM" too. The owner reads China time.
+- The host clock, file times and Orca's "done H:MM" follow the machine's system time zone (for example, UTC-5). Report times in the time zone of the owner (setting `time_zone`).
 - Gate a commit on the gate's exit code, never `cmd; echo; git commit`.
 - A structural layout fault (a forbidden root, an unregistered checkout or a misplaced worktree) blocks dependent operations such as `omctl tasks add`; ordinary loose files in the home folder only warn. Importing Hermes code from your own shell can leave a stray `~/.hermes` skeleton; `omctl projects check` says whether something blocks.
 

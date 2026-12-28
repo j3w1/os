@@ -209,7 +209,8 @@ Wireframe: a phone in landscape, with one top row and the fitted desktop below i
 The SVGs are hand-authored wireframes with synthetic labels, not screenshots or measured renders. The Chromium
 layout harness produces the measured fixture renders, using production noVNC and UI code with synthetic desktop,
 controller and presence responses. Keep those PNGs and `layout-report.json` as evidence outside the repository.
-With the harness's Chromium, Node 24 or newer and Playwright dependencies available, run from this checkout:
+This repository is public. Run checks only in hosted CI, never on the dev host. On a hosted runner with the
+harness's Chromium, Node 24 or newer and Playwright dependencies, run the following from the checkout.
 
 ```bash
 OM_LIVE_TESTS=0 OM_BROWSER_UI_SCREENSHOTS="$HOME/evidence/os/browser-ui-fixtures" python3 tools/run-tests.py --only test_browser_ui_layout --jobs 1
@@ -370,16 +371,18 @@ The UI has two sockets, one for each way in. Both are made by systemd as root, m
    tailnet origin's host. Through the terminator, the name in the PROXY header must be the host of a configured
    origin (the tailnet name's or the private name's), and `Host` must be that origin's host, with its port when it
    is not 443. That origin is the request's origin from here on.
-5. **The source is one of the owner's own nodes, now.** Last, the UI asks `tailscale whois` which node the source
-   address belongs to now (an answer is reused for 30 seconds). It refuses the request when whois fails or takes
-   longer than 5 seconds, and when the node is a kit machine, tagged, or another user's. The UI compares the host
-   name and first DNS label against the development host and enabled gateway names. Either exact match suffices.
+5. **The source is one of the owner's own nodes, now.** The UI uses `tailscale whois` to identify the node behind
+   the source address. It caches successful lookups for up to 30 seconds and failed lookups for up to 5 seconds
+   per address, measured from the start of the lookup. At 256 entries it clears the cache before storing the
+   next result. The UI refuses the request when whois fails or takes longer than 5 seconds, and when the node
+   is a kit machine, tagged, or another user's. The UI compares the host name and first DNS label against the
+   development host and enabled gateway names. Either exact match suffices.
    A re-enrolled gateway with DNS label `ce-edge-1` still matches if its host name matches the configured name.
    Serve names the owner for a connection from any of the owner's untagged nodes. Dev's own node is one of them,
    and an agent on dev reaches the gateway over SSH, so without this an agent on a kit machine would be the owner.
-   Through Serve, whois is asked only for a request that passed checks 1 to 4. Through the terminator it is
-   asked at check 3, once per address for 30 seconds. This holds for pages, API calls, downloads and WebSockets,
-   an existing session included.
+   Through Serve, whois is asked only for a request that passed checks 1 to 4. Through the terminator, check 3
+   looks up the address and check 5 uses the same answer. Both paths use the cache described above for pages,
+   API calls, downloads and WebSockets, including requests in an existing session.
 6. **A session ties the page to its calls.** The page sets `__Host-om-browser`. The cookie is
    session bound to that login and to the request's origin, `Secure; HttpOnly; SameSite=Lax;
    Path=/`, no domain. The page carries the session's CSRF token in a `<meta>` tag. Every `/api/` call needs the
@@ -423,11 +426,13 @@ that can act as root on dev: the terminator trusts only root-owned connections, 
 
 After `sudo omctl host browser viewer enable apply`, check before trusting the viewer:
 
-- from an Orca agent on dev, `curl -sk https://<dev>/ -o /dev/null -w '%{http_code}'` gives 403;
+- from an Orca agent on dev, `curl -sk 'https://<dev>/' -o /dev/null -w '%{http_code}'` gives 403;
 - from OM Hermes, the same gives 403;
 - A request from another refused machine must return 403.
 - the UI logs `ui: refused a request that came from %s (%s): %s` with the machine name (for example, `this machine`
-  or the configured gateway name), address key and reason, once per key for the first 64 keys;
+  or the configured gateway name), address key and reason once per key. All loopback addresses (`127.0.0.0/8`
+  and `::1`) share the `loopback` key for these refusals. The UI logs only the first 64 distinct keys across
+  these refusals, failed whois lookups and proxy refusals combined.
 - `omctl host browser viewer status` shows the own addresses, the refused peers and `Tailscale operator none`
   (`tailscale debug prefs` has no `OperatorUser`);
 - the UI's journal shows no `tailscale whois could not name the node of …` for the owner's phone;
@@ -727,8 +732,9 @@ Open **More → Files** for the panel, or `/files` for the standalone page. Both
   line showing its name, how much has gone and a bar. There is no separate Upload button. A finished upload says
   **saved** and goes after a few seconds; a refused or broken one stays, with the reason.
 - **Downloads, newest first** (those still downloading on top), one row each: the name in bold, cut in the middle
-  when it is long so the end and the extension stay visible, then the size and a short China time (`19:02` today,
-  `Thu 16:05` in the last six days, `Nov 17` before). **Save** downloads it. The copy icon copies its path on the
+  when it is long so the end and the extension stay visible, then the size and a short timestamp.
+  Show times in the time zone of the owner (setting `time_zone`). Examples include `19:02` today, `Thu 16:05`
+  in the last six days and `Nov 17` for older files. **Save** downloads it. The copy icon copies its path on the
   browser's machine (`<home>/Downloads/om-browser/NAME`) and briefly shows a green check. The list is read again on every
   open and after each upload.
 - **Where it sits.** On a desktop (961 px and wider) and on a phone in landscape the panel is a side panel on the
@@ -739,7 +745,7 @@ Open **More → Files** for the panel, or `/files` for the standalone page. Both
   reports (`<home>/.local/state/om/reports`, bound read-only into the controller unit) through
   `om_evidence.list_files`, `om_evidence.label` and `om_evidence.read_file`. Folders and direct files appear newest
   first (reports first, then evidence projects and loose files interleaved by newest descendant) with truthful
-  visible/total counts, short China times, redacted names, opaque file and folder handles, and a numbered redacted text preview.
+  visible/total counts, short local times, redacted names, opaque file and folder handles, and a numbered redacted text preview.
   On the Files page, Evidence opens the newest visible evidence file. A bookmark such as
   `/files/evidence/PROJECT/TASK/REPORT.md` selects a matching file from the read-only listing.
   There is no write, upload, rename or delete on Evidence, and dropping a file while Evidence is open never uploads
