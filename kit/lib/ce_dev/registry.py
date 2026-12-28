@@ -792,7 +792,7 @@ OPTION_HELP = {
     '--writable <yes|no>': 'Whether the owner observed a Member write grant for this domain.',
     '--reference <text>': 'Nonsecret reference for the recorded grant, at most 256 characters.',
     '--with-dev': 'Also bind the dev environment, as the alias password-manager-dev.',
-    '--target <where>': 'With restore --import: scratch (an isolated home; nothing live changes) or live (RESTORE-HERMES).',
+    '--target <where>': 'With restore --import: scratch (a new folder; nothing live changes) or, for a version 2 copy only, live (RESTORE-HERMES).',
 }
 
 # Every registry leaf has an entry, including plumbing that is visible in group
@@ -1795,7 +1795,7 @@ ACTION_NOTES = {
         'preserve': 'Needs sudo, also for the plan. Manual only; pauses only ce-hermes.service while capturing.',
         'restore': 'Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use '
                    'transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, and --import DIR '
-                   '--target scratch apply imports into an isolated home; --target live apply asks RESTORE-HERMES.',
+                   '--target scratch apply imports into an isolated home; --target live apply (version 2 copies only) asks RESTORE-HERMES.',
         'recover': 'Needs sudo. Without a deploy key, apply creates one and prints the gh commands to add it and '
                    'remove the old machine\'s; rerun it then. With a key, apply prepares the transport key and prints '
                    'the workstation export of the latest preserved revision.',

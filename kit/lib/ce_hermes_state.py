@@ -64,9 +64,7 @@ EXCLUDED = ('.env', 'user.env', 'auth.json', 'auth.lock', '.anthropic_oauth.json
             # CE's constant shim for the OS OM digest jobs, written again by every start (DIGEST_SHIM).
             'scripts/ce-om-digest.py',
             # CE's guide: mounted read-only from the installed release (4.1.0); never captured, moved or rebuilt.
-            'skills/ce-operator/',
-            # The backup's own list of links (LINKS): never a file of the home.
-            '.ce-links.json') + RUNTIME
+            'skills/ce-operator/') + RUNTIME
 #: Why each exclusion class exists, for the manifest.
 EXCLUSION_REASONS = {'credential': ('.env', 'user.env', 'auth.json', 'auth.lock', '.anthropic_oauth.json', 'mcp-tokens/',
                                     'auth/', 'vault/', 'browser-profile/', 'state-snapshots/',
@@ -77,7 +75,7 @@ EXCLUSION_REASONS = {'credential': ('.env', 'user.env', 'auth.json', 'auth.lock'
 PARTS = ('databases', 'personal', 'sessions', 'supporting')
 #: Persona, curated memory, skills and personal scripts.
 PERSONAL = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
-#: The home's symlinks, as one file inside `supporting`; a restore reads it and never writes it.
+#: The home's symlinks, as one file inside `supporting`. The name is reserved: a home that uses it is refused.
 LINKS = '.ce-links.json'
 #: Where a restore of a version 2 copy rebuilds the unmodified skill files that copy left out: the running
 #: Hermes release's bundled skills and CE's installed seed. Hermes's skills/.bundled_manifest and CE's
@@ -88,7 +86,7 @@ SKILL_SOURCES = {'hermes': pathlib.Path('/opt/ce-hermes/current/src/skills'),
                  'ce': pathlib.Path('/usr/local/lib/ce-dev/templates/hermes-seed/skills')}
 #: Version 2 copies only: skill files an earlier release shipped, in their own component.
 STOCK_EARLIER = 'skills-earlier'
-SIDE_FILES = ('-wal', '-shm', '-journal')
+SIDE_FILES = ('.db-wal', '.db-shm', '.db-journal')
 
 
 def under(rel: str, rules) -> str | None:
@@ -108,7 +106,7 @@ def classify(rel: str) -> tuple[str, str]:
     rule = under(rel, EXCLUDED)
     if rule:
         return 'excluded', rule
-    if rel.endswith(SIDE_FILES) or rel.endswith(('.lock', '.pid', '.sock')):
+    if rel.endswith(SIDE_FILES) or (rel.endswith(('.lock', '.pid', '.sock')) and not under(rel, PERSONAL)):
         return 'excluded', 'runtime side file'
     if rel.endswith('.db'):
         return 'db', 'databases'
@@ -142,12 +140,23 @@ def source_file(source: str, rel: str) -> pathlib.Path | None:
     return path
 
 
-class Unreadable(ValueError):
-    """Entries that cannot be read. The message counts them; `names` goes to the file only root reads."""
+class Said(ValueError):
+    """This program's own words: a class and a count, safe to show. `names` goes to the file only root reads."""
+    names = ()
 
-    def __init__(self, names, left):
-        self.names = names
-        super().__init__(str(len(names)) + ' file(s) of the Hermes home cannot be read; ' + left)
+
+def unfit(names) -> Said:
+    error = Said(str(len(names)) + ' file(s) or folder(s) cannot be backed up or restored as they are')
+    error.names = names
+    return error
+
+
+def safe_error(e) -> str:
+    """The one text of a failure that may leave a backup or a version 3 restore: never the text of an error,
+    because the system's, SQLite's and tar's name files."""
+    if isinstance(e, Said):
+        return str(e)
+    return type(e).__name__ + (': ' + e.strerror if isinstance(e, OSError) and e.strerror else '')
 
 
 def walk(root: pathlib.Path, onerror=None):
@@ -166,14 +175,18 @@ def inventory(root: pathlib.Path | None = None) -> dict:
     rows, errors = [], []
 
     def folder(error):
+        # Only a folder left out as a whole may stay closed: a rule for a file name says nothing about a folder.
         rel = os.path.relpath(error.filename, root)
-        if classify(rel)[0] != 'excluded':
+        if not (under(rel, EXCLUDED) or '').endswith('/'):
             errors.append(rel + ': unreadable folder')
     for p, rel in walk(root, folder):
         try:
             st = p.lstat()
         except OSError as e:
             errors.append(rel + ': ' + type(e).__name__)
+            continue
+        if under(rel, (LINKS + '/',)):
+            errors.append(rel + ': the backup needs this name for itself')
             continue
         cls, why = classify(rel)
         if stat.S_ISSOCK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
@@ -221,10 +234,9 @@ def backup_db(source: pathlib.Path, dest: pathlib.Path):
 
 
 def db_digest(path: pathlib.Path) -> str:
-    """The row digest a version 2 copy recorded for a database. It misses text after a zero character, so no new
-    backup uses it."""
+    """A logical digest of the rows, so an unchanged database is recognised whatever its bytes."""
     h = hashlib.sha256()
-    con = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
+    con = sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True)
     try:
         for line in con.iterdump():
             h.update(line.encode('utf-8', 'surrogatepass'))
@@ -249,8 +261,11 @@ def tar_bytes(members) -> bytes:
                 tar.addfile(info)
             else:
                 info.size, info.mode = st.st_size, 0o755 if st.st_mode & 0o100 else 0o644
-                with open(path, 'rb') as f:
-                    tar.addfile(info, f)
+                try:
+                    with open(path, 'rb') as f:
+                        tar.addfile(info, f)
+                except OSError as e:
+                    raise unfit([name + ': ' + type(e).__name__]) from None
     return buf.getvalue()
 
 
@@ -998,21 +1013,37 @@ def backup(dest: pathlib.Path) -> dict:
 CAPTURE_TMP = pathlib.Path('/tmp/ce-hermes-capture')
 
 
-def check_links(links, held) -> list:
-    """The list of symlinks, as a backup writes it and before a restore replaces anything: clean paths that are no
-    credential and no other entry's place."""
-    def clean(row):
-        rel, target = (row.get('path'), row.get('target')) if isinstance(row, dict) else (None, None)
-        return (isinstance(rel, str) and isinstance(target, str) and target and '\0' not in rel + target
-                and rel not in ('', '.') and not rel.startswith('/') and '..' not in pathlib.PurePosixPath(rel).parts
-                and str(pathlib.PurePosixPath(rel)) == rel and under(rel, EXCLUSION_REASONS['credential']) is None)
-    if not isinstance(links, list) or not all(clean(row) for row in links):
-        raise ValueError('The list of links is malformed')
-    paths = {row['path'] for row in links}
-    if len(paths) != len(links) or paths & held or any(
-            str(parent) in paths for rel in paths | held for parent in pathlib.PurePosixPath(rel).parents):
-        raise ValueError('The list of links repeats a path the backup holds elsewhere')
-    return links
+def clean(rel) -> bool:
+    """A path a version 3 copy may hold: relative, normal, below the home and no credential."""
+    return (isinstance(rel, str) and '\0' not in rel and rel not in ('', '.') and not rel.startswith('/')
+            and '..' not in pathlib.PurePosixPath(rel).parts and str(pathlib.PurePosixPath(rel)) == rel
+            and under(rel, EXCLUSION_REASONS['credential']) is None)
+
+
+def check_shape(held, links):
+    """What the four parts hold together, before a backup is sealed and before a restore makes a link: every path has
+    one place, none lies below a file or a link, and the folders Hermes and env protection need stay folders."""
+    if not isinstance(links, list) or not all(
+            isinstance(row, dict) and set(row) == {'path', 'target'} and clean(row['path'])
+            and isinstance(row['target'], str) and row['target'] and '\0' not in row['target'] for row in links):
+        raise Said('The list of links is malformed')
+    linked = [row['path'] for row in links]
+    paths = {*held, *linked}
+    odd = {rel for rel in paths if any(str(parent) in paths for parent in pathlib.PurePosixPath(rel).parents)}
+    odd |= paths & {'cron', 'profiles', INERT_DIR} | set(linked) & {'.op.env', *RESTORED_INERT} | set(linked) & set(held)
+    odd |= {rel for rel in linked if linked.count(rel) > 1}
+    if odd:
+        raise unfit([rel + ': another entry or a needed folder has this place' for rel in sorted(odd)])
+
+
+def read_part(name: str, entry: dict, plain: bytes) -> list:
+    """The members of one plain part: exactly what its manifest entry says, and nothing but clean plain files."""
+    with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
+        members = tar.getmembers()
+    if (entry['digest'] != 'tar:' + hashlib.sha256(plain).hexdigest() or entry['files'] != len(members)
+            or len({m.name for m in members}) != len(members) or not all(m.isfile() and clean(m.name) for m in members)):
+        raise Said('The part ' + name + ' does not hold what its manifest records')
+    return members
 
 
 def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
@@ -1036,31 +1067,36 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             if row['class'] == 'excluded':
                 continue
             if row['link']:
-                links.append({'path': rel, 'target': os.readlink(source)})
+                try:
+                    links.append({'path': rel, 'target': os.readlink(source)})
+                except OSError as e:
+                    failed.append(rel + ': ' + type(e).__name__)
                 continue
             if row['class'] == 'db':
                 copy = CAPTURE_TMP / (str(number) + '.sqlite')
                 try:
                     backup_db(source, copy)
+                    if rel == SESSION_DB:
+                        search_probe(copy)      # a restore would refuse it
                 except (OSError, ValueError, sqlite3.Error) as e:
                     if (getattr(e, 'errno', None) == errno.ENOSPC
                             or getattr(e, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL):
                         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)) from None
-                    failed.append(rel + ': the database is busy or damaged (' + type(e).__name__ + ')')
+                    failed.append(rel + ': the database is busy, damaged or not searchable (' + type(e).__name__ + ')')
                 source = copy
             members[row['component']].append((rel, source))
         if failed:
-            return {'complete': False, 'errors': failed}
-        check_links(links, {rel for rows in members.values() for rel, _ in rows})
+            raise unfit(failed)
+        check_shape([rel for rows in members.values() for rel, _ in rows], links)
         listed = CAPTURE_TMP / 'links.json'
-        listed.write_text(json.dumps(links))
+        listed.write_text(json.dumps(sorted(links, key=lambda row: row['path'])))
         members['supporting'].append((LINKS, listed))
         for name in PARTS:
             plain = tar_bytes(members[name])
             entry = {'file': 'payload/' + name + '.tar.zst.age', 'files': len(members[name]),
                      'digest': 'tar:' + hashlib.sha256(plain).hexdigest()}
             # The restore's own check, on these very bytes: what it would refuse is never sealed.
-            validate_plain(name, entry, plain, {})
+            read_part(name, entry, plain)
             before = reusable.get(name)
             if isinstance(before, dict) and before.get('digest') == entry['digest']:
                 entry['reused'] = True
@@ -1225,10 +1261,10 @@ def validate_readable(payload: pathlib.Path, manifest: dict) -> set:
     for p, rel in walk(payload / 'readable'):
         row = listed.get(rel)
         if p.is_symlink() or not p.is_file() or row is None or _sha256(p) != row.get('sha256'):
-            raise ValueError('A readable file is not what the manifest recorded')
+            raise ValueError('readable/' + rel[:120] + ' is not what the manifest recorded')
         cls, rule = classify(rel)
         if cls == 'excluded' and rule in EXCLUSION_REASONS['credential']:
-            raise ValueError('A readable file is a credential path a restore never writes')
+            raise ValueError('readable/' + rel[:120] + ' is a credential path a restore never writes')
         found.add(rel)
     if set(listed) - found:
         raise ValueError(str(len(set(listed) - found)) + ' readable file(s) the manifest lists are missing')
@@ -1255,12 +1291,12 @@ def validate_plain(name: str, entry: dict, plain: bytes, manifest: dict) -> list
         parts = pathlib.PurePosixPath(m.name).parts
         if (not m.name or m.name.startswith('/') or '..' in parts or str(pathlib.PurePosixPath(m.name)) != m.name
                 or m.name in paths):
-            raise ValueError('Unsafe or repeated path in component ' + name)
+            raise ValueError('Unsafe or repeated path in component ' + name + ': ' + m.name[:120])
         if not (m.isfile() or m.issym()):
             raise ValueError('Unexpected member type in component ' + name)
         cls, rule = classify(m.name)
         if cls == 'excluded' and rule in EXCLUSION_REASONS['credential']:
-            raise ValueError('Component ' + name + ' holds a credential path a restore never writes')
+            raise ValueError('Component ' + name + ' holds ' + m.name[:80] + ', a credential path a restore never writes')
         paths.append(m.name)
     listed = entry.get('paths')
     if name.startswith('db-'):
@@ -1308,18 +1344,16 @@ def restore_check(payload: pathlib.Path, identity: str) -> dict:
         held |= members
         with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
             tar.extractall(out, filter='data') if hasattr(tarfile, 'data_filter') else tar.extractall(out)
-        for rel in members if name == 'databases' or name.startswith('db-') else ():
-            db = out / rel
-            con = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)
+        if name.startswith('db-'):
+            db = out / entry['paths'][0]
+            con = sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True)
             try:
                 if con.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                    raise ValueError('A restored database fails integrity_check')
+                    raise ValueError('Restored database fails integrity_check: ' + entry['paths'][0])
             finally:
                 con.close()
-            if name != 'databases' and ('rows:' + db_digest(db)) != entry['digest']:
-                raise ValueError('A restored database differs from the digest in the manifest')
-    if manifest.get('schema_version') == 3:
-        check_links(json.loads((out / LINKS).read_text()), held | readable)
+            if ('rows:' + db_digest(db)) != entry['digest']:
+                raise ValueError('Restored database digest differs from the manifest: ' + entry['paths'][0])
     probe = search_probe(out / SESSION_DB) if SESSION_DB in held else None
     return {'decrypted': sorted(manifest['components']), 'at': str(out), 'rebuild': rebuild_plan(manifest),
             'validated': {'components': len(manifest['components']), 'files': len(held), 'readable': len(readable)},
@@ -1387,10 +1421,10 @@ def retire_historical_jobs(home: pathlib.Path) -> dict | None:
     return moved
 
 
-def verify_restored(manifest: dict, before, written: dict) -> dict:
-    """The restored home read back: every readable file at its preserved digest and mode, every file of the
-    encrypted parts as it was decrypted (`written`: {path: (sha256, mode)}), cron/jobs.json inert, and the session
-    database answering the search and lineage probe exactly as the candidate did before the replacement."""
+def verify_restored(manifest: dict, before) -> dict:
+    """The restored home read back: every readable file at its preserved digest and mode,
+    cron/jobs.json inert, and the session database answering the search and lineage probe exactly as
+    the candidate did before the replacement."""
     checked = 0
     for row in manifest.get('readable', []):
         rel = row.get('path') if isinstance(row, dict) else None
@@ -1398,23 +1432,19 @@ def verify_restored(manifest: dict, before, written: dict) -> dict:
             continue
         path = HERMES_HOME / rel
         if path.is_symlink() or not path.is_file() or _sha256(path) != row.get('sha256'):
-            raise ValueError('A restored file does not hold the preserved bytes')
+            raise ValueError('The restored ' + rel[:120] + ' does not hold the preserved bytes')
         want = 0o700 if row.get('executable') else 0o600
         if stat.S_IMODE(path.stat().st_mode) != want:
-            raise ValueError('A restored file has mode ' + oct(stat.S_IMODE(path.stat().st_mode)) + ', not ' + oct(want))
+            raise ValueError('The restored ' + rel[:120] + ' has mode ' + oct(stat.S_IMODE(path.stat().st_mode)) + ', not '
+                             + oct(want))
         checked += 1
-    for rel, want in written.items():
-        path = HERMES_HOME / rel
-        if rel not in RESTORED_INERT and (path.is_symlink() or not path.is_file()
-                                          or (_sha256(path), stat.S_IMODE(path.stat().st_mode)) != want):
-            raise ValueError('A restored file differs from the backup')
     if (HERMES_HOME / 'cron/jobs.json').read_bytes() != hp.INERT_JOBS_TEXT.encode():
         raise ValueError('The restored cron/jobs.json is not the empty store')
     after = search_probe(HERMES_HOME / SESSION_DB) if before is not None else None
     if after != before:
         raise ValueError('The restored ' + SESSION_DB + ' does not answer the search and lineage probe as the candidate '
                          'did before the replacement')
-    return {'readable': checked, 'files': len(written), 'probe': after}
+    return {'readable': checked, 'probe': after}
 
 
 def rebuild_entries(manifest: dict) -> list:
@@ -1489,22 +1519,10 @@ def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) 
     keeps Hermes stopped."""
     checked = restore_check(payload, identity)
     decrypted = pathlib.Path(checked['at'])
-
-    def stop(error):
-        raise error
-    placed = list(walk(decrypted, stop))
-    if len(placed) < (checked.get('validated') or {}).get('files', 0):
-        raise ValueError('Not every decrypted file can be read; nothing was replaced')
-    live = inventory() if HERMES_HOME.exists() else {'rows': [], 'errors': []}
-    if live['errors']:
-        # Moved or overwritten, such a file would be missing from the rollback copy.
-        raise Unreadable(live['errors'], 'nothing was replaced')
     rollback.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((payload / 'manifest.json').read_text())
-    links = (json.loads((decrypted / LINKS).read_text()) if manifest.get('schema_version') == 3
-             else manifest.get('links', []))
-    moved, written = [], {}
-    for row in live['rows']:
+    moved = []
+    for row in inventory()['rows']:
         # Credentials and pairing stay; everything else moves to the rollback copy, database
         # side files included, so a stale WAL can never replay over the restored history.
         if row['class'] == 'excluded' and row['component'] in EXCLUSION_REASONS['credential']:
@@ -1536,9 +1554,7 @@ def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) 
             target.unlink()
         shutil.copyfile(p, target)
         os.chmod(target, 0o700 if rel in executable else 0o600)
-    for p, rel in placed:
-        if rel == LINKS:
-            continue
+    for p, rel in walk(decrypted):
         target = HERMES_HOME / rel
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if p.is_symlink():
@@ -1547,8 +1563,7 @@ def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) 
             shutil.copyfile(p, target)
             # The archive keeps the owner's exec bit (tar_bytes), so a script comes back runnable.
             os.chmod(target, 0o700 if p.stat().st_mode & 0o100 else 0o600)
-            written[rel] = (_sha256(p), 0o700 if p.stat().st_mode & 0o100 else 0o600)
-    for link in links:
+    for link in manifest.get('links', []):
         rel = link['path'] if isinstance(link, dict) else None
         if not rel or rel.startswith('/') or '..' in pathlib.PurePosixPath(rel).parts:
             continue
@@ -1559,9 +1574,109 @@ def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) 
     shutil.rmtree(decrypted, ignore_errors=True)
     inert = make_inert(HERMES_HOME)
     ensure_mount_points(HERMES_HOME)
-    verified = verify_restored(manifest, checked.get('probe'), written)
+    verified = verify_restored(manifest, checked.get('probe'))
     return {'restored': True, 'previous_state': str(rollback), 'replaced': len(moved), 'rebuild': rebuilt,
             'inert': inert, 'verified': verified, 'validated': checked.get('validated')}
+
+
+# ---------- a version 3 copy: read into a new folder, never into the live home ----------
+
+def copy_problem(manifest) -> str | None:
+    """Why a manifest is not exactly what a version 3 backup writes, or None: no other field is accepted."""
+    fields = {'file', 'digest', 'bytes', 'files', 'sha256'}
+    if (not isinstance(manifest, dict) or manifest.get('schema_version') != 3
+            or set(manifest) != {'schema_version', 'layout', 'recipient_sha256', 'components'}
+            or not re.fullmatch('[0-9a-f]{64}', str(manifest['recipient_sha256']))):
+        return 'its manifest does not have the fields of version 3'
+    parts = manifest['components']
+    if not isinstance(parts, dict) or set(parts) != set(PARTS) or not all(
+            isinstance(c, dict) and set(c) == fields and c['file'] == 'payload/' + name + '.tar.zst.age'
+            and all(type(c[key]) is int and c[key] >= 0 for key in ('bytes', 'files'))
+            and re.fullmatch('tar:[0-9a-f]{64}', str(c['digest'])) and re.fullmatch('[0-9a-f]{64}', str(c['sha256']))
+            for name, c in parts.items()):
+        return 'it does not hold exactly the four parts of version 3'
+    return None
+
+
+def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = None) -> dict:
+    """Decrypt a version 3 copy into `dest`, a new and empty folder, and read every file back. Without `dest` it goes
+    to a private folder and is removed again. Saved jobs and queued deliveries come back as data only."""
+    manifest = json.loads((payload / 'manifest.json').read_text())
+    problem = copy_problem(manifest)
+    if problem:
+        raise Said('This is no version 3 copy: ' + problem)
+    home = RESTORE_TMP if dest is None else dest
+    if dest is None:
+        shutil.rmtree(home, ignore_errors=True)
+    if os.path.lexists(home) and (home.is_symlink() or not home.is_dir() or any(home.iterdir())):
+        raise Said('The folder to restore into is not new and empty; nothing was written')
+    home.mkdir(mode=0o700, exist_ok=True)
+    written, databases = {}, []
+    try:
+        for name, entry in sorted(manifest['components'].items()):
+            try:
+                plain = _decrypt(payload / entry['file'], identity, name)
+            except (ValueError, subprocess.CalledProcessError):
+                raise Said('The part ' + name + ' does not decrypt with this key') from None
+            members = read_part(name, entry, plain)
+            databases += [m.name for m in members if name == 'databases']
+            with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
+                for m in members:
+                    data, mode, path = tar.extractfile(m).read(), 0o700 if m.mode & 0o100 else 0o600, home / m.name
+                    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with open(path, 'xb') as f:          # a second place for one path stops here
+                        f.write(data)
+                    os.chmod(path, mode)
+                    written[m.name] = (hashlib.sha256(data).hexdigest(), mode)
+        if written.pop(LINKS, None) is None:
+            raise Said('The copy has no list of links')
+        links = json.loads((home / LINKS).read_text())
+        (home / LINKS).unlink()
+        check_shape(written, links)
+        for rel in databases:
+            con = sqlite3.connect((home / rel).as_uri() + '?mode=ro', uri=True)
+            try:
+                if con.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                    raise Said('A restored database is damaged')
+            finally:
+                con.close()
+        try:
+            probe = search_probe(home / SESSION_DB) if SESSION_DB in written else None
+        except (ValueError, sqlite3.Error):
+            raise Said('The restored sessions do not answer the search check') from None
+        # Old jobs and deliveries end where nothing runs them, in a folder no earlier restore used.
+        used = [int(rel.split('/')[2]) for rel in written if re.match(INERT_DIR + '/[0-9]{1,9}/', rel)]
+        folder, jobs = INERT_DIR + '/' + str(max(used, default=0) + 1) + '/', None
+        empty = hp.INERT_JOBS_TEXT.encode()
+        for rel in RESTORED_INERT:
+            if rel in written and written[rel][0] != hashlib.sha256(empty).hexdigest():
+                final = folder + pathlib.PurePosixPath(rel).name
+                (home / final).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.rename(home / rel, home / final)
+                written[final] = written.pop(rel)
+                jobs = count_jobs(home / final) if rel == 'cron/jobs.json' else jobs
+        if 'cron/jobs.json' not in written:
+            (home / 'cron').mkdir(mode=0o700, exist_ok=True)
+            (home / 'cron/jobs.json').write_bytes(empty)
+            os.chmod(home / 'cron/jobs.json', 0o600)
+            written['cron/jobs.json'] = (hashlib.sha256(empty).hexdigest(), 0o600)
+        for row in links:
+            (home / row['path']).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (home / row['path']).symlink_to(row['target'])
+
+        def stop(error):
+            raise error
+        found = {rel: os.readlink(p) if p.is_symlink() else (_sha256(p), stat.S_IMODE(p.stat().st_mode))
+                 for p, rel in walk(home, stop)}
+        wanted = {**written, **{row['path']: row['target'] for row in links}}
+        wrong = sum(found.get(rel) != wanted.get(rel) for rel in {*found, *wanted})
+        if wrong:
+            raise Said(str(wrong) + ' restored file(s) or link(s) differ from the backup')
+        return {'files': len(written), 'links': len(links), 'databases': len(databases), 'jobs': jobs,
+                'kept': sum(rel.startswith(folder) for rel in written), 'probe': probe}
+    finally:
+        if dest is None:
+            shutil.rmtree(home, ignore_errors=True)
 
 
 # ---------- the protected environment's files ----------
@@ -1994,26 +2109,26 @@ def main(argv=None) -> int:
         elif cmd == 'capture':
             previous = json.loads(pathlib.Path(args[2]).read_text()) if len(args) > 2 else {}
             result = capture(pathlib.Path(args[0]), args[1], previous)
-        elif cmd in ('restore-check', 'restore-apply'):
+        elif cmd in ('restore-check', 'restore-apply', 'restore-copy'):
             identity = sys.stdin.read()
             if not identity.startswith('AGE-SECRET-KEY-'):
-                raise ValueError('expected an age identity on stdin')
-            result = (restore_check(pathlib.Path(args[0]), identity) if cmd == 'restore-check'
-                      else restore_apply(pathlib.Path(args[0]), identity, pathlib.Path(args[1])))
+                raise Said('expected an age identity on stdin')
+            if cmd == 'restore-copy':
+                result = read_copy(pathlib.Path(args[0]), identity, pathlib.Path(args[1]) if len(args) > 1 else None)
+            elif json.loads((pathlib.Path(args[0]) / 'manifest.json').read_text()).get('schema_version') == 3:
+                raise Said('a version 3 copy is restored only into a new folder')
+            else:
+                result = (restore_check(pathlib.Path(args[0]), identity) if cmd == 'restore-check'
+                          else restore_apply(pathlib.Path(args[0]), identity, pathlib.Path(args[1])))
         else:
-            print('usage: ce-assist-state seed|compat|backup|inventory|capture|restore-check|restore-apply|effective|guarded|'
+            print('usage: ce-assist-state seed|compat|backup|inventory|capture|restore-check|restore-apply|restore-copy|effective|guarded|'
                   'messaging-skips|telegram-ready|migrate-env|retire-delivery|protect-paths|render-env',
                   file=sys.stderr)
             return 2
     except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.CalledProcessError, tarfile.TarError) as e:
-        text = str(e)
-        if cmd in ('inventory', 'capture', 'restore-check', 'restore-apply'):
-            # No name of the home in a message: only this program's own words, or the system's.
-            text = (e.strerror or '' if isinstance(e, OSError) else '' if isinstance(
-                e, (KeyError, UnicodeError, tarfile.TarError, subprocess.CalledProcessError)) else text)
-        result = {'error': type(e).__name__ + ': ' + text[:400]}
-        if isinstance(e, Unreadable):
-            result['names'] = e.names
+        result = {'error': type(e).__name__ + ': ' + str(e)[:400]}
+        if cmd in ('inventory', 'capture', 'restore-copy'):
+            result = {'error': safe_error(e), 'names': list(getattr(e, 'names', ()))}
         if cmd == 'retire-delivery' and isinstance(e, DeliveryRetirementRefused):
             result['refused'] = e.code
         print(json.dumps(result))

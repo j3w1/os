@@ -929,14 +929,16 @@ the commit and the messages name no file, folder, database or link. It commits w
 from a fresh clone. An unchanged state makes no commit. Remote edits, a lost push answer, storage
 over the cap and an incomplete capture all stop safely without advancing `main`.
 
-- **What cannot be read stops it.** A file, a folder or a database that is unreadable, busy or damaged stops the
-  backup before a commit. The message gives the number; the names are in
+- **What cannot be read stops it.** A file, a folder or a database that is unreadable, busy or damaged, or that a
+  restore would refuse, stops the backup before a commit. The message gives the number; the names are in
   `/var/lib/ce-dev/hermes/preserve-unreadable.txt`, which only root can read and each run replaces.
 - **Checked before the upload.** The restore's own check runs on each archive before it is encrypted, and root
-  uploads only the four files, and only when each starts as an age file does.
+  uploads only the four files, and only when each starts as an age file does. The manifest records each encrypted file's
+  SHA-256, and what Git is about to commit is compared with what was checked.
 - **Encrypted component reuse.** Preservation records a SHA-256 fingerprint of the public
   recovery recipient. It reuses a component only when the fingerprint matches and the
-  unencrypted archive is byte for byte the same. A missing or different fingerprint requires a fresh encrypted copy of
+  unencrypted archive is byte for byte the same, and only while `main` still names the encrypted object the
+  manifest records. A missing or different fingerprint requires a fresh encrypted copy of
   every component in the new snapshot. Budget for the sum of those new encrypted sizes
   in addition to the stored history. If there is insufficient headroom, the last published
   snapshot stays available. Existing snapshots open with the identities used to encrypt
@@ -1005,15 +1007,18 @@ sudo omctl host hermes restore --import ~/hermes-export --target scratch apply  
    `EXPORT.json` SHA-256 it prints with the exporting workstation's. The key stays.
 5. `--target scratch apply` imports into `/home/ce-hermes-preserve/scratch/ID/home`, in a unit that
    sees only the clone and that folder: never the live home, no network, and Hermes keeps running.
-   The checks run again on the result. The scratch home stays until the next scratch import.
+   The checks run on the result. A version 3 copy stays there: the next import refuses until you removed it, and
+   prints the command. A version 2 copy stays until the next scratch import.
 
 Once an import `apply` has decrypted with the transport key, the key is destroyed, whatever happens
 next; a further import needs `--import-prepare` and a new export.
 
-**Replacing the live state:** prepare and export again, then
+**Replacing the live state with a version 3 copy** is done by hand:
+[Put a restored copy in place](#put-a-restored-copy-in-place). `--target live` refuses it before anything changes.
+
+**Replacing the live state with a version 2 copy:** prepare and export again, then
 `sudo omctl host hermes restore --import ~/hermes-export --target live apply`. It asks
-`RESTORE-HERMES` and keeps a rollback copy in `/home/ce-hermes-preserve/restore-rollback/ID`. It
-stops before it moves anything when a live file cannot be read. It leaves Hermes paused (schedules and new Telegram turns) until you run `hermes resume`
+`RESTORE-HERMES` and keeps a rollback copy in `/home/ce-hermes-preserve/restore-rollback/ID`. It leaves Hermes paused (schedules and new Telegram turns) until you run `hermes resume`
 inside chat. Sign in and pair again if needed. A failure leaves Hermes stopped and disabled, and
 `sudo omctl host hermes status` shows the hold.
 
@@ -1029,20 +1034,55 @@ the import preview says when a release no longer holds the recorded bytes:
 `payload/*.tar.zst.age` of the revision, plus `EXPORT.json`. Any machine where you hold the identity
 can do it; `Export-HermesRestore.ps1` is the reviewed form.
 
-### What a restore proves before it replaces anything
+### Put a restored copy in place
 
-The decrypted candidate is checked before anything is replaced, and the result again after:
+A version 3 copy is restored only into a new folder. These steps put it into the live Hermes by hand. **The whole
+way has not been carried out yet**; one safe command follows with [#337](https://github.com/j3w1/os/issues/337).
+Stop at the first check that does not hold; until step 7 nothing is lost, and "Way back" undoes it.
+
+1. Import with `--target scratch apply` (above). Check: it prints `Read back` with the number of files. Put the
+   folder it names into a variable: `NEW=/home/ce-hermes-preserve/scratch/ID`
+2. `sudo omctl host hermes stop apply`. Check: `systemctl is-active ce-hermes.service` prints `inactive`.
+3. Only with the administrator set up: `sudo omctl host admin stop apply`, so that nothing requested before runs
+   afterwards. Check: `sudo omctl host admin status` says stopped.
+4. `sudo mv -nT /home/ce-hermes/.hermes /home/ce-hermes/.hermes-before`. Check:
+   `sudo test ! -e /home/ce-hermes/.hermes && echo moved` prints `moved`.
+5. `sudo mv -nT "$NEW/home" /home/ce-hermes/.hermes`. Check:
+   `sudo stat -c '%U %a' /home/ce-hermes/.hermes` prints `ce-hermes 700`.
+6. Take the logins and pairings of the old home, which are never in a backup:
+
+   ```bash
+   sudo -u ce-hermes sh -c 'cd /home/ce-hermes/.hermes-before && for p in .env user.env auth.json \
+     .anthropic_oauth.json mcp-tokens auth vault browser-profile state-snapshots platforms/whatsapp/session \
+     platforms/pairing pairing; do if [ -e "$p" ]; then cp -a --parents "$p" /home/ce-hermes/.hermes/ || exit 1; fi; done; echo copied'
+   ```
+
+   Check: it prints `copied`. On a rebuilt machine there may be none; sign in and pair again after step 7.
+7. `sudo omctl host hermes start apply`. It creates the protected mount points itself. Check: it reports the
+   boundary probe as passed, and `sudo omctl host hermes status` shows Hermes running.
+8. Only after step 3: `sudo omctl host admin resume apply`. Check: `sudo omctl host admin status`.
+9. Open a chat and ask for something from an old session. When all is right: `sudo rm -r "$NEW"`, and later
+   `sudo rm -r /home/ce-hermes/.hermes-before`.
+
+**Way back**, at any point after step 4: `sudo omctl host hermes stop apply`, move `/home/ce-hermes/.hermes` aside
+if it is there (`sudo mv -nT /home/ce-hermes/.hermes /home/ce-hermes/.hermes-failed`), then
+`sudo mv -nT /home/ce-hermes/.hermes-before /home/ce-hermes/.hermes` and go on at step 7.
+
+<a id="what-a-restore-proves-before-it-replaces-anything"></a>
+
+### What a restore proves
+
+The decrypted copy is checked before it is used, and the restored files again after:
 
 | Check | Fails when |
 |---|---|
 | Plaintext | A component's digest differs from the manifest; a member is not where, or not as many as, the manifest says; a path repeats; a member is a credential path (`.env`, `auth.json`, …) a restore keeps |
-| Links | The list of links names a credential, or the place of another file |
+| Shape (version 3) | The folder is not new and empty, the manifest has another field, a path lies below a file or a link, or a link names a credential |
 | Readable tree (version 2) | A file is missing, extra, or not at its recorded digest |
 | Databases | `integrity_check` fails, or in a version 2 copy the row digest differs |
-| Live files | A file or folder of the home being replaced cannot be read |
 | Search | Full-text search does not return each of up to five known messages, spread over the whole history, for its own longest plain word |
 | Lineage | A session names a parent that does not exist, a chain loops, or a message has no session |
-| Result | A restored file differs from the decrypted one or has another mode, `cron/jobs.json` is not the empty store, or the restored `state.db` answers the search and lineage checks differently from the candidate |
+| Result | A restored file differs from the decrypted one or has another mode, `cron/jobs.json` is not the empty store, or, in a version 2 copy, the restored `state.db` answers the search and lineage checks differently from the candidate |
 
 The queries come from the data itself, never from a model, and the output is counts, message ids
 and digests, never a message, a title or a session id. If Hermes's own markers say its search index
@@ -1055,8 +1095,8 @@ A restored home never runs anything from before. `cron/jobs.json` and the cron d
 (`cron/deliveries.db`) move to `cron/restored-inert/N/`, a new N each restore, and `cron/jobs.json`
 is the empty store again. The restore prints how many jobs it kept; re-create deliberately what you
 still want. A restore never revives monitoring. The protected environment's mount points (`.env`,
-`.op.env`, `profiles/`) are recreated as `ce-hermes`. If the administrator is
-set up, a live restore first moves its epoch, so no operation requested before the restore starts
+`.op.env`, `profiles/`) are recreated as `ce-hermes`, for a version 3 copy by the next start. If the administrator is
+set up, a live restore of a version 2 copy first moves its epoch, so no operation requested before the restore starts
 after it; if the epoch cannot move, nothing is restored.
 
 ### When the disk fills or GitHub refuses
@@ -1117,8 +1157,9 @@ sudo omctl host hermes recover apply      # with the key: the transport key and 
    which can still write.
 2. Run `recover apply` again. It finds the latest preservation on `main`, prepares the transport key
    and prints the `Export-HermesRestore.ps1` command for that revision. Export on your workstation, copy the
-   folder here and [import it](#restore-decrypt-on-laptop-1-import-here): with `--target scratch` first
-   if you want to look, then, after preparing and exporting again, with `--target live`.
+   folder here and [import it](#restore-decrypt-on-laptop-1-import-here) with `--target scratch`. `recover` ends
+   there: [put the copy in place](#put-a-restored-copy-in-place) by hand. An older copy of version 2 goes in with
+   `--target live`, after preparing and exporting again.
 3. Sign Codex in again and store the Telegram bot token with `telegram apply`: they are never
    preserved.
 

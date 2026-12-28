@@ -1,7 +1,7 @@
 """`omctl host hermes preserve|restore`: publish and recover OM Hermes personal state.
 
-Readable persona, memory and skills go to ordinary Git; each history store goes to Git LFS
-as one age-encrypted component, to the private state repository's main. Manual only:
+Four age-encrypted parts hold everything and go to Git LFS, to the private state repository's main;
+nothing of them is readable there, and no name of a file leaves them (os#263). Manual only:
 nothing schedules it, and ordinary Hermes updates never need it.
 
 Split of work: the snapshot is built as ce-hermes in a PrivateNetwork unit (SQLite backup,
@@ -55,11 +55,14 @@ import (docs/agents/HERMES.md, "Preservation and restore"):
     sudo omctl host hermes restore --import-prepare        # a transport key; prints its recipient
     pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision <commit> -Recipient <age1...> -Identity <file> -Out <dir> -Repository "<your state repository>" -Apply
     Use state_repo in /etc/ce-dev/hermes.json for the repository.
-    sudo omctl host hermes restore --import <dir> --target scratch apply   # or --target live
+    sudo omctl host hermes restore --import <dir> --target scratch apply
+
+That ends in a new folder. Putting it into the running Hermes is done by hand: docs/agents/HERMES.md,
+"Put a restored copy in place".
 
 Credentials and the Telegram bot token are never preserved: sign in and store the token again
 afterwards (`sudo omctl host hermes telegram apply`).
-A restored Hermes is paused (schedules and new turns) until you run `hermes resume` in chat.
+Jobs and deliveries of the copy come back as data only: none of them runs.
 """
 
 
@@ -430,7 +433,7 @@ def unreadable(names) -> str:
         return ''
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic(path, ''.join(json.dumps(str(name)) + '\n' for name in names), 0o600)
-    return str(len(names)) + ' file(s) cannot be read; their names are in ' + str(path) + ' (only root can read it)'
+    return str(len(names)) + ' file(s) or folder(s) cannot be backed up or restored; their names are in ' + str(path) + ' (only root can read it)'
 
 
 def render_inventory(inv) -> list[str]:
@@ -568,7 +571,7 @@ def capture(staging, recipient, previous) -> dict:
     except (ValueError, IndexError):
         full = DISK_FULL.search(err + out)
         raise Refused('The capture failed (exit code ' + str(rc) + ')' + (': ' + full[0] if full else '') + '.') from None
-    problem = unreadable(result.get('errors')) or result.get('error')
+    problem = unreadable(result.get('errors') or result.get('names')) or result.get('error')
     if rc or problem or result.get('complete') is not True:
         raise Refused('Capture incomplete; nothing was published: ' + str(problem)[:400] + '.')
     return result
@@ -610,29 +613,24 @@ def staged(staging, name=None, limit=512 * 1024**2):
             os.close(handle)
 
 
-def checked_parts(result) -> dict:
-    """The capture's answer: exactly the four parts, each with a digest and a count."""
-    import ce_hermes_state as state
-    parts = result.get('components')
-    if (not isinstance(parts, dict) or set(parts) != set(state.PARTS) or not all(
-            isinstance(c, dict) and c.get('file') == 'payload/' + name + '.tar.zst.age' and type(c.get('files')) is int
-            and c['files'] >= 0 and re.fullmatch(r'tar:[0-9a-f]{64}', str(c.get('digest'))) for name, c in parts.items())):
-        raise Refused('The capture sent a malformed answer; nothing was published.')
-    return parts
-
-
 def capture_previous(repo, head) -> dict:
-    """The published recipient fingerprint and component digests."""
+    """The published recipient fingerprint and the parts that may be reused: only of a version 3 manifest, and only
+    where the published pointer names the very object the manifest records. Every other part is sealed again."""
+    import ce_hermes_state as state
     prev = previous_manifest(repo, head)
-    components = prev.get('components') if isinstance(prev.get('components'), dict) else {}
-    return {'components': components, 'recipient_sha256': prev.get('recipient_sha256')}
+    proven = {}
+    for name, c in prev['components'].items() if state.copy_problem(prev) is None else ():
+        pointer = POINTER.fullmatch(git(repo, REPO_DIR, 'show', head + ':' + c['file'], check=False).stdout)
+        if pointer and (pointer[1], int(pointer[2])) == (c['sha256'], c['bytes']):
+            proven[name] = c
+    return {'components': proven, 'recipient_sha256': prev.get('recipient_sha256')}
 
 
-def manifest_of(parts, sizes, recipient_sha256) -> dict:
+def manifest_of(parts, recipient_sha256) -> dict:
     """No timestamps: an unchanged state must produce an unchanged manifest. Version 3 (os#263): four encrypted parts
     and no name of a file, a folder, a database or a link, because names can carry identities."""
     return {'schema_version': 3, 'layout': 'payload/*.tar.zst.age (Git LFS)', 'recipient_sha256': recipient_sha256,
-            'components': {name: {'file': c['file'], 'digest': c['digest'], 'bytes': sizes[name], 'files': c['files']}
+            'components': {name: {key: c.get(key) for key in ('file', 'digest', 'bytes', 'files', 'sha256')}
                            for name, c in sorted(parts.items())}}
 
 
@@ -643,36 +641,35 @@ AGE_HEADER = b'age-encryption.org/v1\n-> '
 def publish(repo, branch, head, staging, result, settings) -> int:
     # Everything the capture sent is checked, and the manifest built, before the repository
     # changes: a refusal leaves it as it was.
-    previous = capture_previous(repo, head)
-    parts = checked_parts(result)
-    old = previous['components']
-    recipient_sha256 = hp.recipient_sha256(settings['age_recipient'])
-    payload, sizes, reused = {}, {}, {}
+    import ce_hermes_state as state
+    previous, parts = capture_previous(repo, head), result.get('components')
+    recipient_sha256, payload = hp.recipient_sha256(settings['age_recipient']), {}
+    if not isinstance(parts, dict) or not all(isinstance(c, dict) for c in parts.values()):
+        raise Refused('The capture sent a malformed answer; nothing was published.')
     for name, c in parts.items():
-        rel = c['file']
         if c.get('reused'):
             if previous.get('recipient_sha256') != recipient_sha256:
                 raise Refused('Cannot reuse component ' + name
                               + ' without proof of its recovery recipient; nothing was published.')
-            prior = old.get(name)
-            if not isinstance(prior, dict) or any(prior.get(key) != c[key] for key in ('digest', 'file', 'files')):
+            prior = previous['components'].get(name)
+            if prior is None or any(prior[key] != c.get(key) for key in ('digest', 'file', 'files')):
                 raise Refused('Component ' + name + ' was marked unchanged but the published copy is missing.')
-            pointer = _blob(repo, REPO_DIR, head, rel)
-            match = POINTER.fullmatch(pointer)
-            if not match:
-                raise Refused('The published component ' + name + ' has no LFS pointer.')
-            sizes[name] = int(match[2])
-            reused[rel] = pointer
+            c.update(bytes=prior['bytes'], sha256=prior['sha256'])
+    manifest = manifest_of(parts, recipient_sha256)
+    if state.copy_problem(manifest):
+        raise Refused('The capture sent a malformed answer; nothing was published.')
+    for name, c in parts.items():
+        if c.get('reused'):
             continue
-        payload[rel] = staged(staging, rel[len('payload/'):])
-        sizes[name] = len(payload[rel])
-        if not payload[rel].startswith(AGE_HEADER):
+        data = payload[c['file']] = staged(staging, c['file'][len('payload/'):])
+        if not data.startswith(AGE_HEADER):
             raise Refused('The part ' + name + ' is not encrypted; nothing was published.')
-        if (c.get('bytes'), c.get('sha256')) != (sizes[name], hashlib.sha256(payload[rel]).hexdigest()):
+        if (c['bytes'], c['sha256']) != (len(data), hashlib.sha256(data).hexdigest()):
             raise Refused('The part ' + name + ' is not the file the capture sealed; nothing was published.')
     if {'payload/' + name for name in staged(staging)} != set(payload):
         raise Refused('The capture left other files than its parts; nothing was published.')
-    manifest_text = json.dumps(manifest_of(parts, sizes, recipient_sha256), indent=2, sort_keys=True) + '\n'
+    texts = {'manifest.json': json.dumps(manifest, indent=2, sort_keys=True) + '\n', 'RESTORE.md': RESTORE_TEXT,
+             '.gitattributes': LFS_PATTERN}
     commit = None
     try:
         with phase('write', 'unchanged'):
@@ -685,21 +682,18 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                     p.unlink()
             for rel, data in payload.items():
                 (REPO_DIR / rel).write_bytes(data)
-            atomic(REPO_DIR / 'manifest.json', manifest_text, 0o644)
-            atomic(REPO_DIR / 'RESTORE.md', RESTORE_TEXT, 0o644)
-            atomic(REPO_DIR / '.gitattributes', LFS_PATTERN, 0o644)
+            for rel, text in texts.items():
+                atomic(REPO_DIR / rel, text, 0o644)
             git(repo, REPO_DIR, 'add', '-A')
-            for rel, pointer in reused.items():
-                if git(repo, REPO_DIR, 'show', ':' + rel).stdout != pointer:
-                    raise Refused('Reused component ' + rel + ' differs from the published LFS pointer.')
+            git(repo, REPO_DIR, 'add', '-f', '--', *texts, 'payload')       # an ignore rule never drops a part
+            index = {rel: git(repo, REPO_DIR, 'show', ':' + rel, check=False).stdout for rel in [*texts, *keep]}
+            pointers = {rel: POINTER.fullmatch(index[rel]) for rel in keep}
+            if any(index[rel] != text for rel, text in texts.items()) or not all(
+                    pointers[c['file']] and (pointers[c['file']][1], int(pointers[c['file']][2])) == (c['sha256'], c['bytes'])
+                    for c in parts.values()):
+                raise Refused('What Git would commit is not what was checked; nothing was published.')
             if git(repo, REPO_DIR, 'diff', '--cached', '--quiet', check=False).returncode != 0:
-                staged_sizes = {}
-                for rel in payload:
-                    text = git(repo, REPO_DIR, 'show', ':' + rel).stdout
-                    m = POINTER.fullmatch(text)
-                    if not m:
-                        raise Refused('The encrypted component ' + rel + ' was not stored as an LFS pointer.')
-                    staged_sizes[m[1]] = int(m[2])
+                staged_sizes = {c['sha256']: c['bytes'] for c in parts.values() if c['file'] in payload}
                 usage = require_lfs_headroom(repo, settings['lfs_cap_bytes'], staged_sizes)
                 message = ('Preserve OM Hermes state ' + iso_now().strftime('%Y-%m-%d %H:%M UTC') + '\n\n'
                            + str(len(parts)) + ' encrypted parts (' + str(len(payload)) + ' changed).\n'
@@ -864,6 +858,9 @@ def manifest_problem(manifest) -> str | None:
         # unusable commit. Only a newer version stops it (a newer CE wrote it).
         newer = not (isinstance(version, int) and version < 2)
         return ('unknown' if newer else 'older') + ' schema_version ' + repr(version)[:20]
+    if version == 3:
+        import ce_hermes_state as state
+        return state.copy_problem(manifest)
     for key in ('reconstructible', 'stock_earlier'):
         entries = manifest.get(key, [])
         if not isinstance(entries, list):
@@ -878,9 +875,6 @@ def manifest_problem(manifest) -> str | None:
     for name, c in components.items():
         if not isinstance(c, dict) or not str(c.get('file', '')).startswith('payload/') or not c.get('digest'):
             return 'component ' + str(name)[:40] + ' is malformed'
-    if version == 3:
-        import ce_hermes_state as state
-        return None if set(components) == set(state.PARTS) else 'it does not hold exactly the four parts'
     if not isinstance(manifest.get('readable'), list):
         return 'its readable list is malformed'
     return None
@@ -1008,8 +1002,13 @@ def import_steps(revision='COMMIT', *, repo=None) -> str:
             + ' -Recipient <that recipient> -Identity <your recovery identity file> -Out <folder>'
             + hp.restore_repository_option(repo)
             + '  3. Copy <folder> here, then: sudo omctl host hermes restore --import <folder> --target scratch apply\n'
-            '  4. To replace the live state: steps 1 and 2 again, then the same import with --target live apply '
-            '(RESTORE-HERMES).')
+            '  4. Only for a copy of version 2, to replace the live state: steps 1 and 2 again, then the same import with --target live apply '
+            '(RESTORE-HERMES). ' + BY_HAND)
+
+
+#: Said wherever a restore is explained: a version 3 copy never replaces the live Hermes by a command.
+BY_HAND = ('A backup of version 3 ends in a new folder; no command puts it into the live Hermes. That is done by hand: '
+           'docs/agents/HERMES.md, "Put a restored copy in place".')
 
 
 def restore_main(revision, do_apply) -> int:
@@ -1170,6 +1169,10 @@ def stage_import(folder: pathlib.Path, doc: dict, clone: pathlib.Path, manifest:
                 tmp.unlink()
 
 
+#: Marks a scratch import of version 3: the only plain copy there is until it is put in place by hand.
+KEPT = 'KEEP-UNTIL-IN-PLACE'
+
+
 def scratch_root() -> pathlib.Path:
     return hp.PRESERVE / 'scratch'
 
@@ -1205,11 +1208,20 @@ def probe_summary(probe) -> str:
 def check_lines(check) -> list[str]:
     """What restore-check proved, in plain words: counts only, never a message."""
     v = check.get('validated') or {}
-    out = ['  Validated            ' + str(v.get('components', 0)) + ' components (' + str(v.get('files', 0)) + ' files)'
-           + (' and ' + str(v['readable']) + ' readable files' if v.get('readable') else '') + ', exactly as the manifest recorded']
+    out = ['  Validated            ' + str(v.get('components', 0)) + ' components (' + str(v.get('files', 0)) + ' files) and '
+           + str(v.get('readable', 0)) + ' readable files, exactly as the manifest recorded']
     probe = check.get('probe')
     out.append('  Search and lineage   ' + (probe_summary(probe) if probe else 'no session database in this revision'))
     return out + rebuild_lines(check.get('rebuild') or {})
+
+
+def copy_lines(result) -> list[str]:
+    """What a version 3 copy proved, read back in its new folder: counts only."""
+    return ['  Read back            ' + str(result['files']) + ' files, ' + str(result['links']) + ' links and '
+            + str(result['databases']) + ' databases, exactly as backed up',
+            '  Search and lineage   ' + (probe_summary(result['probe']) if result['probe'] else 'no session database in this copy'),
+            '  Kept as data only    ' + str(result['kept']) + ' store(s) of old jobs and deliveries'
+            + (' with ' + str(result['jobs']) + ' job(s)' if result['jobs'] else '') + '; none of them runs']
 
 
 def restored_lines(result) -> list[str]:
@@ -1224,7 +1236,7 @@ def restored_lines(result) -> list[str]:
                    + ': nothing restored runs or is sent. Re-create deliberately what you still want.')
     verified = result.get('verified') or {}
     if verified:
-        out.append('  Read back            ' + str(verified.get('readable', 0) + verified.get('files', 0)) + ' files at their digests and '
+        out.append('  Read back            ' + str(verified.get('readable', 0)) + ' readable files at their digests and '
                    'modes' + ('; ' + probe_summary(verified['probe']) if verified.get('probe') else ''))
     return out
 
@@ -1245,6 +1257,9 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
         raise Refused('OM Hermes is not installed; nothing to import into.')
     if not hp.DEPLOY_KEY.is_file():
         raise Refused('No preservation deploy key on this machine: run sudo omctl host hermes recover apply first.')
+    for old in scratch_root().glob('*/' + KEPT) if do_apply and target == 'scratch' else ():
+        raise Refused('The copy restored last is still in ' + str(old.parent) + ' and may be needed. When it is in place or '
+                      'no longer wanted: sudo rm -r ' + str(old.parent) + '. Nothing was imported.')
     key = transport()
     folder = pathlib.Path(folder)
     doc, digest = read_export(folder)
@@ -1262,6 +1277,8 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
         why = preservation_problem(repo, clone, revision)
         if why:
             raise Refused(revision[:12] + ' is not an OM Hermes preservation (' + why + '); nothing was imported.')
+        if target == 'live' and json.loads((clone / 'manifest.json').read_text())['schema_version'] == 3:
+            raise Refused('Nothing was changed. ' + BY_HAND + ' Import it with --target scratch first.')
         if hashlib.sha256((clone / 'manifest.json').read_bytes()).hexdigest() != doc['manifest_sha256']:
             raise Refused('The export was made from another manifest than ' + revision[:12] + ' holds; nothing was imported.')
     clone, used = fetch_revision(repo, revision, check=shape, lfs=False), False
@@ -1271,16 +1288,17 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
         when = describe(repo, clone, revision, 'OM Hermes IMPORT ' + ('' if do_apply else 'PREVIEW ') + 'into the '
                         + ('isolated scratch home' if target == 'scratch' else 'LIVE home'))
         echo('  Export SHA-256       ' + digest + ' (compare with what Export-HermesRestore.ps1 printed)')
-        props, env = isolated(clone)
+        props, env, newer = *isolated(clone), manifest['schema_version'] == 3
         used = True
-        rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'), 'restore-check',
-                                      str(clone)], props=props, env=env, stdin=key['identity'] + '\n', timeout=1800)
+        rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'),
+                                      'restore-copy' if newer else 'restore-check', str(clone)], props=props, env=env,
+                                     stdin=key['identity'] + '\n', timeout=1800)
         check = state_json(rc, out, err)
         if rc or check.get('error'):
             raise Refused('The export did not decrypt and validate: ' + str(check.get('error'))[:300] + '. Nothing was '
                           'imported.')
-        echo('✓ Decrypted with the transport key and validated privately: ' + ', '.join(check['decrypted']))
-        for line in check_lines(check):
+        echo('✓ Decrypted with the transport key and validated privately: ' + ', '.join(sorted(manifest['components'])))
+        for line in copy_lines(check) if newer else check_lines(check):
             echo(line)
         if target == 'live':
             rc, out, _ = upd.as_hermes(['/usr/bin/du', '-sb', str(hp.HERMES_HOME)], timeout=120)
@@ -1291,7 +1309,7 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
                  'sudo omctl host hermes restore --import ' + str(folder) + ' --target ' + target + ' apply')
             return 0
         if target == 'scratch':
-            return import_scratch(clone, key['identity'], revision)
+            return import_scratch(clone, key['identity'], revision, newer)
         from ce_manage import confirm
         confirm('Replace OM Hermes personal state with ' + revision[:12] + ' from the export ' + digest[:12] + '…? A local '
                 'rollback copy is kept; credentials and pairing stay as they are and must be redone if missing.',
@@ -1305,7 +1323,7 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
             echo('Destroyed the transport key: a further import needs --import-prepare and a new export.')
 
 
-def import_scratch(clone, identity, revision) -> int:
+def import_scratch(clone, identity, revision, newer=False) -> int:
     """The import applied to an isolated scratch home, by the same restore-apply as a live restore,
     in a unit that sees only the clone and the scratch folder: never the live home, no network,
     Hermes untouched. The probes run on the result there. It stays for inspection until the next
@@ -1320,19 +1338,27 @@ def import_scratch(clone, identity, revision) -> int:
     base = root / uuid.uuid4().hex[:12]
     base.mkdir(parents=True, mode=0o700)
     os.chown(base, *upd.account())
+    if newer:
+        (base / KEPT).touch(mode=0o600)
     props, env = isolated(clone, base)
-    rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'), 'restore-apply',
-                                  str(clone), str(base / 'rollback')], props=props, env=env, stdin=identity + '\n',
+    rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'),
+                                  *(['restore-copy', str(clone), str(base / 'home')] if newer else
+                                    ['restore-apply', str(clone), str(base / 'rollback')])], props=props, env=env, stdin=identity + '\n',
                                  timeout=1800)
     result = state_json(rc, out, err)
     if rc or result.get('error'):
+        (base / KEPT).unlink(missing_ok=True)           # a failed copy is no copy to keep
         with contextlib.suppress(OSError):
             record({'kind': 'import', 'target': 'scratch', 'result': 'failed', 'commit': revision, 'home': str(base / 'home')})
         raise Refused('The import into the scratch home failed: ' + str(result.get('error'))[:300] + '. What it reached '
                       'is kept in ' + str(base) + '; the live home and Hermes were not touched.')
     record({'kind': 'import', 'target': 'scratch', 'result': 'imported', 'commit': revision, 'home': str(base / 'home'),
-            'jobs_inert': (result.get('inert') or {}).get('jobs'), 'probe': bool((result.get('verified') or {}).get('probe'))})
+            'jobs_inert': (result if newer else result.get('inert') or {}).get('jobs'),
+            'probe': bool((result if newer else result.get('verified') or {}).get('probe'))})
     echo('✓ Imported ' + revision[:12] + ' into the scratch home ' + str(base / 'home') + '.')
+    if newer:
+        echo('\n'.join([*copy_lines(result), 'The live home and Hermes were not touched. ' + BY_HAND]))
+        return 0
     for line in restored_lines(result) + rebuild_lines(result.get('rebuild') or {}):
         echo(line)
     echo('The live home and Hermes were not touched. To replace the live state, prepare and export again, then: '
@@ -1411,6 +1437,7 @@ def recover_main(do_apply) -> int:
         echo('No changes made. sudo omctl host hermes recover apply prepares the transport key (step 1) and prints '
              'the workstation export for this revision.\n' + import_steps(commit, repo=repo))
         return 0
+    echo(BY_HAND)
     return import_prepare(commit, repo=repo)
 
 

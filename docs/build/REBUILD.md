@@ -340,8 +340,10 @@ a sandbox, and no API key replaces a subscription login.
    ```bash
    sudo omctl host hermes start apply
    sudo omctl host hermes recover apply        # first run: creates the deploy key and prints the gh steps
-   sudo omctl host hermes recover apply        # then: restores the latest preserved state
+   sudo omctl host hermes recover apply        # then: prints how to export and import the latest copy
    ```
+
+   The import ends in a new folder; [put it in place](../agents/HERMES.md#put-a-restored-copy-in-place) by hand.
 
    Its Codex sign-in and Telegram bot token are never preserved; redo them as [HERMES.md](../agents/HERMES.md#set-it-up) describes.
 
