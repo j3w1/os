@@ -1177,6 +1177,37 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
                                 uids,
                             )
 
+        # Load all three browser modules fresh in a child process under a second owner/home (alex, /srv/alex)
+        # so module-level OWNER/HOME/PRINCIPALS are proved to come from settings rather than built-in 'j3w1'.
+        child_code = f"""
+import json, sys
+sys.path.insert(0, {str(support.ROOT / 'kit/lib')!r})
+import om_settings as s
+snap = dict(s.fallback_values(), owner_name='Alex', linux_user='alex', github_user='alex-dev', home='/srv/alex')
+s.core_snapshot = lambda: snap
+import om_browser_ctl as ctl
+import om_browser_ctl.peers as p
+import om_browser_launch as ln
+print(json.dumps({{
+    'ctl_owner': ctl.OWNER,
+    'ctl_home': str(ctl.HOME),
+    'peers_owner': p.OWNER,
+    'peers_principal_owner': p.PRINCIPALS['owner'][1],
+    'launch_owner': ln.OWNER,
+    'launch_home': str(ln.HOME),
+}}))
+"""
+        proc = subprocess.run([sys.executable, '-I', '-c', child_code], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), {
+            'ctl_owner': 'alex',
+            'ctl_home': '/srv/alex',
+            'peers_owner': 'alex',
+            'peers_principal_owner': 'alex',
+            'launch_owner': 'alex',
+            'launch_home': '/srv/alex',
+        })
+
 
 if __name__ == '__main__':
     unittest.main()
