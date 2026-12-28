@@ -3615,6 +3615,108 @@ def _exiting_group_is_unrelated(path, pid, start_ticks, *, budget, session, sess
     return False
 
 
+def _process_all_uids_foreign(path, owner_uid, *, budget) -> bool:
+    """True only when /proc/PID/status proves real, effective, saved and fs UID all differ from owner_uid."""
+    try:
+        raw = budget.call(_read_bounded_proc_text, path / 'status', _CONTAINER_STATUS_MAX_BYTES, strict_ascii=False)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+    uid_lines = [line for line in raw.split('\n') if line.startswith('Uid:')]
+    if len(uid_lines) != 1 or not uid_lines[0].startswith('Uid:\t'):
+        return False
+    parts = uid_lines[0].split()
+    if len(parts) != 5 or not all(part.isascii() and part.isdigit() for part in parts[1:]):
+        return False
+    return all(int(part) != owner_uid for part in parts[1:])
+
+
+def _proc_v2_cgroup(path, *, budget) -> str | None:
+    try:
+        raw = budget.call(_read_bounded_proc_text, path / 'cgroup', _CONTAINER_STATUS_MAX_BYTES, strict_ascii=False)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    lines = [line for line in raw.split('\n') if line]
+    if len(lines) != 1 or not lines[0].startswith('0::/'):
+        return None
+    return lines[0][3:]
+
+
+def _cgroup_proven_foreign(path, owner_uid, *, seat_cgroup, budget) -> bool:
+    cg = _proc_v2_cgroup(path, budget=budget)
+    if cg is None:
+        return False
+    blocked_prefixes = (f'/user.slice/user-{owner_uid}.slice', '/om.slice/om-workloads.slice')
+    if seat_cgroup is not None:
+        blocked_prefixes = (*blocked_prefixes, seat_cgroup)
+    if any(cg == prefix or cg.startswith(prefix + '/') for prefix in blocked_prefixes):
+        return False
+    if 'orca-serve.service' in cg.split('/'):
+        return False
+    return True
+
+
+def _lineage_proven_foreign(pid, owner_uid, *, recorded_pid, proc, budget) -> bool:
+    """Walk every ancestor up to PID 1; True only if every step is live, readable, not recorded_pid, and all-UID foreign."""
+    try:
+        cur = budget.call(process_stat, int(pid), proc=proc)['parent']
+    except (OSError, ValueError, RecordError):
+        return False
+    seen = {int(pid)}
+    for _ in range(64):
+        if cur == 1:
+            return True
+        if cur <= 0 or cur in seen:
+            return False
+        if recorded_pid is not None and cur == recorded_pid:
+            return False
+        seen.add(cur)
+        ancestor_path = proc / str(cur)
+        try:
+            anc_before = budget.call(process_stat, cur, proc=proc)
+        except (OSError, ValueError, RecordError):
+            return False
+        if not _process_all_uids_foreign(ancestor_path, owner_uid, budget=budget):
+            return False
+        try:
+            anc_after = budget.call(process_stat, cur, proc=proc)
+        except (OSError, ValueError, RecordError):
+            return False
+        if anc_after['start_ticks'] != anc_before['start_ticks'] or anc_after['parent'] != anc_before['parent']:
+            return False
+        cur = anc_after['parent']
+    return False
+
+
+def _provably_foreign_process(path, pid, start_ticks, owner_uid, *, recorded_pid, proc, budget) -> bool:
+    """True only when the exact live process (verified before and after by start_ticks/parent), its cgroup, and its lineage to PID 1 are foreign."""
+    if pid == recorded_pid:
+        return False
+    try:
+        before = budget.call(_rebind_live_process, pid, proc=proc)
+    except (OSError, ValueError, RecordError):
+        return False
+    if before is None or before['start_ticks'] != start_ticks:
+        return False
+    seat_cgroup = None
+    if recorded_pid is not None:
+        seat_cgroup = _proc_v2_cgroup(proc / str(recorded_pid), budget=budget)
+        if seat_cgroup is None:
+            return False
+    if not _cgroup_proven_foreign(path, owner_uid, seat_cgroup=seat_cgroup, budget=budget):
+        return False
+    if not _process_all_uids_foreign(path, owner_uid, budget=budget):
+        return False
+    if not _lineage_proven_foreign(pid, owner_uid, recorded_pid=recorded_pid, proc=proc, budget=budget):
+        return False
+    if not _cgroup_proven_foreign(path, owner_uid, seat_cgroup=seat_cgroup, budget=budget):
+        return False
+    try:
+        after = budget.call(_rebind_live_process, pid, proc=proc)
+    except (OSError, ValueError, RecordError):
+        return False
+    return after is not None and after['start_ticks'] == start_ticks and after['parent'] == before['parent']
+
+
 def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                           session_identities: set[tuple[int, int]], handle: str | None = None,
                           worktree: str | None = None, recorded_pid: int | None = None,
@@ -3750,6 +3852,10 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                     raise
                 if not still_owned(pid, row['start_ticks'], defer_exiting=True):
                     continue
+                if (isinstance(error, PermissionError)
+                        and _provably_foreign_process(path, pid, row['start_ticks'], owner_uid,
+                                                      recorded_pid=recorded_pid, proc=proc, budget=budget)):
+                    continue
                 if (installer_retry or argv_retry) and allow_argv_sleep:
                     # An exiting process may lose its argv before the thread group is gone.
                     read(time.sleep, min(0.05, budget.remaining() / 4))
@@ -3772,6 +3878,10 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
             raise
         except (OSError, ValueError) as error:
             if not still_owned(pid, row['start_ticks'], defer_exiting=not pid_slept):
+                continue
+            if (isinstance(error, PermissionError)
+                    and _provably_foreign_process(path, pid, row['start_ticks'], owner_uid,
+                                                  recorded_pid=recorded_pid, proc=proc, budget=budget)):
                 continue
             cause = 'permission_denied' if isinstance(error, PermissionError) else 'unreadable'
             raise failure('A live owner process could not be inspected.', pid, cause) from None
@@ -4716,13 +4826,13 @@ def _standing_census_retry_limit(error, *, is_owner: bool, exiting_slept: bool) 
     if isinstance(error, (RoleProblem, subprocess.TimeoutExpired)):
         return 0
     census = getattr(error, 'census', None)
+    if isinstance(census, str) and census.endswith((' cause=malformed', ' cause=identity_changed', ' cause=timeout')):
+        return 0
     is_permission = (isinstance(error, PermissionError)
                      or isinstance(getattr(error, '__context__', None), PermissionError))
     if is_permission or (isinstance(census, str) and census.endswith(' cause=permission_denied')):
         return _STANDING_CENSUS_RETRIES if is_owner else 0
     if isinstance(census, str):
-        if census.endswith((' cause=malformed', ' cause=identity_changed', ' cause=timeout')):
-            return 0
         if census.endswith(' cause=unreadable') and exiting_slept and ' field=stat ' in census:
             return 0
         return _STANDING_CENSUS_RETRIES

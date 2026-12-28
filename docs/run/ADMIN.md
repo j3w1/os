@@ -2104,7 +2104,13 @@ no tab in its folder, sleeping ones included (`no_tab`). The next start or Watch
 left behind still refuses a new start (`worktree_exists`): check it and remove it first.
 
 The dry run reports current memory headroom and recent active refusals without writing state. The guarded
-commands keep a bounded refusal journal next to their reservation state. Repeated observations of one
+commands keep a bounded refusal journal next to their reservation state. Each project writes its own
+`issue-<N>.json` records inside `.start-ready/<project>/` (owner-owned `0700`, no symlinks), while the host
+lock, freeze flag, pressure state, refusal journal, and weekly counters stay in `.start-ready/`. Legacy flat
+`issue-<N>.json` records are still read for their own project (the project subfolder wins), ignored by other
+projects, and never modified, moved, or deleted. A single damaged own record (or an unidentifiable damaged flat
+record without an own-folder record) blocks only that issue number while other issues start; an unsafe or
+unreadable directory refuses everything. Repeated observations of one
 reason for the same candidate are counted within the same period. Blocked time measures the span between
 the first and last refusal observations. A new verdict ends that period. Watch checks memory and pressure again before
 submitting a prepared prompt, using the existing reservation. An unsubmitted, still-bound pane can be
@@ -2113,7 +2119,10 @@ Memory and pressure holds use the installed policy and the latest available obse
 
 During each monitor service sweep, Watch can start one eligible ready issue and restart one eligible dead or absent
 refused coordinator using the reserved coordinator tier, the standing lead's protected Run, and the same
-start-ready gates and lock. Starts skip issues with active reservations, open objectives, live coordinators or
+start-ready gates and lock. When automatic starts are refused with `start_ready_state_unreadable` or a damaged
+start-ready record skips an issue, Watch mails that repository's lead once per reason through its existing
+`seat-blocked` mail path and keeps the active reason across delivery-mark expiry so an unchanged refusal is
+not repeated. Starts skip issues with active reservations, open objectives, live coordinators or
 existing task worktrees. A ready issue can start once GitHub confirms that all its blockers are closed.
 An open blocker or incomplete dependency information still prevents a start. If a later step of
 an OS objective requires an OS issue's code to be installed, record a separate `release:#N` wait for that step.
