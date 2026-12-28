@@ -3461,13 +3461,15 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                     'schema_version': 1, 'version': '4.1.636', 'source_commit': 'b' * 40, 'manifest_digest': '2' * 64,
                 }))
                 stack.enter_context(patch.object(om_install, 'exchange_dirs', side_effect=fake_exchange))
+                stack.enter_context(patch.object(om_install, 'policy_sources', return_value={}))
+                stack.enter_context(patch.object(om_install, 'confirm'))
                 stack.enter_context(patch.object(om_install, '_precompile_stage'))
                 stack.enter_context(patch.object(om_install, 'fsync_tree'))
                 stack.enter_context(patch.object(om_install, 'fsync_directory'))
                 h = stack.enter_context(Harness(a_plan([SOURCE_CHANGE])))
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 (base / 'bin').mkdir(exist_ok=True)
-                h.mocks['sync_source'].side_effect = lambda *a, **kw: om_install._sync_source(*a, **kw)
+                h.mocks['sync_source'].side_effect = lambda role, orca_recovery=False, **kw: om_install._sync_source(role, **kw)
                 om_release.apply('dev')
                 self.assertIn('record', seen_before_exchange)
                 self.assertEqual(
