@@ -220,23 +220,31 @@ _SITECUSTOMIZE = """\
 import os
 import pathlib
 import sys
+import traceback
 
 _cfg = os.environ.get('OM_C1_SETTINGS_FILE')
 if _cfg:
-    _repo = os.environ.get('OM_C1_REPO_ROOT')
-    if _repo:
-        _lib = str(pathlib.Path(_repo) / 'kit' / 'lib')
-        if _lib not in sys.path:
-            sys.path.insert(0, _lib)
-    import om_settings
-    _path = pathlib.Path(_cfg)
-    om_settings.SETTINGS_PATH = _path
-    if hasattr(om_settings, '_check_step1_compatibility'):
-        om_settings._check_step1_compatibility = lambda data: []
-    om_settings.load_core = lambda _p=_path: om_settings.load(
-        _p, owner_uid=None, check_mode=False, check_account=False
-    )
-    om_settings._snapshot.cache_clear()
+    try:
+        _repo = os.environ.get('OM_C1_REPO_ROOT')
+        if _repo:
+            _lib = str(pathlib.Path(_repo) / 'kit' / 'lib')
+            if _lib not in sys.path:
+                sys.path.insert(0, _lib)
+        import om_settings
+        _path = pathlib.Path(_cfg)
+        om_settings.SETTINGS_PATH = _path
+        if hasattr(om_settings, '_check_step1_compatibility'):
+            om_settings._check_step1_compatibility = lambda data: []
+        om_settings.load_core = lambda _p=_path: om_settings.load(
+            _p, owner_uid=os.getuid(), check_mode=True, check_account=False
+        )
+        om_settings._snapshot.cache_clear()
+        # Verify the second settings file loads right away so a broken harness never falls back silently.
+        if om_settings.core_snapshot()['owner_name'] != 'alex':
+            raise RuntimeError('c1 sitecustomize failed to activate second settings')
+    except BaseException:
+        traceback.print_exc()
+        os._exit(97)
 """
 
 
@@ -268,6 +276,7 @@ def run_variant(variant: str, jobs: int, timings_out: str | None) -> int:
         tmp_path = pathlib.Path(tmp)
         settings_file = tmp_path / f'c1-settings-{variant}.toml'
         settings_file.write_text(render_settings(variant), encoding='utf-8')
+        settings_file.chmod(0o644)
         lift_dir = tmp_path / 'site'
         lift_dir.mkdir()
         (lift_dir / 'sitecustomize.py').write_text(_SITECUSTOMIZE, encoding='utf-8')
