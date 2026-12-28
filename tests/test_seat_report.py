@@ -4102,6 +4102,139 @@ class AnalystFence1167Tests(unittest.TestCase):
                     fenced = coord._analyst_provider(self.desk, RT1, self.rec, self.pane, proc=self.proc)[2]
                 self.assertEqual(fenced, same)
 
+    def test_extra_blocked_mcp_server_counts_as_verified_for_analyst_while_settled_lead_stays_unknown(self):
+        """#109 point 4: Analyst blocking extra MCP servers counts as verified and notes how many; settled lead stays UNKNOWN."""
+        # 1. Analyst with 1 extra blocked MCP server -> verified + 'blocks 1 more than required'.
+        seat = dict(kind='analyst', status='BACK', project='pod', route=self.rec['route'], handle='term_lab')
+        args = coord._claude_seat_argv('claude', 'analyst', self.rec['route'], 'pod', self.rec['projection'],
+                                       self.session, topic=self.rec['topic'], resume=True)
+        index = args.index('--settings') + 1
+        settings = json.loads(args[index])
+        base_deny = list(settings['permissions']['deny'])
+
+        def check_analyst(new_perms):
+            live = [*args]
+            live[index] = json.dumps({**settings, 'permissions': new_perms})
+            launch = dict(argv=live, session=self.session, scope=['none'], terminal=self.pane,
+                          process=self.rec['process'])
+            with patch.object(coord, 'stopped_analyst_twins', return_value=[]):
+                return sr._check_claude_launch(seat, self.rec, lambda: {'term_lab': launch})
+
+        with self.subTest('analyst blocks 1 more than required'):
+            out = check_analyst({**settings['permissions'], 'deny': [*base_deny, 'mcp__extra_server']})
+            self.assertEqual((out['status'], out['launch_settings']), ('BACK', 'verified'), out)
+            self.assertIn('blocks 1 more than required', out.get('detail') or '')
+
+        with self.subTest('analyst missing a required block still drifts'):
+            out = check_analyst({**settings['permissions'], 'deny': base_deny[:-1]})
+            self.assertEqual((out['status'], out['reason']), ('DRIFTED', 'claude_launch_settings_drifted'), out)
+
+        with self.subTest('analyst with extra allow rule still drifts'):
+            out = check_analyst({**settings['permissions'], 'deny': [*base_deny, 'mcp__extra_server'],
+                                 'allow': ['Bash(*)']})
+            self.assertEqual((out['status'], out['reason']), ('DRIFTED', 'claude_launch_settings_drifted'), out)
+
+        with self.subTest('analyst with unhashable deny entry still drifts cleanly'):
+            out = check_analyst({**settings['permissions'], 'deny': [*base_deny, {'bad': 1}]})
+            self.assertEqual((out['status'], out['reason']), ('DRIFTED', 'claude_launch_settings_drifted'), out)
+
+        # 2. Settled standing lead with 1 extra block in --disallowed-tools stays UNKNOWN / rebind_launch_unverified.
+        lead_route = roles.default_route('lead', 'os')
+        lead_rec = {'role': 'lead', 'project': 'os', 'worktree': '/home/j3w1/worktrees/os/lead',
+                    'run': 'run_lead109', 'state': 'live', 'provider_session': self.session,
+                    'effective_route': lead_route, 'status_nonce': self.rec['projection']['status_nonce']}
+        lead_args = coord._claude_seat_argv('claude', 'lead', lead_route, 'os', lead_rec, self.session, resume=True)
+        disallowed_idx = lead_args.index('--disallowed-tools') + 1
+        extra_lead_args = [*lead_args]
+        extra_lead_args[disallowed_idx] = extra_lead_args[disallowed_idx] + ',mcp__extra_one'
+        with self.subTest('settled lead with extra block stays UNKNOWN rebind_launch_unverified'):
+            with self.assertRaises(roles.RoleProblem) as ctx:
+                roles._rebind_invocation('lead', 'claude', extra_lead_args)
+            self.assertEqual(ctx.exception.code, 'rebind_launch_unverified')
+            with patch.object(roles, 'standing_role_process', side_effect=ctx.exception):
+                lead_seat = sr._proved_standing_seat(lead_rec, {}, lambda _: {}, lambda *_: {})
+            self.assertEqual((lead_seat['status'], lead_seat['reason']), ('UNKNOWN', 'rebind_launch_unverified'))
+
+    def test_operation_show_shortens_large_lists_without_dropping_state_or_error(self):
+        """#109 point 3: operation.show shortens long and many small lists to fit the peer limit, preserving state/error/next_step."""
+        import copy
+        import om_admin
+        import om_admin_callers as callers
+
+        small = {'id': 'op-small', 'state': 'succeeded', 'role_result': {'items': [1, 2]}}
+        self.assertEqual(callers._fit_operation_reply(small, 'op-small', limit=4096), small)
+
+        # Real operation.show path via operation_internal -> _read -> _fit_operation_reply.
+        binding = {'kind': 'role', 'target': {'role': 'director', 'project': 'os'}, 'runtime': {'task': 'Director'}}
+        big_op = {
+            'id': 'op-big123',
+            'verified_caller': {'caller': binding},
+            'maintenance': {
+                'coordinators': [{'label': f'coordinator os/issue-{i}', 'detail': 'x' * 80} for i in range(120)],
+            },
+            'role_result': {'seats': [{'seat': f'lead:p{i}', 'detail': 's' * 60} for i in range(60)]},
+        }
+        dup_view = {
+            'id': 'op-big123',
+            'state': 'failed',
+            'error': 'seat_recovery_incomplete',
+            'message': 'One seat did not return.',
+            'next_step': 'Run reconcile apply.',
+            'result': {'entries': [{'k': f'entry-{i}', 'v': 'r' * 60} for i in range(60)]},
+            'op': {'role_result': {'seats': [{'seat': f'lead:p{i}', 'detail': 's' * 60} for i in range(60)]}},
+        }
+        fake_admin = SimpleNamespace(
+            store=SimpleNamespace(read=lambda op_id: big_op),
+            duplicate=lambda op: copy.deepcopy(dup_view),
+        )
+        with (patch.object(om_admin, 'REPLY_LIMIT', 2048),
+              patch.object(callers, '_role_sender', return_value={'role': 'director', 'project': 'os'}),
+              patch.object(callers, 'recipient_binding', return_value=binding),
+              patch.object(callers, '_native_check')):
+            resp = callers.operation_internal(
+                fake_admin,
+                {'v': 1, 'op': 'operation.show', 'sender': 'term_dir', 'id': 'op-big123'},
+                {'kind': 'orca-question'},
+                peer={'uid': 0, 'pid': 1},
+                flow=object(),
+            )
+        self.assertTrue(resp['ok'])
+        fitted = resp['result']
+        self.assertLessEqual(len((json.dumps(resp) + '\n').encode()), 2048)
+        self.assertEqual((fitted['state'], fitted['error'], fitted['message'], fitted['next_step']),
+                         ('failed', 'seat_recovery_incomplete', 'One seat did not return.', 'Run reconcile apply.'))
+        self.assertTrue(fitted['truncated'])
+        self.assertGreater(fitted['omitted_items'], 0)
+        self.assertIn('sudo omctl host admin show op-big123 --json', fitted['full_record_hint'])
+
+        # 5,000 small lists: fits under budget by replacing largest payload root after step cap, bounded call count.
+        many_lists = {
+            'id': 'op-many5000',
+            'state': 'succeeded',
+            'error': None,
+            'message': 'Done.',
+            'next_step': 'Review output.',
+            'maintenance': {f'b{i}': [{'v': 'y' * 20}] for i in range(5000)},
+        }
+        orig_reply_bytes = callers._reply_bytes
+        calls = 0
+
+        def counted_reply_bytes(result):
+            nonlocal calls
+            calls += 1
+            return orig_reply_bytes(result)
+
+        with patch.object(callers, '_reply_bytes', side_effect=counted_reply_bytes):
+            fitted_many = callers._fit_operation_reply(many_lists, 'op-many5000', limit=2048)
+        self.assertLessEqual(calls, 100)
+        self.assertLessEqual(len((json.dumps({'ok': True, 'result': fitted_many}) + '\n').encode()), 2048)
+        self.assertEqual((fitted_many['state'], fitted_many['error'], fitted_many['message'], fitted_many['next_step']),
+                         ('succeeded', None, 'Done.', 'Review output.'))
+        self.assertTrue(fitted_many['truncated'])
+        self.assertIn('maintenance', fitted_many.get('omitted_fields') or ())
+        self.assertTrue(fitted_many['maintenance'].get('omitted'))
+        self.assertIn('sudo omctl host admin show op-many5000 --json', fitted_many['full_record_hint'])
+
 
 if __name__ == '__main__':
     unittest.main()

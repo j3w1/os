@@ -842,5 +842,99 @@ class PhraseTests(unittest.TestCase):
         self.assertFalse(set(RETIRED) & set(action.choices))
 
 
+class AdminOwnerScratchAndProbeHomeTests(unittest.TestCase):
+    """os#2: om_admin_fam_owner._scratch_prefixes and om_admin_probe embed validated configured HOME/OWNER."""
+
+    def test_scratch_allows_only_configured_home_cache_and_rejects_invalid_home(self):
+        import om_admin_fam_owner as fam_owner
+        import om_core
+
+        # Default preserves exact /home/j3w1/.cache/.
+        self.assertIn('/home/j3w1/.cache/', fam_owner._scratch_prefixes())
+        self.assertFalse(fam_owner._recursive_delete_outside_scratch('rm -rf /home/j3w1/.cache/build'))
+
+        # Non-default configured home: configured .cache is scratch; another account's .cache and home root are not.
+        with patch.object(om_core, 'HOME', pathlib.Path('/home/alex')):
+            self.assertFalse(fam_owner._recursive_delete_outside_scratch('rm -rf /home/alex/.cache/build'))
+            self.assertTrue(fam_owner._recursive_delete_outside_scratch('rm -rf /home/j3w1/.cache/build'))
+            self.assertTrue(fam_owner._recursive_delete_outside_scratch('rm -rf /home/alex/dev'))
+            self.assertTrue(fam_owner._recursive_delete_outside_scratch('rm -rf /home/alex'))
+
+        # Empty, relative, or invalid home refuses fail-closed instead of widening scratch prefixes.
+        for bad_home in ('', None, 'home/alex', 'relative', '/root', '/home/alex/../other'):
+            with self.subTest(bad_home=bad_home):
+                with self.assertRaisesRegex(ValueError, r'^home: '):
+                    fam_owner._scratch_prefixes(bad_home)
+                with patch.object(om_core, 'HOME', bad_home):
+                    with self.assertRaisesRegex(ValueError, r'^home: '):
+                        fam_owner._scratch_prefixes()
+                    with self.assertRaisesRegex(ValueError, r'^home: '):
+                        fam_owner._recursive_delete_outside_scratch('rm -rf /tmp/x')
+
+    def test_probe_target_script_embeds_configured_home_from_outside_and_keeps_om_hermes(self):
+        import os
+        import om_admin_probe as probe_mod
+        import om_core
+
+        with tempfile.TemporaryDirectory() as tmp:
+            existing_home = pathlib.Path(tmp) / 'alex'
+            existing_home.mkdir()
+            missing_home = pathlib.Path(tmp) / 'missing-alex'
+
+            script_existing = probe_mod.target_script(existing_home)
+            self.assertIn(f"not os.path.exists({str(existing_home)!r}) and not os.path.exists('/home/om-hermes')",
+                          script_existing)
+            self.assertNotIn('expanduser', script_existing)
+            self.assertNotIn("os.environ.get('HOME'", script_existing)
+            self.assertNotIn("os.environ['HOME']", script_existing)
+            self.assertNotIn("'/home/j3w1'", script_existing)
+
+            # Evaluate the embedded home_hidden expression directly: existing home -> False, missing home -> True.
+            line_existing = next(l for l in script_existing.splitlines() if "out['home_hidden'] =" in l)
+            ns = {'os': os, 'out': {}}
+            exec(line_existing, ns)
+            self.assertFalse(ns['out']['home_hidden'])
+
+            script_missing = probe_mod.target_script(missing_home)
+            line_missing = next(l for l in script_missing.splitlines() if "out['home_hidden'] =" in l)
+            with patch.object(os.path, 'exists', side_effect=lambda p: False):
+                ns2 = {'os': os, 'out': {}}
+                exec(line_missing, ns2)
+            self.assertTrue(ns2['out']['home_hidden'])
+
+        for bad_home in ('', None, 'relative/home', '/root'):
+            with self.subTest(bad_home=bad_home), self.assertRaisesRegex(ValueError, r'^home: '):
+                probe_mod.target_script(bad_home)
+
+        # Default target_script() matches /home/j3w1.
+        with patch.object(om_core, 'HOME', pathlib.Path('/home/j3w1')):
+            self.assertIn("not os.path.exists('/home/j3w1') and not os.path.exists('/home/om-hermes')",
+                          probe_mod.target_script())
+
+    def test_om_admin_fam_owner_isolated_mode_entrypoint_imports_cleanly(self):
+        import subprocess
+        import sys
+
+        script = str(ROOT / 'kit/lib/om_admin_fam_owner.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            log = pathlib.Path(tmp) / 'raw.log'
+            log.write_text('hello isolated world\n', encoding='utf-8')
+            res = subprocess.run(
+                [sys.executable, '-I', script, 'redact-output', str(log), '1024'],
+                capture_output=True, text=True, check=False, timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            header, _, body = res.stdout.partition('\n')
+            self.assertEqual(json.loads(header), {'omitted_bytes': 0})
+            self.assertEqual(body, 'hello isolated world\n')
+
+        usage = subprocess.run(
+            [sys.executable, '-I', script, 'settle'],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        self.assertEqual(usage.returncode, 2, usage.stderr)
+        self.assertIn('usage: om_admin_fam_owner.py settle OP N', usage.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

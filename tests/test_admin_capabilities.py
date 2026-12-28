@@ -135,5 +135,72 @@ class YoloCapabilityTests(unittest.TestCase):
             self.assertFalse(github.body_editors(step, 'fixture', issue)[0]['owner'])
 
 
+class AdminGitHubUserSettingsTests(unittest.TestCase):
+    """os#2: admin capability repo validation and git family follow GITHUB_USER; OS release REPO stays fixed."""
+
+    def test_repo_validation_and_git_family_follow_configured_github_user(self):
+        import om_admin_fam_dev as fam_dev
+        import om_admin_fam_git as fam_git
+        import om_core
+        import om_kit
+        from om_admin_families import PlanError
+
+        # Defaults stay identical for the first machine.
+        self.assertEqual(fam_git.OWNER_REPO, 'j3w1/')
+        self.assertEqual(fam_git.repo_of('os'), 'j3w1/os')
+        self.assertEqual(fam_git.remote_url('os'), 'https://github.com/j3w1/os.git')
+        self.assertEqual(fam_dev.REPO, om_kit.RELEASE_REPO)
+        self.assertEqual(fam_dev.REPO, 'j3w1/os')
+        self.assertEqual(
+            caps.get('github.main').validate({'repo': 'j3w1/os'}, CTX)['repo'],
+            'j3w1/os',
+        )
+
+        # Non-default GITHUB_USER switches owner repo validation, work reference URLs, and git repo/remote URLs.
+        with patch.object(om_core, 'GITHUB_USER', 'alex'), \
+                patch.object(caps, 'GITHUB_USER', 'alex'), \
+                patch.object(fam_git, 'GITHUB_USER', 'alex'):
+            self.assertEqual(
+                caps.get('github.main').validate({'repo': 'alex/os'}, CTX)['repo'],
+                'alex/os',
+            )
+            with self.assertRaisesRegex(caps.Invalid, r'must be alex/<name>'):
+                caps.get('github.main').validate({'repo': 'j3w1/os'}, CTX)
+
+            work_caps = caps._work_capabilities()
+            handover = work_caps['work.handover']
+            validated = handover.validate(
+                {'summary': 'check', 'references': ['https://github.com/alex/os/issues/2']}, CTX,
+            )
+            self.assertEqual(validated['references'], ['https://github.com/alex/os/issues/2'])
+            with self.assertRaises(caps.Invalid):
+                handover.validate(
+                    {'summary': 'check', 'references': ['https://github.com/j3w1/os/issues/2']}, CTX,
+                )
+
+            self.assertEqual(fam_git.repo_of('os'), 'alex/os')
+            self.assertEqual(fam_git.remote_url('os'), 'https://github.com/alex/os.git')
+
+            # OS upstream release REPO stays fixed to om_kit.RELEASE_REPO ('j3w1/os'); alex/os bindings are refused.
+            self.assertEqual(fam_dev.REPO, 'j3w1/os')
+            sha_a, sha_b, sha_c = 'a' * 40, 'b' * 40, 'c' * 40
+            bad_merge_binding = {
+                'repo': 'alex/os', 'base': sha_a, 'candidate': sha_b,
+                'answered_at': 1700000000.0, 'answer_date': 1700000000,
+            }
+            with self.assertRaises(PlanError) as merge_err:
+                fam_dev.verify_ship_merge(None, sha_c, bad_merge_binding)
+            self.assertEqual(merge_err.exception.code, 'ship_binding')
+
+            bad_release_binding = {
+                'repo': 'alex/os', 'tag': 'v0.6.1', 'commit': sha_a,
+                'archive_sha256': '0' * 64, 'manifest_digest': '1' * 64,
+                'answered_at': 1700000000.0, 'answer_date': 1700000000,
+            }
+            with self.assertRaises(PlanError) as rel_err:
+                fam_dev.verify_ship_release({'release': {'tag': 'v0.6.1'}}, bad_release_binding)
+            self.assertEqual(rel_err.exception.code, 'ship_binding')
+
+
 if __name__ == '__main__':
     unittest.main()

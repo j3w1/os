@@ -482,7 +482,12 @@ class RoleRecords:
         else:
             row = copy.deepcopy(row)
         before = st.canonical(row) if path.exists() else None
+        prev_session = row.get('provider_session')
         mutate(row)
+        if row.get('provider_session') != prev_session:
+            obs = row.get('session_observation')
+            if isinstance(obs, dict) and obs.get('id') != row.get('provider_session'):
+                row.pop('session_observation', None)
         if not path.exists() or st.canonical(row) != before:
             row['updated_at'] = time.time()
             st.write_atomic(path, st.canonical(row))
@@ -6460,13 +6465,26 @@ def _bring_back_session(record, place, route, *, allow_running_shell: bool = Fal
         source = {'claude': 'claude-statusline', 'codex': 'codex-footer'}[route['agent']]
         # An earlier bring-back may have left the terminal the role had before. Its own history proves that one too.
         own = [(row.get('terminal'), row.get('incarnation')) for row in (record, *_former_terminals(record))]
-        if (not isinstance(obs, dict) or obs.get('id') != session
-                or (obs.get('terminal'), obs.get('incarnation')) not in own
-                or (obs.get('source') != 'provider_process' and (obs.get('source') != source
-                    or obs.get('agent') != route['agent'] or obs.get('orca_runtime') != record.get('orca_runtime')))):
+        mismatch = None
+        if not isinstance(obs, dict):
+            mismatch = 'session_observation is malformed'
+        elif obs.get('id') != session:
+            mismatch = f"session_observation names session {obs.get('id')!r} instead of {session!r}"
+        elif (obs.get('terminal'), obs.get('incarnation')) not in own:
+            mismatch = (f"session_observation names terminal {obs.get('terminal')!r} / "
+                        f"incarnation {obs.get('incarnation')!r} not in this role's history")
+        elif obs.get('source') != 'provider_process' and (
+                obs.get('source') != source or obs.get('agent') != route['agent']
+                or obs.get('orca_runtime') != record.get('orca_runtime')):
+            mismatch = (f"session_observation source/agent/runtime ({obs.get('source')!r}, "
+                        f"{obs.get('agent')!r}, {obs.get('orca_runtime')!r}) does not match the role")
+        if mismatch is not None:
+            cmd = (f"omctl tasks roles lead {place['project']} reconcile apply"
+                   if place.get('role') == 'lead' and place.get('project')
+                   else 'omctl tasks roles director reconcile apply')
             raise RoleProblem('held', 'retained_binding_unproved',
-                              'The retained session observation does not match the role. '
-                              'If an earlier switch left the old observation, close the exited tab and run bring-back from SSH.')
+                              f'The retained session observation does not match the role ({mismatch}). '
+                              f'Close any exited tab, run `{cmd}` to verify the live seat, or start a fresh seat from SSH.')
     if _retained_session_file(session, place, route):
         return session
     raise RoleProblem('held', 'retained_session_unproved', 'The exact retained provider session file is unavailable.')
@@ -6517,8 +6535,11 @@ def _bring_back_exit(adapter, *, runtime, record, pane, exit_proof=None, vanishe
     raise reason
 
 
-def _brought_back_provider(adapter, runtime, existing, draft, route, *, exit_proof=None, vanished_exit=False):
+def _brought_back_provider(adapter, runtime, existing, draft, route, *, exit_proof=None, vanished_exit=False,
+                           _rows_out=None):
     rows, _ = _rebind_inventory(adapter, runtime)
+    if _rows_out is not None:
+        _rows_out.append(rows)
     old = rows.get(existing['terminal'])
     if old is not None and (not _exact_role_pane(old, existing) or old['connected']):
         raise _rebind_hold('old_pane_unverified', 'The prior role pane changed or is still live.')
@@ -7887,10 +7908,14 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
     else:
         draft['run'] = existing['run']
         if bring_back:
+            settle_deadline = time.monotonic() + BRING_BACK_SETTLE_S
+            if deadline is not None:
+                settle_deadline = min(settle_deadline, deadline)
             if recovery:
-                _wait_seat_ready(adapter, handle, deadline=deadline)
+                _wait_seat_ready(adapter, handle, deadline=settle_deadline)
             return _complete_bring_back(attempt, adapter, existing, draft, checked, allow_run_use=True,
-                                        vanished_exit=vanished_running)
+                                        vanished_exit=vanished_running, settle=True,
+                                        settle_deadline=settle_deadline)
         draft['run_generation'] = _bind_run(adapter, existing, draft, checked, attempt.remember_effect, guard=guard,
                                             pane_key=draft['pane_key'] if listed_tab else None,
                                             exit_proof=exit_proof, vanished_exit=vanished_running)
@@ -7919,8 +7944,28 @@ def _role_create_claims_match(receipt, pane):
             and receipt.get('pane_key', pane_key) == pane_key)
 
 
+BRING_BACK_SETTLE_S = 15.0
+BRING_BACK_SETTLE_POLL_S = 0.5
+
+
+def _brought_back_pane_waiting(rows, existing, draft, pending_pane, route) -> bool:
+    """True only when the single live pane is still the exact freshly created pane waiting for agentIdentity/process."""
+    live = [pane for pane in rows.values() if pane.get('connected') and pane.get('worktreePath') == existing['worktree']]
+    if len(live) != 1:
+        return False
+    pane = live[0]
+    return (pane.get('executionHostId') == 'local'
+            and pane.get('orphaned') is False
+            and pane.get('handle') == draft.get('terminal')
+            and pane.get('incarnationId') == draft.get('incarnation')
+            and pane.get('agentIdentity') in (None, '', route['agent'])
+            and _role_create_claims_match(pending_pane, pane))
+
+
 def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, allow_run_use,
-                         vanished_exit=False):
+                         vanished_exit=False, settle=False,
+                         settle_s=BRING_BACK_SETTLE_S, settle_poll_s=BRING_BACK_SETTLE_POLL_S,
+                         settle_deadline=None):
     pending = attempt.saved['pending']
     runtime = pending['runtime']
     route = draft['requested_route']
@@ -7932,8 +7977,28 @@ def _complete_bring_back(attempt, adapter, existing, draft, snapshot=None, *, al
                            'pending. The recovery finishes only a start it began itself; finish any other with '
                            'reconcile apply.')
     with _unsettled_role_effect() if dispatched else contextlib.nullcontext():
-        pane, instance, process = _brought_back_provider(adapter, runtime, existing, draft, route,
-                                                         exit_proof=pending_exit, vanished_exit=vanished_exit)
+        if dispatched or not settle or settle_s <= 0:
+            pane, instance, process = _brought_back_provider(adapter, runtime, existing, draft, route,
+                                                             exit_proof=pending_exit, vanished_exit=vanished_exit)
+        else:
+            deadline = settle_deadline if settle_deadline is not None else time.monotonic() + float(settle_s)
+            while True:
+                seen_rows = []
+                try:
+                    pane, instance, process = _brought_back_provider(
+                        adapter, runtime, existing, draft, route,
+                        exit_proof=pending_exit, vanished_exit=vanished_exit, _rows_out=seen_rows,
+                    )
+                    break
+                except RoleProblem as problem:
+                    if (problem.code not in ('rebind_pane_unverified', 'rebind_process_unverified')
+                            or not seen_rows
+                            or not _brought_back_pane_waiting(seen_rows[-1], existing, draft, pending['pane'], route)):
+                        raise
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise
+                    time.sleep(min(float(settle_poll_s), left))
         pane_key = pane['tabId'] + ':' + pane['leafId']
         if not _role_create_claims_match(pending['pane'], pane):
             raise _rebind_hold('pane_changed', 'The resumed pane does not match the creation receipt.')

@@ -30,9 +30,10 @@ import uuid
 
 from om_admin_exec import StepError, dispatch
 from om_admin_families import PlanError
+from om_kit import RELEASE_REPO
 
 PYTHON = '/usr/bin/python3'
-REPO = 'j3w1/os'
+REPO = RELEASE_REPO
 SHA = re.compile(r'[0-9a-f]{40}\Z')
 ISO_TS = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|([+-])(\d{2}):(\d{2}))\Z')
 #: The confirmations an update step pre-answers. REPLACE (a hand-edited generated file) is the owner's.

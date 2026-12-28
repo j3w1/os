@@ -99,24 +99,40 @@ DESTRUCTIVE = (
     (r'\bpacman\s+-R', 'removing packages'),
 )
 #: Recursive deletes under these are scratch, not destruction.
-SCRATCH = ('/tmp/', '/var/tmp/', '/home/j3w1/.cache/', '~/.cache/', '$HOME/.cache/', '${HOME}/.cache/', '$TMPDIR/',
-           '${TMPDIR}/')
+_UNSET = object()
+
+
+def _scratch_prefixes(home=_UNSET) -> tuple[str, ...]:
+    import om_core
+    import om_settings
+    raw = om_core.HOME if home is _UNSET else home
+    home_str = str(raw) if raw is not None else ''
+    err = om_settings._check_value(om_settings._BY_SECTION['']['home'], home_str)
+    if err:
+        raise ValueError(err)
+    return (
+        '/tmp/', '/var/tmp/', home_str.rstrip('/') + '/.cache/',
+        '~/.cache/', '$HOME/.cache/', '${HOME}/.cache/', '$TMPDIR/', '${TMPDIR}/',
+    )
+
+
 _RM = re.compile(r'\brm\s+((?:[^\n;|&]|\\\n)*)')
 _FIND_DELETE = re.compile(r'\bfind\s+([^\n;|&]*?)\s-delete\b')
 
 
 def _recursive_delete_outside_scratch(text) -> bool:
+    scratch = _scratch_prefixes()
     for m in _RM.finditer(text):
         words = m.group(1).split()
         flags = [w for w in words if w.startswith('-')]
         if not any(w in ('--recursive',) or (not w.startswith('--') and set('rR') & set(w[1:])) for w in flags):
             continue
         targets = [w.strip('"\'') for w in words if not w.startswith('-')]
-        if not targets or any(not t.startswith(SCRATCH) or '..' in t for t in targets):
+        if not targets or any(not t.startswith(scratch) or '..' in t for t in targets):
             return True
     for m in _FIND_DELETE.finditer(text):
         roots = [w.strip('"\'') for w in m.group(1).split() if not w.startswith(('-', '(', '!', ')'))][:1]
-        if not roots or not roots[0].startswith(SCRATCH) or '..' in roots[0]:
+        if not roots or not roots[0].startswith(scratch) or '..' in roots[0]:
             return True
     return False
 

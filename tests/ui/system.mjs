@@ -1679,6 +1679,19 @@ async function runServedIsolation({ socketPath, host, login, peer, keys, publish
   const { chromium } = loadPlaywright();
   const browser = await chromium.launch({ executablePath: chromiumExecutable() });
   const input = createInterface({ input: process.stdin });
+  const nextSignal = new Promise((resolve, reject) => {
+    const onLine = line => {
+      input.off('close', onClose);
+      resolve(line);
+    };
+    const onClose = () => {
+      input.off('line', onLine);
+      reject(new Error('stdin closed before tailnet-held'));
+    };
+    input.once('line', onLine);
+    input.once('close', onClose);
+  });
+  nextSignal.catch(() => {});
   const faults = [];
   try {
     const violations = [];
@@ -1688,8 +1701,8 @@ async function runServedIsolation({ socketPath, host, login, peer, keys, publish
     const system = await ctx.newPage();
     const systemDiag = attachPageDiagnostics(system, { originViolations: violations });
     await system.goto(base + '/system/forge', { waitUntil: 'domcontentloaded' });
-    const signal = await input[Symbol.asyncIterator]().next();
-    if (signal.value !== 'tailnet-held') throw new Error('test did not hold the System tailnet read');
+    const signal = await nextSignal;
+    if (signal !== 'tailnet-held') throw new Error('test did not hold the System tailnet read: ' + String(signal));
     await system.locator('[data-sys-loading]').waitFor({ timeout: 5000 });
 
     const machine = await ctx.newPage();
