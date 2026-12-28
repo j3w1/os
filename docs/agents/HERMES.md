@@ -989,7 +989,7 @@ the import steps; it decrypts nothing (with `apply` it refuses and prints the sa
 Set your GitHub account once in advance on each Windows workstation so the export script only accepts repositories under your account (and only `github.com` URLs for that repository):
 
 ```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\om" | Out-Null; Set-Content -Encoding utf8NoBOM "$env:USERPROFILE\.config\om\settings.toml" 'github_user = "YOUR_GITHUB_USER"'
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\om" | Out-Null; [IO.File]::WriteAllText("$env:USERPROFILE\.config\om\settings.toml", 'github_user = "YOUR_GITHUB_USER"')
 ```
 
 In this example, replace `dev-server` with your `machine_name` and supply the configured backup repository.

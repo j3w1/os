@@ -127,6 +127,8 @@ class WindowsExportPwshTests(unittest.TestCase):
                     self.assertIn('PLAN:', res.stdout)
                     self.assertIn('alex-dev', res.stdout)
                     self.assertIn('settings.toml', res.stdout)
+                    logged = self.call_log.read_text(encoding='utf-8') if self.call_log.exists() else ''
+                    self.assertIn('lfs version', logged)
 
     def test_right_account_accepts_github_https_and_ssh_url(self):
         self._write_settings('github_user = "alex-dev"\n')
@@ -136,6 +138,7 @@ class WindowsExportPwshTests(unittest.TestCase):
             'git@github.com:alex-dev/private-state.git',
             'git@github.com:alex-dev/private-state',
             'ssh://git@github.com/alex-dev/private-state.git',
+            'ssh://git@github.com/alex-dev/private-state',
         )
         for label, path in SCRIPTS:
             for url in allowed_urls:
@@ -155,14 +158,32 @@ class WindowsExportPwshTests(unittest.TestCase):
                 self._assert_refused(res, 'Unexpected repository', f'{label}:trailing_newline')
 
     def test_missing_settings_file_refused_with_create_command(self):
-        self._write_settings(None)
         for label, path in SCRIPTS:
             with self.subTest(script=label):
+                self._write_settings(None)
                 res = self._run_script(label, path, repository='alex-dev/private-state')
                 self._assert_refused(res, 'Missing settings file', f'{label}:missing')
-                combined = res.stdout + '\n' + res.stderr
+                combined = ' '.join((res.stdout + '\n' + res.stderr).split())
                 self.assertIn(r'.config\om\settings.toml', combined)
                 self.assertIn('github_user', combined)
+                self.assertIn('[IO.File]::WriteAllText', combined)
+                marker = 'Create it once with: '
+                idx = combined.rindex(marker) + len(marker)
+                end_marker = '\'github_user = "YOUR_GITHUB_USER"\')'
+                end_idx = combined.index(end_marker, idx) + len(end_marker)
+                hint_cmd = combined[idx:end_idx]
+                run_cmd = hint_cmd.replace('YOUR_GITHUB_USER', 'alex-dev')
+                if os.name != 'nt':
+                    run_cmd = run_cmd.replace('\\', '/')
+                env = dict(os.environ)
+                env['USERPROFILE'] = str(self.home)
+                created = subprocess.run(
+                    [self.pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', run_cmd],
+                    capture_output=True, text=True, env=env, timeout=30,
+                )
+                self.assertEqual(created.returncode, 0, created.stdout + '\n' + created.stderr)
+                after = self._run_script(label, path, repository='alex-dev/private-state')
+                self.assertEqual(after.returncode, 0, after.stdout + '\n' + after.stderr)
 
     def test_bad_settings_values_refused(self):
         bad_contents = (

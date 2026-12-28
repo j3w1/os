@@ -37,7 +37,7 @@ $PayloadName='^\d{8}T\d{6}Z(-\d+)?\.tar\.zst\.age$'
 if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
 if ($Payload -and $Payload -cnotmatch $PayloadName) {throw 'Payload must be a backup name restore printed, such as 20261014T120000Z.tar.zst.age.'}
 if ($PSCmdlet.ParameterSetName -eq 'Repository') {
-    $SetupHint = 'New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\om" | Out-Null; Set-Content -Encoding utf8NoBOM "$env:USERPROFILE\.config\om\settings.toml" ''github_user = "YOUR_GITHUB_USER"'''
+    $SetupHint = 'New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\om" | Out-Null; [IO.File]::WriteAllText("$env:USERPROFILE\.config\om\settings.toml", ''github_user = "YOUR_GITHUB_USER"'')'
     if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
         throw "Missing settings file (%USERPROFILE%\.config\om\settings.toml). Create it once with: $SetupHint"
     }
@@ -49,10 +49,15 @@ if ($PSCmdlet.ParameterSetName -eq 'Repository') {
         throw "Refusing reparse point: $SettingsPath"
     }
     $GitHubUser = $null
-    foreach ($RawLine in [IO.File]::ReadAllLines($SettingsPath, [Text.UTF8Encoding]::new($false, $true))) {
+    try {
+        $SettingsLines = [IO.File]::ReadAllLines($SettingsPath, [Text.UTF8Encoding]::new($false, $true))
+    } catch [Text.DecoderFallbackException] {
+        throw "Invalid settings.toml ($SettingsPath): must be valid UTF-8. Set it once with: $SetupHint"
+    }
+    foreach ($RawLine in $SettingsLines) {
         $Line = $RawLine.Trim()
         if (-not $Line -or $Line.StartsWith('#')) { continue }
-        if ($Line -cmatch '^github_user\s*=\s*(?:"([^"\\]+)"|''([^'']+)'')\s*(?:#.*)?$') {
+        if ($Line -cmatch '^github_user\s*=\s*(?:"([^"\\]+)"|''([^'']+)'')\s*(?:#.*)?\z') {
             if ($null -ne $GitHubUser) {
                 throw "Invalid settings.toml ($SettingsPath): duplicate github_user. Set it once with: $SetupHint"
             }
@@ -64,7 +69,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Repository') {
     if (-not $GitHubUser -or $GitHubUser -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\z') {
         throw "Invalid settings.toml ($SettingsPath): github_user must be a valid GitHub username. Set it once with: $SetupHint"
     }
-    if ($Repository -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z' -or $Repository -like '*..*') {
+    if ($Repository -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z' -or $Repository -like '*..*') {
         throw "Unexpected repository: $Repository"
     }
     $RepoOwner = ($Repository -split '/', 2)[0]
