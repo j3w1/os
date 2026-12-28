@@ -11,14 +11,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tokenize
 import unittest
 from unittest.mock import patch
 
-import om_browser
-import om_install as install
-import om_orca
 import om_settings as settings
 from test_browser_ui_agents import run_agents_node
 from test_settings import _write_toml
@@ -131,76 +129,116 @@ class TwoSettingsFilesProofTests(unittest.TestCase):
                     )
                 self.assertEqual(loaded['gateway']['enabled'], with_gw)
 
-                with patch.object(settings, 'core_snapshot', return_value=loaded):
-                    # 1. Systemd units, sockets, and tmpfiles (D1 + D2).
-                    unit_docs: dict[str, str] = {}
-                    for stem in ('om-disk-hygiene', 'om-project-audit'):
-                        unit_docs[f'{stem}.service'] = settings.render_unit_template(
-                            (templates_dir / f'{stem}.service').read_text(encoding='utf-8')
-                        )
-                    unit_docs['orca-serve.service'] = om_orca.unit_text()
-                    for dest, text in install.hermes_documents(templates_dir).items():
-                        unit_docs[Path(dest).name] = text
-                    for dest, text in install.admin_documents(templates_dir).items():
-                        unit_docs[Path(dest).name] = text
-                    for dest, text in install.secrets_documents(templates_dir).items():
-                        unit_docs[Path(dest).name] = text
-                    for dest, text in om_browser.documents(templates_dir, visible_gib=32, instance='main').items():
-                        unit_docs[Path(dest).name] = text
+                # Render all documents in a fresh Python child process that installs the
+                # synthetic settings BEFORE importing om_browser / om_install / om_orca / board,
+                # matching real OS startup (modules like om_browser_instances read HOME at import).
+                child_code = f"""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, {str(support.ROOT / 'kit/lib')!r})
+import om_settings as settings
+loaded = {json.dumps(loaded)}
+settings.core_snapshot = lambda: loaded
+import om_browser
+import om_install as install
+import om_orca
+from om_work import board
 
-                    for name, text in unit_docs.items():
-                        self.assertNotRegex(text, r'@[A-Z][A-Z0-9_]*@', f'unreplaced mark in {name}')
-                        self.assertNotIn(default_home, text, f'default home leaked into {name}')
-                        if name.endswith(('.service', '.socket')):
-                            parser = configparser.ConfigParser(interpolation=None, strict=False)
-                            parser.optionxform = str
-                            parser.read_string(text)
-                            self.assertIn('Unit', parser, f'missing [Unit] section in {name}')
+templates_dir = Path({str(templates_dir)!r})
+unit_docs = {{}}
+for stem in ('om-disk-hygiene', 'om-project-audit'):
+    unit_docs[f'{{stem}}.service'] = settings.render_unit_template(
+        (templates_dir / f'{{stem}}.service').read_text(encoding='utf-8')
+    )
+unit_docs['orca-serve.service'] = om_orca.unit_text()
+for dest, text in install.hermes_documents(templates_dir).items():
+    unit_docs[Path(dest).name] = text
+for dest, text in install.admin_documents(templates_dir).items():
+    unit_docs[Path(dest).name] = text
+for dest, text in install.secrets_documents(templates_dir).items():
+    unit_docs[Path(dest).name] = text
+for dest, text in om_browser.documents(templates_dir, visible_gib=32, instance='main').items():
+    unit_docs[Path(dest).name] = text
 
-                    self.assertIn(f"User={loaded['linux_user']}\n", unit_docs['orca-serve.service'])
-                    self.assertIn(f"WorkingDirectory={loaded['home']}/dev\n", unit_docs['orca-serve.service'])
-                    self.assertIn(f"SocketGroup={loaded['linux_user']}\n", unit_docs['om-secrets-broker.socket'])
-                    self.assertIn(f"SocketGroup={loaded['linux_user']}\n", unit_docs['om-owner-requests.socket'])
-                    self.assertIn(f"-{loaded['home']}/.ssh", unit_docs['om-gov-admission@.service'])
+zshrc = settings.render_shell_template((templates_dir / 'zshrc').read_text(encoding='utf-8'))
+pol_raw = (templates_dir / 'chromium-policy-om-browser.json').read_text(encoding='utf-8')
+pol_rendered = settings.render_json_template(
+    pol_raw,
+    allow_remaining=frozenset({{'@WEB_ADDRESS@'}}),
+)
+analyst_rendered = install.render_policy_identity(
+    (templates_dir / 'roles/analyst.md').read_text(encoding='utf-8')
+)
+expected_waiting = f"waiting-on-{{loaded['owner_name'].lower()}}"
+print(json.dumps({{
+    'unit_docs': unit_docs,
+    'zshrc': zshrc,
+    'pol_rendered': pol_rendered,
+    'analyst_rendered': analyst_rendered,
+    'board_state': board._display_state(expected_waiting),
+    'board_builtin_state': board._display_state('waiting-on-j3w1'),
+}}))
+"""
+                child = subprocess.run(
+                    [sys.executable, '-I', '-c', child_code],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(child.returncode, 0, child.stderr)
+                rendered = json.loads(child.stdout)
+                unit_docs = rendered['unit_docs']
 
-                    # 2. Shell template (zshrc) + explicit syntax check (never silently skipped).
-                    zshrc = settings.render_shell_template((templates_dir / 'zshrc').read_text(encoding='utf-8'))
-                    self.assertNotRegex(zshrc, r'@[A-Z][A-Z0-9_]*@')
-                    self.assertIn(f"DEFAULT_USER={loaded['linux_user']}\n", zshrc)
-                    zsh_file = folder / 'zshrc'
-                    zsh_file.write_text(zshrc, encoding='utf-8')
-                    zsh_bin = shutil.which('zsh')
-                    if zsh_bin:
-                        res = subprocess.run([zsh_bin, '-n', str(zsh_file)], capture_output=True, text=True, timeout=15)
-                        self.assertEqual(res.returncode, 0, res.stderr)
-                    else:
-                        self.fail('zsh is not installed on this runner; cannot syntax-check rendered zshrc')
+                # 1. Systemd units, sockets, and tmpfiles (D1 + D2).
+                for name, text in unit_docs.items():
+                    self.assertFalse(bool(re.search(r'@[A-Z][A-Z0-9_]*@', text)), f'unreplaced mark in {name}')
+                    self.assertFalse(default_home in text, f'default home leaked into {name}')
+                    if name.endswith(('.service', '.socket')):
+                        parser = configparser.ConfigParser(interpolation=None, strict=False)
+                        parser.optionxform = str
+                        parser.read_string(text)
+                        self.assertIn('Unit', parser, f'missing [Unit] section in {name}')
 
-                    # 3. Chromium managed JSON policy + JSON parse.
-                    pol_raw = (templates_dir / 'chromium-policy-om-browser.json').read_text(encoding='utf-8')
-                    pol_rendered = settings.render_json_template(
-                        pol_raw,
-                        allow_remaining=frozenset({'@WEB_ADDRESS@'}),
-                    )
-                    pol_data = json.loads(pol_rendered)
-                    self.assertEqual(
-                        pol_data['URLAllowlist'],
-                        [f"file://{loaded['home']}/Downloads/om-browser/.om-uploads/session-"],
-                    )
-                    self.assertNotIn(default_home, pol_rendered)
+                self.assertIn(f"User={loaded['linux_user']}\n", unit_docs['orca-serve.service'])
+                self.assertIn(f"WorkingDirectory={loaded['home']}/dev\n", unit_docs['orca-serve.service'])
+                self.assertIn(f"SocketGroup={loaded['linux_user']}\n", unit_docs['om-secrets-broker.socket'])
+                self.assertIn(f"SocketGroup={loaded['linux_user']}\n", unit_docs['om-owner-requests.socket'])
+                self.assertIn(f"-{loaded['home']}/.ssh", unit_docs['om-gov-admission@.service'])
 
-                    # 4. Policy & role guides + Analyst guide <-> Agents page waiting-on pair.
-                    analyst_rendered = install.render_policy_identity(
-                        (templates_dir / 'roles/analyst.md').read_text(encoding='utf-8')
-                    )
-                    self.assertNotIn(default_home, analyst_rendered)
-                    match = re.search(r'`(waiting-on-[a-z0-9._-]+)`', analyst_rendered)
-                    self.assertIsNotNone(match, 'roles/analyst.md must name a waiting-on-* state token')
-                    analyst_token = match.group(1)
-                    owner_name = loaded['owner_name']
-                    run_agents_node(
-                        self,
-                        f"""
+                # 2. Shell template (zshrc) + explicit syntax check (never silently skipped).
+                zshrc = rendered['zshrc']
+                self.assertFalse(bool(re.search(r'@[A-Z][A-Z0-9_]*@', zshrc)), 'unreplaced mark in zshrc')
+                self.assertIn(f"DEFAULT_USER={loaded['linux_user']}\n", zshrc)
+                zsh_file = folder / 'zshrc'
+                zsh_file.write_text(zshrc, encoding='utf-8')
+                zsh_bin = shutil.which('zsh')
+                if zsh_bin:
+                    res = subprocess.run([zsh_bin, '-n', str(zsh_file)], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                else:
+                    self.fail('zsh is not installed on this runner; cannot syntax-check rendered zshrc')
+
+                # 3. Chromium managed JSON policy + JSON parse.
+                pol_rendered = rendered['pol_rendered']
+                pol_data = json.loads(pol_rendered)
+                self.assertEqual(
+                    pol_data['URLAllowlist'],
+                    [f"file://{loaded['home']}/Downloads/om-browser/.om-uploads/session-"],
+                )
+                self.assertFalse(default_home in pol_rendered, 'default home leaked into chromium policy')
+
+                # 4. Policy & role guides + Analyst guide <-> board.py <-> Agents page waiting-on pair.
+                analyst_rendered = rendered['analyst_rendered']
+                self.assertFalse(default_home in analyst_rendered, 'default home leaked into roles/analyst.md')
+                match = re.search(r'`(waiting-on-[a-z0-9._-]+)`', analyst_rendered)
+                self.assertIsNotNone(match, 'roles/analyst.md must name a waiting-on-* state token')
+                analyst_token = match.group(1)
+                self.assertEqual(rendered['board_state'], 'you')
+                self.assertIsNone(rendered['board_builtin_state'])
+                owner_name = loaded['owner_name']
+                run_agents_node(
+                    self,
+                    f"""
 const prevCeui = globalThis.window.CEUI;
 try {{
   globalThis.window.CEUI = {{ ...prevCeui, deployment: {{ ...prevCeui.deployment, owner: {json.dumps(owner_name)} }} }};
@@ -213,7 +251,7 @@ try {{
   globalThis.window.CEUI = prevCeui;
 }}
 """,
-                    )
+                )
 
 
 class FixedNameStaticCheckTests(unittest.TestCase):
