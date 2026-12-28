@@ -3481,6 +3481,110 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                     lane.claimed_identity(installed)['manifest_sha256'],
                 )
 
+    def test_a2_corrections_stop_after_record_candidate_corrupt_metadata_and_rollback_deps(self):
+        import om_admin_setup, om_admin_store
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            installed = self._make_kit(base / 'installed', '4.1.635', 'a')
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            rec = base / 'release-lane.json'
+            with patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', rollback), \
+                    patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', True):
+                # a2.2: corrupt highest_attempted_version ([]) in live record or archive is unreadable / LaneHold
+                bad_arch = rollback / ('release-lane-' + 'a' * 32 + '.json')
+                bad_arch.write_text(json.dumps({
+                    'schema': 1, 'transaction_id': 'a' * 32, 'status': 'FAILED',
+                    'highest_attempted_version': [], 'interrupted': False,
+                }) + '\n')
+                os.chmod(bad_arch, 0o600)
+                with self.assertRaisesRegex(lane.LaneHold, 'previous_lane_unsettled'):
+                    lane.version_blocked('4.1.636')
+                bad_arch.unlink()
+
+                rec.write_text(json.dumps({
+                    'schema': 1, 'transaction_id': 'b' * 32, 'status': 'HOLD',
+                    'highest_attempted_version': '4.1.636', 'interrupted': 'yes',
+                }) + '\n')
+                os.chmod(rec, 0o600)
+                self.assertEqual(lane.read_record()[0], 'unreadable')
+                rec.unlink()
+
+                # a2.3: archived stopped_before_exchange HOLD with snapshot=None has no rollback dependency
+                stopped_arch = rollback / ('release-lane-' + 'c' * 32 + '.json')
+                stopped_arch.write_text(json.dumps({
+                    'schema': 1, 'transaction_id': 'c' * 32, 'status': 'HOLD',
+                    'reason': 'stopped_before_exchange', 'snapshot': None, 'restore': None,
+                }) + '\n')
+                os.chmod(stopped_arch, 0o600)
+                self.assertEqual(lane.rollback_dependencies(rollback), set())
+                stopped_arch.unlink()
+
+                # a2.4: UNREADABLE_CLEAR_GUIDE references MAINTAIN.md before mv --no-clobber
+                self.assertIn('MAINTAIN.md', lane.UNREADABLE_CLEAR_GUIDE)
+
+            # a2.1: epoch change during record_candidate stops BOTH full and identity-only promotion before exchange
+            kit_src = base / 'kit_src'
+            (kit_src / 'lib').mkdir(parents=True)
+            (kit_src / 'bin').mkdir(parents=True)
+            (kit_src / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
+            (kit_src / 'bin/omctl').write_text('#!/bin/sh\necho ok\n')
+            (kit_src / 'bin/omctl').chmod(0o755)
+            (base / 'bin').mkdir(exist_ok=True)
+            store = om_admin_store.Store(base / 'admin3')
+            for identity_only in (False, True):
+                rec.unlink(missing_ok=True)
+                for p in rollback.glob('release-lane-*'):
+                    p.unlink()
+                epoch_box = {'epoch': 1}
+                real_record_candidate = lane.record_candidate
+
+                def record_then_bump(prepared, stage):
+                    real_record_candidate(prepared, stage)
+                    epoch_box['epoch'] = 2
+
+                plan = a_plan([] if identity_only else [SOURCE_CHANGE])
+                plan.from_version, plan.to_version = '4.1.635', '4.1.636'
+                with contextlib.ExitStack() as stack:
+                    for target, attr, val in (
+                        (lane, 'INSTALL_LANE_ENABLED', True), (lane, 'INSTALLED', installed),
+                        (lane, 'ROLLBACK', rollback), (lane, 'RECORD', rec),
+                        (lane, 'ROOT_UID', os.getuid()),
+                        (om_install, 'KIT', kit_src), (om_install, 'DEST', installed),
+                        (om_install, 'ROLLBACK', rollback), (om_install, 'BINDIR', base / 'bin'),
+                    ):
+                        stack.enter_context(patch.object(target, attr, val))
+                    stack.enter_context(patch.object(lane, '_prepare_units', return_value={}))
+                    stack.enter_context(patch.object(lane, 'baseline', return_value={
+                        'failing': [], 'coverage': [], 'observed': [], 'excluded': {},
+                        'excluded_pass_count': 0, 'hermes': 'pass', 'digest': '0' * 64,
+                    }))
+                    stack.enter_context(patch.object(lane, 'record_candidate', side_effect=record_then_bump))
+                    stack.enter_context(patch.object(om_admin_setup, 'store', return_value=store))
+                    stack.enter_context(patch.object(store, 'state', side_effect=lambda: {'mode': 'normal', 'epoch': epoch_box['epoch']}))
+                    stack.enter_context(patch.object(om_install, 'release_document', return_value={
+                        'schema_version': 1, 'version': '4.1.636', 'source_commit': 'b' * 40, 'manifest_digest': '2' * 64,
+                    }))
+                    ex = stack.enter_context(patch.object(om_install, 'exchange_dirs'))
+                    stack.enter_context(patch.object(om_install, 'policy_sources', return_value={}))
+                    stack.enter_context(patch.object(om_install, 'confirm'))
+                    stack.enter_context(patch.object(om_install, '_precompile_stage'))
+                    stack.enter_context(patch.object(om_install, 'fsync_tree'))
+                    stack.enter_context(patch.object(om_install, 'fsync_directory'))
+                    stack.enter_context(patch.object(om_install, 'changed_paths', return_value={}))
+                    stack.enter_context(patch('om_kit.integrity', return_value=([], False)))
+                    h = stack.enter_context(Harness(plan))
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    h.mocks['sync_source'].side_effect = lambda role, orca_recovery=False, **kw: om_install._sync_source(role, **kw)
+                    h.mocks['sync_release_identity'].side_effect = lambda role, orca_recovery=False, **kw: (om_install._sync_source(role, identity_only=True, **kw), True)[1]
+                    with self.assertRaises(om_release.ControlStopError):
+                        om_release.apply('dev')
+                    ex.assert_not_called()
+                    self.assertEqual(h.tx()['status'], 'stopped')
+                    self.assertEqual(lane.load()['reason'], 'stopped_before_exchange')
+                    self.assertIsNone(lane.highest_attempted())
+
 
 if __name__ == '__main__':
     unittest.main()
