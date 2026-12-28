@@ -559,21 +559,15 @@ class ControlStopError(ValueError):
     """Administrator Stop (mode != normal or epoch changed) halted apply before any change."""
 
 
-def _read_control_stop(*, required: bool = False):
+def _read_control_stop():
     try:
         import om_admin_setup
         st = om_admin_setup.store().state()
-    except FileNotFoundError:
-        return None
     except Exception as error:
-        if required:
-            raise ControlStopError(f'Administrator control state unreadable ({error}); nothing was changed.') from None
-        return None
+        raise ControlStopError(f'Administrator control state unreadable ({error}); nothing was changed.') from None
     if isinstance(st, dict) and isinstance(st.get('mode'), str) and isinstance(st.get('epoch'), int):
         return st['mode'], st['epoch']
-    if required:
-        raise ControlStopError('Administrator control state has an unexpected format; nothing was changed.')
-    return None
+    raise ControlStopError('Administrator control state has an unexpected format; nothing was changed.')
 
 
 def _is_confirmation_stop_before_changes(tx, error) -> bool:
@@ -3370,7 +3364,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
     require_host(HOSTS[role])
     inst.owner_and_mount(role, maintenance=False)
     import om_orca
-    start_stop = _read_control_stop(required=lane.INSTALL_LANE_ENABLED) if role == 'dev' else None
+    start_stop = _read_control_stop() if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
     if start_stop is not None and start_stop[0] != 'normal':
         raise ControlStopError(f'Administrator control mode is {start_stop[0]!r}; nothing was changed.')
     import om_kit
@@ -3383,7 +3377,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
         if role == 'dev':
             import om_hold
             om_hold.assert_no_hold('release.apply')
-            if preflight or os.environ.get('OM_DETACHED_RELEASE') == '1':
+            if preflight and lane.INSTALL_LANE_ENABLED:
                 preflight_apply(role, scope=scope, check=True)
             from om_orca_update import incomplete, lifecycle_guard
             # A stuck Orca update must not lock out the release that fixes the updater: a release that leaves
@@ -3465,20 +3459,31 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             if role == 'dev':
                 import om_hold
                 om_hold.assert_no_hold('release.promote')
-                now_stop = _read_control_stop(required=lane.INSTALL_LANE_ENABLED)
-                if now_stop is not None and (now_stop[0] != 'normal' or (start_stop is not None and now_stop[1] != start_stop[1])):
-                    raise ControlStopError('Administrator control state stopped or epoch changed before exchange; nothing was changed.')
+            prev_highest = lane.highest_attempted() if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
             lane_prepared = lane.prepare(tx) if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
-            if role == 'dev':
-                if lane_prepared is not None:
+            before_exchange = None
+            if lane_prepared is not None:
+                def before_exchange(stage=None):
                     import om_hold
                     om_hold.assert_no_hold('release.promote')
+                    try:
+                        now_stop = _read_control_stop()
+                        if now_stop[0] != 'normal' or now_stop[1] != start_stop[1]:
+                            raise ControlStopError('Administrator control state stopped or epoch changed before exchange; nothing was changed.')
+                    except ControlStopError:
+                        lane.abort_before_exchange(lane_prepared, prev_highest)
+                        raise
+                    if stage is not None:
+                        lane.record_candidate(lane_prepared, stage)
+                before_exchange()
             tx.begin('promote-source')
             if any(c.action != 'reconcile' for c in p.by_class(SOURCE) + p.by_class(RUNTIME_POLICY)):
-                inst.sync_source(role, orca_recovery=orca_recovery)
+                sync_kw = {'before_exchange': before_exchange} if before_exchange is not None else {}
+                inst.sync_source(role, orca_recovery=orca_recovery, **sync_kw)
                 tx.installed_release_changed = role == 'dev' and bool(tx.source_commit)
                 tx.done()
-            elif inst.sync_release_identity(role, orca_recovery=orca_recovery):
+            elif inst.sync_release_identity(role, orca_recovery=orca_recovery,
+                                            **({'before_exchange': before_exchange} if before_exchange is not None else {})):
                 tx.installed_release_changed = role == 'dev' and bool(tx.source_commit)
                 tx.done('done', 'release identity updated; unchanged installed source retained')
             else:

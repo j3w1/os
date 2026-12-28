@@ -100,7 +100,7 @@ def read_record(path=None):
         return 'good', _read_record(target)
     except FileNotFoundError:
         return 'missing', None
-    except (OSError, ValueError, TypeError, AttributeError) as error:
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError) as error:
         return 'unreadable', str(error) or type(error).__name__
 
 
@@ -137,11 +137,17 @@ def highest_attempted() -> str | None:
     best = data.get('highest_attempted_version') if state == 'good' else None
     try:
         with os.scandir(ROLLBACK) as entries:
-            archives = sorted(pathlib.Path(e.path) for e in entries if e.name.startswith('release-lane-'))
+            archives = sorted(
+                pathlib.Path(e.path) for e in entries
+                if re.fullmatch(r'release-lane-[0-9a-f]{32}\.json', e.name)
+            )
     except FileNotFoundError:
         archives = []
     for path in archives:
-        rec = _read_record(path)
+        try:
+            rec = _read_record(path)
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            raise LaneHold('previous_lane_unsettled') from None
         best = _max_version(best, rec.get('highest_attempted_version'))
     return best
 
@@ -410,10 +416,11 @@ def _hold(record, reason):
     raise LaneHold(reason)
 
 
-HOLD_CLEAR_GUIDE = (
-    'Verify the host or restore from rollback/kit-*, remove any verified '
-    '.om-old-* leftover, then run sudo omctl host update apply.'
-)
+HOLD_CLEAR_GUIDE = ('For a settled readable HOLD: verify the host or restore from rollback/kit-*, '
+                    'remove any verified .om-old-* leftover, then run sudo omctl host update apply.')
+UNREADABLE_CLEAR_GUIDE = ('For an unreadable /var/lib/om/release-lane.json: inspect with sudo stat, fix root:root 0600 '
+                          'or move aside with sudo mv --no-clobber /var/lib/om/release-lane.json '
+                          '/var/lib/om/rollback/release-lane-unreadable-$(date -u +%Y%m%dT%H%M%SZ).json.')
 
 
 def _archive_previous():
@@ -448,42 +455,55 @@ def check_previous():
 
 
 def reconcile_interrupted(notify=None):
-    """Detect an interrupted or unreadable record or leftover .om-old-* copy; hold and notify."""
+    """Detect an interrupted or unreadable record or leftover .om-old-* copy; hold and notify.
+
+    Call only under exclusive lock after confirming no apply or accept transaction is running.
+    """
     state, data = read_record()
+    report = None
     if state == 'unreadable':
         report = {'status': 'HOLD', 'interrupted': True, 'reason': f'record_unreadable: {data}',
-                  'hold_clear': HOLD_CLEAR_GUIDE}
-        if notify is not None:
-            notify(report)
-        return report
-    if state == 'good':
-        if data['status'] in ('PREPARE', 'FORWARD', 'ACCEPT'):
-            prior_phase = data['status'].lower()
-            data['interrupted'] = True
-            _finish(data, 'HOLD', 'interrupted_' + prior_phase)
-            if notify is not None:
-                notify(data)
-            return data
-        if data['status'] == 'HOLD' or data.get('interrupted'):
-            if notify is not None:
-                notify(data)
-            return data
-    left = _leftover_old_dirs(INSTALLED.parent)
-    if left:
+                  'hold_clear': UNREADABLE_CLEAR_GUIDE}
+    elif state == 'good' and data['status'] in ('PREPARE', 'FORWARD', 'ACCEPT'):
+        prior_phase = data['status'].lower()
+        updated = {**data, 'interrupted': True}
+        try:
+            _finish(updated, 'HOLD', 'interrupted_' + prior_phase)
+            report = updated
+        except (Unreadable, OSError) as error:
+            report = {'status': 'HOLD', 'interrupted': True,
+                      'reason': f'interrupted_{prior_phase}_unsaved: {error}',
+                      'hold_clear': UNREADABLE_CLEAR_GUIDE}
+    elif state == 'good' and (data['status'] == 'HOLD' or data.get('interrupted')):
+        report = data
+    elif left := _leftover_old_dirs(INSTALLED.parent):
         report = {'status': 'HOLD', 'interrupted': False,
                   'reason': 'leftover_old_copy: ' + ', '.join(left[:4]),
                   'leftover': left, 'hold_clear': HOLD_CLEAR_GUIDE}
-        if notify is not None:
-            notify(report)
-        return report
-    return None
+    if report is not None and notify is not None:
+        notify(report)
+    return report
+
+
+def record_candidate(prepared, stage):
+    """Record the exact staged manifest identity on disk directly before exchange."""
+    record, _before = prepared
+    record['candidate'] = claimed_identity(stage)
+    save(record)
+
+
+def abort_before_exchange(prepared, prev_highest):
+    """Settle a prepared record when Stop fires before exchange without counting the version."""
+    record, _before = prepared
+    record['highest_attempted_version'] = prev_highest
+    _finish(record, 'HOLD', 'stopped_before_exchange')
 
 
 def prepare(tx, *, candidate=None):
     """Called only under today's apply lock, before any forward source effect."""
     if not INSTALL_LANE_ENABLED:
         raise LaneHold('lane_disabled')
-    prev_highest = _archive_previous()
+    prev_highest = _max_version(_archive_previous(), highest_attempted())
     left = _leftover_old_dirs(INSTALLED.parent)
     if left:
         raise LaneHold('leftover_old_copy: ' + ', '.join(left[:4]))
@@ -504,9 +524,6 @@ def prepare(tx, *, candidate=None):
             record['candidate'] = identity(candidate)
         except (OSError, ValueError, TypeError, KeyError):
             _hold(record, 'candidate_unverifiable')
-    elif tx.to_version:
-        record['candidate'] = {'version': tx.to_version, 'commit': tx.source_commit,
-                               'manifest_sha256': tx.manifest_sha256}
     cand_ver = (record['candidate'] or {}).get('version') or tx.to_version
     record['highest_attempted_version'] = _max_version(prev_highest, cand_ver)
     try:

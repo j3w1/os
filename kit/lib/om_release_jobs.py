@@ -450,6 +450,8 @@ def _installed_transaction(commit):
 
 def _install(job):
     from om_release import CONTROLLER_UNITS
+    # Pre-import om_orca_update before swap so post-swap management_lock never mixes new code with frozen modules.
+    import om_orca_update  # noqa: F401
     from om_hold import StageDHoldError
 
     commit = job['commit']
