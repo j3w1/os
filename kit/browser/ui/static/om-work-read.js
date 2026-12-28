@@ -1,3 +1,9 @@
+import { calendarTime, chinaClock, chinaDay, chinaWhen as pageWhen, fmtDayNum, fmtMonth, fmtWeekday } from './common.js';
+export {
+  calendarTime, chinaClock, chinaDay, DAY_MS, dayStart as chinaDayStart,
+  fmtClock, fmtDay, fmtDayNum, fmtMonth, fmtShortDate, fmtWeekday, zoneLabel,
+} from './common.js';
+
 export function renderReleaseQueue(queue, ui) {
   if (!isObj(queue)) return '';
   const hasRows = Array.isArray(queue.rows);
@@ -24,7 +30,6 @@ export function renderReleaseQueue(queue, ui) {
 // Every value from /api/om?view=board and /api/om?view=answers is validated here before reaching CEUI helpers.
 // Zero banned HTML sinks; markup becomes DOM nodes only through CESite.nodes().
 
-export const DAY_MS = 86_400_000;
 export const REFRESH_MS = 30_000;
 export const PART_LIMIT = 10;
 export const PART_TEXT_LIMIT = 2000;
@@ -144,13 +149,6 @@ export const OWNER_CARD_KINDS = new Map([
   ['github_signin', 'GitHub sign-in'],
 ]);
 
-export const fmtClock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false });
-export const fmtDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
-export const fmtWeekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', weekday: 'short' });
-export const fmtShortDate = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', month: 'short', day: 'numeric' });
-export const fmtMonth = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', month: 'short' });
-export const fmtDayNum = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', day: 'numeric' });
-
 export function formatChartDay(ms) {
   const date = new Date(ms);
   return `${fmtWeekday.format(date)} ${fmtDayNum.format(date)} ${fmtMonth.format(date)}`;
@@ -211,25 +209,7 @@ export function isDayKey(key) {
   return !Number.isNaN(check.getTime()) && check.toISOString().slice(0, 10) === key;
 }
 
-export function chinaDay(ms) {
-  return fmtDay.format(new Date(ms));
-}
-
-export function chinaDayStart(ms) {
-  return Date.parse(chinaDay(ms) + 'T00:00:00+08:00');
-}
-
-export function chinaClock(ms) {
-  return fmtClock.format(new Date(ms));
-}
-
-export function chinaWhen(ms, nowMs) {
-  if (!Number.isFinite(ms)) return '';
-  const dayStart = chinaDayStart(nowMs);
-  if (ms >= dayStart && ms < dayStart + DAY_MS) return chinaClock(ms);
-  if (nowMs - ms >= 0 && nowMs - ms < 6 * DAY_MS) return `${fmtWeekday.format(new Date(ms))} ${chinaClock(ms)}`;
-  return fmtShortDate.format(new Date(ms));
-}
+export const chinaWhen = (ms, now) => pageWhen(ms, now, { rolling: true });
 
 export function formatDuration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
@@ -721,10 +701,10 @@ export function buildInstallSeries(build, nowMs) {
   const rows = Array.isArray(build?.shipped_14d) ? build.shipped_14d : [];
   const byDay = new Map(rows.slice(0, 14).filter(row => isObj(row) && isDayKey(row.date)).map(row => [row.date, row]));
   const count = n => Number.isSafeInteger(n) && n >= 0 && n <= 10_000 ? n : null;
-  const todayStart = chinaDayStart(nowMs);
+  const todayKey = chinaDay(nowMs);
   const { placeKnown } = collectReleaseGapFlags(build);
   const days = Array.from({ length: 14 }, (_, i) => {
-    const dayMs = todayStart - (13 - i) * DAY_MS + 12 * 3600_000;
+    const dayMs = calendarTime(todayKey, 12, i - 13);
     const key = chinaDay(dayMs);
     const row = byDay.get(key);
     const partial = row?.dev_lower_bound === true || (i === 13 && build?.stale === true);

@@ -42,7 +42,7 @@ export const NATURAL_BAR = { mouse: 40, touch: 40 };
 export const BAR_LINKS = Object.freeze(['/', '/browser', '/phone']);
 const heightFault = (live, want) => live !== want ? `the bar is ${live} px tall, D80 says ${want}` : null;
 const TEMPLATE_ASSETS = ['om-font.css', 'om-ui.css', 'om-ui.js', 'om-site.js'];
-const PAGE_ASSETS = [...TEMPLATE_ASSETS, 'om-work-pages.js', 'om-work-read.js', 'fonts/SourceCodeVF-Upright.ttf.woff2'];
+const PAGE_ASSETS = [...TEMPLATE_ASSETS, 'common.js', 'om-work-pages.js', 'om-work-read.js', 'fonts/SourceCodeVF-Upright.ttf.woff2'];
 const REGISTRY_PAGE = '/s0/registry';
 const REGISTRY_MODULE = '/s0/registry.mjs';
 const UNTRUSTED_TEXT = '<script>unexpected()</script><img src=x onerror="unexpected()"> &';
@@ -88,7 +88,7 @@ function specimen(real) {
 <script src="${siteJs}"></script>
 <script>
 (async () => {
-  await document.fonts.ready;
+  await Promise.all([document.fonts.ready, window.CESite.timeReady]);
   for (const vp of document.querySelectorAll('#app .vp')) {
     window.CESite.mount(vp);
     window.CESite.drawBar(vp.querySelector(':scope > .page'), { working: 8, at: new Date() });

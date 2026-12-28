@@ -1,5 +1,5 @@
 // The Files adapter (#530, #785, #787): Downloads and read-only redacted Evidence in the template and viewer drawer.
-import { api, banner, bytes, copyFrom, copyGlyph, csrf, el } from './common.js';
+import { api, banner, bytes, chinaWhen, copyFrom, copyGlyph, csrf, el } from './common.js';
 
 const RUNNING = ['in_progress', 'uploading'];
 const STATES = { in_progress: 'downloading', uploading: 'uploading', partial: 'partial' };
@@ -62,7 +62,6 @@ async function markEvidencePostRead(proof, scope) {
 }
 const TAIL = 12;
 const CUT_FROM = 16;
-const DAY_MS = 86400000;
 const PREVIEW_ROWS = 4;
 const downloads = new WeakMap();
 
@@ -79,21 +78,10 @@ export function fileSize(n) {
     return (n / 1e9).toFixed(1) + ' GB';
 }
 
-const parts = (d, options) => Object.fromEntries(new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'Asia/Shanghai' })
-    .formatToParts(d).map((p) => [p.type, p.value]));
-
-// China time, short: "19:02" today, "Thu 16:05" within the last six days, "Nov 17" before, "Nov 17, 2025" another year.
 export function shortTime(value, now) {
     const d = new Date(typeof value === 'number' ? value : String(value || ''));
     if (value === null || value === undefined || value === '' || isNaN(d.getTime())) { return '—'; }
-    const ref = new Date(now === undefined ? Date.now() : now);
-    const day = (x) => { const p = parts(x, { year: 'numeric', month: '2-digit', day: '2-digit' }); return Date.UTC(+p.year, +p.month - 1, +p.day); };
-    const days = Math.round((day(ref) - day(d)) / DAY_MS);
-    const t = parts(d, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-    const clock = t.hour + ':' + t.minute;
-    if (days === 0) { return clock; }
-    if (days > 0 && days <= 6) { return t.weekday + ' ' + clock; }
-    return t.month + ' ' + t.day + (parts(ref, { year: 'numeric' }).year === t.year ? '' : ', ' + t.year);
+    return chinaWhen(d.getTime(), new Date(now === undefined ? Date.now() : now).getTime(), { year: true });
 }
 
 function finishedAt(d) {

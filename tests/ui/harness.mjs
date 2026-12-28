@@ -445,7 +445,7 @@ function kitSpecimenHtml(
 <html lang="en" data-expect-ready="1">
 <head>
 <meta charset="utf-8">
-<meta name="om-deployment" content='{"dev":"forge","edge":"ce-edge","workstations":["laptop-1","laptop-2"],"owner":"j3w1","githubUser":"j3w1"}'>
+<meta name="om-deployment" content='{"timeZone":"Asia/Shanghai","dev":"forge","edge":"ce-edge","workstations":["laptop-1","laptop-2"],"owner":"j3w1","githubUser":"j3w1"}'>
 <title>OS UI ${FIXTURE_VERSION} Fixture Harness</title>
 <link rel="stylesheet" href="/static/om-font.css">
 <link rel="stylesheet" href="/static/om-ui.css">
