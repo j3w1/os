@@ -136,7 +136,7 @@ class VaultCase(unittest.TestCase):
         self.state = pathlib.Path(self.tmp.name)
         self.patch = patch.object(pm, 'STATE', self.state); self.patch.start(); self.addCleanup(self.patch.stop)
         self.c = granted(); self.client = FakeClient()
-        self.project = self.c['domains']['example']
+        self.project = self.c['domains'][MAIN_DOMAIN]
         self.context = {'principal': principal.OWNER, 'mode': principal.MODE_LOGIN, 'unit': 'session-fixture.scope',
                         'socket': 'broker'}
         self.factory = Mock(return_value=self.client)
@@ -176,7 +176,7 @@ class VaultTests(VaultCase):
                  ('excluded', {'target': MAIN_DOMAIN + ':dev:/clientSecret'}),
                  ('excluded', {'alias': 'password-manager', 'name': 'FIXTURE'}),
                  ('unknown_target', {'target': 'unregistered:dev:/FIXTURE'}),
-                 ('unknown_target', {'target': 'example:missing:/FIXTURE'}),
+                 ('unknown_target', {'target': MAIN_DOMAIN + ':missing:/FIXTURE'}),
                  ('unknown_target', {'target': MAIN_DOMAIN + ':dev://FIXTURE'}),
                  ('unknown_target', {'target_ref': 'ce1.bad'}),
                  ('unknown_target', {'alias': 'fixture', 'name': 'NO_SUCH_BINDING'}),
@@ -198,7 +198,7 @@ class VaultTests(VaultCase):
             if writable is None:
                 self.c.pop('domain_access')
             else:
-                self.c = granted(); self.c['domain_access']['example']['writable'] = False
+                self.c = granted(); self.c['domain_access'][MAIN_DOMAIN]['writable'] = False
             self.factory.reset_mock()
             self.error('not_granted', 'create', target=TARGET, value_b64=api.to_b64(VALUE))
             self.factory.assert_not_called()
@@ -245,7 +245,7 @@ class VaultTests(VaultCase):
             self.assertNotIn(value, json.dumps(result))
         self.assertFalse(any(path.startswith('/api/v4/secrets/') for _, path, _, _ in self.client.calls))
         self.context['principal'] = principal.ORCA_AGENT
-        result = self.call('tree', domain='example', environment='dev')
+        result = self.call('tree', domain=MAIN_DOMAIN, environment='dev')
         self.assertIn('get', result['domains'][0]['environments'][0]['keys'][0]['ops'])
 
     def test_tree_every_partial_reason_and_other_domains_continue(self):
@@ -560,7 +560,7 @@ class VaultTests(VaultCase):
         self.client.put(self.project, key='bad key')
         self.client.put(self.project, key='PERSONAL')
         self.client.db[(self.project, 'dev', '/', 'PERSONAL')]['type'] = 'personal'
-        result = self.call('tree', domain='example', environment='dev')
+        result = self.call('tree', domain=MAIN_DOMAIN, environment='dev')
         rows = result['domains'][0]['environments'][0]['keys']
         self.assertEqual(len(rows), 1); self.assertFalse(rows[0]['addressable'])
         self.assertIsNone(rows[0]['target_ref']); self.assertEqual(rows[0]['ops'], [])
@@ -572,7 +572,7 @@ class VaultTests(VaultCase):
         self.assertEqual((result['sign_in'], {p['reason'] for p in result['partial']}), ('failed (403)', {'unavailable'}))
         self.factory.reset_mock()
         self.error('excluded', 'tree', domain='owner-recovery')
-        self.error('unknown_target', 'tree', domain='example', environment='missing')
+        self.error('unknown_target', 'tree', domain=MAIN_DOMAIN, environment='missing')
         self.factory.assert_not_called()
 
     def test_journal_full_and_unsafe_recovery_target_fail_before_write(self):
@@ -943,13 +943,13 @@ class PublicVaultPlannerTests(unittest.TestCase):
                 patch.object(setup.os, 'geteuid', return_value=0), \
                 patch.object(s, 'protected_json', side_effect=[current, auth]), \
                 patch.object(setup, 'transact', return_value={'catalog_changes': True}) as transact:
-            code, out, err = self.invoke(['domain', 'example', '--environments', 'dev,staging,prod',
+            code, out, err = self.invoke(['domain', MAIN_DOMAIN, '--environments', 'dev,staging,prod',
                                          '--writable', 'yes', '--reference', 'owner readback'])
             self.assertEqual(code, 0, err)
             data, apply = transact.call_args.args
             self.assertFalse(apply)
             self.assertEqual(data['bootstrap'], auth)
-            self.assertEqual(data['catalog']['domain_access']['example'],
+            self.assertEqual(data['catalog']['domain_access'][MAIN_DOMAIN],
                 {'environments': ['dev', 'staging', 'prod'], 'writable': True, 'reference': 'owner readback'})
             self.assertIn('"mode": "plan"', out)
             self.assertIn('"bootstrap_changed": false', out)

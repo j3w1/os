@@ -469,7 +469,7 @@ class Units(unittest.TestCase):
             self.assertIn('\n' + line + '\n', text)
         broker = self.unit('om-secrets-broker.socket')
         self.assertIn('\nListenStream=/run/om-secrets/broker.sock\n', broker)
-        self.assertIn('\nSocketGroup=j3w1\n', broker)
+        self.assertIn(f'\nSocketGroup={support.c.OWNER}\n', broker)
 
 
 if __name__=='__main__':unittest.main()

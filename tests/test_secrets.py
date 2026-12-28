@@ -19,13 +19,16 @@ import om_context
 import om_vault_api as vault_api
 
 
+FIXED_DOMAINS = ('j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review')
+
+
 def catalog():
     main_domain = vault_api.DOMAINS[0]
     item = dict(domain=main_domain, project_id='00000000-0000-0000-0000-000000000001',
                 environment='dev', path='/', key='FIXTURE', **{'class':'SYNTHETIC_FIXTURE'},
                 admitted=True, purpose='Synthetic test', owner=support.c.OWNER, logical_id='fixture', recovery='fixture only')
     return {'schema_version':2,'endpoint':'https://app.infisical.com',
-            'domains':{name:'00000000-0000-0000-0000-%012d'%(i+1) for i,name in enumerate(vault_api.DOMAINS)},
+            'domains':{name:'00000000-0000-0000-0000-%012d'%(i+1) for i,name in enumerate((main_domain, *FIXED_DOMAINS))},
             'owner_recovery_project_id':'00000000-0000-0000-0000-000000000006',
             'aliases':{'fixture':{'secrets':{'FIXTURE':item},'runtime':{'APP_VALUE':'FIXTURE'}}}}
 
@@ -35,12 +38,14 @@ class SecretsTests(unittest.TestCase):
         import om_settings
         import om_vault_api
 
+        alt = 'team-vault' if om_vault_api.DOMAINS[0] != 'team-vault' else 'other-vault'
         data = om_settings.fallback_values()
-        data['secrets']['main_project'] = 'team-vault'
+        data['secrets']['main_project'] = alt
         domains = om_settings.vault_domains(data)
+        self.assertEqual(domains, (alt, *FIXED_DOMAINS))
         doc = catalog()
         doc['aliases'] = {}
-        doc['domains']['team-vault'] = doc['domains'].pop(om_vault_api.DOMAINS[0])
+        doc['domains'][alt] = doc['domains'].pop(om_vault_api.DOMAINS[0])
         with self.assertRaisesRegex(s.Refusal, 'Invalid domain identity boundary'):
             s.checked_catalog(doc)
         with patch.object(om_vault_api, 'DOMAINS', domains):
@@ -112,7 +117,7 @@ class SecretsTests(unittest.TestCase):
     def test_schema_five_status_reports_grants_without_authentication(self):
         import om_vault_api as api
         c=catalog();c['schema_version']=5
-        c['domain_access']={'example':{'environments':['dev'],'writable':True}}
+        c['domain_access']={api.DOMAINS[0]:{'environments':['dev'],'writable':True}}
         c['password_manager']={'project_id':'00000000-0000-0000-0000-000000000007','environments':['prod']}
         with patch.object(s,'protected_json',return_value=c),patch.object(s,'Client') as client,patch('sys.stdout',new_callable=io.StringIO) as out:
             self.assertEqual(s.execute('status'),0);client.assert_not_called()

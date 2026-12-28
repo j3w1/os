@@ -19,8 +19,9 @@ import om_browser_instances as instances
 import om_pm_api as api
 import om_vault_api as vault_api
 
-DOMAIN_NAMES = list(vault_api.DOMAINS)
-MAIN_DOMAIN = DOMAIN_NAMES[0]
+FIXED_DOMAINS = ('j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review')
+MAIN_DOMAIN = vault_api.DOMAINS[0]
+DOMAIN_NAMES = [MAIN_DOMAIN, *FIXED_DOMAINS]
 DOMAINS = {name: '00000000-0000-0000-0000-%012d' % (i + 1) for i, name in enumerate(DOMAIN_NAMES)}
 RECOVERY = '00000000-0000-0000-0000-000000000006'
 SENTINEL = 'synthetic-sentinel-not-a-value'
@@ -89,7 +90,7 @@ def v3():
                                'purpose': 'gh CLI login', 'logical_id': 'github-' + support.c.OWNER,
                                'consumers': ['admin-executor', 'owner-shell'],
                                'source_reference': 'fixture-ledger', 'source_observed_utc': '2026-01-01T00:00:00Z'},
-             'gateway-key': {'kind': 'ssh-key', 'path': EDGE_PATH, 'owner': 'j3w1', 'fingerprint': FINGERPRINT,
+             'gateway-key': {'kind': 'ssh-key', 'path': EDGE_PATH, 'owner': support.c.OWNER, 'fingerprint': FINGERPRINT,
                           'class': 'NATIVE_NONEXPORTABLE', 'purpose': 'dev to edge', 'logical_id': 'edge-ssh',
                           'consumers': ['admin-executor']}}}
     return c
@@ -268,12 +269,13 @@ class SchemaThree(unittest.TestCase):
             ('gh-hosts', OWNER_HOME + '/.config/gh/config.yml', 'reviewed location'),
             ('gh-hosts', OWNER_HOME + '/.config/gh/hosts.yaml', 'reviewed location'),
         ]
-        for kind, path, message in cases:
-            c = v3()
-            entry = c['native_placements']['gateway-key' if kind == 'ssh-key' else 'github-native']
-            entry['path'] = path
-            with self.subTest(path=path):
-                refused(self, c, message)
+        with patch.object(s, 'WORKSTATIONS', ('laptop-1', 'laptop-2')):
+            for kind, path, message in cases:
+                c = v3()
+                entry = c['native_placements']['gateway-key' if kind == 'ssh-key' else 'github-native']
+                entry['path'] = path
+                with self.subTest(path=path):
+                    refused(self, c, message)
         c = v3()
         c['native_placements']['gateway-key']['path'] = 7
         refused(self, c, 'absolute')
@@ -285,8 +287,8 @@ class SchemaThree(unittest.TestCase):
             'unknown key': ('Invalid native placement\\.', lambda c: c['native_placements']['gateway-key'].update(value='x')),
             'missing purpose': ('Invalid native placement\\.', lambda c: c['native_placements']['gateway-key'].pop('purpose')),
             'missing consumers': ('Invalid native placement\\.', lambda c: c['native_placements']['gateway-key'].pop('consumers')),
-            'owner root': ('j3w1-owned and NATIVE_NONEXPORTABLE', lambda c: c['native_placements']['gateway-key'].update(owner='root')),
-            'class vaultable': ('j3w1-owned and NATIVE_NONEXPORTABLE', lambda c: c['native_placements']['gateway-key'].update({'class': 'VAULTABLE_STATIC'})),
+            'owner root': (f'{support.c.OWNER}-owned and NATIVE_NONEXPORTABLE', lambda c: c['native_placements']['gateway-key'].update(owner='root')),
+            'class vaultable': (f'{support.c.OWNER}-owned and NATIVE_NONEXPORTABLE', lambda c: c['native_placements']['gateway-key'].update({'class': 'VAULTABLE_STATIC'})),
             'missing fingerprint': ('SHA256 fingerprint', lambda c: c['native_placements']['gateway-key'].pop('fingerprint')),
             'short fingerprint': ('SHA256 fingerprint', lambda c: c['native_placements']['gateway-key'].update(fingerprint='SHA256:short')),
             'md5 fingerprint': ('SHA256 fingerprint', lambda c: c['native_placements']['gateway-key'].update(fingerprint='MD5:' + 'ab:' * 15 + 'ab')),

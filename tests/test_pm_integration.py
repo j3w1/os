@@ -78,7 +78,7 @@ CONTEXTS = {
     'browser': ('0::/om.slice/om-browser.slice/om-browser.service', 1000, 1),
     'om-hermes': ('0::/system.slice/om-hermes.service', 1001, 1),
 }
-ACCOUNTS = {'j3w1': 1000, 'om-telegram': 965, 'om-hermes': 1001}
+ACCOUNTS = {support.c.OWNER: 1000, 'om-telegram': 965, 'om-hermes': 1001}
 
 
 def b64(text):
