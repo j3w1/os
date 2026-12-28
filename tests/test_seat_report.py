@@ -1057,18 +1057,29 @@ class SeatReportTests(unittest.TestCase):
 
         human = sr.format_report(data)
         card = ce_admin.recover_card_html(data)
-        for text in (human, card):
-            seat_lines = [line for line in text.splitlines() if line.startswith(('- ', '• '))]
-            for seat_id in ('lead:os', 'director'):
-                live_lines = [line for line in seat_lines if by_seat[seat_id]['label'] in line]
-                self.assertEqual(len(live_lines), 1, text)
-                self.assertIn('back, launch settings not proven', live_lines[0])
-                self.assertNotIn('BACK', live_lines[0])
-            for seat_id in ('lead:theme', 'lead:demo-app', 'lead:pod'):
-                other_lines = [line for line in seat_lines if by_seat[seat_id]['label'] in line]
-                self.assertEqual(len(other_lines), 1, text)
-                self.assertNotIn('BACK', other_lines[0])
-                self.assertNotIn('back, launch settings not proven', other_lines[0])
+        human_lines = [line for line in human.splitlines() if line.startswith('- ')]
+        card_lines = [line for line in card.splitlines() if line.startswith('• ')]
+        for seat_id in ('lead:os', 'director'):
+            label = by_seat[seat_id]['label']
+            h_matches = [line for line in human_lines if line.startswith(f'- back, launch settings not proven {label}  ')]
+            self.assertEqual(len(h_matches), 1, human)
+            self.assertNotIn('BACK', h_matches[0])
+            c_prefix = f'• <b>{label}</b>: ' if seat_id == 'director' else f'• {label}: '
+            c_matches = [line for line in card_lines if line.startswith(c_prefix)]
+            self.assertEqual(len(c_matches), 1, card)
+            self.assertIn('back, launch settings not proven', c_matches[0])
+            self.assertNotIn('BACK', c_matches[0])
+        for seat_id in ('lead:theme', 'lead:demo-app', 'lead:pod'):
+            seat = by_seat[seat_id]
+            label = seat['label']
+            h_matches = [line for line in human_lines if line.startswith(f"- {seat['status']:<9} {label}  ")]
+            self.assertEqual(len(h_matches), 1, human)
+            self.assertNotIn('BACK', h_matches[0])
+            self.assertNotIn('back, launch settings not proven', h_matches[0])
+            c_matches = [line for line in card_lines if line.startswith(f'• {label}: ')]
+            self.assertEqual(len(c_matches), 1, card)
+            self.assertNotIn('BACK', c_matches[0])
+            self.assertNotIn('back, launch settings not proven', c_matches[0])
 
     def test_reopened_held_claude_seat_without_session_proof_is_incomplete(self):
         run = 'run_oldlead'
