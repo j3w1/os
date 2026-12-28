@@ -293,11 +293,17 @@ Expires 19:02.
 | 3 | `owner.exec` with exactly `{"argv":["omctl","projects","add" or "unregister",SLUG,"apply"],"as":"root"}`; no other `owner.exec` shape | 24 hours |
 | 4 | `admin.resolve`, only when its preview selects `resolve_without_role` for `ordinary_unknown` or `cancelled_or_advanced` | 24 hours |
 
-- **Release installation.** A proposal names the exact candidate. A matching owner tap and a checked merge into main are both required.
-  The approved base and candidate must be the exact parents of the merge. The operator must supply the merged commit.
-  Admission binds the requester, operation, epoch and current role to a single authorization. Stop, expiry, withdrawal,
-  a different candidate or missing evidence prevents installation. A failed or interrupted step must be reconciled
-  against the protected release record before any retry.
+- **Release installation.** On a host that installs published OS releases, a ship card binds the published release tag,
+  commit SHA, archive SHA-256 and manifest digest, and shows the version, short commit and published-release wording on
+  the card. The commit must be on GitHub's `main` (verified by GitHub compare; it need not be the current tip), its
+  GitHub build attestation and checks on that exact commit must pass, and all four bound values are rechecked at
+  admission and again directly before the install. Old checkout-format cards are refused on published-release hosts.
+  On a legacy host that still installs from a checkout, a proposal names the exact candidate, a matching owner tap and
+  a checked merge into `main` are both required, the approved base and candidate must be the exact parents of the merge,
+  and the operator must supply the merged commit. In both modes, admission binds the requester, operation, epoch and
+  current role to a single authorization; Stop, expiry, withdrawal, a moved tag, a different archive/manifest/candidate
+  or missing evidence prevents installation, and a failed or interrupted step must be reconciled against the protected
+  release record before any retry.
 
 - **Who asks.** The Director (role record `director`) for every class. A repository lead only for class 4,
   and only for an operation of its own repository. An Analyst, a coordinator, a worker
@@ -2880,7 +2886,7 @@ applies only that exact reviewed diff, keeping rollback copies).
 | Row | What runs | Done when |
 |---|---|---|
 | `dev.release.plan` | Reads verified objects only: the installed release, the commit's version (GitHub's `main` when none is named), every changed path and the maintenance plan, with their digests | The plan itself |
-| `dev.release.install` | From the Director, only an explicit merged 40-hex `sha` bound to a `Ship it` card (`oq-…`, [pre-merge or install-only](#confirmation-cards)), verified on GitHub's `main` (`not_github_main`) with passing checks (`checks_pending`, `no_checks`, `checks_failing`) and run from a protected copy of that commit in `ce-govr-…` (`update apply --no-pull`). `current` when already installed. Owner SSH does not run `dev.release.install` via `sudo omctl host admin` (a typed planner contract does not create an owner CLI subcommand); j3w1's executable owner SSH workflow is `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT` | `release.json` names the commit, and the release transaction is `complete`; global release/transaction records alone do not settle a lost ship result |
+| `dev.release.install` | From the Director, only an explicit merged 40-hex `sha` bound to a `Ship it` card (`oq-…`, [published-release or legacy checkout](#confirmation-cards)), verified on GitHub's `main` (`not_github_main`; on published-release hosts any commit on `main` via GitHub compare, bound to tag, commit, archive SHA-256 and manifest digest with build attestation; on checkout hosts current `main` with two-parent ancestry) with passing checks on that commit (`checks_pending`, `no_checks`, `checks_failing`) and run from a protected copy of that commit in `ce-govr-…` (`update apply --no-pull`). `current` when already installed. Owner SSH does not run `dev.release.install` via `sudo omctl host admin` (a typed planner contract does not create an owner CLI subcommand); j3w1's executable owner SSH workflow is `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT` | `release.json` names the commit, and the release transaction is `complete`; global release/transaction records alone do not settle a lost ship result |
 | `dev.system.maintain` | `update apply --system --no-pull` from a protected copy of the installed commit; Orca keeps running. With `only`, `update apply --only TOOLS --no-pull`: no Arch upgrade, and `only: [hermes]` updates OM Hermes alone | `machine-update-status.json` reads `accepted`, scope `system` |
 | `dev.config.replace` | Applies the exact reviewed `REPLACE` diff from j3w1's verified confirmation card (full diff attached via `owner.file.send`) through the real guarded managed-file writers and retirements, preserving rollback copies; refuses any changed diff or stale tap | Exact diff SHA-256 applied, rollback copies saved, and managed ledger updated |
 | `dev.pins.publish` | Publishing tool versions is not set up yet. | It comes with a pull request in part 6. |
@@ -3290,6 +3296,11 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   operation and its result is still mailed, once.
   An operation admitted from a [confirmation card](#confirmation-cards) is mailed the same way, to the Run of
   the agent that asked for the card.
+- **Unread mail in a former mailbox.** When a Director, lead or Analyst got a new terminal or Run, or a coordinator
+  a new terminal, Watch looks at the old one, reading only, and mails the running agent once how many messages wait
+  there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
+  receipts of the same worktree and objective, the newest eight. Those receipts are in the cache folder
+  `~/.cache/ce-dev/claude-status`: once they are deleted, Watch no longer knows the old terminals.
 - **An idle agent with unread mail.** A running lead, or the coordinator of an objective Pod lists as
   open, whose mail has been unread for ten minutes while its terminal has shown no output for ten
   minutes: one mail per stuck episode to the next role up (a coordinator's repository lead; a lead's

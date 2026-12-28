@@ -42,6 +42,19 @@ def main() -> int:
     if MANIFEST.is_symlink() or (ROOT / '.git').is_symlink():
         print('FAIL manifest: SHA256SUMS and .git must not be symlinks.')
         return 1
+    unmerged = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-u', '-z'], capture_output=True, text=True)
+    if unmerged.returncode != 0:
+        print('FAIL manifest: run this inside the git checkout: ' + (unmerged.stderr.strip() or 'git unavailable'))
+        return 1
+    if unmerged.stdout:
+        paths = sorted({
+            line.split('\t', 1)[1] for line in unmerged.stdout.split('\0')
+            if '\t' in line and line.split('\t', 1)[1] != 'SHA256SUMS'
+        })
+        if paths:
+            shown = ', '.join(paths[:10]) + (f' and {len(paths) - 10} more' if len(paths) > 10 else '')
+            print('FAIL manifest: resolve unmerged files before regenerating SHA256SUMS: ' + shown + '.')
+            return 1
     git = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, text=True)
     if git.returncode != 0:
         print('FAIL manifest: run this inside the git checkout: ' + (git.stderr.strip() or 'git unavailable'))
@@ -49,6 +62,17 @@ def main() -> int:
     tracked = sorted(p for p in git.stdout.split('\0') if p and p != 'SHA256SUMS')
     if not tracked:
         print('FAIL manifest: git reported no tracked files; refusing to write an empty manifest.')
+        return 1
+    seen, duplicates = set(), []
+    for rel in tracked:
+        if rel in seen:
+            duplicates.append(rel)
+        else:
+            seen.add(rel)
+    if duplicates:
+        unique = sorted(set(duplicates))
+        shown = ', '.join(unique[:10]) + (f' and {len(unique) - 10} more' if len(unique) > 10 else '')
+        print('FAIL manifest: duplicate tracked paths in index; refusing to write SHA256SUMS: ' + shown + '.')
         return 1
     lines = []
     root = None

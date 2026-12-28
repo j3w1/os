@@ -44,13 +44,14 @@ GROUPS = {
         test_afk test_agent test_agent_questions test_agents_survive_step2a_1325 test_analyst_plans
         test_analysts_return_1304 test_claude_link test_closed_tab_1370 test_codex_clipboard
         test_codex_gemini_analysts_1305 test_coordinator_launch test_coordinator_recovery_1166
-        test_coordinators_return_1304 test_fallback_drill test_gemini_return_1304 test_lead_tasks test_monitor
+        test_coordinators_return_1304 test_fallback_drill test_former_coordinator_mail_199
+        test_gemini_return_1304 test_lead_tasks test_monitor
         test_neighbour_restart test_one_coordinator_tab_1304 test_one_run_one_seat_1304 test_one_tap_1303
         test_one_way_back_1304
         test_orca test_orca_agents_survive_1325 test_orca_maintenance test_orca_names test_orca_projects
         test_orca_sidebar test_orca_update test_orca_window test_owner_pts test_pod_reads test_project_contract
         test_project_create test_project_git test_project_migrate test_projects test_reboot_saves_seats
-        test_restart_replays_1304
+        test_replaced_mail_176 test_restart_replays_1304
         test_restart_window_1222 test_restart_window_freeze test_restart_window_plan
         test_restart_window_preflight test_resume_stopped test_return_after_reboot_152 test_roles_thin test_seat_recovery_663
         test_seat_report test_seats_return_1304 test_second_orca_start_1304 test_start_ready test_trusted_orca

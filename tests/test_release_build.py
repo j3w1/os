@@ -8,6 +8,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -735,6 +736,103 @@ class ShipReleaseTextTests(unittest.TestCase):
             self.assertFalse(notes.exists())
             self.assertFalse(outputs.exists())
 
+    def test_a_block_that_can_hide_the_list_is_found_with_its_line_146(self):
+        for kind, cases in (
+                ('a code block', (
+                    ('Text\n\n```\ncode', 3), ('~~~ sh\ncode\n```', 1), ('````\ncode\n```', 1), ('```\ncode\n``` end', 1),
+                    ('```\ncode\n    ```', 1), ('```\na\n```\n\n```', 5), ('```\rcode', 1), ('```\r\ncode', 1),
+                    ('- Item\n  ```\n  code\n```', 2), ('- ```\n  code', 1), ('- ```\ncode\n  ```', 1),
+                    ('> ```\n> code\n\nText', 1), ('> ```\n> code\n```', 1), ('- > ```\n  > code\n  ```', 1),
+                    ('>```\n>code', 1), ('> > ```\n> > code\n> ```', 1))),
+                ('an HTML comment', (
+                    ('Text\n<!-- note', 2), ('- <!-- note', 1), ('- > <!-- note', 1), ('10. Item\n    > <!-- note', 2),
+                    ('<!-- a --> <!-- b', 1), ('<!-- a --> <!-- b\n-->', 1), ('<!-- a\n-->', 1), ('<details><!-- note', 1),
+                    ('```\n```\n<!-- `a`', 3),
+                    ('<!-- a --> `<!-- b`', 1), ('- <!-- a --> `<!-- b`', 1)))):
+            for text, line in cases:
+                with self.subTest(text=text):
+                    found = build_release.unclosed_block(text)
+                    self.assertIsNotNone(found)
+                    self.assertEqual((found[0].startswith(kind), found[1]), (True, line))
+
+    def test_closed_blocks_and_inline_code_pass_146(self):
+        for text in ('```\ncode\n```', '```\ncode\n`````', '~~~ sh\n```\n~~~', '```\n<!--\n```', '```\n\n  code\n\n``` ',
+                     '- Item\n\n  ```\n  code\n\n  ```\n- Next', '1. ```\n   code\n   ```', '- a\n  - ```\n    code\n    ```',
+                     '> ```\n> code\n>\n> ```', '>```\n>code\n>```', '\t```\n\tcode\n\t```', '<!-- a --> Text <!-- b -->',
+                     'Use ``` or `<!--` in a line', '``` a ``` in one line', '- `code` and ``two ` code``', ''):
+            with self.subTest(text=text):
+                self.assertIsNone(build_release.unclosed_block(text))
+
+    def test_a_person_text_that_hides_the_list_is_refused_before_anything_is_written_146(self):
+        code = 'opens a code block in line {} and does not close it in the same column.'
+        comment = 'opens an HTML comment in line {} and does not close it in that line.'
+        for headline, text, reason in (
+                ('Fine', 'New:\n\n```\ncode', 'The release text ' + code.format(3)),
+                ('Fine', '\n\n    ```\ncode', 'The release text ' + code.format(3)),
+                ('Fine', '\t```\n    code\n    ```', 'The release text ' + code.format(1)),
+                ('Fine', '\n<!-- note', 'The release text ' + comment.format(2)),
+                ('<!-- note', '', 'The headline ' + comment.format(1)),
+                ('~~~\nBig\n~~~', '', 'The headline ' + code.format(1))):
+            with self.subTest(text=text, headline=headline), tempfile.TemporaryDirectory() as tmp:
+                notes, stderr = pathlib.Path(tmp) / 'release-notes.md', io.StringIO()
+                with (patch.dict(os.environ, {'OS_RELEASE_TEXT': text}), redirect_stderr(stderr),
+                      patch.object(build_release, '_git') as git):
+                    status = build_release.main(
+                        ['render-notes', '--tag', 'v0.6.631', '--headline', headline, '--out', str(notes)])
+                git.assert_not_called()
+                self.assertEqual(status, 1)
+                self.assertIn(reason, stderr.getvalue())
+                self.assertFalse(notes.exists())
+
+    def _render(self, tmp, prs, text=''):
+        source, summary = pathlib.Path(tmp) / 'prs.json', pathlib.Path(tmp) / 'summary.md'
+        source.write_text(json.dumps(prs))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch.dict(os.environ, {'OS_RELEASE_TEXT': text, 'GITHUB_STEP_SUMMARY': str(summary)}),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            status = build_release.main(['render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.631', '--commit', SHA_B,
+                                         '--prs-json', str(source)])
+        return status, stdout.getvalue(), summary.read_text() if summary.exists() else '', stderr.getvalue()
+
+    def test_the_limit_counts_only_the_text_that_is_published_146(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status, notes, _, _ = self._render(tmp, [], '\n ' + 'x' * 3000 + ' \n\n')
+            self.assertEqual(status, 0)
+            self.assertIn('\n\n' + 'x' * 3000 + '\n\n## Pull requests', notes)
+            status, _, _, stderr = self._render(tmp, [], 'x' * 3001)
+            self.assertEqual(status, 1)
+            self.assertIn('3000 characters', stderr)
+
+    def test_a_collected_text_that_hides_the_list_is_left_out_and_named_146(self):
+        prs = [
+            {'number': 12, 'title': 'Add a feature', 'author': 'alex', 'body': '## Release note\n<!-- never closed\n'},
+            {'number': 13, 'title': '<!-- Fix a crash', 'author': 'sam', 'labels': [{'name': 'fix'}]},
+            {'number': 14, 'title': 'Add a page', 'author': 'alex', 'body': '## Release note\n```\ncode\n```\n'},
+            {'number': 15, 'title': 'Add a button', 'author': 'alex'},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            status, notes, summary, _ = self._render(tmp, prs)
+        self.assertEqual(status, 0)
+        self.assertNotIn('<!--', notes)
+        self.assertNotIn('```', notes)
+        self.assertIn('## New\n\n- (text left out) (#12)\n- (text left out) (#14)\n- Add a button (#15)\n', notes)
+        self.assertIn('- Add a feature by @alex in #12\n- (text left out) by @sam in #13\n', notes)
+        self.assertIn('left out for #12, #13, #14.', summary)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self._render(tmp, prs[3:])[2], '')
+
+    def test_the_run_summary_names_only_what_the_notes_leave_out_146(self):
+        bad_note = {'number': 12, 'title': 'Add a feature', 'author': 'alex', 'body': '## Release note\n> <!-- open\n'}
+        bad_title = {'number': 13, 'title': '> <!-- Add a page', 'author': 'sam'}
+        for prs, text, named in (([bad_note, bad_title], '', 'for #12, #13.'), ([bad_note, bad_title], 'Text', 'for #13.'),
+                                 ([bad_note], 'Text', ''), ([bad_title, dict(bad_title, title='Add a page')], '', '')):
+            with self.subTest(named=named, text=text), tempfile.TemporaryDirectory() as tmp:
+                status, notes, summary, _ = self._render(tmp, prs, text)
+                self.assertEqual(status, 0)
+                self.assertNotIn('<!--', notes)
+                self.assertEqual('(text left out)' in notes, bool(named))
+                self.assertTrue(summary.endswith(named + '\n') if named else summary == '')
+
     def test_blank_text_uses_automatic_sections_without_no_change_entry_under_new(self):
         prs = [
             {'number': 12, 'title': 'Rename tests', 'author': 'alex',
@@ -961,7 +1059,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
 
     def test_cut_release_workflow_permissions_and_gating(self):
         wf = self._load_workflow('cut-release.yml')
-        self.assertEqual(set(self._on_block(wf).keys()), {'workflow_dispatch'})
+        self.assertEqual(set(self._on_block(wf).keys()), {'workflow_dispatch', 'schedule'})
         self.assertEqual(wf.get('permissions'), {'contents': 'read'})
 
         jobs = wf['jobs']
@@ -1032,6 +1130,45 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                      'tools/build-release.py', '.github/workflows/pr.yml', '.github/workflows/cut-release.yml'):
             with self.subTest(path=path):
                 self.assertTrue(build_release.pr_recovery_required({'README.md', path}))
+
+    def test_pr_runs_and_requires_the_orca_stop_trial_only_for_files_that_stop_orca_212(self):
+        import runpy
+        trial = runpy.run_path(str(ROOT / 'tools/try-orca-stop.py'))
+        jobs = self._load_workflow('pr.yml')['jobs']
+        self.assertEqual(jobs['plan']['outputs']['orca_stop'], '${{ steps.select.outputs.orca_stop }}')
+        self.assertIn("needs.plan.outputs.orca_stop == 'true'", jobs['orca_stop']['if'])
+        self.assertLess(jobs['orca_stop']['timeout-minutes'], 5)
+        self.assertNotIn('permissions', jobs['orca_stop'])
+        self.assertIn('orca_stop', jobs['verify']['needs'])
+        self.assertFalse(trial['needed']({'README.md', 'kit/lib/ce_core.py'}))
+        for paths in (None, set(), {'README.md', 'kit/lib/ce_orca_update.py'}, {'kit/templates/orca-serve.service'}):
+            self.assertTrue(trial['needed'](paths), paths)
+        for path in trial['PATHS']:
+            self.assertTrue((ROOT / path).is_file(), path)
+        gate = jobs['verify']['steps'][0]
+        self.assertEqual(gate['env']['STOP_REQUIRED'], '${{ needs.plan.outputs.orca_stop }}')
+        self.assertEqual(gate['env']['STOP_TRIAL'], '${{ needs.orca_stop.result }}')
+        for required in ('true', 'false', ''):
+            for result in ('success', 'failure', 'cancelled', 'skipped', ''):
+                with self.subTest(required=required, result=result):
+                    env = dict(PLAN='success', CHECKS='success', REQUIRED='false', TRIAL='skipped',
+                               STOP_REQUIRED=required, STOP_TRIAL=result)
+                    done = subprocess.run(['bash', '-c', gate['run']], env=env, capture_output=True)
+                    self.assertEqual(done.returncode == 0, (required, result) in {('true', 'success'), ('false', 'skipped')})
+
+    def test_the_orca_stop_trial_uses_the_real_stop_settings_and_never_a_real_orca_212(self):
+        import runpy
+        trial = runpy.run_path(str(ROOT / 'tools/try-orca-stop.py'))
+        template = (ROOT / 'kit/templates/orca-serve.service').read_text()
+        unit = trial['unit_text'](template, 'hangs', pathlib.Path('/fixture'))
+        self.assertIn('KillMode=process\n', unit)
+        self.assertNotIn('orca-serve-start', unit)
+        with self.assertRaises(SystemExit):
+            trial['unit_text'](template.replace('KillMode=process', ''), 'hangs', pathlib.Path('/fixture'))
+        with patch.dict(os.environ), patch.object(subprocess, 'run', side_effect=AssertionError('ran a command')):
+            os.environ.pop('GITHUB_ACTIONS', None)
+            with self.assertRaises(SystemExit):
+                trial['main']()
 
     def test_pr_gate_requires_the_selected_trial_and_existing_checks(self):
         jobs = self._load_workflow('pr.yml')['jobs']
@@ -1653,6 +1790,8 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                 installed_ver = {'v': ''}
                 seeded = []
                 keyboards = []
+                updater_calls = []
+                tampered_checked = []
 
                 def fake_run(argv, **kwargs):
                     if argv[:2] == ['docker', 'cp'] and argv[3].endswith(':/etc/ce-dev/settings.toml'):
@@ -1671,14 +1810,19 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         if inner == ['bash', '/opt/release-trial/prev/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
                             installed_ver['v'] = '0.6.630'
                             return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
-                        if inner == ['bash', '/opt/release-trial/new/os-0.6.631/install.sh', 'dev', 'recovery', '--yes']:
+                        if inner == [
+                            '/usr/bin/python3', '-I', '-B',
+                            f'/var/lib/ce-dev/release-src/{SHA_B[:12]}-1/tree/kit/bin/omctl',
+                            'host', 'update', 'apply', '--no-pull', '--yes',
+                        ]:
+                            updater_calls.append(inner)
                             installed_ver['v'] = '0.6.631'
                             return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
                         if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
                             return subprocess.CompletedProcess(argv, 0, installed_ver['v'] + '\n', '')
                         if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
                             return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
-                        if inner[:2] == ['python3', '-c']:
+                        if inner[:2] == ['python3', '-c'] and len(inner) >= 5:
                             return subprocess.CompletedProcess(argv, 0, json.dumps({
                                 'version': '0.6.631',
                                 'release_json': {'version': '0.6.631'},
@@ -1695,6 +1839,7 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
                             return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
                         if inner == ['bash', '/opt/release-trial/tampered/os-0.6.631/install.sh', 'dev', 'recovery', '--yes']:
+                            tampered_checked.append(True)
                             return subprocess.CompletedProcess(
                                 argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
                             )
@@ -1706,8 +1851,10 @@ class RunTrialOrchestrationTests(unittest.TestCase):
                         new_archive, version='0.6.631', commit=SHA_B,
                         prev_archive=prev_archive, prev_version='0.6.630',
                     )
-                self.assertEqual(seeded, [self.host, self.host])
-                self.assertEqual(keyboards, ['de', 'fr'])
+                self.assertEqual(seeded, [self.host])
+                self.assertEqual(keyboards, ['de'])
+                self.assertEqual(len(updater_calls), 1)
+                self.assertEqual(tampered_checked, [True])
                 return result
 
             ok = run_upgrade(rollback_versions=['0.6.630'])
@@ -1817,6 +1964,958 @@ class RunTrialOrchestrationTests(unittest.TestCase):
             for output in ('', '{}', self.govx_output.replace('succeeded', 'starting')):
                 with self.subTest(output=output), self.assertRaises(build_release.ReleaseError):
                     run_case(output=output)
+
+    def test_run_trial_upgrade_stages_orca_apprun_stub_and_updates_does_not_prove(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_archive = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            new_archive = pathlib.Path(tmp) / 'os-0.6.631.tar.gz'
+            self._make_tiny_archive(prev_archive, '0.6.630', with_settings=True)
+            self._make_tiny_archive(new_archive, '0.6.631', with_settings=True)
+            stub_scripts: list[str] = []
+            installed_ver = {'v': ''}
+
+            def fake_run(argv, **kwargs):
+                if argv[:2] == ['docker', 'exec']:
+                    inner = argv[3:]
+                    if inner == ['cat', '/proc/1/comm']:
+                        return subprocess.CompletedProcess(argv, 0, 'systemd\n', '')
+                    if inner == ['systemctl', 'is-system-running']:
+                        return subprocess.CompletedProcess(argv, 0, 'running\n', '')
+                    if inner[:2] == ['python3', '-c'] and len(inner) == 3:
+                        stub_scripts.append(inner[2])
+                        return subprocess.CompletedProcess(argv, 0, '', '')
+                    if inner == ['bash', '/opt/release-trial/prev/os-0.6.630/install.sh', 'dev', 'recovery', '--yes']:
+                        installed_ver['v'] = '0.6.630'
+                        return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
+                    if inner == [
+                        '/usr/bin/python3', '-I', '-B',
+                        f'/var/lib/ce-dev/release-src/{SHA_B[:12]}-1/tree/kit/bin/omctl',
+                        'host', 'update', 'apply', '--no-pull', '--yes',
+                    ]:
+                        installed_ver['v'] = '0.6.631'
+                        return subprocess.CompletedProcess(argv, 0, 'ok\n', '')
+                    if inner == ['cat', '/usr/local/lib/ce-dev/VERSION']:
+                        return subprocess.CompletedProcess(argv, 0, installed_ver['v'] + '\n', '')
+                    if inner[:3] == ['/usr/bin/python3', '-I', '-c']:
+                        return subprocess.CompletedProcess(argv, 0, self.govx_output, '')
+                    if inner[:2] == ['python3', '-c'] and len(inner) >= 5:
+                        return subprocess.CompletedProcess(argv, 0, json.dumps({
+                            'version': '0.6.631',
+                            'release_json': {'version': '0.6.631'},
+                            'archive_meta': {'commit': SHA_B},
+                            'owner': self.fixed['linux_user'],
+                            'dev_host': self.host,
+                            'domain': self.domain,
+                            'settings_toml_checked': True,
+                            'rollback_count': 1,
+                            'rollback_versions': ['0.6.630'],
+                            'unit_templates_count': 4,
+                            'systemd_units_installed': [],
+                        }), '')
+                    if inner == ['/usr/local/bin/omctl', 'host', 'update', 'integrity']:
+                        return subprocess.CompletedProcess(argv, 0, 'PASS\n', '')
+                    if inner == ['bash', '/opt/release-trial/tampered/os-0.6.631/install.sh', 'dev', 'recovery', '--yes']:
+                        return subprocess.CompletedProcess(
+                            argv, 1, 'FAIL release manifest: these files do not match SHA256SUMS: VERSION\n', ''
+                        )
+                return subprocess.CompletedProcess(argv, 0, '', '')
+
+            with patch.object(build_release.shutil, 'which', return_value='/usr/bin/docker'), \
+                 patch.object(build_release, '_run', side_effect=fake_run):
+                result = build_release.run_trial(
+                    new_archive, version='0.6.631', commit=SHA_B,
+                    prev_archive=prev_archive, prev_version='0.6.630',
+                )
+            self.assertTrue(any('/opt/orca/current/AppRun' in s for s in stub_scripts))
+            notes = ' '.join(result['does_not_prove'])
+            self.assertIn('Runs dev_configure() with stubbed host units and Orca AppRun', notes)
+            self.assertNotIn('Does not run full dev_configure()', notes)
+
+
+class PlannedCutTests(unittest.TestCase):
+    def test_schedule_cron_concurrency_no_urgent_input_and_empty_dry_run_is_false(self):
+        import yaml
+        wf = yaml.safe_load((ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8'))
+        on_block = wf.get('on') if 'on' in wf else wf[True]
+        self.assertEqual(on_block['schedule'], [{'cron': '5 11 * * *'}])
+        self.assertEqual(wf['concurrency'], {'group': 'release-cut', 'cancel-in-progress': False})
+        dispatch_inputs = on_block['workflow_dispatch']['inputs']
+        self.assertNotIn('urgent', dispatch_inputs)
+        self.assertEqual(wf['permissions'], {'contents': 'read'})
+        self.assertNotIn('issues', wf['jobs']['publish']['permissions'])
+
+        resolve = wf['jobs']['resolve']
+        steps = resolve['steps']
+        self.assertTrue(any('cut-preview' in s.get('run', '') for s in steps))
+        select = next(s for s in steps if s.get('id') == 'select')
+        self.assertIn('--allow-noop', select['run'])
+        self.assertIn('--wait-seconds 480', select['run'])
+        self.assertIn('--target-sha "$GITHUB_SHA"', select['run'])
+        # Execute the real workflow step snippet with a stub python3 to verify DRY_RUN handling.
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = pathlib.Path(tmp) / 'bin'
+            bin_dir.mkdir()
+            stub = bin_dir / 'python3'
+            stub.write_text(
+                '#!/bin/sh\n'
+                'exec "$REAL_PYTHON" -c \'import json, os, pathlib, sys; '
+                'pathlib.Path(os.environ["ARGV_OUT"]).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")\' "$@"\n',
+                encoding='utf-8',
+            )
+            stub.chmod(0o755)
+            argv_out = pathlib.Path(tmp) / 'argv.json'
+            gh_out = pathlib.Path(tmp) / 'gh.out'
+            summary_out = pathlib.Path(tmp) / 'summary.md'
+            for dry_val, want_flag in (('', False), ('false', False), ('true', True)):
+                with self.subTest(dry_val=dry_val):
+                    if argv_out.exists():
+                        argv_out.unlink()
+                    subprocess.run(
+                        ['bash', '-c', select['run']],
+                        env={
+                            'PATH': f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                            'REAL_PYTHON': sys.executable,
+                            'GH_TOKEN': 'tok',
+                            'GITHUB_REF': 'refs/heads/main',
+                            'GITHUB_REPOSITORY': 'j3w1/os',
+                            'GITHUB_SHA': SHA_A,
+                            'GITHUB_OUTPUT': str(gh_out),
+                            'GITHUB_STEP_SUMMARY': str(summary_out),
+                            'DRY_RUN': dry_val,
+                            'ARGV_OUT': str(argv_out),
+                        },
+                        text=True,
+                        capture_output=True,
+                        check=True,
+                    )
+                    argv = json.loads(argv_out.read_text(encoding='utf-8'))
+                    self.assertEqual(argv[:2], ['tools/build-release.py', 'select-commit'])
+                    self.assertIn('--allow-noop', argv)
+                    self.assertIn('--wait-seconds', argv)
+                    self.assertIn('480', argv)
+                    self.assertIn('--target-sha', argv)
+                    self.assertIn(SHA_A, argv)
+                    self.assertEqual('--dry-run' in argv, want_flag)
+
+        prov = next(s for s in steps if s.get('id') == 'check_provenance')
+        self.assertEqual(prov['if'], "${{ steps.select.outputs.outcome == 'cut' }}")
+        # Scheduled run (empty DRY_RUN) still refuses a mismatched commit.
+        res = subprocess.run(
+            ['bash', '-c', prov['run']],
+            env={'GITHUB_SHA': SHA_A, 'SELECTED': SHA_B, 'DRY_RUN': ''},
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+
+        publish_if = wf['jobs']['publish']['if']
+        self.assertIn('inputs.dry_run != true', publish_if)
+        self.assertIn("needs.resolve.outputs.outcome == 'cut'", publish_if)
+        build_steps = wf['jobs']['build']['steps']
+        self.assertTrue(any('render-notes' in s.get('run', '') for s in build_steps))
+        pub_steps = wf['jobs']['publish']['steps']
+        self.assertTrue(any('--notes-file' in s.get('run', '') for s in pub_steps))
+
+    def test_resolve_cut_commit_quiet_noop_when_nothing_new(self):
+        called = {'runs': 0}
+
+        def fetch_runs():
+            called['runs'] += 1
+            return []
+
+        complete_rel = [
+            {'tag_name': 'v0.6.633', 'draft': False, 'prerelease': True, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}
+        ]
+        res = build_release.resolve_cut_commit(
+            target_sha=SHA_A,
+            main_commits=[SHA_A],
+            fetch_runs=fetch_runs,
+            jobs_for_run=lambda _id: _full_jobs(),
+            existing_tags={'v0.6.633': SHA_A},
+            existing_releases=complete_rel,
+            is_ancestor=lambda _a, _b: False,
+            tree_for_commit=lambda _sha: TREE_A,
+            allow_noop=True,
+        )
+        self.assertEqual(res['outcome'], 'nothing_new')
+        self.assertEqual(res['nothing_new'], 'true')
+        self.assertEqual(res['sha'], '')
+        self.assertEqual(called['runs'], 0)
+
+        older = build_release.resolve_cut_commit(
+            target_sha=SHA_A,
+            main_commits=[SHA_A],
+            fetch_runs=fetch_runs,
+            jobs_for_run=lambda _id: _full_jobs(),
+            existing_tags={'v0.6.633': SHA_B},
+            existing_releases=complete_rel,
+            is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+            tree_for_commit=lambda _sha: TREE_A,
+            allow_noop=True,
+        )
+        self.assertEqual(older['outcome'], 'nothing_new')
+
+    def test_resolve_cut_commit_waits_for_in_progress_main_and_publishes_target_even_if_main_moved(self):
+        clock = {'t': 0.0}
+        sleeps = []
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            clock['t'] += sec
+
+        responses = [
+            [{'id': 901, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push', 'status': 'queued', 'conclusion': None}],
+            [{'id': 901, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push', 'status': 'in_progress', 'conclusion': None}],
+            [{'id': 901, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push', 'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/901'}],
+        ]
+        idx = {'i': 0}
+
+        def fetch_runs():
+            out = responses[min(idx['i'], len(responses) - 1)]
+            idx['i'] += 1
+            return out
+
+        sha_c = 'c' * 40
+        prev_rel = [{'tag_name': 'v0.6.633', 'draft': False, 'prerelease': False, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}]
+        res = build_release.resolve_cut_commit(
+            target_sha=SHA_B,
+            main_commits=[SHA_B, SHA_A],
+            fetch_runs=fetch_runs,
+            jobs_for_run=lambda _id: _full_jobs(),
+            existing_tags={'v0.6.633': SHA_A},
+            existing_releases=prev_rel,
+            is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+            tree_for_commit=lambda _sha: TREE_B,
+            live_main_sha=lambda: sha_c,
+            is_commit_on_main=lambda o, n: o == SHA_B and n == sha_c,
+            wait_seconds=480,
+            poll_interval=15,
+            monotonic=lambda: clock['t'],
+            sleep=fake_sleep,
+        )
+        self.assertEqual(res['outcome'], 'cut')
+        self.assertEqual(res['sha'], SHA_B)
+        self.assertEqual(res['tag'], 'v0.6.634')
+        self.assertEqual(sleeps, [15, 15])
+
+        # Force-pushed away (target_sha no longer on main) must refuse.
+        idx['i'] = 2
+        with self.assertRaisesRegex(build_release.ReleaseError, 'no longer on main'):
+            build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=fetch_runs,
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=prev_rel,
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+                live_main_sha=lambda: sha_c,
+                is_commit_on_main=lambda _o, _n: False,
+            )
+
+    def test_resolve_cut_commit_superseded_quietly_when_cancelled_by_newer_push(self):
+        sha_c = 'c' * 40
+        cancelled_runs = [
+            {'id': 902, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push',
+             'status': 'completed', 'conclusion': 'cancelled', 'html_url': 'https://example/runs/902'}
+        ]
+        res = build_release.resolve_cut_commit(
+            target_sha=SHA_B,
+            main_commits=[SHA_B, SHA_A],
+            fetch_runs=lambda: cancelled_runs,
+            jobs_for_run=lambda _id: [],
+            existing_tags={'v0.6.633': SHA_A},
+            existing_releases=[],
+            is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+            tree_for_commit=lambda _sha: TREE_B,
+            live_main_sha=lambda: sha_c,
+        )
+        self.assertEqual(res['outcome'], 'superseded')
+        self.assertEqual(res['nothing_new'], 'true')
+        self.assertIn('superseded', res['reason'])
+
+        with self.assertRaisesRegex(build_release.ReleaseError, 'cancelled without a newer push'):
+            build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=lambda: cancelled_runs,
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=[],
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+                live_main_sha=lambda: SHA_B,
+            )
+
+    def test_resolve_cut_commit_red_main_and_timeout_refuse_without_publishing(self):
+        sleeps = []
+        red_runs = [
+            {'id': 903, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push',
+             'status': 'completed', 'conclusion': 'failure', 'html_url': 'https://example/runs/903'}
+        ]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'finished failure.*runs/903'):
+            build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=lambda: red_runs,
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=[],
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+                sleep=sleeps.append,
+            )
+        self.assertEqual(sleeps, [])
+
+        clock = {'t': 0.0}
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            clock['t'] += sec
+
+        stuck_runs = [
+            {'id': 904, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push',
+             'status': 'in_progress', 'conclusion': None, 'html_url': 'https://example/runs/904'}
+        ]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'did not turn green within 60s'):
+            build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=lambda: stuck_runs,
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=[],
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+                wait_seconds=60,
+                poll_interval=20,
+                monotonic=lambda: clock['t'],
+                sleep=fake_sleep,
+            )
+        self.assertEqual(sum(sleeps), 60)
+
+    def test_resolve_cut_commit_incomplete_success_run_reports_missing_jobs(self):
+        runs = [
+            {'id': 905, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push',
+             'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/905'}
+        ]
+        with self.assertRaises(build_release.ReleaseError) as ctx:
+            build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=lambda: runs,
+                jobs_for_run=lambda _id: _full_jobs()[:-1],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=[],
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+            )
+        msg = str(ctx.exception)
+        self.assertIn('did not contain all ten passing jobs', msg)
+        self.assertIn('runs/905', msg)
+        self.assertNotIn('finished success', msg)
+
+    def test_resolve_cut_commit_dry_run_timeout_falls_back_to_newest_green(self):
+        clock = {'t': 0.0}
+        sleeps = []
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            clock['t'] += sec
+
+        prev_sha = 'd' * 40
+        runs = [
+            {'id': 906, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push',
+             'status': 'in_progress', 'conclusion': None, 'html_url': 'https://example/runs/906'},
+            {'id': 907, 'head_sha': SHA_A, 'head_branch': 'main', 'event': 'push',
+             'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/907'},
+        ]
+        prev_rel = [{'tag_name': 'v0.6.633', 'draft': False, 'prerelease': False, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}]
+        res = build_release.resolve_cut_commit(
+            target_sha=SHA_B,
+            main_commits=[SHA_B, SHA_A, prev_sha],
+            fetch_runs=lambda: runs,
+            jobs_for_run=lambda rid: _full_jobs() if rid == 907 else [],
+            existing_tags={'v0.6.633': prev_sha},
+            existing_releases=prev_rel,
+            is_ancestor=lambda o, n: (o, n) in {(prev_sha, SHA_A), (prev_sha, SHA_B), (SHA_A, SHA_B)},
+            tree_for_commit=lambda s: TREE_A if s == SHA_A else TREE_B,
+            dry_run=True,
+            wait_seconds=20,
+            poll_interval=10,
+            monotonic=lambda: clock['t'],
+            sleep=fake_sleep,
+        )
+        self.assertEqual(res['outcome'], 'cut')
+        self.assertEqual(res['sha'], SHA_A)
+        self.assertEqual(res['tag'], 'v0.6.634')
+        self.assertEqual(sum(sleeps), 20)
+
+    def test_resolve_cut_commit_missing_main_run_superseded_and_timeout(self):
+        sleeps = []
+        res = build_release.resolve_cut_commit(
+            target_sha=SHA_B,
+            main_commits=[SHA_B, SHA_A],
+            fetch_runs=lambda: [],
+            jobs_for_run=lambda _id: [],
+            existing_tags={'v0.6.633': SHA_A},
+            existing_releases=[],
+            is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+            tree_for_commit=lambda _sha: TREE_B,
+            live_main_sha=lambda: SHA_C,
+            sleep=sleeps.append,
+        )
+        self.assertEqual(res['outcome'], 'superseded')
+        self.assertEqual(res['nothing_new'], 'true')
+        self.assertIn('no Main run', res['reason'])
+        self.assertEqual(sleeps, [])
+
+        clock = {'t': 0.0}
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            clock['t'] += sec
+
+        with self.assertRaisesRegex(build_release.ReleaseError, 'No Main workflow run found'):
+            build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=lambda: [],
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=[],
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+                live_main_sha=lambda: SHA_B,
+                wait_seconds=480,
+                poll_interval=20,
+                monotonic=lambda: clock['t'],
+                sleep=fake_sleep,
+            )
+        self.assertEqual(sum(sleeps), 60)
+
+    def test_build_and_verify_archive_optional_urgent_mark(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'README.md').write_text('hello\n', encoding='utf-8')
+            _git(repo, 'add', 'README.md')
+            _git(repo, 'commit', '-m', 'init')
+            sha = _git(repo, 'rev-parse', 'HEAD')
+
+            routine_out = pathlib.Path(tmp) / 'os-0.6.634.tar.gz'
+            build_release.build_archive(repo, sha, '0.6.634', routine_out, urgent=False)
+            with tarfile.open(routine_out, 'r:gz') as tar:
+                meta = json.loads(tar.extractfile('os-0.6.634/RELEASE.json').read().decode('utf-8'))
+            self.assertNotIn('urgent', meta)
+            self.assertFalse(build_release.verify_archive(routine_out, expected_urgent=False)['urgent'])
+
+            urgent_out = pathlib.Path(tmp) / 'os-0.6.635.tar.gz'
+            build_release.build_archive(repo, sha, '0.6.635', urgent_out, urgent=True)
+            with tarfile.open(urgent_out, 'r:gz') as tar:
+                u_meta = json.loads(tar.extractfile('os-0.6.635/RELEASE.json').read().decode('utf-8'))
+            self.assertIs(u_meta['urgent'], True)
+            self.assertTrue(build_release.verify_archive(urgent_out, expected_urgent=True)['urgent'])
+            with self.assertRaisesRegex(build_release.ReleaseError, 'urgent=True does not match expected False'):
+                build_release.verify_archive(urgent_out, expected_urgent=False)
+
+    def test_cut_preview_and_notes_before_tag(self):
+        text = build_release.build_cut_preview(
+            repo='j3w1/os',
+            branch='main',
+            latest_tag='v0.6.633',
+            latest_sha=SHA_A,
+            main_head=SHA_B,
+            main_status='success',
+            main_run_url='https://example/runs/1',
+            merged_commits=[(SHA_B, 'Add planned Cut (#167)')],
+            open_prs=[{'number': 170, 'title': 'Follow-up work', 'draft': True}],
+        )
+        self.assertIn('19:05 China time', text)
+        self.assertIn('v0.6.633', text)
+        self.assertIn('Add planned Cut (#167)', text)
+        self.assertIn('#170 Follow-up work (draft)', text)
+
+        empty = build_release.build_cut_preview(
+            repo='j3w1/os',
+            branch='main',
+            latest_tag='v0.6.633',
+            latest_sha=SHA_A,
+            main_head=SHA_A,
+            main_status='success',
+            main_run_url='',
+            merged_commits=[],
+            open_prs=[],
+        )
+        self.assertIn('Nothing new merged since the last release.', empty)
+        self.assertIn('No open pull requests.', empty)
+
+        unavail = build_release.build_cut_preview(
+            repo='j3w1/os',
+            branch='main',
+            latest_tag='v0.6.633',
+            latest_sha=SHA_A,
+            main_head=SHA_A,
+            main_status='unavailable',
+            main_run_url='',
+            merged_commits=[],
+            open_prs=None,
+        )
+        self.assertIn('- Open pull requests unavailable.', unavail)
+        self.assertNotIn('No open pull requests.', unavail)
+
+    def test_cmd_cut_preview_api_failure_reports_unavailable_instead_of_no_open_prs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'first')
+            summary = pathlib.Path(tmp) / 'summary.md'
+            buf = io.StringIO()
+            with patch.object(build_release, '_gh_paginated_list', side_effect=build_release.ReleaseError('api down')), \
+                 redirect_stdout(buf):
+                rc = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary),
+                ])
+            self.assertEqual(rc, 0)
+            out = summary.read_text(encoding='utf-8')
+            self.assertIn('Main checks: **unavailable**', out)
+            self.assertIn('- Open pull requests unavailable.', out)
+            self.assertNotIn('No open pull requests.', out)
+
+    def test_render_notes_before_tag_and_publish_prerelease_notes_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'first')
+            first = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.630')
+            (repo / 'a.txt').write_text('2\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'second')
+            second = _git(repo, 'rev-parse', 'HEAD')
+
+            out_md = pathlib.Path(tmp) / 'notes.md'
+            gh_out = pathlib.Path(tmp) / 'gh.out'
+            prs = [{'number': 167, 'title': 'Planned Cut', 'body': '## Release note\nDaily evening Cut.\n', 'labels': [{'name': 'enhancement'}], 'user': {'login': 'j3w1'}, 'merged_at': '2026-12-27T00:00:00Z'}]
+            with patch.object(build_release, '_gh_api_json', return_value=prs), \
+                 patch.object(build_release, 'site_pages_reminder', return_value='site: nothing to check'):
+                rc = build_release.main([
+                    'render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.631',
+                    '--prev-tag', 'v0.6.630', '--prev-sha', first, '--commit', second,
+                    '--git-dir', str(repo), '--out', str(out_md), '--github-output', str(gh_out),
+                ])
+            self.assertEqual(rc, 0)
+            body = out_md.read_text(encoding='utf-8')
+            self.assertIn('Daily evening Cut. (#167)', body)
+            self.assertIn('## Pull requests', body)
+
+            # publish-prerelease verifies --notes-file digest before calling publish_prerelease.
+            bad_digest = '0' * 64
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, 'publish_prerelease') as pub:
+                rc_bad = build_release.main([
+                    'publish-prerelease', '--repo', 'j3w1/os', '--tag', 'v0.6.631', '--version', '0.6.631',
+                    '--sha', second, '--archive', str(out_md), '--expected-sha256', 'a' * 64,
+                    '--notes-file', str(out_md), '--expected-notes-sha256', bad_digest, '--require-main-ref',
+                ])
+            self.assertEqual(rc_bad, 1)
+            pub.assert_not_called()
+
+    def test_new_required_setting_without_default_fails_old_settings_validation(self):
+        # Proves that keeping the previous release's settings.toml unchanged catches a new required setting.
+        raw = (ROOT / 'settings.example.toml').read_text(encoding='utf-8')
+        data = tomllib.loads(raw)
+        data.update(machine_name='os-trial', domain='trial.invalid', web_address='dev.trial.invalid',
+                    workstations=['trial-one'], dev_lan='198.18.0.10', esxi_lan='198.18.0.11',
+                    public_ipv4='203.0.113.10')
+        data['preview']['address'] = 'dev.trial.invalid'
+        data['tailscale']['login'] = 'operator@trial.invalid'
+        data['gateway'].update(enabled=True, lan='198.18.0.12')
+        ce_settings.validate(data)
+        extra_spec = ce_settings.Setting('', 'new_required_setting', 'name', 'New required setting.', 'x', 'name')
+        with patch.dict(ce_settings._BY_SECTION[''], {'new_required_setting': extra_spec}):
+            with self.assertRaisesRegex(ce_settings.SettingsError, 'Missing setting: new_required_setting'):
+                ce_settings.validate(data)
+
+    def test_resolve_cut_commit_reports_half_finished_version_with_safe_repair_step(self):
+        # Tag reserved without a release object -> fault, not nothing_new.
+        with self.assertRaises(build_release.ReleaseError) as ctx_missing:
+            build_release.resolve_cut_commit(
+                target_sha=SHA_A,
+                main_commits=[SHA_A],
+                fetch_runs=lambda: [],
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=[],
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_A,
+                allow_noop=True,
+            )
+        msg_missing = str(ctx_missing.exception)
+        self.assertIn('v0.6.633', msg_missing)
+        self.assertIn('half-finished', msg_missing)
+        self.assertIn('without a GitHub release', msg_missing)
+        self.assertIn('Verify the original attested archive os-0.6.633.tar.gz', msg_missing)
+        self.assertIn('only if the OS lead independently confirms v0.6.633 was never published or downloadable', msg_missing)
+        self.assertNotIn('only because nothing was published', msg_missing)
+
+        # Tag reserved with a draft release -> verify archive/finish upload first and require independent confirmation before deleting.
+        draft_rel = [{'tag_name': 'v0.6.633', 'draft': True, 'prerelease': True, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}]
+        with self.assertRaises(build_release.ReleaseError) as ctx_draft:
+            build_release.resolve_cut_commit(
+                target_sha=SHA_A,
+                main_commits=[SHA_A],
+                fetch_runs=lambda: [],
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=draft_rel,
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_A,
+                allow_noop=True,
+            )
+        msg_draft = str(ctx_draft.exception)
+        self.assertIn('v0.6.633', msg_draft)
+        self.assertIn('draft release', msg_draft)
+        self.assertIn('Verify the original attested archive os-0.6.633.tar.gz', msg_draft)
+        self.assertIn('finishing the upload if needed', msg_draft)
+        self.assertIn('only if the OS lead independently confirms v0.6.633 was never published or downloadable', msg_draft)
+        self.assertNotIn('only because it was never published', msg_draft)
+
+        # Published non-draft release missing its archive -> fault warning NEVER to delete a published release.
+        pub_missing_asset = [{'tag_name': 'v0.6.633', 'draft': False, 'prerelease': True, 'assets': []}]
+        with self.assertRaises(build_release.ReleaseError) as ctx_pub:
+            build_release.resolve_cut_commit(
+                target_sha=SHA_A,
+                main_commits=[SHA_A],
+                fetch_runs=lambda: [],
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=pub_missing_asset,
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_A,
+                allow_noop=True,
+            )
+        msg_pub = str(ctx_pub.exception)
+        self.assertIn('missing archive os-0.6.633.tar.gz', msg_pub)
+        self.assertIn('Never delete a published release', msg_pub)
+
+        # Complete non-draft pre-release with archive -> quiet nothing_new.
+        complete_rel = [
+            {'tag_name': 'v0.6.633', 'draft': False, 'prerelease': True, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}
+        ]
+        ok = build_release.resolve_cut_commit(
+            target_sha=SHA_A,
+            main_commits=[SHA_A],
+            fetch_runs=lambda: [],
+            jobs_for_run=lambda _id: [],
+            existing_tags={'v0.6.633': SHA_A},
+            existing_releases=complete_rel,
+            is_ancestor=lambda _a, _b: False,
+            tree_for_commit=lambda _sha: TREE_A,
+            allow_noop=True,
+        )
+        self.assertEqual(ok['outcome'], 'nothing_new')
+
+    def test_select_commit_stops_on_unreadable_github_main_ref_before_reserving_tag(self):
+        green_runs = [
+            {'id': 910, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push',
+             'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/910'}
+        ]
+        prev_rel = [{'tag_name': 'v0.6.633', 'draft': False, 'prerelease': False, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'Could not read live main branch head'):
+            build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=lambda: green_runs,
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=prev_rel,
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+                live_main_sha=lambda: None,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'first')
+            _git(repo, 'tag', 'v0.6.630')
+            (repo / 'a.txt').write_text('2\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'second')
+            second = _git(repo, 'rev-parse', 'HEAD')
+
+            def fake_paginated(path, **kwargs):
+                if '/releases?' in path:
+                    return [{'tag_name': 'v0.6.630', 'draft': False, 'prerelease': False,
+                             'assets': [{'name': 'os-0.6.630.tar.gz'}]}]
+                if '/workflows/' in path:
+                    return [{'id': 911, 'head_sha': second, 'head_branch': 'main', 'event': 'push',
+                             'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/911'}]
+                if '/jobs?' in path:
+                    return _full_jobs()
+                return []
+
+            # Case 1: HTTP 503 reading live main ref stops in resolve with zero POST (no tag reserved).
+            api_calls: list[tuple[str, str]] = []
+
+            def fake_api_503(path, method='GET', **kwargs):
+                api_calls.append((path, method))
+                return 503, {}
+
+            summary1 = pathlib.Path(tmp) / 'summary1.md'
+            err1 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=fake_paginated), \
+                 patch.object(build_release, '_gh_api_request', side_effect=fake_api_503), \
+                 redirect_stderr(err1):
+                rc1 = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo),
+                    '--require-main-ref', '--target-sha', second, '--allow-noop',
+                    '--wait-seconds', '0', '--summary-out', str(summary1),
+                ])
+            self.assertEqual(rc1, 1)
+            self.assertIn('Could not read live main branch head from GitHub (HTTP 503)', summary1.read_text(encoding='utf-8'))
+            self.assertEqual([c for c in api_calls if c[1] == 'POST'], [])
+
+            # Case 2: HTTP 502 on compare API stops with plain message and zero POST (no tag reserved).
+            api_calls2: list[tuple[str, str]] = []
+
+            def fake_api_compare_502(path, method='GET', **kwargs):
+                api_calls2.append((path, method))
+                if 'git/ref/heads/main' in path:
+                    return 200, {'object': {'sha': SHA_C}}
+                return 502, {}
+
+            summary2 = pathlib.Path(tmp) / 'summary2.md'
+            err2 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=fake_paginated), \
+                 patch.object(build_release, '_gh_api_request', side_effect=fake_api_compare_502), \
+                 redirect_stderr(err2):
+                rc2 = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo),
+                    '--require-main-ref', '--target-sha', second, '--allow-noop',
+                    '--wait-seconds', '0', '--summary-out', str(summary2),
+                ])
+            self.assertEqual(rc2, 1)
+            out2 = summary2.read_text(encoding='utf-8')
+            self.assertIn('Could not verify whether', out2)
+            self.assertIn('HTTP 502', out2)
+            self.assertEqual([c for c in api_calls2 if c[1] == 'POST'], [])
+
+            # Case 3: Malformed HTTP 200 on live main ref stops with plain message and zero POST.
+            api_calls3: list[tuple[str, str]] = []
+
+            def fake_api_bad_ref_200(path, method='GET', **kwargs):
+                api_calls3.append((path, method))
+                return 200, {'object': {'sha': 'not-a-40-hex-sha'}}
+
+            summary3 = pathlib.Path(tmp) / 'summary3.md'
+            err3 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=fake_paginated), \
+                 patch.object(build_release, '_gh_api_request', side_effect=fake_api_bad_ref_200), \
+                 redirect_stderr(err3):
+                rc3 = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo),
+                    '--require-main-ref', '--target-sha', second, '--allow-noop',
+                    '--wait-seconds', '0', '--summary-out', str(summary3),
+                ])
+            self.assertEqual(rc3, 1)
+            self.assertIn('unreadable main branch head', summary3.read_text(encoding='utf-8'))
+            self.assertEqual([c for c in api_calls3 if c[1] == 'POST'], [])
+
+            # Case 4: Malformed HTTP 200 compare status stops with plain message and zero POST.
+            api_calls4: list[tuple[str, str]] = []
+
+            def fake_api_bad_compare_200(path, method='GET', **kwargs):
+                api_calls4.append((path, method))
+                if 'git/ref/heads/main' in path:
+                    return 200, {'object': {'sha': SHA_C}}
+                return 200, {'status': 'unexpected'}
+
+            summary4 = pathlib.Path(tmp) / 'summary4.md'
+            err4 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=fake_paginated), \
+                 patch.object(build_release, '_gh_api_request', side_effect=fake_api_bad_compare_200), \
+                 redirect_stderr(err4):
+                rc4 = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo),
+                    '--require-main-ref', '--target-sha', second, '--allow-noop',
+                    '--wait-seconds', '0', '--summary-out', str(summary4),
+                ])
+            self.assertEqual(rc4, 1)
+            self.assertIn('unreadable compare status', summary4.read_text(encoding='utf-8'))
+            self.assertEqual([c for c in api_calls4 if c[1] == 'POST'], [])
+
+    def test_cut_preview_labels_real_branch_for_non_main_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'om/feature-branch')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'worktree change')
+
+            summary_branch = pathlib.Path(tmp) / 'branch.md'
+            buf = io.StringIO()
+            clean_env = dict(os.environ)
+            clean_env.pop('GITHUB_REF', None)
+            with patch.dict(os.environ, clean_env, clear=True), \
+                 patch.object(build_release, '_gh_paginated_list', return_value=[]), \
+                 redirect_stdout(buf):
+                rc = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary_branch),
+                ])
+            self.assertEqual(rc, 0)
+            out = summary_branch.read_text(encoding='utf-8')
+            self.assertIn('Current checkout (`om/feature-branch`, not `main`):', out)
+            self.assertNotIn('Current `main`:', out)
+
+            # Detached HEAD in GitHub Actions with GITHUB_REF=refs/heads/main still labels main.
+            _git(repo, 'checkout', '--detach', 'HEAD')
+            summary_gha = pathlib.Path(tmp) / 'gha.md'
+            buf2 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', return_value=[]), \
+                 redirect_stdout(buf2):
+                rc2 = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary_gha),
+                ])
+            self.assertEqual(rc2, 0)
+            self.assertIn('Current `main`:', summary_gha.read_text(encoding='utf-8'))
+
+    def test_preview_and_notes_share_latest_complete_prerelease_while_upgrade_trial_keeps_shipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'a.txt').write_text('0\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'Shipped base')
+            c0 = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.633')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'Earlier evening pre-release')
+            c1 = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.634')
+            (repo / 'a.txt').write_text('2\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'Tonight change')
+            c2 = _git(repo, 'rev-parse', 'HEAD')
+
+            releases = [
+                {'tag_name': 'v0.6.633', 'draft': False, 'prerelease': False,
+                 'assets': [{'name': 'os-0.6.633.tar.gz'}]},
+                {'tag_name': 'v0.6.634', 'draft': False, 'prerelease': True,
+                 'assets': [{'name': 'os-0.6.634.tar.gz'}]},
+                {'tag_name': 'v0.6.635', 'draft': True, 'prerelease': True, 'assets': []},
+            ]
+            selected = build_release.select_green_commit(
+                main_commits=[c2, c1, c0],
+                runs=[{'id': 920, 'head_sha': c2, 'head_branch': 'main', 'event': 'push',
+                       'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/920'}],
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.633': c0, 'v0.6.634': c1},
+                existing_releases=releases,
+                is_ancestor=lambda o, n: (o, n) in {(c0, c1), (c0, c2), (c1, c2)},
+                tree_for_commit=lambda _sha: TREE_B,
+            )
+            self.assertEqual(selected['prev_tag'], 'v0.6.633')
+            self.assertEqual(selected['prev_sha'], c0)
+            self.assertEqual(selected['notes_prev_tag'], 'v0.6.634')
+            self.assertEqual(selected['notes_prev_sha'], c1)
+
+            def fake_preview_list(path, **kwargs):
+                if '/releases?' in path:
+                    return releases
+                return []
+
+            summary = pathlib.Path(tmp) / 'preview.md'
+            buf = io.StringIO()
+            with patch.object(build_release, '_gh_paginated_list', side_effect=fake_preview_list), \
+                 redirect_stdout(buf):
+                rc = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary),
+                ])
+            self.assertEqual(rc, 0)
+            out = summary.read_text(encoding='utf-8')
+            self.assertIn('**Previous release:** v0.6.634', out)
+            self.assertIn('Tonight change', out)
+            self.assertNotIn('Earlier evening pre-release', out)
+
+            wf = yaml.safe_load((ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8'))
+            resolve_out = wf['jobs']['resolve']['outputs']
+            self.assertEqual(resolve_out['notes_prev_tag'], '${{ steps.select.outputs.notes_prev_tag }}')
+            self.assertEqual(resolve_out['notes_prev_sha'], '${{ steps.select.outputs.notes_prev_sha }}')
+            notes_step = next(s for s in wf['jobs']['build']['steps'] if s.get('id') == 'notes')
+            self.assertEqual(notes_step['env']['PREV_TAG'], '${{ needs.resolve.outputs.notes_prev_tag }}')
+            self.assertEqual(notes_step['env']['PREV_SHA'], '${{ needs.resolve.outputs.notes_prev_sha }}')
+            trial_update = wf['jobs']['trial_update']
+            self.assertIn('needs.resolve.outputs.prev_tag', trial_update['if'])
+
+            # PR #222 unclosed-block guard works together with the shared notes_prev_tag/notes_prev_sha range.
+            notes_out = pathlib.Path(tmp) / 'notes.md'
+            bad_prs = [{
+                'number': 231,
+                'title': 'Fix release note ```unclosed',
+                'body': '## Release note\nOpen comment <!-- never closed\n',
+                'labels': [{'name': 'bug'}],
+                'user': {'login': 'j3w1'},
+                'merged_at': '2026-12-28T00:00:00Z',
+            }]
+            err_notes = io.StringIO()
+            with patch.object(build_release, '_gh_api_json', return_value=bad_prs), \
+                 patch.object(build_release, 'site_pages_reminder', return_value='site: nothing to check'), \
+                 redirect_stderr(err_notes):
+                rc_notes = build_release.main([
+                    'render-notes', '--repo', 'j3w1/os', '--tag', selected['tag'],
+                    '--prev-tag', selected['notes_prev_tag'], '--prev-sha', selected['notes_prev_sha'],
+                    '--commit', c2, '--git-dir', str(repo), '--out', str(notes_out),
+                ])
+            self.assertEqual(rc_notes, 0)
+            rendered = notes_out.read_text(encoding='utf-8')
+            self.assertIn('v0.6.634', rendered)
+            self.assertIn('(text left out)', rendered)
+            self.assertIn('## Pull requests', rendered)
+            self.assertIn('#231', err_notes.getvalue())
+
+    def test_cut_preview_api_failure_does_not_fall_back_to_unverified_local_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'unreleased commit with reserved tag')
+            _git(repo, 'tag', 'v0.6.633')
+            summary = pathlib.Path(tmp) / 'preview.md'
+            buf = io.StringIO()
+            with patch.object(build_release, '_gh_paginated_list', side_effect=build_release.ReleaseError('api down')), \
+                 redirect_stdout(buf):
+                rc = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary),
+                ])
+            self.assertEqual(rc, 0)
+            out = summary.read_text(encoding='utf-8')
+            self.assertIn('**Previous release:** unavailable', out)
+            self.assertIn('- Commit list unavailable without the GitHub release baseline.', out)
+            self.assertNotIn('v0.6.633', out)
+            self.assertNotIn('Nothing new merged since the last release.', out)
 
 
 if __name__ == '__main__':
