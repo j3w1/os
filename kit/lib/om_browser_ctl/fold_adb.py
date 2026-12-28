@@ -361,9 +361,10 @@ class FoldAdb(Adb):
         self.serial = await self.bridge(port, on_stage=on_stage, require_tls=require_tls)
         if on_stage is not None:
             on_stage('adb_transport')
+        import om_settings
         auth_error = Refused(
             'phone_adb',
-            'The phone rejected the stored ADB key. A pairing code from j3w1 is needed to pair again. Tell the Director.',
+            f"The phone rejected the stored ADB key. A pairing code from {om_settings.core_snapshot()['owner_name']} is needed to pair again. Tell the Director.",
             reason='authentication_failed',
         )
         reply = await self.host_reply('host:connect:' + self.serial)
@@ -450,9 +451,10 @@ class FoldAdb(Adb):
                     return True
                 self.read_auth_trace()
                 if port != WIRELESS_PORT and self.auth_denied:
+                    import om_settings
                     raise Refused(
                         'phone_adb',
-                        'The phone rejected the stored ADB key. A pairing code from j3w1 is needed to pair again. Tell the Director.',
+                        f"The phone rejected the stored ADB key. A pairing code from {om_settings.core_snapshot()['owner_name']} is needed to pair again. Tell the Director.",
                         reason='authentication_failed',
                     )
                 closed = selected or (self.daemon_stderr is not None and not self.auth_denied)

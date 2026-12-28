@@ -920,8 +920,10 @@ def doctor_rows(m=None) -> list:
     add('FAIL' if s['missing_programs'] else 'PASS', 'programs',
         'missing ' + ', '.join(s['missing_programs']) if s['missing_programs'] else 'Chromium, TigerVNC, openbox, '
         'dbus-daemon, gnome-keyring and busctl are installed')
+    import om_settings
+    profile_user = om_settings.core_snapshot()['linux_user']
     add('PASS' if s['profile'] == 'ce' else 'INFO' if s['profile'] in ('absent', 'empty') else 'FAIL', 'profile',
-        {'ce': instances.prose('the j3w1 profile carries the OS marker'), 'absent': 'not set up yet (' + paths().SETUP + ')',
+        {'ce': instances.prose(f'the {profile_user} profile carries the OS marker'), 'absent': 'not set up yet (' + paths().SETUP + ')',
          'empty': 'an empty folder; setup seeds it', 'foreign': instances.prose('a profile without the OS marker: never touched')}
         [s['profile']])
     add('FAIL' if s['group_members'] else 'PASS' if s['group'] == 'present' else 'INFO', 'group',
@@ -1075,7 +1077,9 @@ def setup_plan() -> dict:
 
 
 def render_setup_plan(p) -> str:
-    profile = {'absent': instances.prose('create and seed (j3w1, developer mode, downloads, continue where you left off, Chromium '
+    import om_settings
+    profile_user = om_settings.core_snapshot()['linux_user']
+    profile = {'absent': instances.prose(f'create and seed ({profile_user}, developer mode, downloads, continue where you left off, Chromium '
                          'password saving off), then mark it OS\'s'),
                'empty': instances.prose('seed the empty folder and mark it OS\'s'), 'ce': 'keep (already set up; never re-seeded)',
                'foreign': instances.prose('REFUSE: the folder is not empty and has no OS marker; nothing is changed')}[p['profile']]

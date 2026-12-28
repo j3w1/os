@@ -19,9 +19,14 @@ from . import VERSION, files
 from .control import Refused, sanitize_identity
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
-INSTRUCTIONS = ('OM Browser: the owner\'s own Chromium (j3w1 profile), shared with the owner and other agents. Read '
-                'browser_guide once before acting. Open your own tab (browser_tabs new); take browser_snapshot before '
-                'you click; on stale_view or lease_held, observe or wait instead of retrying.')
+
+
+def _instructions() -> str:
+    import om_settings
+    user = om_settings.core_snapshot()['linux_user']
+    return (f'OM Browser: the owner\'s own Chromium ({user} profile), shared with the owner and other agents. Read '
+            'browser_guide once before acting. Open your own tab (browser_tabs new); take browser_snapshot before '
+            'you click; on stale_view or lease_held, observe or wait instead of retrying.')
 
 
 class McpError(Exception):
@@ -310,7 +315,7 @@ class McpConnection:
                     'capabilities': {'tools': {'listChanged': True}},
                     'serverInfo': {'name': self.ctl.config.instance.mcp_name,
                                    'title': self.ctl.config.instance.title, 'version': VERSION},
-                    'instructions': INSTRUCTIONS}
+                    'instructions': _instructions()}
         if method == 'ping':
             return {}
         if method == 'tools/list':
