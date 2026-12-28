@@ -835,8 +835,8 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
 - A lead removes the worktrees, branches, scratch and evidence of its repository's completed work without backups or
   confirmation; this never covers live or open work. The keep list is in
   [Owner defaults](#owner-defaults), item 2. In the turn the job is done, the lead does what Pod has not done:
-  - closes the issue as completed only with proved successful completion when nothing in it is still to happen, and for
-    `os` adds “Shipped in OS X.Y.Z” only with proof of that installed release (never for an abandoned or dropped attempt);
+  - closes the issue as completed only with proved successful completion when nothing in it is still to happen, for
+    `os` with “Shipped in OS X.Y.Z” only when that installed release is proved (never for an abandoned or dropped attempt);
   - closes the coordinator's retired tab (`orca terminal close`) only after final handoff and confirmed exit, never a
     live or shared pane; unique unpublished work stays in place — a saved push is a separate publication, never a way
     to make deletion allowed;
