@@ -1254,13 +1254,16 @@ class ReadBackScriptTests(RecoveryRepoCase):
         self.tools, self.pc = self.base / 'tools', self.base / 'pc'
         self.tools.mkdir()
         self.pc.mkdir()
-        for name in ('ssh', 'scp'):
+        for name in ('ssh', 'scp', 'delay'):
             (self.tools / name).write_text(CALL)
             (self.tools / name).chmod(0o700)
 
     def server(self, words):
         """One ssh or scp call, answered as the server would: (exit code, output, error)."""
         name, cwd, *args = words
+        if name == 'delay':
+            self.calls.append('delay ' + args[0])
+            return 0, '', ''
         options = []
         while args[:1] == ['-o']:
             options.append(args[1])
@@ -1312,6 +1315,16 @@ class ReadBackScriptTests(RecoveryRepoCase):
                'POWERSHELL_TELEMETRY_OPTOUT': '1'}
         for n, word in enumerate(settings):
             env['GIT_CONFIG_KEY_' + str(n)], env['GIT_CONFIG_VALUE_' + str(n)] = word.split('=', 1)
+        script = ROOT / 'machines/windows/Export-HermesRestore.ps1'
+        if self.interruptions:
+            # Record sleeps alongside the copy calls, without waiting or changing the shipped script.
+            env['READ_BACK_SCRIPT'] = str(script)
+            script = self.tools / 'record-delays.ps1'
+            script.write_text("""param([switch]$ReadBack, [string]$Server, [string]$Repository, [string]$Url, [string]$Identity)
+function Start-Sleep([int]$Seconds) { & "$PSScriptRoot/delay" $Seconds }
+& $env:READ_BACK_SCRIPT @PSBoundParameters
+exit $LASTEXITCODE
+""")
         result = {}
         with socket.socket(socket.AF_UNIX) as door:
             door.bind(str(self.tools / 'answer'))
@@ -1319,7 +1332,7 @@ class ReadBackScriptTests(RecoveryRepoCase):
             door.settimeout(0.2)
             self.process = subprocess.Popen(
                 [self.pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
-                 str(ROOT / 'machines/windows/Export-HermesRestore.ps1'), '-ReadBack', '-Server', server,
+                 str(script), '-ReadBack', '-Server', server,
                  '-Repository', repository, '-Url', 'file://' + str(self.bare),
                  '-Identity', identity if identity is not None else str(self.base / 'owner.key')],
                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
@@ -1381,11 +1394,19 @@ class ReadBackScriptTests(RecoveryRepoCase):
         sources = [c[4:] for c in self.calls if c.startswith('scp ')]
         self.assertEqual(sources, [pr.EXPORT, sources[1], *list(self.sizes)[1:]])
         self.assertTrue(sources[1].startswith('payload/'))
+        self.assert_retry_delays(out, [5])
         self.assertEqual([line for line in out.splitlines() if line.startswith('Copying ')],
                          [f'Copying {i} of {len(self.sizes)} ({size} bytes)' for i, size in enumerate(self.sizes.values(), 1)])
         for name, options in self.options:
             self.assertEqual(options, ['ServerAliveInterval=15', 'ServerAliveCountMax=4'], name)
         self.assert_nothing_left(out)
+
+    def assert_retry_delays(self, out, delays):
+        first = next(c for c in self.calls if c.startswith('scp payload/'))
+        self.assertEqual([c for c in self.calls if c == first or c.startswith('delay ')],
+                         [first] + [c for seconds in delays for c in (f'delay {seconds}', first)])
+        self.assertEqual([line for line in out.splitlines() if line.startswith('Copy failed.')],
+                         [f'Copy failed. Trying file 2 again in {seconds} seconds.' for seconds in delays])
 
     def test_three_broken_copies_stop_and_clean_up_or_name_the_leftover(self):
         for disconnected in (False, True):
@@ -1400,6 +1421,7 @@ class ReadBackScriptTests(RecoveryRepoCase):
                 copies = [c for c in self.calls if c.startswith('scp payload/')]
                 self.assertEqual(len(copies), 3, out)
                 self.assertEqual(len(set(copies)), 1)
+                self.assert_retry_delays(out, [5, 15])
                 self.assertFalse(any('--target scratch' in c for c in self.calls))
                 self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: copying to the server'), out)
                 self.assertIn('after 3 attempts', out)
