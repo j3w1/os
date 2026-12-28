@@ -31,6 +31,7 @@ import argparse,json,os,re,secrets,subprocess,sys
 import om_context
 import om_core as c
 import om_projects as projects
+import om_settings
 
 GITHUB_OWNER=c.GITHUB_USER
 VISIBILITIES=('private','public')
@@ -164,7 +165,7 @@ def _owner():
     c.require_host(c.HOSTS['dev'],root=False)
     if om_context.inspect(os.getpid()).get('no_new_privileges') != 0:
         raise ValueError('Project creation and cloning need an owner shell outside Orca or a coding sandbox.')
-    return 'j3w1 on '+c.HOSTS['dev']
+    return om_settings.core_snapshot()['linux_user'] + ' on ' + c.HOSTS['dev']
 
 
 # Every prompt path Git, gh and ssh have, closed. With stdin closed as well, a missing
@@ -565,7 +566,7 @@ def orca_sync(repo):
     """#404: after a complete clone or create, add the checkout to Orca with `host orca repos`'s own apply. It never
     fails the registration: as root, with Orca stopped or on any error it says in one line that the command is owed."""
     if os.geteuid()==0:
-        return 'Orca: '+ORCA_OWED+' is owed (run it as j3w1, with Orca running).'
+        return 'Orca: '+ORCA_OWED+' is owed (run it as '+om_settings.core_snapshot()['linux_user']+', with Orca running).'
     try:
         import om_orca
         plan=om_orca.repos_apply()
