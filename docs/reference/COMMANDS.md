@@ -2687,7 +2687,7 @@ Stop it at once with sudo omctl host admin stop apply, or /os_stop in Telegram.
 
 **ACTION=resume** — Resume administration after a stop. Plan, then apply. Needs sudo and your SSH terminal; see docs/agents/ROLES.md.
 
-**ACTION=installs** — Switch automatic OS installs on or off (off by default). Plan, then apply. Switching on needs sudo, your SSH terminal and normal mode; switching off works from any root shell, even while stopped. Stays off by default.
+**ACTION=installs** — Switch automatic OS installs on or off (off by default). Plan, then apply. Switching on needs sudo, your SSH terminal and normal mode; switching off works from any root shell, even while stopped. Stores the setting only (stays off by default; nothing installs by itself yet).
 
 **ACTION=resolve** — Settle an unknown outcome as succeeded or failed, from what you checked natively. Plan, then apply. Needs sudo and your SSH terminal. Only an operation in state unknown; it frees its locks and runs nothing.
 

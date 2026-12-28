@@ -5101,30 +5101,6 @@ def profile(admin_state) -> dict | None:
     return dict(PROFILE, **{k: v for k, v in m.items() if k in PROFILE and k != 'interval_s'}) if m.get('state') == 'active' else None
 
 
-def look_for_release(store):
-    """Return a hint for this sweep while the local store allows installs."""
-    try:
-        control = store.state()
-        if not st.installs_on(control) or store.foreign():
-            return None
-        offer = reason = None
-        try:
-            import om_kit
-            offer = om_kit.find_release()
-        except Exception as error:
-            reason = ' '.join(str(error).split())[:200] if isinstance(error, ValueError) else type(error).__name__
-        current = store.state()
-        if not st.installs_on(current) or store.foreign() or current['epoch'] != control['epoch']:
-            return None
-        if offer:
-            print('om-monitor: release search: found ' + offer['tag'], file=sys.stderr)
-        elif reason:
-            print('om-monitor: release search: no offer. ' + reason, file=sys.stderr)
-        return offer
-    except Exception:
-        return None  # An unreadable store must never stop the sweep.
-
-
 def monitor_peer():
     """The monitor as admission sees it: the kernel's facts of this process (om_admin.internal_caller).
     Run anywhere but om-monitor.service as root, it is refused."""
@@ -10915,7 +10891,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             current_boot = st.boot_id()
             findings, covers, extra = self.collect(state)
             step_done('checks')
-            release_offer = look_for_release(self.store)  # B3 consumes the offer within this sweep.
             disk_out = None
             disk_forecasts: dict[str, dict] = {}
             if self._disk_check is not None or self.collectors is None:

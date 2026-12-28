@@ -313,5 +313,20 @@ class InstallsSettingTests(unittest.TestCase):
         self.assertEqual(self.store.state()['installs']['state'], 'off')
 
 
+class InstallsSwitchTests(unittest.TestCase):
+    def test_only_a_valid_on_switch_in_normal_mode_allows_a_lookup(self):
+        on = {'mode': 'normal', 'installs': {'state': 'on'}}
+        self.assertTrue(st.installs_on(on))
+        for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'},
+                      {'state': 'on', 'off': True}, {'state': 'on', 'since': []}, {'state': 'on', 'since': True},
+                      {'state': 'on', 'by': {}}, {'state': 'on', 'since': None}, {'state': 'on', 'since': -1},
+                      {'state': 'on', 'since': float('nan')}, {'state': 'on', 'since': float('inf')}):
+            with self.subTest(value=value):
+                self.assertFalse(st.installs_on(dict(on, installs=value)))
+        for mode in ('stopped', None, True, 'Normal', [], {}):
+            with self.subTest(mode=mode):
+                self.assertFalse(st.installs_on(dict(on, mode=mode)))
+
+
 if __name__ == '__main__':
     unittest.main()

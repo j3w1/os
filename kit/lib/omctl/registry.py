@@ -1816,7 +1816,7 @@ ACTION_NOTES = {
                 'next safe point, and a package or database transaction finishes first.',
         'resume': 'Needs sudo and your SSH terminal; see docs/agents/ROLES.md.',
         'installs': 'Switching on needs sudo, your SSH terminal and normal mode; switching off works from any root shell, '
-                    'even while stopped. Stays off by default.',
+                    'even while stopped. Stores the setting only (stays off by default; nothing installs by itself yet).',
         'resolve': 'Needs sudo and your SSH terminal. Only an operation in state unknown; it frees its locks and runs '
                    'nothing.',
         'reconcile': 'Needs sudo. Marks a gone executor unknown, never success; starts and retries nothing.',

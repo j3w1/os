@@ -145,7 +145,8 @@ again with `sudo omctl host admin resume apply`.
 ### Automatic installs switch
 
 Whether OS may install releases by itself is stored in the administrator store (`state.json`,
-beside `monitoring`) and stays **off** by default. Only the owner in an SSH session while
+beside `monitoring`) and stays **off** by default. This stores the setting only; nothing looks for
+releases or installs by itself yet. Only the owner in an SSH session while
 administration is running (`normal`) may switch it on (`sudo omctl host admin installs on apply`).
 Any root shell (including the VM console, even while stopped) may switch it off
 (`sudo omctl host admin installs off apply`). Switching off prevents the next automatic install;

@@ -712,18 +712,6 @@ def _select_github_release(tag=None):
                 archive_sha256=digest[1])
 
 
-def find_release():
-    """Offer the newest published release if newer. Installation must verify it again."""
-    from om_core import os_version_key
-
-    installed = installed_release()
-    version = os_version_key(installed.get('version')) if installed.get('state') == 'ok' else ()
-    if not version:
-        raise ValueError('Cannot identify the installed release')
-    release = _select_github_release()
-    return release if os_version_key(release['version']) > version else None
-
-
 def _verify_provenance(archive, release):
     # gh enforces certificate claims, including the source commit, independently of the predicate.
     argv = ['/usr/bin/gh', 'attestation', 'verify', str(archive), '--hostname', 'github.com',
