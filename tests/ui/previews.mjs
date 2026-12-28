@@ -8,11 +8,12 @@ import {
   frozenClockScript, loadPlaywright, waitForPageReady,
 } from './harness.mjs';
 
-const [origin, scenario] = process.argv.slice(2);
+const [origin, scenario, previewDomain = 'dev.example.com', projectDomain = 'example.com'] = process.argv.slice(2);
+const prHost = `pr-41.${previewDomain}`;
 const list = '/previews';
 const detail = list + '/app-pr41';
 const maxId = 'p' + '0123456789'.repeat(3) + 'abcdefghi';
-const maxHost = 'h' + '0123456789'.repeat(6) + 'ab.dev.example.com';
+const maxHost = 'h' + '0123456789'.repeat(6) + `ab.${previewDomain}`;
 const maxProject = 'Repo' + '0123456789'.repeat(7) + 'abcdef';
 const boundaryDetail = list + '/' + maxId;
 const query = '?fixture=' + FIXTURE_VERSION;
@@ -189,12 +190,12 @@ async function frameGap(gap) {
         assert.equal(await main.locator('.tbar').count(), 0);
       } else {
         const selected = main.locator('.prev-card.is-sel');
-        const host = selected.getByRole('link', { name: 'pr-41.dev.example.com', exact: true });
+        const host = selected.getByRole('link', { name: prHost, exact: true });
         assert.equal(await host.count(), 1);
         assert.equal(await host.getAttribute('href'), detail);
-        assert.match(await selected.innerText(), /ephemeral\s+example\.com\s+Time left/);
+        assert.ok((await selected.innerText()).replace(/\s+/g, ' ').includes(`ephemeral ${projectDomain} Time left`));
         assert.doesNotMatch(await selected.innerText(), /port|healthy|local running|edge routed/);
-        assert.equal(await selected.getByRole('link', { name: 'Open preview pr-41.dev.example.com' }).innerText(), 'Open');
+        assert.equal(await selected.getByRole('link', { name: `Open preview ${prHost}` }).innerText(), 'Open');
 
         const drawer = main.locator('[data-prev-drawer]');
         assert.equal(await drawer.locator('.drw-body').locator(':scope > :first-child').innerText(), 'Open the preview');
@@ -273,8 +274,8 @@ async function behavior({ slowBoard = false } = {}) {
     assert.equal(await cards.count(), 2);
     const firstCard = await cards.nth(0).textContent();
     const secondCard = await cards.nth(1).textContent();
-    assert.match(firstCard, /pr-41\.dev\.example\.com/);
-    assert.match(firstCard, /example\.com/);
+    assert.equal(await cards.nth(0).locator('.prev-host').textContent(), prHost);
+    assert.equal(await cards.nth(0).locator('.prev-meta .repo').textContent(), projectDomain);
     assert.match(firstCard, /ending soon/);
     assert.match(firstCard, /40m left of 4h/);
     assert.match(secondCard, /ce-preview-smoke/);
@@ -303,13 +304,13 @@ async function behavior({ slowBoard = false } = {}) {
     assert.match(drawerHealth, /routed · 16:15/);
     assert.equal(await cards.nth(0).locator('[role="progressbar"]').getAttribute('aria-valuenow'), '17');
     assert.equal(await cards.nth(1).locator('[role="progressbar"]').getAttribute('aria-valuenow'), '54');
-    assert.equal(await drawer.getByRole('link').getAttribute('href'), 'https://pr-41.dev.example.com/');
+    assert.equal(await drawer.getByRole('link').getAttribute('href'), `https://${prHost}/`);
 
     // Detail navigation stays inside the document without reload.
     await page.evaluate(() => { window.previewsDocument = true; });
     await drawer.getByRole('button', { name: 'Close detail' }).click();
     assert.equal(new URL(page.url()).pathname, list);
-    await page.getByRole('link', { name: 'pr-41.dev.example.com', exact: true }).click();
+    await page.getByRole('link', { name: prHost, exact: true }).click();
     assert.equal(new URL(page.url()).pathname, detail);
     assert.equal(await page.evaluate(() => window.previewsDocument), true);
     await page.goBack();
@@ -320,7 +321,7 @@ async function behavior({ slowBoard = false } = {}) {
     await page.clock.fastForward(60000);
     assert.equal(apiHits, 0, 'a hidden page does not refresh');
     await page.evaluate(() => Reflect.deleteProperty(document, 'hidden'));
-    await page.getByRole('link', { name: 'ce-preview-smoke.dev.example.com', exact: true }).click();
+    await page.getByRole('link', { name: `ce-preview-smoke.${previewDomain}`, exact: true }).click();
     await summary.click();
     assert.match(await healthDetail.innerText(), /failing since 16:16/);
 
