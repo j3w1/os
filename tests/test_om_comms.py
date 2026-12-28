@@ -5072,12 +5072,12 @@ class LinkLatencyD63Tests(unittest.TestCase):
     def _sample_status():
         return {
             'BackendState': 'Running',
-            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
+            'Self': {'HostName': c.DEV_HOST, 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
             'Peer': {
-                'p1': {'HostName': 'laptop-1', 'Online': True, 'TailscaleIPs': ['100.64.0.12']},
-                'p2': {'HostName': 'laptop-2', 'Online': True, 'TailscaleIPs': ['100.64.0.13']},
+                'p1': {'HostName': c.WORKSTATIONS[0], 'Online': True, 'TailscaleIPs': ['100.64.0.12']},
+                'p2': {'HostName': c.WORKSTATIONS[1], 'Online': True, 'TailscaleIPs': ['100.64.0.13']},
                 'p3': {'HostName': 'phone', 'Online': True, 'TailscaleIPs': ['100.64.0.14']},
-                'p4': {'HostName': 'ce-edge', 'Online': True, 'TailscaleIPs': ['100.64.0.15']},
+                'p4': {'HostName': c.EDGE_HOST or 'ce-edge', 'Online': True, 'TailscaleIPs': ['100.64.0.15']},
                 'p5': {'HostName': 'unrelated-box', 'Online': True, 'TailscaleIPs': ['100.64.0.36']},
             },
         }
@@ -5217,7 +5217,10 @@ class LinkLatencyD63Tests(unittest.TestCase):
             self.assertEqual(tick['links']['laptop-1']['s'], 'live')
             self.assertEqual(tick['links']['fold']['s'], 'warning')
             self.assertEqual(tick['links']['laptop-2']['s'], 'offline')
-            self.assertEqual(tick['links']['edge']['s'], 'live')
+            if 'edge' in link_latency.PEER_ORDER:
+                self.assertEqual(tick['links']['edge']['s'], 'live')
+            else:
+                self.assertNotIn('edge', tick['links'])
             # Compact wire payload budget (~200-350 bytes per 2 s tick, well under 1 kB/s).
             encoded = link_latency._encode_ndjson(tick)
             self.assertLess(len(encoded), 400)
