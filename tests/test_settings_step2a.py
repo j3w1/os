@@ -192,7 +192,7 @@ class SettingsInstallTests(unittest.TestCase):
             provider = install.agent_load_set()
             role = install.source_text('templates/roles/lead.md', templates / 'roles/lead.md')
 
-        self.assertIn('Show alex short China times', generated)
+        self.assertIn('Show alex short UTC times', generated)
         self.assertIn('/srv/linux-owner/dev/<exact-repository-name>', generated)
         self.assertTrue(generated.endswith('\n\n' + local_rules))
         theme = f'{source_owner} Theme for OS unless'
