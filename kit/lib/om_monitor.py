@@ -11626,7 +11626,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if row is None:
                 ref = secrets.token_hex(6)
                 row = {'state': 'sending', 'to': target, 'epoch': epoch, 'ref': ref, 'mark': mark,
-                       'subject': 'Watch: ' + label(rec['condition']) + ' needs an agent · ' + ref[:6],
+                       'subject': 'OS Watch: ' + label(rec['condition']) + ' needs an agent · ' + ref[:6],
                        'body': label(rec['condition']) + ': ' + str(rec.get('detail')) + '. An agent has to handle this. '
                                'This mail comes once for this problem. See docs/run/ADMIN.md, Observation routing.'}
 

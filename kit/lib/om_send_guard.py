@@ -31,7 +31,9 @@ def managed(env: dict[str, str] | os._Environ[str]) -> bool:
         or env.get('ORCA_AGENT_SESSION_ID')
         or env.get('ORCA_STRUCTURED_SESSION')
         or env.get('OM_CONTEXT') == 'coding'
+        or env.get('CE_CONTEXT') == 'coding'
         or env.get('OM_AGENT_UNIT')
+        or env.get('CE_AGENT_UNIT')
     )
 
 

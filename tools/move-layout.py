@@ -420,10 +420,39 @@ SETTINGS_MAY_STAY_ETC = {
 }
 
 
-def check_settings_paths(home, *, etc=Path('/etc')):
+def _load_settings_allow(base):
+    """Load optional host-local relative-path exceptions from BASE/settings-allow.txt (root:root 0600)."""
+    allow_file = Path(base) / 'settings-allow.txt'
+    if not exists(allow_file):
+        return set(), []
+    try:
+        st = allow_file.lstat()
+    except OSError as exc:
+        return set(), [f'Unreadable {allow_file}: {exc}']
+    if (not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) or st.st_nlink != 1
+            or st.st_uid != 0 or st.st_gid != 0 or stat.S_IMODE(st.st_mode) != 0o600):
+        return set(), [f'Unsafe {allow_file}: must be a root:root 0600 single-link regular file.']
+    entries = set()
+    try:
+        text = allow_file.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        return set(), [f'Unreadable {allow_file}: {exc}']
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        p = Path(line)
+        if p.is_absolute() or '..' in p.parts:
+            return set(), [f'Invalid relative path in {allow_file}: {line}']
+        entries.add(p.as_posix().rstrip('/'))
+    return entries, []
+
+
+def check_settings_paths(home, *, etc=Path('/etc'), base=None):
     """Read-only scan of known settings places for old paths/CE_ envs; prints filenames only."""
     hp = Path(home)
     etc = Path(etc)
+    local_allow, errors = _load_settings_allow(BASE if base is None else base)
     rewrite = {
         *(hp / rel for rel in move_agents.FILES),
         *(hp / rel for rel in move_agents.POLICY_FILES),
@@ -462,38 +491,47 @@ def check_settings_paths(home, *, etc=Path('/etc')):
             for d in sorted(sd_sys.glob('*.d')):
                 if d.is_dir() and not d.name.startswith(('ce-', 'om-')):
                     candidates.extend(sorted(d.iterdir()))
-    checked, errors = [], []
+    checked, used_allow = [], []
     seen = set()
     for p in candidates:
         sp = str(p)
         if sp in seen:
             continue
         seen.add(sp)
+        rel_etc = sp[len(str(etc)) + 1:] if sp.startswith(str(etc) + '/') else None
+        if rel_etc in SETTINGS_MAY_STAY_ETC:
+            continue
         try:
             if p.is_symlink():
                 hit = bool(SETTINGS_OLD_RE.search(os.readlink(p)))
-            elif p.is_file() and p.stat().st_size <= 2_000_000 and not p.name.endswith(('.jsonl', '.log', '.sqlite', '.db', '.wal', '.shm', '.png', '.jpg', '.webp', '.pyc', '.bin', '.pak')):
+            elif p.is_file():
+                if p.stat().st_size > 2_000_000 or p.name.endswith(('.jsonl', '.log', '.sqlite', '.db', '.wal', '.shm', '.png', '.jpg', '.webp', '.pyc', '.bin', '.pak')):
+                    continue
                 hit = bool(SETTINGS_OLD_RE.search(p.read_bytes().decode('utf-8', 'ignore')))
             else:
                 continue
+        except FileNotFoundError:
+            continue
         except OSError:
+            errors.append(f'Unreadable settings file: {sp}')
             continue
         if not hit:
             continue
         checked.append(sp)
         if p in rewrite:
             continue
-        rel_etc = sp[len(str(etc)) + 1:] if sp.startswith(str(etc) + '/') else None
         rel_home = sp[len(str(hp)) + 1:] if sp.startswith(str(hp) + '/') else None
-        if rel_etc in SETTINGS_MAY_STAY_ETC:
-            continue
         if rel_home and (rel_home.endswith('.bak') or '.claude.json.tmp.' in rel_home
-                         or rel_home.startswith('.config/orca/orca-') and rel_home.endswith('.json')
-                         or rel_home.startswith('.config/1688topl/')):
+                         or (rel_home.startswith('.config/orca/orca-') and rel_home.endswith('.json'))):
+            continue
+        if rel_home and any(rel_home == entry or rel_home.startswith(entry + '/') for entry in local_allow):
+            used_allow.append(rel_home)
             continue
         errors.append(f'Unexpected old path/env in settings file: {sp}')
     if checked:
         print('Settings scan hits (filenames only): ' + ', '.join(sorted(checked)), flush=True)
+    if used_allow:
+        print('Settings scan local allowlist used: ' + ', '.join(sorted(used_allow)), flush=True)
     return errors
 
 
@@ -1108,11 +1146,23 @@ def forward(state, proof):
     try:
         once(state, 'backup', lambda: backup(state))
     except Exception:
+        restart_failed = []
+        for unit in state.get('enabled', ()):
+            try:
+                control('enable', [unit])
+            except Exception as restart_exc:
+                restart_failed.append(f'enable {unit}: {restart_exc}')
+        for unit in state.get('active', ()):
+            try:
+                control('start', [unit])
+            except Exception as restart_exc:
+                restart_failed.append(f'start {unit}: {restart_exc}')
+        if restart_failed:
+            print('Backup failed; could not restart stopped service(s): ' + '; '.join(restart_failed),
+                  file=sys.stderr, flush=True)
+        elif 'stop' in state['done']:
+            state['done'].remove('stop')
         with contextlib.suppress(Exception):
-            control('enable', state['enabled'])
-            control('start', state['active'])
-            if 'stop' in state['done']:
-                state['done'].remove('stop')
             save(state, 'forward', 'backup-failed')
         raise
     if state.get('agent_fields'):
