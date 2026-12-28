@@ -30,6 +30,8 @@ import test_confirm_cards as card_fixtures
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REASON = 'Ship OS 5.0.3 after release checks and PR merge.'
 REAL_MERGED_RELEASE_PR = dev.merged_release_pr
+# Ship cards bind to the public OS upstream, independently of the administrator login.
+OS_REPO = 'j3w1/os'
 
 
 def _iso_utc(ts, *, offset='Z'):
@@ -81,7 +83,8 @@ def _commit_with_manifest(repo, message, files=None, *, manifest=True):
 
 class ShipInstallCase(card_fixtures.CardCase):
     def setUp(self):
-        super().setUp()
+        with patch.dict(card_fixtures.test_admin.POLICY['owner'], login=adm.c.GITHUB_USER):
+            super().setUp()
         self.repo = self.tmp / 'repo'
         self.repo.mkdir()
         _git(self.repo, 'init', '-q', '-b', 'main')
@@ -158,9 +161,9 @@ class ShipCardProposalAndVerifierTests(ShipInstallCase):
         self.assertEqual((row['kind'], row['state'], row['options'], row['decision_origin']),
                          ('question', 'open', ['Ship it', 'Decline'], 'owner-card'))
         self.assertEqual(row['thread'], {'project': 'os', 'task': 'Director', 'route': 'standalone'})
-        self.assertEqual(row['decision']['binding'], {'repo': 'j3w1/os', 'candidate': cand, 'base': self.base_sha})
+        self.assertEqual(row['decision']['binding'], {'repo': OS_REPO, 'candidate': cand, 'base': self.base_sha})
         self.assertEqual(row['decision_seal'], st.digest(row['decision']))
-        for piece in ('j3w1/os', cand, self.base_sha, 'normal release gate', adm.c.DEV_HOST):
+        for piece in (OS_REPO, cand, self.base_sha, 'normal release gate', adm.c.DEV_HOST):
             self.assertIn(piece, row['question'])
         # Telegram rendering: two buttons only (Ship it / Decline), no follow-up buttons, card text includes bindings.
         shown = self.shown(row['id'])
@@ -265,7 +268,7 @@ class ShipMergeVerificationTests(ShipInstallCase):
         approved = self.ship_approve(corrected, client_ref='ship-corrected')
 
         self.assertEqual(approved['decision']['binding'], {
-            'repo': 'j3w1/os', 'candidate': corrected, 'base': self.base_sha, 'merge': merge,
+            'repo': OS_REPO, 'candidate': corrected, 'base': self.base_sha, 'merge': merge,
         })
         self.assertIn('Merged main commit: ' + merge, approved['question'])
         self.assertIn(merge, self.native.sent[-1][1])
@@ -314,7 +317,7 @@ class ShipMergeVerificationTests(ShipInstallCase):
         op = self.store.read(reply['op']['id'])
         self.assertEqual((op['capability'], op['args'], op['state']), ('dev.release.install', {'sha': merge_sha}, 'running'))
         self.assertEqual(op['plan']['facts']['ship'], {
-            'repo': 'j3w1/os', 'base': self.base_sha, 'candidate': cand,
+            'repo': OS_REPO, 'base': self.base_sha, 'candidate': cand,
             'head': cand, 'pr': 601, 'merged_at': merged_at})
         row = self.requests.get(approved['id'])
         self.assertEqual(row['confirm_operation'], op['id'])
@@ -3376,8 +3379,8 @@ class MergedReleasePrParserTests(unittest.TestCase):
         head_sha = 'b' * 40
         ok_pr = {'number': 612, 'state': 'closed', 'merged': True, 'merged_at': _iso_utc(1790003700),
                  'merge_commit_sha': merge_sha,
-                 'base': {'ref': 'main', 'repo': {'full_name': 'j3w1/os'}},
-                 'head': {'sha': head_sha, 'repo': {'full_name': 'j3w1/os'}}}
+                 'base': {'ref': 'main', 'repo': {'full_name': OS_REPO}},
+                 'head': {'sha': head_sha, 'repo': {'full_name': OS_REPO}}}
 
         def fake_read(list_body, detail_body=None, *, list_rc=0, seen_argv=None):
             calls = []
@@ -3437,11 +3440,11 @@ class MergedReleasePrParserTests(unittest.TestCase):
                 ('fork PR', [[{'number': 612, 'merge_commit_sha': merge_sha}]],
                  dict(ok_pr, head={'sha': head_sha, 'repo': {'full_name': 'other/os'}}), 0),
                 ('non-main base', [[{'number': 612, 'merge_commit_sha': merge_sha}]],
-                 dict(ok_pr, base={'ref': 'release', 'repo': {'full_name': 'j3w1/os'}}), 0),
+                 dict(ok_pr, base={'ref': 'release', 'repo': {'full_name': OS_REPO}}), 0),
                 ('malformed string base.repo', [[{'number': 612, 'merge_commit_sha': merge_sha}]],
-                 dict(ok_pr, base={'ref': 'main', 'repo': 'j3w1/os'}), 0),
+                 dict(ok_pr, base={'ref': 'main', 'repo': OS_REPO}), 0),
                 ('malformed list head.repo', [[{'number': 612, 'merge_commit_sha': merge_sha}]],
-                 dict(ok_pr, head={'sha': head_sha, 'repo': ['j3w1/os']}), 0),
+                 dict(ok_pr, head={'sha': head_sha, 'repo': [OS_REPO]}), 0),
                 ('malformed int base.repo', [[{'number': 612, 'merge_commit_sha': merge_sha}]],
                  dict(ok_pr, base={'ref': 'main', 'repo': 42}), 0),
                 ('malformed bool number', [[{'number': 1, 'merge_commit_sha': merge_sha}]],
@@ -3618,8 +3621,8 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
     def _fake_net(self, argv, data, timeout):
         if '/usr/bin/curl' in argv:
             url = argv[-1]
-            prefix = 'https://api.github.com/repos/j3w1/os/'
-            if url == f'https://github.com/j3w1/os/releases/download/{self.tag}/{self.archive.name}':
+            prefix = f'https://api.github.com/repos/{OS_REPO}/'
+            if url == f'https://github.com/{OS_REPO}/releases/download/{self.tag}/{self.archive.name}':
                 return subprocess.CompletedProcess(argv, 0, self.data)
             if url.startswith(prefix + 'compare/'):
                 return subprocess.CompletedProcess(argv, 0, json.dumps(self.compare_reply).encode())
@@ -3639,7 +3642,7 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
         self.assertEqual(reply['state'], 'waiting_card')
         row = self.requests.get(reply['card'])
         expected_binding = {
-            'repo': 'j3w1/os', 'tag': self.tag, 'commit': self.squash_sha,
+            'repo': OS_REPO, 'tag': self.tag, 'commit': self.squash_sha,
             'archive_sha256': self.archive_sha256, 'manifest_digest': self.manifest_digest,
         }
         self.assertEqual(row['decision']['binding'], expected_binding)
@@ -3773,7 +3776,7 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
             'effect': decisions.confirm_row(decisions.SHIP_CAPABILITY, {'sha': self.squash_sha})[1],
             'reason': 'Old checkout format card before update.',
             'proposer': proposer,
-            'binding': {'repo': 'j3w1/os', 'base': self.base_sha, 'candidate': self.squash_sha},
+            'binding': {'repo': OS_REPO, 'base': self.base_sha, 'candidate': self.squash_sha},
         }
         old_row = self.requests.create(
             thread={'project': 'os', 'task': 'Director', 'route': 'standalone'},

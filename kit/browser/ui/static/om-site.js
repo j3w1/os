@@ -6,12 +6,9 @@
 (() => {
   'use strict';
   const C = window.CEUI;
-  const clock = new Intl.DateTimeFormat('en-GB', {
-    hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai',
-  });
-  const day = new Intl.DateTimeFormat('en-CA', {
-    year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Shanghai',
-  });
+  let dates;
+  const timeReady = import('./common.js').then(module => { dates = module; });
+  timeReady.catch(() => {});
   const csrf = (document.querySelector('meta[name="om-csrf"]') || {}).content || '';
 
   // ---- validators: the only way a value reaches a helper ----
@@ -28,7 +25,7 @@
     return at.getUTCFullYear() === y && at.getUTCMonth() === m - 1 && at.getUTCDate() === d;
   };
   const today = () => {
-    const v = day.format(new Date());
+    const v = dates.chinaDay(Date.now());
     if (!isoDate(v)) throw new RangeError('today is not a date');
     return v;
   };
@@ -87,7 +84,7 @@
       };
     }
     if (!Number.isSafeInteger(state.working) || state.working < 0) throw new TypeError('working must be a whole number, 0 or more');
-    const time = clock.format(state.at);
+    const time = dates.fmtClock.format(state.at);
     if (!/^\d{2}:\d{2}$/.test(time)) throw new RangeError('time is not hours and minutes');
     return {
       ...base, status: state.status ?? 'updated ' + time, tone: state.tone,
@@ -1625,7 +1622,7 @@
       holder.innerHTML = markup;
       return holder.content;
     },
-    boot, dispose, setActive, mount, drawBar, setStatus, setStopped,
+    timeReady, boot, dispose, setActive, mount, drawBar, setStatus, setStopped,
     refreshControl, refreshInbox, releaseControl, barArgs, pickerArgs, calArgs,
     setMoreExtras, buildMoreLinks, closeMoreMenu, patchWorkTabsInPlace,
   });
@@ -1856,11 +1853,14 @@
     }
     return { ready, setActive: setRootActive };
   }
-  const initialRoot = document.querySelector('[data-page-root]');
+  const bootPage = () => timeReady.then(
+    () => boot(document.querySelector('[data-page-root]')),
+    () => {},
+  );
   if (document.readyState === 'interactive' || document.readyState === 'complete') {
-    boot(initialRoot);
+    bootPage();
   } else {
-    if (document.readyState === 'loading') mountEarlyBar(initialRoot);
-    document.addEventListener('DOMContentLoaded', () => boot(document.querySelector('[data-page-root]')), { once: true });
+    if (document.readyState === 'loading') mountEarlyBar(document.querySelector('[data-page-root]'));
+    document.addEventListener('DOMContentLoaded', bootPage, { once: true });
   }
 })();

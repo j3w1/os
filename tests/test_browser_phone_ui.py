@@ -133,6 +133,7 @@ LOGIC = r"""
 const path = require('path');
 const { pathToFileURL } = require('url');
 (async () => {
+  globalThis.document = { querySelector: s => s.includes("om-deployment") ? { content: '{"timeZone":"Asia/Shanghai"}' } : null };
   const m = await import(pathToFileURL(process.env.MODULE));
   const box = { left: 100, top: 50, width: 200, height: 400 };
   const out = {
@@ -190,6 +191,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 const module = pathToFileURL(process.argv[2]);
 globalThis.window = globalThis;
+globalThis.document = { querySelector: s => s.includes("om-deployment") ? { content: '{"timeZone":"Asia/Shanghai"}' } : null };
 await import(new URL('om-ui.js', module));
 const { readPhoneLink, phoneLinkState } = await import(new URL('om-phone-link.js', module));
 const now = 1700000010000;
@@ -217,6 +219,7 @@ FIXTURE_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="om-csrf" content="CSRF-TOKEN-1">
+<meta name="om-deployment" content='{"timeZone":"Asia/Shanghai"}'>
 <title>Phone fixture</title>
 <link rel="stylesheet" href="/static/om-ui.css"><link rel="stylesheet" href="/static/om-phone.css">
 <link rel="stylesheet" href="/fixture.css">
@@ -3653,6 +3656,7 @@ class PhoneViewChromiumTests(unittest.TestCase):
 STREAM_LOGIC = r"""
 const { pathToFileURL } = require('url');
 (async () => {
+  globalThis.document = { querySelector: s => s.includes("om-deployment") ? { content: '{"timeZone":"Asia/Shanghai"}' } : null };
   const m = await import(pathToFileURL(process.env.MODULE));
   const out = {};
   const tick = () => new Promise((r) => setTimeout(r, 0));

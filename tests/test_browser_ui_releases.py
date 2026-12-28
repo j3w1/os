@@ -35,6 +35,7 @@ class ReleasesSourceTests(unittest.TestCase):
     def test_receipt_chart_renders_four_install_days_despite_omitted_notes(self):
         script = """
 import assert from 'node:assert/strict';
+import './tests/ui/page-deployment.mjs';
 import { buildInstallSeries, computeOnTrain } from './kit/browser/ui/static/om-work-read.js';
 import { renderChartBody, renderChartHeaderTotal } from './kit/browser/ui/static/om-page-releases.js';
 globalThis.CEUI = { esc: String };
@@ -96,6 +97,7 @@ assert.match(renderChartHeaderTotal({ shipped: incomplete }), /install history i
     def test_legacy_issue_labels_allow_nested_parens_and_reject_prose(self):
         script = """
 import assert from 'node:assert/strict';
+import './tests/ui/page-deployment.mjs';
 import { isLegacyIssueLabel } from './kit/browser/ui/static/om-work-read.js';
 import { buildDashboardModel } from './kit/browser/ui/static/om-dashboard.js';
 import { buildReleasesModel } from './kit/browser/ui/static/om-page-releases.js';
@@ -242,6 +244,7 @@ import {
 } from './tests/ui/harness.mjs';
 import { compactTouchLayout } from './tests/ui/compact-layout.mjs';
 import { checkPageAlignment } from './tests/ui/live-alignment.mjs';
+import './tests/ui/page-deployment.mjs';
 import { buildDashboardModel } from './kit/browser/ui/static/om-dashboard.js';
 import { buildReleasesModel } from './kit/browser/ui/static/om-page-releases.js';
 

@@ -2,15 +2,14 @@
 // Renders provider quota gauges (Claude, OpenAI Codex, Antigravity 2 pools) and the
 // fluid daily percentage-point chart via CEUI.barChart. All carried markup enters the
 // DOM exclusively through CESite.nodes(); this module contains no HTML sinks.
+import {
+  calendarTime, chinaClock, chinaDay, chinaDate, chinaWeekday, dayElapsed, DAY_MS, fmtDayMonth, wallDelta, zoneLabel,
+} from './common.js';
+
 (() => {
   'use strict';
   const C = window.CEUI;
   const site = window.CESite;
-  const DOW_FMT = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'Asia/Shanghai' });
-  const DATE_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'Asia/Shanghai' });
-  const CLOCK_FMT = new Intl.DateTimeFormat('en-GB', {
-    hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai',
-  });
   const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const PROVIDERS = new Set(['claude', 'codex', 'antigravity']);
   const SEAT_ORDER = ['analysts', 'leads', 'director'];
@@ -38,13 +37,12 @@
     const ms = Date.parse(v);
     return Number.isFinite(ms) ? ms : NaN;
   };
-  const fmtDowClock = ms => (Number.isFinite(ms) ? `${DOW_FMT.format(ms)} ${CLOCK_FMT.format(ms)}` : '');
+  const fmtDowClock = ms => (Number.isFinite(ms) ? `${chinaWeekday(ms)} ${chinaClock(ms)}` : '');
   const fmtAhead = (ms, now) => {
     if (!Number.isFinite(ms)) return '';
-    if (Number.isFinite(now) && ms >= now && ms - now < 7 * 86400e3) return fmtDowClock(ms);
-    return DATE_FMT.format(ms);
+    if (Number.isFinite(now) && ms >= now && wallDelta(ms, now) < 7 * DAY_MS) return fmtDowClock(ms);
+    return chinaDate(ms);
   };
-  const fmtClock = ms => (Number.isFinite(ms) ? CLOCK_FMT.format(ms) : '');
   const fmtDur = ms => {
     if (!Number.isFinite(ms) || ms <= 0) return '0m';
     const mins = Math.round(ms / 60000);
@@ -185,7 +183,7 @@
     }
     return {
       date,
-      label: label || DOW_FMT.format(Date.parse(date + 'T12:00:00+08:00')),
+      label: label || chinaWeekday(calendarTime(date)),
       claude_percent: isNum(raw.claude_percent) ? Math.max(0, raw.claude_percent) : null,
       codex_percent: isNum(raw.codex_percent) ? Math.max(0, raw.codex_percent) : null,
       agy_gemini_percent: isNum(raw.agy_gemini_percent) ? Math.max(0, raw.agy_gemini_percent) : null,
@@ -231,7 +229,7 @@
     };
   };
 
-  // #865 daily counts: 14 China days, per provider tokens, $ estimate and cache hit (cache-read ÷ all input).
+  // #865 daily counts: 14 local days, per provider tokens, $ estimate and cache hit (cache-read ÷ all input).
   const cacheRatio = v => (isNum(v) && v >= 0 && v <= 1 ? v : null);
   const validateDaily = raw => items(raw).slice(-14).map(row => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
@@ -285,7 +283,7 @@
     const priced = providers.some(p => p.usd !== null);
     return {
       providers,
-      pricesAsOf: DATE_FMT.format(Date.parse(`${src.prices_as_of}T12:00:00+08:00`)),
+      pricesAsOf: chinaDate(calendarTime(src.prices_as_of)),
       total: priced ? amount(api.total_usd) : null,
       leftOut: tokenCount(api.left_out_tokens),
       unattributed: tokenCount(api.unattributed_tokens),
@@ -574,7 +572,7 @@
       if (sessLive && Number.isFinite(sessLive.resets_at)) {
         const row = el('div', 'g-sub');
         const left = el('span');
-        left.append(document.createTextNode('session resets '), el('b', '', fmtClock(sessLive.resets_at)));
+        left.append(document.createTextNode('session resets '), el('b', '', chinaClock(sessLive.resets_at)));
         const right = el('span');
         right.append(document.createTextNode('in '), el('b', '', fmtDur(sessLive.resets_at - now)));
         row.append(left, right);
@@ -730,15 +728,15 @@
   // One day grid for every unit: the switch changes only the unit, never the days or the plot width.
   const USAGE_UNITS = {
     pct: {
-      label: 'Quota %', sub: 'percentage points · China time', colHead: 'pp',
+      label: 'Quota %', sub: `percentage points · ${zoneLabel} time`, colHead: 'pp',
       fmt: v => String(v), tipVal: v => `${v} pp`, tick: v => String(v),
     },
     tokens: {
-      label: 'Tokens', sub: 'millions of tokens · China time', colHead: 'M tok',
+      label: 'Tokens', sub: `millions of tokens · ${zoneLabel} time`, colHead: 'M tok',
       fmt: v => v.toFixed(1), tipVal: v => `${v.toFixed(1)} M tokens`, tick: v => (Number.isInteger(v) ? String(v) : v.toFixed(1)),
     },
     usd: {
-      label: '$', sub: `${ESTIMATE_HEADING} · China time`, colHead: '$ ≈',
+      label: '$', sub: `${ESTIMATE_HEADING} · ${zoneLabel} time`, colHead: '$ ≈',
       fmt: v => (v >= 1 || v === 0 ? String(Math.round(v)) : v.toFixed(2)),
       tipVal: v => `≈ ${usdExact(v)}`,
       tick: v => (Number.isInteger(v) ? String(v) : v.toFixed(2)),
@@ -746,9 +744,6 @@
   };
   // The chosen unit rides on this page's own history entry, beside any state the site router keeps there (#884).
   const UNIT_STATE = 'ceUsageUnit';
-  const DAY_MONTH_FMT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Shanghai' });
-  const DAY_KEY_FMT = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Shanghai' });
-  const CHINA_OFFSET_MS = 8 * 3600e3;
   const DAILY_SERIES = [
     { key: 'claude', name: 'Claude', identity: 'claude' },
     { key: 'codex', name: 'Codex', identity: 'codex' },
@@ -784,10 +779,9 @@
     const step = unit === 'pct' ? Math.max(1, niceStep(top / 4)) : niceStep(top / 4);
     return [0, 1, 2, 3, 4].map(k => +(k * step).toFixed(6));
   };
-  // Today's projection at the measured pace: the day so far, scaled to the whole China day. #865 publishes no
+  // Today's projection at the measured pace: the day so far, scaled to the whole local day. #865 publishes no
   // per-day forecast, so every cap says how it was derived.
-  const PROJECTED_NOTE = '(projected from today\u2019s elapsed China time)';
-  const dayElapsed = now => (Number.isFinite(now) ? ((now + CHINA_OFFSET_MS) % 86400e3) / 86400e3 : NaN);
+  const PROJECTED_NOTE = `(projected from today\u2019s elapsed ${zoneLabel} time)`;
   const todayForecast = (value, frac) => (value > 0 && frac >= 1 / 24 && frac < 1 ? value / frac : null);
 
   const quotaSeries = days => {
@@ -828,15 +822,15 @@
       }));
     } else if (usage.daily.some(d => DAILY_SERIES.some(s => d.providers[s.key].tokens !== null))) {
       days = usage.daily.slice(-7).map((d, idx, all) => ({
-        date: d.date, label: DOW_FMT.format(Date.parse(d.date + 'T12:00:00+08:00')), today: idx === all.length - 1,
+        date: d.date, label: chinaWeekday(calendarTime(d.date)), today: idx === all.length - 1,
         quota: null, tokens: d,
       }));
     } else {
       return null;
     }
-    for (const d of days) d.full = d.date ? `${d.label} ${DAY_MONTH_FMT.format(Date.parse(d.date + 'T12:00:00+08:00'))}` : d.label;
+    for (const d of days) d.full = d.date ? `${d.label} ${fmtDayMonth.format(calendarTime(d.date))}` : d.label;
     const todayIdx = days.findIndex(d => d.today);
-    const todayKey = Number.isFinite(now) ? DAY_KEY_FMT.format(now) : '';
+    const todayKey = chinaDay(now);
     const frac = todayIdx >= 0 && (!days[todayIdx].date || days[todayIdx].date === todayKey) ? dayElapsed(now) : NaN;
     const withForecast = s => {
       const v = todayIdx >= 0 ? s.values[todayIdx] : null;
@@ -866,7 +860,7 @@
       })).filter(s => s.values.some(v => v !== null)),
     };
     if (!Object.values(series).some(list => list.some(s => s.values.some(v => v !== null)))) return null;
-    const dayTime = Number.isFinite(frac) ? CLOCK_FMT.format(now) : '';
+    const dayTime = Number.isFinite(frac) ? chinaClock(now) : '';
     const legendSource = series.pct.some(s => s.values.some(v => v !== null)) ? series.pct : series.tokens;
     return { days, todayIdx, dayTime, series, tokenRows, legend: legendSource.map(({ name, identity }) => ({ name, identity })) };
   };
@@ -1082,7 +1076,7 @@
     if (cacheSeries(model).length) nodes.push(cacheRows(model));
     const t = model.todayIdx;
     if (t >= 0 && model.dayTime && list.some(s => s.fcDraw !== null && s.values[t] !== null && s.fcDraw > s.values[t])) {
-      const pace = el('p', 'kit-note uch-note', `The lighter cap on today\u2019s bar is projected from today\u2019s pace (so far \u00f7 the elapsed China day, ${model.dayTime}).`);
+      const pace = el('p', 'kit-note uch-note', `The lighter cap on today\u2019s bar is projected from today\u2019s pace (so far \u00f7 the elapsed ${zoneLabel} day, ${model.dayTime}).`);
       pace.dataset.usagePaceNote = '';
       nodes.push(pace);
     }
@@ -1168,13 +1162,13 @@
 
   const TOKENS_EMPTY_NOTE = 'No token counts were read for these days.';
   const historyNote = usage => {
-    if (usage.history.stale) return 'Daily quota history is stale (recorded samples fall outside the current 7-day China window).';
+    if (usage.history.stale) return `Daily quota history is stale (recorded samples fall outside the current 7-day ${zoneLabel} window).`;
     if (!usage.history.available && usage.history.code === 'invalid') return 'Daily quota history is unavailable (corrupt or unreadable history file).';
     if (usage.per_day.length) {
       const n = usage.history.sample_count || usage.per_day.length;
       return `Hourly snapshots recorded (${n} ${n === 1 ? 'sample' : 'samples'}), waiting for at least two readings in the same reset window before drawing daily deltas.`;
     }
-    return 'No daily quota history yet; this chart fills in as bounded China-local hourly snapshots accumulate.';
+    return `No daily quota history yet; this chart fills in as bounded ${zoneLabel}-local hourly snapshots accumulate.`;
   };
 
   const renderChartPanel = (usage, busy = '', now = Date.now()) => {

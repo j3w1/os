@@ -19,7 +19,7 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(p.orca_dropins({'repos':['other'], 'writable_profiles':[]}), {})
         import om_orca
         text=om_orca.unit_text()
-        for kept in ('User=j3w1', 'Group=j3w1', 'Slice=om-workloads.slice',
+        for kept in (f'User={c.OWNER}', f'Group={c.OWNER}', 'Slice=om-workloads.slice',
                      'ExecStartPre=+/usr/local/lib/om/bin/om-firewall-check dev',
                      'Restart=on-failure', 'KillMode=process', 'TimeoutStopSec=60'):
             self.assertIn(kept, text)
@@ -49,10 +49,10 @@ class PolicyTests(unittest.TestCase):
     def test_no_cpu_quota_or_obsolete_accounting(self):
         t=p.slice_text(62.8);self.assertNotIn('CPUQuota',t);self.assertNotIn('CPUAccounting',t)
     def test_titlecase_ssh_fields(self):
-        text='PermitRootLogin no\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowAgentForwarding no\nAllowUsers j3w1\nAuthenticationMethods publickey\n';self.assertEqual(p.sshd_violations(text),[])
+        text=f'PermitRootLogin no\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowAgentForwarding no\nAllowUsers {c.OWNER}\nAuthenticationMethods publickey\n';self.assertEqual(p.sshd_violations(text),[])
     def test_username_not_casefolded(self):
-        self.assertIn('AllowUsers must contain exactly j3w1',p.sshd_violations('AllowUsers J3W1\n'))
-    def test_extra_allowuser_rejected(self):self.assertIn('AllowUsers must contain exactly j3w1',p.sshd_violations('AllowUsers j3w1\nAllowUsers other\n'))
+        self.assertIn(f'AllowUsers must contain exactly {c.OWNER}',p.sshd_violations(f'AllowUsers {c.OWNER.upper()}\n'))
+    def test_extra_allowuser_rejected(self):self.assertIn(f'AllowUsers must contain exactly {c.OWNER}',p.sshd_violations(f'AllowUsers {c.OWNER}\nAllowUsers other\n'))
     def test_effective_legacy_orca_fails(self):self.assertTrue(p.isolation_violations({'NoNewPrivileges':'no','ProtectSystem':'no','ProtectHome':'no'}))
     def test_nnp_alone_not_certificate(self):self.assertEqual(ctx.classify('0::/random',1,1000),'RESTRICTED / UNCLASSIFIED')
     def test_worker_mismatch(self):self.assertIn('MISMATCH',ctx.classify('0::/om.slice/om-workloads.slice/om-agent-abc.service',0,1000))
@@ -63,14 +63,15 @@ class PolicyTests(unittest.TestCase):
 
 class UnitPropertyTests(unittest.TestCase):
     """Mocked. Effective unit properties are judged, never the files alone."""
-    def props(self):return support.orca_owner_properties()
+    def props(self):
+        return dict(support.orca_owner_properties(), User=c.OWNER, Group=c.OWNER)
     def test_runtime_properties_accept(self):self.assertEqual(pol.orca_runtime_violations(self.props()),[])
     def test_removed_restrictions_and_wrong_identity_are_refused(self):
         changes={'User':'root','Group':'root','Slice':'system.slice','NoNewPrivileges':'yes',
                  'ProtectSystem':'strict','ProtectHome':'read-only','PrivatePIDs':'yes',
                  'PrivateDevices':'yes','PrivateTmp':'yes','RestrictSUIDSGID':'yes',
-                 'CapabilityBoundingSet':'cap_chown','InaccessiblePaths':'/home/j3w1/.ssh',
-                 'BindPaths':'/private:/home/j3w1/.local/bin','ReadWritePaths':'/home/j3w1/dev',
+                 'CapabilityBoundingSet':'cap_chown','InaccessiblePaths':f'{c.HOME}/.ssh',
+                 'BindPaths':f'/private:{c.HOME}/.local/bin','ReadWritePaths':f'{c.HOME}/dev',
                  'ExecStartPre':'','RestrictNamespaces':'yes'}
         for key,value in changes.items():
             with self.subTest(key=key):

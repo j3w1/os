@@ -19,13 +19,14 @@ import om_orca_resume as resume
 import om_orca_window as window
 import om_peer
 import om_pod_reads as pod_reads
-from test_coordinator_recovery_1166 import CLAUDE, OLD, OTHER_RUN, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv
+from test_coordinator_recovery_1166 import CLAUDE, OLD, OTHER_RUN, PANE, RUN, SESSION, fenced_argv
+from test_one_run_one_seat_1304 import OsCoordinatorDesk
 
 REAL_MANIFESTS, REAL_TIME, REAL_WRITE = resume._manifests, time.time, st.write_atomic
 BEFORE, AFTER = 'boot-before', 'boot-after'
 
 
-class RebootSavesSeatsTests(CoordinatorDesk):
+class RebootSavesSeatsTests(OsCoordinatorDesk):
     def setUp(self):
         super().setUp()
         desk, self.boot = self.desk, BEFORE
@@ -311,7 +312,8 @@ class RebootSavesSeatsTests(CoordinatorDesk):
 
     def test_a_long_list_of_names_fits_the_message(self):
         def none(_native, *, diagnostics, reboot):
-            diagnostics['coordinators'] = {'status': 'empty', 'skipped': {f'j3w1/os:job-{n}': 'not_read' for n in range(45)}}
+            diagnostics['coordinators'] = {'status': 'empty', 'skipped': {
+                f'{c.GITHUB_USER}/os:job-{n}': 'not_read' for n in range(45)}}
             return {}
 
         with patch.object(resume, 'capture_coordinators', side_effect=none):

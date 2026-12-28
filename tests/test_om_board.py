@@ -19225,7 +19225,7 @@ import vm from 'node:vm';
 
 globalThis.window = globalThis;
 globalThis.document = {{
-  querySelector: () => null,
+  querySelector: s => s === 'meta[name="om-deployment"]' ? {{ content: '{{"timeZone":"Asia/Shanghai"}}' }} : null,
   getElementById: () => null,
   documentElement: {{ dataset: {{}} }},
   addEventListener: () => {{}},
@@ -19672,6 +19672,7 @@ globalThis.window = globalThis;
 globalThis.location = {{ search: '' }};
 globalThis.document = {{
   documentElement: {{}},
+  querySelector: s => s === 'meta[name="om-deployment"]' ? {{ content: '{{"timeZone":"Asia/Shanghai"}}' }} : null,
   addEventListener() {{}},
   querySelectorAll() {{ return []; }},
 }};

@@ -3,7 +3,7 @@
 // All HTML reaches the page only through CESite.nodes().
 
 import {
-  DAY_MS,
+  calendarTime,
   MAX_ROWS,
   MAX_SHORT,
   MAX_TEXT,
@@ -45,6 +45,7 @@ import {
   validateRecentAnswers,
   validateTypedParts,
   versionCmp,
+  zoneLabel,
 } from './om-work-read.js';
 import { countWorkingAgents, extractBoardWorkState, formatAskedBy, openWorkInbox } from './om-work-pages.js';
 
@@ -529,7 +530,7 @@ function buildReleasesAndShipped(build, current, nowMs) {
       const summary = formatDashboardReleaseSummary(r);
       const atMs = parseMs(r.at);
       const when = Number.isFinite(atMs) ? chinaWhen(atMs, nowMs)
-        : r.date === chinaDay(nowMs) ? 'today' : fmtShortDate.format(new Date(r.date + 'T12:00:00+08:00'));
+        : r.date === chinaDay(nowMs) ? 'today' : fmtShortDate.format(calendarTime(r.date));
       const isDev = dev && dev.version === version;
       const isEdge = edge && edge.version === version;
       const statusTone = isDev ? 'ok' : isEdge ? 'info' : 'neutral';
@@ -994,9 +995,9 @@ export function buildDashboardModel(boardPayload, answersPayload = null, nowMs =
   const kpiSparks = snapshotFresh && isObj(build.kpi_sparks) ? build.kpi_sparks : {};
   const podWaits = validatePodWaits(build.pod_waits, current, nowMs);
 
-  // Timeline (today, China time: proved segments + valid observation/merge points, accurate tick offsets)
+  // Timeline (today in the deployment zone: proved segments + valid observation/merge points, accurate tick offsets)
   const dayStartMs = chinaDayStart(nowMs);
-  const morningMs = dayStartMs + 8 * 3600_000;
+  const morningMs = calendarTime(chinaDay(nowMs), 8);
   const t0 = nowMs - morningMs >= 2 * 3600_000 ? morningMs : dayStartMs;
   const t1 = Math.max(t0 + 60_000, nowMs);
   const timelineSpan = Math.max(60_000, t1 - t0);
@@ -1068,7 +1069,7 @@ export function buildDashboardModel(boardPayload, answersPayload = null, nowMs =
   const failedCount = countState('failed');
   const silentCount = countState('silent');
   const openCount = rows.filter(r => r.lane === 'open' && r.st !== 'unknown' && !pausedIds.has(r.id)).length;
-  const weekCutoff = chinaDayStart(nowMs) - 6 * DAY_MS;
+  const weekCutoff = chinaDayStart(nowMs, -6);
   const closed7d = rows.filter(r => r.lane === 'done' && Number.isFinite(r.closedMs) && r.closedMs >= weekCutoff).length;
 
   const movingTotal = workingCount;
@@ -1816,7 +1817,7 @@ function renderWeeklyDeliveryCard(model) {
   return `<section class="panel" aria-labelledby="weekly-delivery-title" data-weekly-delivery-card data-empty="0">
     <header class="panel-hd">
       <h2 class="hd-l" id="weekly-delivery-title">Weekly delivery <span class="hd-n">${C.esc(plural(wd.weeks.length, 'week'))}</span></h2>
-      <span class="hd-r"><span>China ISO week · Watch &amp; start-ready</span></span>
+      <span class="hd-r"><span>${C.esc(zoneLabel)} ISO week · Watch &amp; start-ready</span></span>
     </header>
     <div class="data-list">${rowsHtml}</div>
   </section>`;

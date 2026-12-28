@@ -11,7 +11,7 @@
 //   popstate, pagehide, suspend or dispose; form secrets clear immediately on submit.
 // - Never blanks rendered panels during a refresh.
 
-import { copyFrom, copyGlyph, selectField as sharedSelectField } from './common.js';
+import { copyFrom, copyGlyph, selectField as sharedSelectField, when, zoneLabel } from './common.js';
 
 const REVEAL_SECONDS = 60;
 const SEARCH_DELAY_MS = 200;
@@ -224,33 +224,7 @@ function principalName(principal) {
     return PROPOSERS[principal] || show(principal);
 }
 
-const DAY_MS = 86400000;
-const CLOCK = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' });
-const DAY = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Shanghai' });
-const WEEKDAY = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'Asia/Shanghai' });
-const DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'Asia/Shanghai' });
-const YEAR = new Intl.DateTimeFormat('en-US', { year: 'numeric', timeZone: 'Asia/Shanghai' });
-
-function chinaWhen(ms, now = Date.now(), { year = false } = {}) {
-    if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) { return ''; }
-    const dayStart = (t) => Date.parse(DAY.format(t) + 'T00:00:00+08:00');
-    const days = Math.round((dayStart(now) - dayStart(ms)) / DAY_MS);
-    if (days === 0) { return CLOCK.format(ms); }
-    if (days > 0 && days < 7) { return WEEKDAY.format(ms) + ' ' + CLOCK.format(ms); }
-    return DATE.format(ms) + (year && YEAR.format(ms) !== YEAR.format(now) ? ', ' + YEAR.format(ms) : '');
-}
-
-function when(value) {
-    if (value === undefined || value === null || value === '') { return '—'; }
-    const d = typeof value === 'number' ? new Date(value > 1e12 ? value : value * 1000) : new Date(value);
-    return isNaN(d.getTime()) ? String(value) : chinaWhen(d.getTime(), Date.now(), { year: true });
-}
-
-function shortTime(value) {
-    if (value === undefined || value === null || value === '') { return '—'; }
-    const d = typeof value === 'number' ? new Date(value > 1e12 ? value : value * 1000) : new Date(value);
-    return isNaN(d.getTime()) ? String(value) : chinaWhen(d.getTime(), Date.now(), { year: false });
-}
+const shortTime = value => when(value, { year: false });
 
 export function siteOf(a) {
     if (a.site) { return a.site; }
@@ -951,7 +925,7 @@ export function mountPasswords(target, props = {}) {
             ['proposals', 'Default', 'clock', validCount(navCounts.proposals), navCounts.proposals > 0 ? 'has-wait' : ''],
         ];
         if (!tabButtons.size) {
-            const frag = kit(C.tabStrip('Passwords sections', tabs, activeSection, 'China time'));
+            const frag = kit(C.tabStrip('Passwords sections', tabs, activeSection, `${zoneLabel} time`));
             const buttons = frag.querySelectorAll('.sub-tab');
             buttons.forEach((b, idx) => {
                 const key = tabs[idx][0];

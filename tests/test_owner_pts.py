@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import support
+import om_core as c
 import om_owner_pts as pts
 import om_policy
 import om_agent
@@ -200,8 +201,8 @@ class OwnerPtsProfileTests(unittest.TestCase):
         bundle = om_admin_fam_git.bundle_argv('demo', 'a' * 40, 'b' * 40, as_root=True, unit=unit)
         worker = om_agent.unit_argv(unit, 'bash', 'demo', pathlib.Path('/synthetic/repo'),
                                     admin=False, options=('--wait', '--pty'), cfg=cfg)
-        _, observe = om_hermes_update.unit_argv('observe', 'j3w1', om_policy.invariant_props(), {}, ['/bin/true'])
-        _, task = om_hermes_update.unit_argv('task', 'j3w1', om_hermes_paths.task_props(
+        _, observe = om_hermes_update.unit_argv('observe', c.OWNER, om_policy.invariant_props(), {}, ['/bin/true'])
+        _, task = om_hermes_update.unit_argv('task', c.OWNER, om_hermes_paths.task_props(
             pathlib.Path('/synthetic/canonical'), pathlib.Path('/synthetic/worktree'), pathlib.Path('/synthetic/cache')),
             {}, ['/bin/true'])
         for argv in (reader, bundle, worker, observe, task):
@@ -209,7 +210,7 @@ class OwnerPtsProfileTests(unittest.TestCase):
                 actual_unit = next(a.split('=', 1)[1] for a in argv if a.startswith('--unit='))
                 for prop in pts.properties(actual_unit): self.assertIn('--property=' + prop, argv)
                 self.assertNotIn('%n', ' '.join(argv))  # transient D-Bus never expands specifiers
-                self.assertIn('--uid=j3w1', argv)
+                self.assertIn(f'--uid={c.OWNER}', argv)
                 self.assertIn('--property=PrivateDevices=yes', argv)
                 self.assertIn('--property=PrivatePIDs=yes', argv)
         self.assertIn('--pty', worker)

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import support
+import om_core as c
 from om_work import analyst_plans
 
 
@@ -19,7 +20,7 @@ class AnalystPlanTests(unittest.TestCase):
                 folder.mkdir(parents=True)
                 (folder / 'PLAN.md').write_text(f'{first}\n\n{touches}\n')
 
-            plan('done', 'Touches: os#1, #2; j3w1/pod#3, docs/README.md')
+            plan('done', f'Touches: os#1, #2; {c.GITHUB_USER}/pod#3, docs/README.md')
             plan('still-open', 'Touches: os#1 pod#4')
             plan('unknown', 'Touches: pod#5')
             plan('ambiguous', 'Touches: #1, pod#3')
@@ -31,20 +32,20 @@ class AnalystPlanTests(unittest.TestCase):
                 plans = analyst_plans.read_open_plans(root, owner_uid=os.getuid())
             self.assertEqual([row.slug for row in plans],
                              ['ambiguous', 'done', 'forming', 'still-open', 'unknown'])
-            expected = (('j3w1/os', 1), ('j3w1/os', 2), ('j3w1/pod', 3))
+            expected = ((c.owner_repo('os'), 1), (c.owner_repo('os'), 2), (c.owner_repo('pod').lower(), 3))
             self.assertEqual(plans[1].touches, expected)
             self.assertFalse(plans[0].touches_complete)
             states = dict.fromkeys(expected, 'CLOSED')
-            states['j3w1/pod', 4] = 'OPEN'
+            states[c.owner_repo('pod'), 4] = 'OPEN'
             self.assertEqual(analyst_plans.close_all_plans(plans, states.get), [plans[1]])
 
     def test_github_partial_errors_keep_only_independent_exact_replies(self):
         import json
 
-        good, failed, wrong = ('j3w1/pod', 1), ('j3w1/pod', 2), ('j3w1/pod', 3)
+        good, failed, wrong = (c.owner_repo('pod'), 1), (c.owner_repo('pod'), 2), (c.owner_repo('pod'), 3)
         response = {'data': {
-            'r0': {'nameWithOwner': 'j3w1/Pod', 'issue': {'number': 1, 'state': 'CLOSED'}},
-            'r1': {'nameWithOwner': 'j3w1/pod', 'issue': {'number': 2, 'state': 'CLOSED'}},
+            'r0': {'nameWithOwner': c.owner_repo('Pod'), 'issue': {'number': 1, 'state': 'CLOSED'}},
+            'r1': {'nameWithOwner': c.owner_repo('pod'), 'issue': {'number': 2, 'state': 'CLOSED'}},
             'r2': {'nameWithOwner': 'other/pod', 'issue': {'number': 3, 'state': 'CLOSED'}},
         }, 'errors': [{'path': ['r1', 'issue']}]}
         self.assertEqual(analyst_plans.github_issue_states(
@@ -90,7 +91,7 @@ class AnalystPlanTests(unittest.TestCase):
                 self.assertFalse(by_slug['malformed-empty'].unfiled_complete)
                 self.assertFalse(by_slug['malformed-comma'].unfiled_complete)
 
-                states = {('j3w1/os', 10): 'CLOSED'}
+                states = {(c.owner_repo('os'), 10): 'CLOSED'}
                 closeable = [p.slug for p in analyst_plans.close_all_plans(plans, states.get)]
                 self.assertEqual(closeable, ['legacy', 'prose-line4', 'unfiled-none'])
                 self.assertNotIn('has-unfiled', closeable)
@@ -154,7 +155,7 @@ class AnalystPlanTests(unittest.TestCase):
                     self.assertIn(bad, by_slug)
                     self.assertFalse(by_slug[bad].status_complete)
 
-                states = {('j3w1/os', 10): 'CLOSED'}
+                states = {(c.owner_repo('os'), 10): 'CLOSED'}
                 live = frozenset({('os', 'live-open')})
                 closeable = [p.slug for p in analyst_plans.close_all_plans(plans, states.get, live_plans=live)]
                 self.assertEqual(closeable, ['live-open'])
@@ -237,9 +238,9 @@ class AnalystPlanTests(unittest.TestCase):
                 self.assertEqual(remaining, ['os/bad-marker', 'os/live-seat'])
 
     def test_1200_live_analyst_plans_handles_parse_orca_envelope_and_truncation(self):
-        root = '/home/j3w1/.local/share/ce-dev-analysts'
-        ws_live = 'proj::/home/j3w1/.local/share/ce-dev-analysts::workspace:live-1'
-        ws_old = 'proj::/home/j3w1/.local/share/ce-dev-analysts::workspace:old-1'
+        root = f'{c.HOME}/.local/share/ce-dev-analysts'
+        ws_live = f'proj::{root}::workspace:live-1'
+        ws_old = f'proj::{root}::workspace:old-1'
         scan = {'ok': True, 'records': [
             {'studied_repo': 'os', 'task_slug': 'live-plan', 'workspace_id': ws_live},
             {'studied_repo': 'os', 'task_slug': 'retired-plan', 'workspace_id': ws_old},
@@ -336,8 +337,6 @@ class AnalystPlanTests(unittest.TestCase):
 
 class AnalystPlansGithubUserTests(unittest.TestCase):
     def test_touches_qualifies_unqualified_repos_with_github_user_not_linux_owner(self):
-        import om_core as c
-
         with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
             refs, complete = analyst_plans._touches(b'Touches: os#12, app#5, other/lib#9\n')
         self.assertTrue(complete)
@@ -350,7 +349,6 @@ class AnalystPlansGithubUserTests(unittest.TestCase):
 
     def test_mixed_case_github_user_touches_roundtrips_through_issue_states_and_close_all(self):
         import json
-        import om_core as c
 
         with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'Alex-Dev'):
             refs, complete = analyst_plans._touches(b'Touches: os#12\n')

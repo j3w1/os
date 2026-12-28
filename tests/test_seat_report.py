@@ -25,16 +25,19 @@ from unittest.mock import patch
 import om_admin_fam_pod as pod_fam  # noqa: E402
 import om_admin_store as st  # noqa: E402
 import om_coordinator_launch as coord  # noqa: E402
+import om_core as c  # noqa: E402
 import om_hermes_broker as hb  # noqa: E402
 import om_roles_thin as roles  # noqa: E402
 import om_seat_report as sr  # noqa: E402
 from omctl import cli  # noqa: E402
 
+OS_REPO = c.owner_repo('os')
+POD_REPO = c.owner_repo('pod')
 RT1 = '1f720fbd-de0e-4cb9-af55-7d49155b31c3'
 RT2 = '2a831ace-ef1f-4dc0-bf66-8e5a266c42d4'
 ANALYST_REPO_ID = 'df0aecfd-6b6f-4bf3-a710-27735ebc935e'
 LAB_INST = '94b15835-0a5a-409c-9fc6-14d3ef06933f'
-ANALYST_ROOT = '/home/j3w1/.local/share/ce-dev-analysts'
+ANALYST_ROOT = f'{c.HOME}/.local/share/ce-dev-analysts'
 
 
 def _envelope(result: dict, *, rt: str | None = RT1, req_id: str = 'req-1') -> bytes:
@@ -733,7 +736,7 @@ class SeatReportTests(unittest.TestCase):
         self.assertFalse(self._card_check(tr)['ok'])
 
     def test_card_excludes_only_the_same_verified_worker_for_an_idle_coordinator(self):
-        wt = '/home/j3w1/worktrees/os/coord-inc'
+        wt = f'{c.HOME}/worktrees/os/coord-inc'
         wid = f'repo-dev::{wt}'
         tab = _term('term_only-1', 'inc-1', wt, agent='gemini', worktree_id=wid, pty_id='pty-1')
         worker = {'runId': 'run_cinc000001', 'terminalState': 'active', 'dispatchStatus': 'running',
@@ -748,12 +751,12 @@ class SeatReportTests(unittest.TestCase):
                                worktrees=[_git_wt('repo-dev', wt, '11111111-1111-4111-8111-111111111111')],
                                runs={'run_cinc000001': _run_reply('run_cinc000001', None)},
                                objectives_payload={'schema': 'pod-objectives/v1', 'objectives': [
-                                   _pod_row('issue-inc', 'j3w1/os', wt, 'run_cinc000001')]})
+                                   _pod_row('issue-inc', OS_REPO, wt, 'run_cinc000001')]})
             return self._card_check(tr, snapshot=[dict(tab, **changes)])
 
         result = check()
         self.assertTrue(result['ok'], result)
-        self.assertEqual([s['seat'] for s in result['inactive']], ['coordinator:j3w1/os:issue-inc'])
+        self.assertEqual([s['seat'] for s in result['inactive']], [f'coordinator:{OS_REPO}:issue-inc'])
         for change in (dict(incarnationId='new'), dict(ptyId='other'), dict(worktreeId=None), dict(handle='term_new')):
             with self.subTest(change=change):
                 self.assertFalse(check(**change)['ok'])
@@ -1170,7 +1173,7 @@ class SeatReportTests(unittest.TestCase):
         bad = _start_real_role(self.store, 'lead', 'old-repo',
                                handle='term_bad-lead', inc='inc-bad-lead', run_id='run_badlead')
         transport = MockTransport(
-            terminals=[_term('term_good-lead', 'inc-good-lead', '/home/j3w1/worktrees/pod/lead')],
+            terminals=[_term('term_good-lead', 'inc-good-lead', f'{c.HOME}/worktrees/pod/lead')],
             runs={'run_goodlead': _run_reply('run_goodlead', 'term_good-lead')},
         )
         role_dir = roles.RoleRecords(self.store).root
@@ -1217,7 +1220,7 @@ class SeatReportTests(unittest.TestCase):
         _start_real_role(self.store, 'director', 'os',
                          handle='term_director', inc='inc-director', run_id='run_director')
         transport = MockTransport(
-            terminals=[_term('term_director', 'inc-director', '/home/j3w1/worktrees/os/director')],
+            terminals=[_term('term_director', 'inc-director', f'{c.HOME}/worktrees/os/director')],
             runs={'run_director': _run_reply('run_director', 'term_director')},
         )
         registry = self.tmp / 'unavailable-registry.json'
@@ -1254,11 +1257,11 @@ class SeatReportTests(unittest.TestCase):
         transport = MockTransport(
             terminals=[
                 # Director: worktree has a normal connected shell -> HELD (no bring-back)
-                _term('term_shell-dir', 'inc-sh-1', '/home/j3w1/worktrees/os/director', agent=None),
+                _term('term_shell-dir', 'inc-sh-1', f'{c.HOME}/worktrees/os/director', agent=None),
                 # lead:pod: matching handle but conflicting coordinator_pane_key -> UNKNOWN (not BACK)
-                _term('term_lead-pod', 'inc-lp-1', '/home/j3w1/worktrees/pod/lead', tab_id='tab-real', leaf_id='leaf-real'),
+                _term('term_lead-pod', 'inc-lp-1', f'{c.HOME}/worktrees/pod/lead', tab_id='tab-real', leaf_id='leaf-real'),
                 # lead:theme: same handle, different incarnation -> UNKNOWN (not BACK)
-                _term('term_lead-theme', 'inc-lth-REUSED', '/home/j3w1/worktrees/theme/lead'),
+                _term('term_lead-theme', 'inc-lth-REUSED', f'{c.HOME}/worktrees/theme/lead'),
             ],
             runs={
                 'run_dir0000001': _run_reply('run_dir0000001', None),
@@ -1314,7 +1317,7 @@ class SeatReportTests(unittest.TestCase):
         )
         t_clean = MockTransport(
             terminals=[
-                _term('term_lead-pod', 'inc-lp-1', '/home/j3w1/worktrees/pod/lead',
+                _term('term_lead-pod', 'inc-lp-1', f'{c.HOME}/worktrees/pod/lead',
                       tab_id='tab-lp', leaf_id='leaf-lp', pane_key='tab-lp:leaf-lp'),
             ],
             runs={
@@ -1342,14 +1345,14 @@ class SeatReportTests(unittest.TestCase):
         self.assertNotIn('terminal close', human)
 
     def test_finding2_and_3_coordinator_workspace_unproved_and_worker_paging_scope_runtime(self):
-        wt_a = '/home/j3w1/worktrees/os/task-a'
-        wt_b = '/home/j3w1/worktrees/os/task-b'
+        wt_a = f'{c.HOME}/worktrees/os/task-a'
+        wt_b = f'{c.HOME}/worktrees/os/task-b'
         wt_a_id = f'repo-dev::{wt_a}'
         objectives = {
             'schema': 'pod-objectives/v1',
             'objectives': [
-                _pod_row('issue-10', 'j3w1/os', wt_a, 'run_coord00001'),
-                _pod_row('issue-11', 'j3w1/os', wt_b, 'run_coord00002'),
+                _pod_row('issue-10', OS_REPO, wt_a, 'run_coord00001'),
+                _pod_row('issue-11', OS_REPO, wt_b, 'run_coord00002'),
             ],
         }
 
@@ -1366,7 +1369,7 @@ class SeatReportTests(unittest.TestCase):
         payload = json.loads(out)
         self.assertTrue(all('pod resume' not in (s.get('command') or '') for s in payload['seats']))
         by_seat = {s['seat']: s for s in payload['seats']}
-        row_10 = by_seat['coordinator:j3w1/os:issue-10']
+        row_10 = by_seat[f'coordinator:{OS_REPO}:issue-10']
         self.assertEqual(row_10['status'], 'UNKNOWN')
         self.assertEqual(row_10['reason'], 'coordinator_workspace_missing')
         self.assertIsNone(row_10['command'])
@@ -1497,7 +1500,7 @@ class SeatReportTests(unittest.TestCase):
     def test_one_worker_of_an_earlier_orca_start_is_reported_alone_and_the_seats_go_on(self):
         """#1304 R1.6: the reply is current, one row in it is not. On 5.0.578 every coordinator became UNKNOWN."""
         instances = ('11111111-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333333')
-        paths = [f'/home/j3w1/worktrees/os/{name}' for name in ('old-row', 'beside')]
+        paths = [f'{c.HOME}/worktrees/os/{name}' for name in ('old-row', 'beside')]
         spaces = [dict(_git_wt('repo-dev', path, instance), branch='refs/heads/orca/task')
                   for path, instance in zip(paths, instances)]
         tabs = [_term(f'term_coord-{n}', f'inc-c{n}', path, agent='codex', worktree_id=space['id'], pty_id=f'pty-{n}',
@@ -1515,7 +1518,7 @@ class SeatReportTests(unittest.TestCase):
             terminals=[*tabs, survivor], worktrees=spaces, worker_pages=[page(endpoint)],
             runs={run: _run_reply(run, tab['handle']) for run, tab in zip(runs, tabs)},
             objectives_payload={'schema': 'pod-objectives/v1', 'objectives': [
-                _pod_row(f'issue-{n}', 'j3w1/os', path, run) for n, (path, run) in enumerate(zip(paths, runs))]})
+                _pod_row(f'issue-{n}', OS_REPO, path, run) for n, (path, run) in enumerate(zip(paths, runs))]})
         receipt_path = lambda _worktree, handle: self.tmp / f'{handle}.coordinator-launch'
         with patch.object(coord, 'coordinator_status_path', side_effect=receipt_path), \
              patch.object(coord, 'boot_id', return_value='boot-1304'):
@@ -1536,12 +1539,12 @@ class SeatReportTests(unittest.TestCase):
         self.assertEqual(([seat['status'] for seat in current['seats']][0], current['old_workers']), ('UNKNOWN', []))
 
     def test_coordinator_twins_require_live_launch_identity_and_exact_current_holder(self):
-        path = '/home/j3w1/worktrees/os/twins'
+        path = f'{c.HOME}/worktrees/os/twins'
         run = 'run_coord72801'
         repo_id = 'repo-dev'
         instance = '11111111-1111-4111-8111-111111111111'
         parent_instance = '22222222-2222-4222-8222-222222222222'
-        parent = _git_wt(repo_id, '/home/j3w1/worktrees/os/lead', parent_instance)
+        parent = _git_wt(repo_id, f'{c.HOME}/worktrees/os/lead', parent_instance)
         workspace = _git_wt(repo_id, path, instance)
         workspace.update(branch='refs/heads/orca/task', parentWorktreeId=parent['id'], lineage={
             'worktreeId': workspace['id'], 'worktreeInstanceId': instance,
@@ -1557,7 +1560,7 @@ class SeatReportTests(unittest.TestCase):
         worker = agent('term_worker-728', 'inc-worker')
         unrelated = dict(agent('term_other-728', 'inc-other'), title='Coordinator')
         objectives = {'schema': 'pod-objectives/v1', 'objectives': [
-            _pod_row('issue-728', 'j3w1/os', path, run),
+            _pod_row('issue-728', OS_REPO, path, run),
         ]}
 
         def pane(tab):
@@ -1648,7 +1651,7 @@ class SeatReportTests(unittest.TestCase):
             late_drift = transport()
             late_drift.objectives_payload = {'schema': 'pod-objectives/v1', 'objectives': [
                 *objectives['objectives'],
-                _pod_row('issue-729', 'j3w1/os', path + '-other', 'run_other72802'),
+                _pod_row('issue-729', OS_REPO, path + '-other', 'run_other72802'),
             ]}
             late_drift.runs['run_other72802'] = _run_reply('run_other72802', None, rt=RT2)
             rc, data = report(late_drift)
@@ -1714,7 +1717,7 @@ class SeatReportTests(unittest.TestCase):
                 _lab_child_wt(ws_owed),
                 _lab_child_wt(ws_back),
                 # Reparented away from Lab root -> UNKNOWN (Finding 5, not OWED):
-                _lab_child_wt(ws_reparent, parent_id='other-repo::/home/j3w1/dev/other',
+                _lab_child_wt(ws_reparent, parent_id=f'other-repo::{c.HOME}/dev/other',
                               parent_inst='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
                 _lab_child_wt(ws_bad_inst),
                 _lab_child_wt(ws_bad_gen),
@@ -1962,8 +1965,8 @@ class SeatReportTests(unittest.TestCase):
             if env.get('XDG_STATE_HOME') == str(custom_xdg):
                 return 0, json.dumps({
                     'schema': 'pod-objectives/v1',
-                    'objectives': [_pod_row('issue-xdg', 'j3w1/os',
-                                            '/home/j3w1/worktrees/os/xdg-task', 'run_xdg0000001')],
+                    'objectives': [_pod_row('issue-xdg', OS_REPO,
+                                            f'{c.HOME}/worktrees/os/xdg-task', 'run_xdg0000001')],
                 }).encode(), b''
             return 0, b'{"schema":"pod-objectives/v1","objectives":[]}', b''
 
@@ -1976,7 +1979,7 @@ class SeatReportTests(unittest.TestCase):
         self.assertEqual(seen_envs[0].get('XDG_STATE_HOME'), str(custom_xdg))
         # Coordinator whose Run positively ended (run_not_found in same runtime) -> CLOSED, command=None.
         seat = json.loads(out)['seats'][0]
-        self.assertEqual(seat['seat'], 'coordinator:j3w1/os:issue-xdg')
+        self.assertEqual(seat['seat'], f'coordinator:{OS_REPO}:issue-xdg')
         self.assertEqual(seat['status'], 'CLOSED')
         self.assertEqual(seat['reason'], 'run_not_found')
         self.assertIsNone(seat['command'])
@@ -2076,17 +2079,17 @@ class SeatReportTests(unittest.TestCase):
         transport = MockTransport(
             terminals=[
                 # Director: 2 connected agent tabs + foreign Run holder -> UNKNOWN run_holder_mismatch (NOT DUPLICATE).
-                _term('term_dir-rec', 'inc-dir-rec', '/home/j3w1/worktrees/os/director'),
-                _term('term_dir-sib', 'inc-dir-sib', '/home/j3w1/worktrees/os/director'),
+                _term('term_dir-rec', 'inc-dir-rec', f'{c.HOME}/worktrees/os/director'),
+                _term('term_dir-sib', 'inc-dir-sib', f'{c.HOME}/worktrees/os/director'),
                 # Parked lead: 2 connected agent tabs -> parked DUPLICATE branch preserved.
-                _term('term_lp-1', 'inc-lp-1', '/home/j3w1/worktrees/pod/lead'),
-                _term('term_lp-2', 'inc-lp-2', '/home/j3w1/worktrees/pod/lead'),
+                _term('term_lp-1', 'inc-lp-1', f'{c.HOME}/worktrees/pod/lead'),
+                _term('term_lp-2', 'inc-lp-2', f'{c.HOME}/worktrees/pod/lead'),
                 # Ended-Run lead: 2 connected agent tabs -> ended-Run DUPLICATE branch preserved.
-                _term('term_lth-1', 'inc-lth-1', '/home/j3w1/worktrees/theme/lead'),
-                _term('term_lth-2', 'inc-lth-2', '/home/j3w1/worktrees/theme/lead'),
+                _term('term_lth-1', 'inc-lth-1', f'{c.HOME}/worktrees/theme/lead'),
+                _term('term_lth-2', 'inc-lth-2', f'{c.HOME}/worktrees/theme/lead'),
                 # Legitimate live-Run duplicate with matching holder -> DUPLICATE duplicate_with_winner.
-                _term('term_lap-ok', 'inc-lap-ok', '/home/j3w1/worktrees/demo-app/lead'),
-                _term('term_lap-sib', 'inc-lap-sib', '/home/j3w1/worktrees/demo-app/lead'),
+                _term('term_lap-ok', 'inc-lap-ok', f'{c.HOME}/worktrees/demo-app/lead'),
+                _term('term_lap-sib', 'inc-lap-sib', f'{c.HOME}/worktrees/demo-app/lead'),
                 # Analyst: 2 connected agent tabs in exact Lab workspace + foreign Run holder -> UNKNOWN.
                 _term('term_an-rec', 'inc-an-rec', ANALYST_ROOT, worktree_id=rec_an['workspace_id'],
                       worktree_instance_id=ws_an),
@@ -2125,10 +2128,10 @@ class SeatReportTests(unittest.TestCase):
         self.assertEqual(by_seat['lead:demo-app']['winner'], 'term_lap-ok')
 
     def test_a5_2_worker_subtraction_requires_exact_worktree_and_endpoint_incarnation(self):
-        wt_a = '/home/j3w1/worktrees/os/coord-inc'
+        wt_a = f'{c.HOME}/worktrees/os/coord-inc'
         wt_a_id = f'repo-dev::{wt_a}'
         objectives = {'schema': 'pod-objectives/v1', 'objectives': [
-            _pod_row('issue-inc', 'j3w1/os', wt_a, 'run_cinc000001'),
+            _pod_row('issue-inc', OS_REPO, wt_a, 'run_cinc000001'),
         ]}
         wts = [_git_wt('repo-dev', wt_a, '11111111-1111-4111-8111-111111111111')]
 
@@ -2439,7 +2442,7 @@ class SeatReportTests(unittest.TestCase):
         store = self.tmp / '.local/state/pod'
         journal = _write_pod_folder_log(store, namespace, objective, worktree=ANALYST_ROOT, run_id=analyst_run,
                                         ws_id=analyst['workspace_id'], ws_inst=instance)
-        coordinator = _pod_row('after-timeout', 'j3w1/os', '/worktrees/after-timeout', 'run_coord0001')
+        coordinator = _pod_row('after-timeout', OS_REPO, '/worktrees/after-timeout', 'run_coord0001')
         transport = MockTransport(
             terminals=[_term('term_proved', 'inc-proved', director['worktree'])],
             worktrees=[_lab_root_wt(), _lab_child_wt(instance)],
@@ -2498,7 +2501,7 @@ class SeatReportTests(unittest.TestCase):
                 lab = rows[f'analyst:{instance}']
                 self.assertEqual((lab['objective'], lab['run'], lab['workspace_id']),
                                  (objective, analyst_run, analyst['workspace_id']))
-                coord_row = rows['coordinator:j3w1/os:after-timeout']
+                coord_row = rows[f'coordinator:{OS_REPO}:after-timeout']
                 if stop_rc:
                     self.assertIsNone(report['runtime'])
                     self.assertEqual(len(commands), 6)
@@ -2535,8 +2538,8 @@ class SeatReportTests(unittest.TestCase):
             'counts': {s: (1 if s == 'BACK' else 0) for s in sr.STATUSES},
             'sources': {},
             'seats': [sr._seat(
-                'coordinator', 'coordinator:j3w1/os:issue-916',
-                'coordinator j3w1/os issue-916', 'BACK',
+                'coordinator', f'coordinator:{OS_REPO}:issue-916',
+                f'coordinator {OS_REPO} issue-916', 'BACK',
                 handle='term_916', run='run_916',
                 stalled=True, unread_mail_count=1, oldest_unread_minutes=30,
                 reason='unread_mail_stalled',
@@ -2550,8 +2553,8 @@ class SeatReportTests(unittest.TestCase):
 
     def test_c2_stale_role_pane_reports_missing_handle_and_exact_fix_command(self):
         """#923 c2: roles report names any role whose recorded pane no longer exists with the one fix command."""
-        lead_wt = '/home/j3w1/worktrees/os/lead'
-        dir_wt = '/home/j3w1/worktrees/os/director'
+        lead_wt = f'{c.HOME}/worktrees/os/lead'
+        dir_wt = f'{c.HOME}/worktrees/os/director'
         route_lead = dict(roles.ROUTES['lead'])
         route_dir = dict(roles.ROUTES['director'])
 
@@ -2632,7 +2635,7 @@ class SeatReportTests(unittest.TestCase):
 
     def test_issue_965_lead_resume_and_run_use_back_stays_back(self):
         """#965: a lead pane that runs pod resume then run-use back to its own Run stays BACK; unsafe drifts still fail closed."""
-        lead_wt = '/home/j3w1/worktrees/os/lead'
+        lead_wt = f'{c.HOME}/worktrees/os/lead'
         route_lead = dict(roles.ROUTES['lead'])
         lead_row = {
             'role': 'lead', 'project': 'os', 'worktree': lead_wt, 'state': 'running',
@@ -2803,13 +2806,13 @@ class SeatReportTests(unittest.TestCase):
 
     def test_one_coordinator_with_several_jobs_is_one_seat_in_its_own_folder(self):
         """#1304: the launch record of the tab that the Run names joins its jobs; without it they stay ambiguous."""
-        base, run = '/home/j3w1/worktrees/os/', 'run_coord130401'
+        base, run = f'{c.HOME}/worktrees/os/', 'run_coord130401'
         instance = '11111111-1111-4111-8111-111111111111'
         tree = dict(_git_wt('repo-dev', base + 'home', instance), branch='refs/heads/orca/home')
         tab = _term('term_coord-1304', 'inc-1304', base + 'home', agent='codex', worktree_id=tree['id'], pty_id='pty-1304')
-        jobs = [_pod_row('job-one', 'j3w1/os', base + 'elsewhere', run),
-                _pod_row('job-two', 'j3w1/os', base + 'home', run),
-                _pod_row('started-for', 'j3w1/os', base + 'third', run)]
+        jobs = [_pod_row('job-one', OS_REPO, base + 'elsewhere', run),
+                _pod_row('job-two', OS_REPO, base + 'home', run),
+                _pod_row('started-for', OS_REPO, base + 'third', run)]
 
         def report(rows=jobs, holder=tab['handle'], extra=()):
             runs = {run: _run_reply(run, holder)}
@@ -2837,22 +2840,22 @@ class SeatReportTests(unittest.TestCase):
             seat, = report(rows=jobs[:1]).values()      # Its only job names another folder.
             self.assertEqual((seat['status'], seat['worktree'], seat['detail']), ('BACK', base + 'home', None), seat)
             self.assertEqual({row['reason'] for row in report(holder=None).values()}, {'ambiguous_run_join'})
-            other = _pod_row('other-seat', 'j3w1/os', base + 'home', 'run_other130402')
+            other = _pod_row('other-seat', OS_REPO, base + 'home', 'run_other130402')
             seats = report(extra=(other,))              # Two coordinators in one folder: nothing says whose it is.
             self.assertEqual({name: row['reason'] for name, row in seats.items()},
                              {'started-for': 'ambiguous_worktree_join', 'other-seat': 'ambiguous_worktree_join'})
-            seats = report(rows=[*jobs, dict(_pod_row('no-run', 'j3w1/os', base + 'home', run), run=None)])
+            seats = report(rows=[*jobs, dict(_pod_row('no-run', OS_REPO, base + 'home', run), run=None)])
             self.assertEqual({name: (row['status'], row['reason']) for name, row in seats.items()},
                              {'started-for': ('BACK', None), 'no-run': ('UNKNOWN', 'missing_run')})
 
     def test_coordinator_on_second_job_branch_is_back_and_unmatched_branch_is_unknown(self):
         """#138: with several open jobs in one folder, prove the seat by the job matching the folder's live branch."""
-        base, run = '/home/j3w1/worktrees/os/', 'run_coord13801'
+        base, run = f'{c.HOME}/worktrees/os/', 'run_coord13801'
         instance = '11111111-1111-4111-8111-111111110138'
         wt_path = base + 'home-138'
         jobs = [
-            _pod_row('job-long', 'j3w1/os', wt_path, run, branch='om/long'),
-            _pod_row('job-second', 'j3w1/os', wt_path, run, branch='om/second'),
+            _pod_row('job-long', OS_REPO, wt_path, run, branch='om/long'),
+            _pod_row('job-second', OS_REPO, wt_path, run, branch='om/second'),
         ]
 
         def report(branch):
@@ -2891,7 +2894,7 @@ class SeatReportTests(unittest.TestCase):
 
     def test_reclaimable_worker_tab_in_coordinator_folder_is_not_misclassified_as_unproved_launch(self):
         """#138: a finished worker whose tab is still open (reclaimable) is counted as a worker, not a rogue coordinator."""
-        base, run = '/home/j3w1/worktrees/os/', 'run_coord13802'
+        base, run = f'{c.HOME}/worktrees/os/', 'run_coord13802'
         instance = '22222222-2222-4222-8222-222222220138'
         wt_path = base + 'home-138-w'
         tree = dict(_git_wt('repo-dev', wt_path, instance), branch='refs/heads/om/work')
@@ -2901,7 +2904,7 @@ class SeatReportTests(unittest.TestCase):
                            worktree_id=tree['id'], pty_id='pty-w-138', tab_id='tab-w', leaf_id='leaf-w')
         rogue_tab = _term('term_rogue-138w', 'inc-r-138', wt_path, agent='antigravity',
                           worktree_id=tree['id'], pty_id='pty-r-138', tab_id='tab-r', leaf_id='leaf-r')
-        jobs = [_pod_row('job-138w', 'j3w1/os', wt_path, run, branch='om/work')]
+        jobs = [_pod_row('job-138w', OS_REPO, wt_path, run, branch='om/work')]
 
         active_page = (0, _envelope({
             'workers': [], 'counts': {'reclaimable': 1, 'released': 3},
@@ -2986,31 +2989,31 @@ class SeatReportTests(unittest.TestCase):
     def test_ambiguous_joins_report_exact_involved_records(self):
         """#964 c2: ambiguous worktree, run, and workspace joins name the exact records involved."""
         # 1) Ambiguous worktree join (#691 pattern): two open objectives share one worktree.
-        wt_691 = '/home/j3w1/worktrees/os/sample-691'
+        wt_691 = f'{c.HOME}/worktrees/os/sample-691'
         # 2) Ambiguous run join vs standing role (director-jobs pattern): coordinator shares Director's Run.
-        dir_wt = '/home/j3w1/worktrees/os/director'
+        dir_wt = f'{c.HOME}/worktrees/os/director'
         dir_run = 'run_b22a26203390'
         _start_real_role(self.store, 'director', None,
                          handle='term_dir-1', inc='inc-dir-1', run_id=dir_run)
         # 3) Ambiguous run join vs another coordinator objective.
-        wt_c1 = '/home/j3w1/worktrees/os/shared-run-a'
-        wt_c2 = '/home/j3w1/worktrees/os/shared-run-b'
+        wt_c1 = f'{c.HOME}/worktrees/os/shared-run-a'
+        wt_c2 = f'{c.HOME}/worktrees/os/shared-run-b'
         shared_run = 'run_shared96401'
         # 4) Ambiguous local Orca workspace match for one coordinator worktree.
-        wt_dup = '/home/j3w1/worktrees/os/dup-ws-964'
+        wt_dup = f'{c.HOME}/worktrees/os/dup-ws-964'
         ws_dup_a = _git_wt('repo-a', wt_dup, '11111111-1111-4111-8111-111111111964')
         ws_dup_b = _git_wt('repo-b', wt_dup, '22222222-2222-4222-8222-222222222964')
 
         objectives = {
             'schema': 'pod-objectives/v1',
             'objectives': [
-                _pod_row('issue-691', 'j3w1/os', wt_691, 'run_ffa4f16597a0'),
-                _pod_row('issue-691-binding', 'j3w1/os', wt_691, 'run_3f50b8b6aaf5'),
-                _pod_row('director-jobs', 'j3w1/os', dir_wt, dir_run),
-                _pod_row('in-another-folder', 'j3w1/os', dir_wt + '-other', dir_run),
-                _pod_row('issue-901', 'j3w1/os', wt_c1, shared_run),
-                _pod_row('issue-902', 'j3w1/os', wt_c2, shared_run),
-                _pod_row('issue-903', 'j3w1/os', wt_dup, 'run_dupws96401'),
+                _pod_row('issue-691', OS_REPO, wt_691, 'run_ffa4f16597a0'),
+                _pod_row('issue-691-binding', OS_REPO, wt_691, 'run_3f50b8b6aaf5'),
+                _pod_row('director-jobs', OS_REPO, dir_wt, dir_run),
+                _pod_row('in-another-folder', OS_REPO, dir_wt + '-other', dir_run),
+                _pod_row('issue-901', OS_REPO, wt_c1, shared_run),
+                _pod_row('issue-902', OS_REPO, wt_c2, shared_run),
+                _pod_row('issue-903', OS_REPO, wt_dup, 'run_dupws96401'),
             ],
         }
         transport = MockTransport(
@@ -3029,27 +3032,27 @@ class SeatReportTests(unittest.TestCase):
 
         # #691 ambiguous worktree join
         for obj_id in ('issue-691', 'issue-691-binding'):
-            row = by_seat[f'coordinator:j3w1/os:{obj_id}']
+            row = by_seat[f'coordinator:{OS_REPO}:{obj_id}']
             self.assertEqual(row['status'], 'UNKNOWN')
             self.assertEqual(row['reason'], 'ambiguous_worktree_join')
             self.assertEqual(
                 [c['seat'] for c in row['conflicts']],
-                ['coordinator:j3w1/os:issue-691', 'coordinator:j3w1/os:issue-691-binding'],
+                [f'coordinator:{OS_REPO}:issue-691', f'coordinator:{OS_REPO}:issue-691-binding'],
             )
             self.assertIn('issue-691', row['detail'])
             self.assertIn('issue-691-binding', row['detail'])
             self.assertIn(wt_691, row['detail'])
 
         # The Director's own job in its own folder is no second seat (#1304).
-        self.assertNotIn('coordinator:j3w1/os:director-jobs', by_seat)
+        self.assertNotIn(f'coordinator:{OS_REPO}:director-jobs', by_seat)
         self.assertEqual(by_seat['director']['jobs'], ['director-jobs'])
         # A job in another folder on the Director's Run: ambiguous run join against standing director role
-        dj = by_seat['coordinator:j3w1/os:in-another-folder']
+        dj = by_seat[f'coordinator:{OS_REPO}:in-another-folder']
         self.assertEqual(dj['status'], 'UNKNOWN')
         self.assertEqual(dj['reason'], 'ambiguous_run_join')
         self.assertEqual(
             [(c['kind'], c['seat']) for c in dj['conflicts']],
-            [('director', 'director'), ('coordinator', 'coordinator:j3w1/os:in-another-folder')],
+            [('director', 'director'), ('coordinator', f'coordinator:{OS_REPO}:in-another-folder')],
         )
         self.assertIn(dir_run, dj['detail'])
         self.assertIn('director', dj['detail'])
@@ -3057,19 +3060,19 @@ class SeatReportTests(unittest.TestCase):
 
         # coordinator-vs-coordinator ambiguous run join
         for obj_id in ('issue-901', 'issue-902'):
-            row = by_seat[f'coordinator:j3w1/os:{obj_id}']
+            row = by_seat[f'coordinator:{OS_REPO}:{obj_id}']
             self.assertEqual(row['status'], 'UNKNOWN')
             self.assertEqual(row['reason'], 'ambiguous_run_join')
             self.assertEqual(
                 [c['seat'] for c in row['conflicts']],
-                ['coordinator:j3w1/os:issue-901', 'coordinator:j3w1/os:issue-902'],
+                [f'coordinator:{OS_REPO}:issue-901', f'coordinator:{OS_REPO}:issue-902'],
             )
             self.assertIn(shared_run, row['detail'])
             self.assertIn('issue-901', row['detail'])
             self.assertIn('issue-902', row['detail'])
 
         # coordinator_workspace_ambiguous lists both workspace IDs and instance IDs
-        dup_row = by_seat['coordinator:j3w1/os:issue-903']
+        dup_row = by_seat[f'coordinator:{OS_REPO}:issue-903']
         self.assertEqual(dup_row['status'], 'UNKNOWN')
         self.assertEqual(dup_row['reason'], 'coordinator_workspace_ambiguous')
         self.assertEqual(
@@ -3088,11 +3091,11 @@ class SeatReportTests(unittest.TestCase):
 
     def test_coordinator_workspace_missing_guidance_keeps_open_objective(self):
         """#964 c1/c3: worktree gone + open objective is kept read-only and tells the lead what to drop."""
-        wt_gone = '/home/j3w1/worktrees/os/cheaper-drafts-560'
+        wt_gone = f'{c.HOME}/worktrees/os/cheaper-drafts-560'
         objectives = {
             'schema': 'pod-objectives/v1',
             'objectives': [
-                _pod_row('issue-560-rest', 'j3w1/os', wt_gone, 'run_9de46a0e95fd'),
+                _pod_row('issue-560-rest', OS_REPO, wt_gone, 'run_9de46a0e95fd'),
             ],
         }
         transport = MockTransport(
@@ -3107,7 +3110,7 @@ class SeatReportTests(unittest.TestCase):
         self.assertTrue(data['read_only'])
         self.assertTrue(all(kind == 'observe' for _, kind, _ in transport.calls))
         row = data['seats'][0]
-        self.assertEqual(row['seat'], 'coordinator:j3w1/os:issue-560-rest')
+        self.assertEqual(row['seat'], f'coordinator:{OS_REPO}:issue-560-rest')
         self.assertEqual(row['status'], 'UNKNOWN')
         self.assertEqual(row['reason'], 'coordinator_workspace_missing')
         self.assertIsNone(row['command'])
@@ -3158,8 +3161,8 @@ class _TemporaryTransport:
         self.pod_reply = pod_reply
         self.pod_config = pod_config
         self.gh_states = dict(gh_states if gh_states is not None else {
-            ('j3w1/os', 751): 'OPEN', ('j3w1/os', 900): 'OPEN',
-            ('j3w1/pod', 395): 'OPEN',
+            (OS_REPO, 751): 'OPEN', (OS_REPO, 900): 'OPEN',
+            (POD_REPO, 395): 'OPEN',
         })
         self.gh_closures = dict(gh_closures or {})
         self.gh_reply = gh_reply
@@ -3250,7 +3253,7 @@ class TemporaryRulesTests(unittest.TestCase):
             'tasks', 'roles', 'temporary', '--record',
             '--role', 'director', '--seat', 'director',
             '--route', 'claude/claude-sonnet-5-5/medium',
-            '--issue', 'j3w1/os#751', '--json',
+            '--issue', f'{OS_REPO}#751', '--json',
         ], euid=1000)
         self.assertEqual((rc2, stdout2), (3, ''))
         self.assertIn('sudo', stderr2)
@@ -3265,11 +3268,11 @@ class TemporaryRulesTests(unittest.TestCase):
         transport = _TemporaryTransport()
 
         records = (
-            ('director', 'director', 'claude/claude-sonnet-5-5/medium', 'j3w1/os#751', 'Director temp test'),
-            ('coordinator', 'coordinator:j3w1/os:issue-751', 'claude/claude-sonnet-5-5/medium',
-             'j3w1/os#751', 'Coordinator temp test'),
+            ('director', 'director', 'claude/claude-sonnet-5-5/medium', f'{OS_REPO}#751', 'Director temp test'),
+            ('coordinator', f'coordinator:{OS_REPO}:issue-751', 'claude/claude-sonnet-5-5/medium',
+             f'{OS_REPO}#751', 'Coordinator temp test'),
             ('analyst', 'analyst:11111111-2222-4333-8444-555555555555', 'codex/gpt-6.2-sol/high',
-             'j3w1/pod#395', None),
+             f'{POD_REPO}#395', None),
         )
         for role, seat, route, issue, reason in records:
             argv = ['tasks', 'roles', 'temporary', '--record',
@@ -3290,13 +3293,13 @@ class TemporaryRulesTests(unittest.TestCase):
             'tasks', 'roles', 'temporary', '--record',
             '--role', 'director', '--seat', 'director',
             '--route', 'codex/gpt-6.2-sol/medium',
-            '--issue', 'j3w1/os#900', '--json',
+            '--issue', f'{OS_REPO}#900', '--json',
         ], transport=transport)
         self.assertEqual((rc_up, err_up), (0, ''))
         saved = self.store.state()['seat_exceptions']
         self.assertEqual(len(saved), 3)
         by_key = {(r['role'], r['seat']): r for r in saved}
-        self.assertEqual(by_key[('director', 'director')]['issue'], 'j3w1/os#900')
+        self.assertEqual(by_key[('director', 'director')]['issue'], f'{OS_REPO}#900')
         self.assertEqual(by_key[('director', 'director')]['route'],
                          {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'})
         # The only native effects are the bounded GitHub reads that verify the issues.
@@ -3310,19 +3313,19 @@ class TemporaryRulesTests(unittest.TestCase):
     def test_record_refuses_normal_and_permanent_fallback_routes_and_bad_inputs(self):
         before = _tree_snapshot(self.store.root)
         refused_cases = (
-            ('director', 'director', 'claude/claude-opus-5-6/medium', 'j3w1/os#751'),
-            ('coordinator', 'coordinator:j3w1/os:t1', 'codex/gpt-6.2-sol/medium', 'j3w1/os#751'),
-            ('coordinator', 'coordinator:j3w1/os:t1', 'antigravity/gemini-4-neon/medium', 'j3w1/os#751'),
-            ('coordinator', 'coordinator:j3w1/os:t1', 'agy/gemini-4-neon/medium', 'j3w1/os#751'),
-            ('coordinator', 'coordinator:j3w1/os:t1', 'claude/claude-opus-5-6/medium', 'j3w1/os#751'),
-            ('analyst', 'analyst:ws-1', 'claude/claude-opus-5-6/high', 'j3w1/os#751'),
-            ('analyst', 'analyst:ws-1', 'antigravity/gemini-4-neon/high', 'j3w1/os#751'),
-            ('analyst', 'analyst:ws-1', 'agy/gemini-4-neon/high', 'j3w1/os#751'),
-            ('director', 'not-director', 'claude/claude-sonnet-5-5/medium', 'j3w1/os#751'),
-            ('coordinator', 'coordinator:j3w1/os:t1', 'claude/claude-sonnet-5-5/medium', '#751'),
-            ('coordinator', 'coordinator:j3w1/os:t1', 'claude/claude-sonnet-5-5/medium', 'j3w1/os#0751'),
-            ('coordinator', 'coordinator:j3w1/os:t1', 'claude/only-two', 'j3w1/os#751'),
-            ('lead', 'lead:os', 'claude/claude-sonnet-5-5/medium', 'j3w1/os#751'),
+            ('director', 'director', 'claude/claude-opus-5-6/medium', f'{OS_REPO}#751'),
+            ('coordinator', f'coordinator:{OS_REPO}:t1', 'codex/gpt-6.2-sol/medium', f'{OS_REPO}#751'),
+            ('coordinator', f'coordinator:{OS_REPO}:t1', 'antigravity/gemini-4-neon/medium', f'{OS_REPO}#751'),
+            ('coordinator', f'coordinator:{OS_REPO}:t1', 'agy/gemini-4-neon/medium', f'{OS_REPO}#751'),
+            ('coordinator', f'coordinator:{OS_REPO}:t1', 'claude/claude-opus-5-6/medium', f'{OS_REPO}#751'),
+            ('analyst', 'analyst:ws-1', 'claude/claude-opus-5-6/high', f'{OS_REPO}#751'),
+            ('analyst', 'analyst:ws-1', 'antigravity/gemini-4-neon/high', f'{OS_REPO}#751'),
+            ('analyst', 'analyst:ws-1', 'agy/gemini-4-neon/high', f'{OS_REPO}#751'),
+            ('director', 'not-director', 'claude/claude-sonnet-5-5/medium', f'{OS_REPO}#751'),
+            ('coordinator', f'coordinator:{OS_REPO}:t1', 'claude/claude-sonnet-5-5/medium', '#751'),
+            ('coordinator', f'coordinator:{OS_REPO}:t1', 'claude/claude-sonnet-5-5/medium', f'{OS_REPO}#0751'),
+            ('coordinator', f'coordinator:{OS_REPO}:t1', 'claude/only-two', f'{OS_REPO}#751'),
+            ('lead', 'lead:os', 'claude/claude-sonnet-5-5/medium', f'{OS_REPO}#751'),
         )
         for role, seat, route, issue in refused_cases:
             with self.subTest(role=role, seat=seat, route=route, issue=issue):
@@ -3338,11 +3341,11 @@ class TemporaryRulesTests(unittest.TestCase):
 
     def test_record_refuses_closed_or_unverified_issues_and_abbreviated_flag(self):
         args = ['--role', 'director', '--seat', 'director',
-                '--route', 'claude/claude-sonnet-5-5/medium', '--issue', 'j3w1/os#751', '--json']
+                '--route', 'claude/claude-sonnet-5-5/medium', '--issue', f'{OS_REPO}#751', '--json']
         before = _tree_snapshot(self.store.root)
         for flag, state in (('--record', 'CLOSED'), ('--record', None), ('--rec', 'OPEN')):
             with self.subTest(flag=flag, state=state):
-                transport = _TemporaryTransport(gh_states={('j3w1/os', 751): state})
+                transport = _TemporaryTransport(gh_states={(OS_REPO, 751): state})
                 rc, _, _ = self._run_cli(['tasks', 'roles', 'temporary', flag, *args], transport=transport)
                 self.assertIn(rc, (2, 3))
                 self.assertEqual(_tree_snapshot(self.store.root), before)
@@ -3357,14 +3360,14 @@ class TemporaryRulesTests(unittest.TestCase):
         self.assertIsNone(data['pod_temporary'])
 
     def test_record_uses_the_observed_closure_as_its_baseline(self):
-        ref = ('j3w1/os', 751)
+        ref = (OS_REPO, 751)
         closed_at = '2026-12-10T00:00:00Z'
         fixture = _TemporaryTransport(gh_states={ref: 'OPEN'},
                                       gh_closures={ref: {'id': 'previous', 'createdAt': closed_at}})
         with patch.object(sr.c, 'iso_now', return_value=dt.datetime.fromisoformat(closed_at)):
             rc, _, _ = self._run_cli([
                 'tasks', 'roles', 'temporary', '--record', '--role', 'director', '--seat', 'director',
-                '--route', 'claude/claude-sonnet-5-5/medium', '--issue', 'j3w1/os#751', '--json',
+                '--route', 'claude/claude-sonnet-5-5/medium', '--issue', f'{OS_REPO}#751', '--json',
             ], transport=fixture)
         self.assertEqual(rc, 0)
         for event, count in (('previous', 1), ('subsequent', 0)):
@@ -3387,9 +3390,9 @@ class TemporaryRulesTests(unittest.TestCase):
     def test_combined_view_open_closed_reopen_and_pod_entries(self):
         # Record three valid exceptional seats via CLI.
         for role, seat, route, issue in (
-            ('coordinator', 'coordinator:j3w1/os:issue-751', 'claude/claude-sonnet-5-5/medium', 'j3w1/os#751'),
-            ('analyst', 'analyst:11111111-2222-4333-8444-555555555555', 'codex/gpt-6.2-sol/high', 'j3w1/pod#395'),
-            ('director', 'director', 'claude/claude-sonnet-5-5/medium', 'j3w1/os#900'),
+            ('coordinator', f'coordinator:{OS_REPO}:issue-751', 'claude/claude-sonnet-5-5/medium', f'{OS_REPO}#751'),
+            ('analyst', 'analyst:11111111-2222-4333-8444-555555555555', 'codex/gpt-6.2-sol/high', f'{POD_REPO}#395'),
+            ('director', 'director', 'claude/claude-sonnet-5-5/medium', f'{OS_REPO}#900'),
         ):
             rc, _, err = self._run_cli([
                 'tasks', 'roles', 'temporary', '--record',
@@ -3399,9 +3402,9 @@ class TemporaryRulesTests(unittest.TestCase):
 
         # Inject a stored permanent fallback route to verify the view excludes normal/fallback routes too.
         self.store.update_state(lambda s: s['seat_exceptions'].append({
-            'role': 'coordinator', 'seat': 'coordinator:j3w1/os:fallback-step',
+            'role': 'coordinator', 'seat': f'coordinator:{OS_REPO}:fallback-step',
             'route': {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
-            'issue': 'j3w1/os#901', 'reason': None,
+            'issue': f'{OS_REPO}#901', 'reason': None,
             'recorded_at': '2026-12-11T00:00:00+00:00', 'recorded_by': 'operator',
         }))
         pod_payload = {
@@ -3411,7 +3414,7 @@ class TemporaryRulesTests(unittest.TestCase):
                 'change': {'build-fast': 'claude/claude-sonnet-5-5/medium'},
                 'scope': 'host', 'until': 'reset:codex',
                 'reason': 'Codex pool empty', 'words': 'switch build-fast until codex reset',
-                'source': None, 'set_by': 'j3w1', 'set_at': '2026-12-11T10:00:00Z',
+                'source': None, 'set_by': c.OWNER, 'set_at': '2026-12-11T10:00:00Z',
                 'set_run': None, 'set_handle': None,
             }],
             'temporary': [
@@ -3419,7 +3422,7 @@ class TemporaryRulesTests(unittest.TestCase):
                     'kind': 'overlay', 'name': 'claude-temp',
                     'what': 'overlay claude-temp: build-fast=claude/claude-sonnet-5-5/medium',
                     'scope': 'host', 'why': 'Codex pool empty (switch build-fast until codex reset)',
-                    'who': 'j3w1', 'since': '2026-12-11T10:00:00Z', 'until': 'reset:codex',
+                    'who': c.OWNER, 'since': '2026-12-11T10:00:00Z', 'until': 'reset:codex',
                 },
                 {
                     'kind': 'worker_cap', 'what': 'worker cap 24', 'scope': 'host',
@@ -3432,7 +3435,7 @@ class TemporaryRulesTests(unittest.TestCase):
         # Pass 1: all three issues OPEN.
         t_open = _TemporaryTransport(
             pod_reply=pod_payload,
-            gh_states={('j3w1/os', 751): 'OPEN', ('j3w1/pod', 395): 'OPEN', ('j3w1/os', 900): 'OPEN'},
+            gh_states={(OS_REPO, 751): 'OPEN', (POD_REPO, 395): 'OPEN', (OS_REPO, 900): 'OPEN'},
         )
         rc, stdout, stderr = self._run_cli(['tasks', 'roles', 'temporary', '--json'], transport=t_open)
         self.assertEqual((rc, stderr), (0, ''))
@@ -3440,7 +3443,7 @@ class TemporaryRulesTests(unittest.TestCase):
         self.assertEqual((data['schema'], data['read_only'], data['complete']), ('ce-temporary-rules/v1', True, True))
         self.assertEqual(len(data['seat_exceptions']), 3)
         self.assertEqual({r['seat'] for r in data['seat_exceptions']}, {
-            'coordinator:j3w1/os:issue-751',
+            f'coordinator:{OS_REPO}:issue-751',
             'analyst:11111111-2222-4333-8444-555555555555',
             'director',
         })
@@ -3453,50 +3456,50 @@ class TemporaryRulesTests(unittest.TestCase):
 
         rc_h, human, err_h = self._run_cli(['tasks', 'roles', 'temporary'], transport=t_open)
         self.assertEqual((rc_h, err_h), (0, ''))
-        self.assertIn('coordinator:j3w1/os:issue-751', human)
+        self.assertIn(f'coordinator:{OS_REPO}:issue-751', human)
         self.assertIn('overlay claude-temp', human)
         self.assertIn('worker cap 24', human)
 
         # Pass 2: positive CLOSED ends #751 in the view without mutating state.json.
         t_closed = _TemporaryTransport(
             pod_reply=pod_payload,
-            gh_states={('j3w1/os', 751): 'CLOSED', ('j3w1/pod', 395): 'OPEN', ('j3w1/os', 900): 'OPEN'},
+            gh_states={(OS_REPO, 751): 'CLOSED', (POD_REPO, 395): 'OPEN', (OS_REPO, 900): 'OPEN'},
         )
         rc2, stdout2, _ = self._run_cli(['tasks', 'roles', 'temporary', '--json'], transport=t_closed)
         self.assertEqual(rc2, 0)
         data2 = json.loads(stdout2)
         self.assertTrue(data2['complete'])
         self.assertEqual(len(data2['seat_exceptions']), 2)
-        self.assertNotIn('coordinator:j3w1/os:issue-751', {r['seat'] for r in data2['seat_exceptions']})
+        self.assertNotIn(f'coordinator:{OS_REPO}:issue-751', {r['seat'] for r in data2['seat_exceptions']})
         self.assertEqual(data2['counts']['ended_seat_exceptions'], 1)
         self.assertEqual(len(data2['items']), 4)
         self.assertEqual(_tree_snapshot(self.store.root), before)
 
         # Pass 3: closure after recording keeps the exception expired when the issue reopens.
         recorded = next(row['recorded_at'] for row in self.store.state()['seat_exceptions']
-                        if row['issue'] == 'j3w1/os#751')
+                        if row['issue'] == f'{OS_REPO}#751')
         closed_at = (dt.datetime.fromisoformat(recorded) + dt.timedelta(seconds=1)).isoformat()
         t_reopen = _TemporaryTransport(
             pod_reply=pod_payload,
-            gh_states={('j3w1/os', 751): 'OPEN', ('j3w1/pod', 395): 'OPEN', ('j3w1/os', 900): 'OPEN'},
-            gh_closures={('j3w1/os', 751): closed_at},
+            gh_states={(OS_REPO, 751): 'OPEN', (POD_REPO, 395): 'OPEN', (OS_REPO, 900): 'OPEN'},
+            gh_closures={(OS_REPO, 751): closed_at},
         )
         rc3, stdout3, _ = self._run_cli(['tasks', 'roles', 'temporary', '--json'], transport=t_reopen)
         self.assertEqual(rc3, 0)
         data3 = json.loads(stdout3)
-        self.assertNotIn('coordinator:j3w1/os:issue-751', {r['seat'] for r in data3['seat_exceptions']})
+        self.assertNotIn(f'coordinator:{OS_REPO}:issue-751', {r['seat'] for r in data3['seat_exceptions']})
 
     def test_seat_exception_expires_after_closure_even_when_issue_is_open(self):
         with patch.object(sr.c, 'iso_now', return_value=dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc)):
             rc, _, _ = self._run_cli([
                 'tasks', 'roles', 'temporary', '--record', '--role', 'director', '--seat', 'director',
-                '--route', 'claude/claude-sonnet-5-5/medium', '--issue', 'j3w1/os#751', '--json',
+                '--route', 'claude/claude-sonnet-5-5/medium', '--issue', f'{OS_REPO}#751', '--json',
             ])
         self.assertEqual(rc, 0)
 
         for closed_at, remaining in (('2026-12-09T00:00:00Z', 1), ('2026-12-11T00:00:00Z', 0)):
             with self.subTest(closed_at=closed_at):
-                payload = {'data': {'r0': {'nameWithOwner': 'j3w1/os', 'issue': {
+                payload = {'data': {'r0': {'nameWithOwner': OS_REPO, 'issue': {
                     'number': 751, 'state': 'OPEN',
                     'timelineItems': {'nodes': [{'id': 'closed:' + closed_at, 'createdAt': closed_at}]},
                 }}}}
@@ -3508,15 +3511,15 @@ class TemporaryRulesTests(unittest.TestCase):
     def test_unavailable_and_malformed_issue_evidence_distinguishable_from_closure(self):
         rc, _, _ = self._run_cli([
             'tasks', 'roles', 'temporary', '--record',
-            '--role', 'coordinator', '--seat', 'coordinator:j3w1/os:issue-751',
-            '--route', 'claude/claude-sonnet-5-5/medium', '--issue', 'j3w1/os#751', '--json',
+            '--role', 'coordinator', '--seat', f'coordinator:{OS_REPO}:issue-751',
+            '--route', 'claude/claude-sonnet-5-5/medium', '--issue', f'{OS_REPO}#751', '--json',
         ])
         self.assertEqual(rc, 0)
 
         for label, gh_reply in (
             ('gh_exit_1', (1, b'', b'network error')),
             ('gh_malformed_json', (0, b'{not-json', b'')),
-            ('gh_missing_issue', (0, json.dumps({'data': {'r0': {'nameWithOwner': 'j3w1/os', 'issue': None}}}).encode(), b'')),
+            ('gh_missing_issue', (0, json.dumps({'data': {'r0': {'nameWithOwner': OS_REPO, 'issue': None}}}).encode(), b'')),
             ('gh_graphql_error', (0, json.dumps({'data': {'r0': None}, 'errors': [{'path': ['r0'], 'message': 'err'}]}).encode(), b'')),
         ):
             with self.subTest(case=label):
@@ -3540,7 +3543,7 @@ class TemporaryRulesTests(unittest.TestCase):
             'issue': 'malformed-issue-ref', 'reason': None,
             'recorded_at': '2026-12-11T00:00:00+00:00', 'recorded_by': 'operator',
         }))
-        t_ok = _TemporaryTransport(gh_states={('j3w1/os', 751): 'OPEN'})
+        t_ok = _TemporaryTransport(gh_states={(OS_REPO, 751): 'OPEN'})
         rc_m, out_m, _ = self._run_cli(['tasks', 'roles', 'temporary', '--json'], transport=t_ok)
         self.assertEqual(rc_m, 1)
         data_m = json.loads(out_m)
@@ -3614,7 +3617,7 @@ class TemporaryRulesTests(unittest.TestCase):
         rc_r, _, _ = self._run_cli([
             'tasks', 'roles', 'temporary', '--record',
             '--role', 'director', '--seat', 'director',
-            '--route', 'claude/claude-sonnet-5-5/medium', '--issue', 'j3w1/os#751', '--json',
+            '--route', 'claude/claude-sonnet-5-5/medium', '--issue', f'{OS_REPO}#751', '--json',
         ])
         self.assertEqual(rc_r, 0)
 
@@ -3636,8 +3639,6 @@ class AnalystFence1167Tests(unittest.TestCase):
     session = '11111111-2222-4333-8444-555555555555'
 
     def setUp(self):
-        import om_core as c
-
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.root = pathlib.Path(tmp)
         self.proc = self.root / 'proc'
@@ -4230,7 +4231,7 @@ class AnalystFence1167Tests(unittest.TestCase):
 
         # 2. Settled standing lead with 1 extra block in --disallowed-tools stays UNKNOWN / rebind_launch_unverified.
         lead_route = roles.default_route('lead', 'os')
-        lead_rec = {'role': 'lead', 'project': 'os', 'worktree': '/home/j3w1/worktrees/os/lead',
+        lead_rec = {'role': 'lead', 'project': 'os', 'worktree': f'{c.HOME}/worktrees/os/lead',
                     'run': 'run_lead109', 'state': 'live', 'provider_session': self.session,
                     'effective_route': lead_route, 'status_nonce': self.rec['projection']['status_nonce']}
         lead_args = coord._claude_seat_argv('claude', 'lead', lead_route, 'os', lead_rec, self.session, resume=True)

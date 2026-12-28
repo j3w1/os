@@ -243,16 +243,18 @@ class TailnetTests(unittest.TestCase):
         self.assertIs(observed['workstation_ping'], observed['workstation_pings']['laptop-1'])
 
     def test_offline_registered_workstations_are_not_probed_or_reported_passed(self):
+        roster = c.WORKSTATIONS or ('fixture-client',)
         raw = json.dumps({'BackendState': 'Running', 'Peer': {
-            'a': {'HostName': 'laptop-1', 'Online': False, 'TailscaleIPs': ['198.51.100.10']}}})
-        with patch.object(tailnet, 'capture', side_effect=lambda args, **kw:
+            'a': {'HostName': roster[0], 'Online': False, 'TailscaleIPs': ['198.51.100.10']}}})
+        with patch.object(tailnet, 'WORKSTATIONS', roster), \
+             patch.object(tailnet, 'capture', side_effect=lambda args, **kw:
                           (0, '{"UDP":true}' if args[1] == 'netcheck' else raw)) as capture, \
              patch.object(tailnet, 'listener', return_value={'status': 'PASS'}), \
              patch.object(tailnet, 'firewall', return_value={'status': 'PASS'}):
             observed = tailnet.status(probe=True)
         self.assertFalse(any(call.args[0][1] == 'ping' for call in capture.call_args_list))
         self.assertNotIn('workstation_ping', observed)
-        for workstation in tailnet.WORKSTATIONS:
+        for workstation in roster:
             self.assertEqual(observed['workstation_pings'][workstation]['status'], 'NOT_TESTED')
 
     def test_paths(self):
@@ -366,13 +368,13 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
         import om_policy as policy
         import om_settings
 
-        expected_default_ssh = (
+        expected_ssh = (
             'PermitRootLogin no\n'
             'PasswordAuthentication no\n'
             'KbdInteractiveAuthentication no\n'
             'PubkeyAuthentication yes\n'
             'AuthenticationMethods publickey\n'
-            'AllowUsers j3w1\n'
+            f'AllowUsers {c.OWNER}\n'
             'X11Forwarding no\n'
             'AllowAgentForwarding no\n'
             'AllowTcpForwarding local\n'
@@ -384,17 +386,19 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
             'ClientAliveInterval 60\n'
             'ClientAliveCountMax 5\n'
         )
-        # First-machine defaults write byte-for-byte identical ssh_text and authorized_keys path.
-        default_ssh = access.ssh_text('dev')
-        self.assertEqual(default_ssh, expected_default_ssh)
-        self.assertEqual(access._authorized_keys_path(), pathlib.Path('/home/j3w1/.ssh/authorized_keys'))
-        self.assertEqual(policy.sshd_violations(default_ssh), [])
+        # Verify the active account first, then switch to a distinct account and home.
+        owner, home = c.OWNER, c.HOME
+        alternate = 'alex' if owner != 'alex' else 'sam'
+        active_ssh = access.ssh_text('dev')
+        self.assertEqual(active_ssh, expected_ssh)
+        self.assertEqual(access._authorized_keys_path(), c.HOME / '.ssh/authorized_keys')
+        self.assertEqual(policy.sshd_violations(active_ssh), [])
 
         # Empty, missing, space, star, newline, or root owner refuses via settings rule BEFORE any file is touched.
         spec = om_settings._BY_SECTION['']['linux_user']
         with tempfile.TemporaryDirectory() as tmp:
             untouched_state = pathlib.Path(tmp) / 'never-created-state'
-            for bad_owner in ('', None, 'j3w1 root', '*', 'j3w1\nPermitRootLogin yes', 'root'):
+            for bad_owner in ('', None, f'{owner} root', '*', f'{owner}\nPermitRootLogin yes', 'root'):
                 with self.subTest(bad_owner=bad_owner):
                     expected_err = om_settings._check_value(spec, bad_owner)
                     self.assertIsNotNone(expected_err)
@@ -409,33 +413,33 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
                             access.ssh_text('dev')
                         with self.assertRaisesRegex(ValueError, '^' + re.escape(expected_err) + '$'):
                             access.main(['dev', 'apply'])
-                        self.assertEqual(policy.sshd_violations(default_ssh), [expected_err])
+                        self.assertEqual(policy.sshd_violations(active_ssh), [expected_err])
                     self.assertFalse(untouched_state.exists())
 
         with tempfile.TemporaryDirectory() as tmp:
-            alex_home = pathlib.Path(tmp) / 'alex'
+            other_home = pathlib.Path(tmp) / alternate
             state_dir = pathlib.Path(tmp) / 'state'
             ts_dir = pathlib.Path(tmp) / 'tailscale0'
             ts_dir.mkdir()
-            with patch.object(c, 'OWNER', 'alex'), \
-                    patch.object(c, 'HOME', alex_home), \
-                    patch.object(access, 'OWNER', 'alex'), \
-                    patch.object(access, 'HOME', alex_home), \
+            with patch.object(c, 'OWNER', alternate), \
+                    patch.object(c, 'HOME', other_home), \
+                    patch.object(access, 'OWNER', alternate), \
+                    patch.object(access, 'HOME', other_home), \
                     patch.object(access, 'STATE', state_dir), \
                     patch.object(access, 'TAILSCALE_IF', ts_dir), \
                     patch.object(access, 'require_host'), \
                     patch.object(access, 'lock', lambda _path: contextlib.nullcontext()):
-                alex_ssh = access.ssh_text('dev')
-                self.assertIn('AllowUsers alex\n', alex_ssh)
-                self.assertNotIn('AllowUsers j3w1', alex_ssh)
-                self.assertEqual(policy.sshd_violations(alex_ssh), [])
-                self.assertTrue(any('alex' in e for e in policy.sshd_violations(default_ssh)))
+                other_ssh = access.ssh_text('dev')
+                self.assertIn(f'AllowUsers {alternate}\n', other_ssh)
+                self.assertNotIn(f'AllowUsers {owner}\n', other_ssh)
+                self.assertEqual(policy.sshd_violations(other_ssh), [])
+                self.assertTrue(any(alternate in e for e in policy.sshd_violations(active_ssh)))
 
                 # authorized_keys lookup checks configured HOME/.ssh/authorized_keys.
                 with self.assertRaisesRegex(ValueError, 'authorized_keys|public key'):
                     access.main(['dev', 'apply'])
-                (alex_home / '.ssh').mkdir(parents=True)
-                (alex_home / '.ssh' / 'authorized_keys').write_text('ssh-ed25519 AAAA alex@workstation\n', encoding='utf-8')
+                (other_home / '.ssh').mkdir(parents=True)
+                (other_home / '.ssh' / 'authorized_keys').write_text(f'ssh-ed25519 AAAA {alternate}@workstation\n', encoding='utf-8')
                 class _PastKeyCheck(RuntimeError):
                     pass
                 with patch.object(access, 'paths', return_value=[]), \
@@ -446,19 +450,19 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
 
                 # om_policy isolation and orca runtime checks follow configured HOME/OWNER.
                 inv = policy.invariant_props()
-                self.assertIn(f'InaccessiblePaths=-{alex_home}/.ssh -/run/user -/run/dbus -/root', inv)
+                self.assertIn(f'InaccessiblePaths=-{other_home}/.ssh -/run/user -/run/dbus -/root', inv)
                 iso_props = {
                     'NoNewPrivileges': 'yes', 'ProtectSystem': 'strict', 'ProtectHome': 'read-only',
                     'PrivateTmp': 'yes', 'PrivatePIDs': 'yes', 'PrivateDevices': 'yes',
                     'ProtectControlGroups': 'yes', 'RestrictSUIDSGID': 'yes',
-                    'InaccessiblePaths': f'-{alex_home}/.ssh -/run/user -/run/dbus -/root',
+                    'InaccessiblePaths': f'-{other_home}/.ssh -/run/user -/run/dbus -/root',
                 }
                 self.assertEqual(policy.isolation_violations(iso_props), [])
-                wrong_iso = dict(iso_props, InaccessiblePaths='-/home/j3w1/.ssh -/run/user -/run/dbus -/root')
-                self.assertIn(f'not hidden: {alex_home}/.ssh', policy.isolation_violations(wrong_iso))
+                wrong_iso = dict(iso_props, InaccessiblePaths=f'-{home}/.ssh -/run/user -/run/dbus -/root')
+                self.assertIn(f'not hidden: {other_home}/.ssh', policy.isolation_violations(wrong_iso))
 
                 orca_props = {
-                    'User': 'alex', 'Group': 'alex', 'Slice': 'om-workloads.slice',
+                    'User': alternate, 'Group': alternate, 'Slice': 'om-workloads.slice',
                     'NoNewPrivileges': 'no', 'RestrictSUIDSGID': 'no',
                     'ProtectProc': 'default', 'ProcSubset': 'all',
                     'Restart': 'on-failure', 'KillMode': 'process', 'TimeoutStopUSec': '1min',
@@ -472,10 +476,10 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
                     'ExecStartPre': '/usr/local/lib/om/bin/om-firewall-check dev',
                 }
                 self.assertEqual(policy.orca_runtime_violations(orca_props), [])
-                wrong_orca = dict(orca_props, User='j3w1', Group='j3w1')
+                wrong_orca = dict(orca_props, User=owner, Group=owner)
                 errs = policy.orca_runtime_violations(wrong_orca)
-                self.assertIn('User=j3w1', errs)
-                self.assertIn('Group=j3w1', errs)
+                self.assertIn(f'User={owner}', errs)
+                self.assertIn(f'Group={owner}', errs)
 
 
 if __name__ == '__main__':
