@@ -1160,12 +1160,15 @@ class AccountTests(unittest.TestCase):
     '''
 
     def test_om_accounts_and_groups_are_absent_in_a_mocked_run(self):
+        import om_settings
         from om_browser_instances import INSTANCES
         got = run_child(self.PROBE, prelude=False)
         self.assertEqual(got['users'], ['om-hermes', 'om-telegram'])
         registered = {instance.group for instance in INSTANCES.values()}
+        # run_child runs `python3 -I`, which intentionally ignores PYTHONPATH (so a c1 sitecustomize does not load in it).
+        child_owner = om_settings.fallback_values()['linux_user'] if os.environ.get('OM_C1_SETTINGS_FILE') else support.c.OWNER
         self.assertEqual(got['groups'], sorted({'om-admin', 'om-browser-auth', 'om-phone-client', 'om-hermes',
-                                                'om-telegram', support.c.OWNER} | registered))
+                                                'om-telegram', child_owner} | registered))
         for group in registered:
             with self.subTest(group=group):
                 self.assertIn(group, got['groups'])

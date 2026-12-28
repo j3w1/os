@@ -8,8 +8,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import om_admin_store as st
+import om_core as c
+import om_settings
 from om_work import status
 import om_pod_reads
+
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
 
 
 RETAINED_WORK = {'id': 'os#123', 'repo': 'os', 'number': 123,
@@ -1032,8 +1036,8 @@ class StatusTests(unittest.TestCase):
              'events': [{'kind': 'dispatched', 'at': 1795784558, 'detail': 'Probe Agents map'}]},
         )
         pod = status.Row(
-            repository='j3w1/os', objective='issue-861',
-            worktree='/home/j3w1/worktrees/os/issue-861', branch='orca/issue-861',
+            repository=f'{c.GITHUB_USER}/os', objective='issue-861',
+            worktree=f'{c.HOME}/worktrees/os/issue-861', branch='orca/issue-861',
             run='run_861', target='main', opened='2026-12-06T00:00:00Z',
             unaccepted=(('a1', 'task_1', 'ctx_1'), ('a2', 'task_2', 'ctx_2'), ('a3', 'task_3', 'ctx_3')),
             assignment_records=records, events=(),
@@ -1397,7 +1401,7 @@ class StatusTests(unittest.TestCase):
                     {'id': 'op-7', 'class': 'M', 'state': 'succeeded', 'updated_at': '2026-11-12T12:00:00+00:00'},
                     {'id': 'op-8', 'class': 'M', 'state': 'succeeded'}]
         if name == 'github':
-            return [{'number': i, 'title': 'Issue', 'repository': {'nameWithOwner': 'j3w1/' + ('a' if i % 3 else 'b')}}
+            return [{'number': i, 'title': 'Issue', 'repository': {'nameWithOwner': f'{c.GITHUB_USER}/' + ('a' if i % 3 else 'b')}}
                     for i in range(9)]
         return {'state': 'ok', 'version': '4.6.156'} if name == 'dev' else []
 
@@ -1408,8 +1412,8 @@ class StatusTests(unittest.TestCase):
         digest = result['digest'].splitlines()
         self.assertEqual(len(digest), 8)
         self.assertEqual(digest[0], 'OS status — Nov 13 09:00 China time')
-        self.assertTrue(digest[1].startswith('Needs j3w1 1/3: [request oq-1; Telegram card 41] test/job1: Question 1?'))
-        self.assertTrue(digest[2].startswith('Needs j3w1 2/3: [request oq-2; Telegram card 42] test/job2: Question 2?'))
+        self.assertTrue(digest[1].startswith(f'Needs {OWNER_NAME} 1/3: [request oq-1; Telegram card 41] test/job1: Question 1?'))
+        self.assertTrue(digest[2].startswith(f'Needs {OWNER_NAME} 2/3: [request oq-2; Telegram card 42] test/job2: Question 2?'))
         self.assertNotIn('oq-3', result['digest'])
         self.assertIn('oq-3', result['text'])
         self.assertEqual(digest[3], 'Running / open: 30; the list is on the Workboard at /.')
@@ -1422,8 +1426,8 @@ class StatusTests(unittest.TestCase):
         self.assertIn(digest[6], result['text'].splitlines())
         # One line per repository replaces the issue list.
         self.assertIn('GitHub: 9 open issues read', result['text'])
-        self.assertIn('- j3w1/a: 6 open', result['text'])
-        self.assertIn('- j3w1/b: 3 open', result['text'])
+        self.assertIn(f'- {c.GITHUB_USER}/a: 6 open', result['text'])
+        self.assertIn(f'- {c.GITHUB_USER}/b: 3 open', result['text'])
         self.assertNotIn('Issue', result['text'])
 
     def test_an_empty_reading_is_a_short_digest_and_a_missing_source_is_one_gap(self):
@@ -1433,7 +1437,7 @@ class StatusTests(unittest.TestCase):
             return {} if name == 'dev' else []
         result = status.generate(read, now=1000)
         digest = result['digest'].splitlines()
-        self.assertEqual(digest[1:], ['Needs j3w1: none recorded.', 'Running / open: 0; the list is on the Workboard at /.',
+        self.assertEqual(digest[1:], [f'Needs {OWNER_NAME}: none recorded.', 'Running / open: 0; the list is on the Workboard at /.',
                                       'Paused / held: 0.', 'Dev unknown · Gateway version unknown',
                                       'Reading gaps: Pod: unknown; Orca: unknown; Operations: unknown'])
         self.assertNotIn('unknown shape', result['text'])
@@ -1582,8 +1586,8 @@ class StatusTests(unittest.TestCase):
     def test_open_and_closed_overlap_withholds_the_closure_and_records_a_gap(self):
         now = 1790000000
         issue = {'number': 559, 'title': 'fixture',
-                 'url': 'https://github.com/j3w1/os/issues/559',
-                 'repository': {'nameWithOwner': 'j3w1/os'}}
+                 'url': f'https://github.com/{c.GITHUB_USER}/os/issues/559',
+                 'repository': {'nameWithOwner': f'{c.GITHUB_USER}/os'}}
         closed = dict(issue, closedAt=status.dt.datetime.fromtimestamp(now - 30, status.dt.timezone.utc).isoformat())
         data = {'github': [issue], 'closed': [closed], 'orca': {}, 'dev': {}}
         result = status.generate(lambda source: data.get(source, []), now=now)
@@ -5482,7 +5486,7 @@ class ObservePodLocalTests(unittest.TestCase):
         for name in names:
             wt = str(c.WORKTREES / 'os' / name)
             rows.append(Row(
-                objective=name, repository='j3w1/os', worktree=wt,
+                objective=name, repository=f'{c.GITHUB_USER}/os', worktree=wt,
                 branch=f'orca/{name}', run=f'run_{name}', pr=None, target='main',
                 opened='2026-11-20T00:00:00Z',
             ))
@@ -5537,8 +5541,8 @@ class ObservePodLocalTests(unittest.TestCase):
             'schema': pr.SCHEMA,
             'objectives': [{
                 'objective': 'issue-876',
-                'repository': 'j3w1/os',
-                'worktree': '/home/j3w1/worktrees/os/pes-876',
+                'repository': f'{c.GITHUB_USER}/os',
+                'worktree': f'{c.HOME}/worktrees/os/pes-876',
                 'branch': 'orca/pes-876',
                 'run': 'run_876000000000',
                 'pr': None,
@@ -5984,13 +5988,13 @@ class ReleaseCatalogSourceTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             state = {
                 'github': [
-                    {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 691,
-                     'title': 'Inbox contact search popup', 'url': 'https://github.com/j3w1/os/issues/691',
+                    {'repository': {'nameWithOwner': f'{c.GITHUB_USER}/os'}, 'number': 691,
+                     'title': 'Inbox contact search popup', 'url': f'https://github.com/{c.GITHUB_USER}/os/issues/691',
                      'createdAt': '2026-12-10T00:00:00Z', 'labels': []},
                 ],
                 'closed': [
-                    {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 993,
-                     'title': 'Keep cleanup hook local', 'url': 'https://github.com/j3w1/os/issues/993',
+                    {'repository': {'nameWithOwner': f'{c.GITHUB_USER}/os'}, 'number': 993,
+                     'title': 'Keep cleanup hook local', 'url': f'https://github.com/{c.GITHUB_USER}/os/issues/993',
                      'createdAt': '2026-11-01T00:00:00Z', 'closedAt': '2026-11-10T00:00:00Z', 'labels': []},
                 ],
                 'notes': [
@@ -6039,8 +6043,8 @@ class ReleaseCatalogSourceTests(unittest.TestCase):
 
             # Gen 3: newly observed genuine title for #691 wins over retained title.
             state['github'] = [
-                {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 691,
-                 'title': 'Inbox contact search popup (updated)', 'url': 'https://github.com/j3w1/os/issues/691',
+                {'repository': {'nameWithOwner': f'{c.GITHUB_USER}/os'}, 'number': 691,
+                 'title': 'Inbox contact search popup (updated)', 'url': f'https://github.com/{c.GITHUB_USER}/os/issues/691',
                  'createdAt': '2026-12-10T00:00:00Z', 'labels': []},
             ]
             self.write_snapshot(root, state)
@@ -6072,8 +6076,8 @@ class ReleaseCatalogSourceTests(unittest.TestCase):
             ]
             state = {
                 'github': [
-                    {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': i,
-                     'title': long_titles[i], 'url': f'https://github.com/j3w1/os/issues/{i}',
+                    {'repository': {'nameWithOwner': f'{c.GITHUB_USER}/os'}, 'number': i,
+                     'title': long_titles[i], 'url': f'https://github.com/{c.GITHUB_USER}/os/issues/{i}',
                      'createdAt': '2026-12-10T00:00:00Z', 'labels': []}
                     for i in range(1, 25)
                 ],

@@ -18,7 +18,8 @@ import om_vault_api as api
 from test_admin_capabilities_pm import Case, PROMPT, NOW, TELEGRAM
 from test_telegram_relay import AuthCase
 
-TARGET = 'example:dev:/om-fixtures/EXAMPLE'
+MAIN_DOMAIN = api.DOMAINS[0]
+TARGET = f'{MAIN_DOMAIN}:dev:/om-fixtures/EXAMPLE'
 ITEM = 'v1111111111111111'
 
 
@@ -52,7 +53,7 @@ class VaultBroker:
             answer = {'schema': api.TREE_SCHEMA, 'observed_at': NOW, 'source': 'live', 'caller': 'hermes',
                       'complete': not self.partial,
                       'partial': [{'domain': 'providers', 'reason': 'denied'}] if self.partial else [],
-                      'domains': [{'domain': 'example', 'writable': True, 'environments': [
+                      'domains': [{'domain': MAIN_DOMAIN, 'writable': True, 'environments': [
                           {'environment': 'dev', 'complete': True, 'reserved_hidden': 1,
                            'folders': [{'path': '/empty', 'keys': 0, 'addressable': True, 'ops': ['create']}],
                            'keys': [{'target': TARGET, 'target_ref': api.target_ref(TARGET), 'path': '/om-fixtures',
@@ -120,7 +121,7 @@ class RowTests(VaultCase):
         for args, code in (({'op': 'set'}, 'unknown_target'),
                            ({'op': 'set', 'target': TARGET, 'alias': 'ops-admin', 'name': 'EXAMPLE'}, 'ambiguous'),
                            ({'op': 'set', 'target': 'owner-recovery:dev:/EXAMPLE'}, 'excluded'),
-                           ({'op': 'set', 'target': 'example:dev:/INFISICAL_TEST'}, 'excluded'),
+                           ({'op': 'set', 'target': f'{MAIN_DOMAIN}:dev:/INFISICAL_TEST'}, 'excluded'),
                            ({'op': 'set', 'target': TARGET, 'project_id': 'fixture'}, 'unknown_key'),
                            ({'op': 'set', 'alias': 'password-manager', 'name': 'EXAMPLE'}, 'excluded'),
                            ({'op': 'create', 'target': TARGET, 'expected_version': 2}, 'shape')):
@@ -138,7 +139,7 @@ class RowTests(VaultCase):
         self.assertEqual(data['domains'][0]['environments'][0]['keys'][0]['aliases'], 'unmapped')
         self.assertIn('partial', tree['result']['verdict'])
         plan = self.row('secrets.plan', {'op': 'restore', 'item': ITEM})
-        recovery = self.row('secrets.recovery', {'domain': 'example'})
+        recovery = self.row('secrets.recovery', {'domain': MAIN_DOMAIN})
         self.assertEqual(plan['result']['data']['target'], TARGET)
         self.assertEqual(recovery['result']['data']['items'][0]['id'], ITEM)
         self.assertClean(tree, plan, recovery)

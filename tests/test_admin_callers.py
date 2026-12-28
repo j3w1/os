@@ -16,6 +16,7 @@ import om_admin_callers as callers
 import om_admin_capabilities as caps
 import om_admin_families as families
 import om_admin_store as st
+import om_core as c
 import om_decisions as decisions
 import om_operation_cli as cli
 import om_telegram_results as work
@@ -863,7 +864,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
                 raise callers.DirectorCensusRefused('The standing-role process inventory could not be verified.')
 
         request = {'v': 1, 'op': 'operation.request', 'sender': self.sender('director'),
-                   'capability': 'edge.preview.remove', 'args': {'id': 'smoke.dev.example.com'}, 'client_ref': 'edge-1',
+                   'capability': 'edge.preview.remove', 'args': {'id': f'smoke.{c.PREVIEW_DOMAIN}'}, 'client_ref': 'edge-1',
                    'authority': {'duty': callers.DIRECTOR_DUTY}}
         started = lambda op, cap, **_: {'op': self.admin.view(self.store.read(op['id'])), 'run': 'started'}
         with (patch.object(families, 'planner', return_value=lambda args, ctx: {'hostname': args['id']}),

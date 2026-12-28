@@ -5070,14 +5070,15 @@ class LinkLatencyD63Tests(unittest.TestCase):
 
     @staticmethod
     def _sample_status():
+        import om_core as c
         return {
             'BackendState': 'Running',
-            'Self': {'HostName': 'forge', 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
+            'Self': {'HostName': c.DEV_HOST, 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
             'Peer': {
-                'p1': {'HostName': 'laptop-1', 'Online': True, 'TailscaleIPs': ['100.64.0.12']},
-                'p2': {'HostName': 'laptop-2', 'Online': True, 'TailscaleIPs': ['100.64.0.13']},
+                'p1': {'HostName': c.WORKSTATIONS[0], 'Online': True, 'TailscaleIPs': ['100.64.0.12']},
+                'p2': {'HostName': c.WORKSTATIONS[1], 'Online': True, 'TailscaleIPs': ['100.64.0.13']},
                 'p3': {'HostName': 'phone', 'Online': True, 'TailscaleIPs': ['100.64.0.14']},
-                'p4': {'HostName': 'ce-edge', 'Online': True, 'TailscaleIPs': ['100.64.0.15']},
+                'p4': {'HostName': c.EDGE_HOST or 'ce-edge', 'Online': True, 'TailscaleIPs': ['100.64.0.15']},
                 'p5': {'HostName': 'unrelated-box', 'Online': True, 'TailscaleIPs': ['100.64.0.36']},
             },
         }
@@ -5211,13 +5212,21 @@ class LinkLatencyD63Tests(unittest.TestCase):
                 now_m[0] += 2.0
                 now_w[0] += 2.0
 
+            import om_core as c
+            ws0, ws1 = c.WORKSTATIONS[0], c.WORKSTATIONS[1]
+            gateway_enabled = bool(c._DEPLOY['gateway']['enabled'])
+            expected_keys = [ws0, ws1, 'fold', *(['edge'] if gateway_enabled else [])]
             self.assertEqual(probed_ips.count('100.64.0.13'), 3)
             self.assertNotIn('100.64.0.36', probed_ips)
             self.assertEqual(tick['status'], 'ok')
-            self.assertEqual(tick['links']['laptop-1']['s'], 'live')
+            self.assertEqual(list(tick['links']), expected_keys)
+            self.assertEqual(tick['links'][ws0]['s'], 'live')
             self.assertEqual(tick['links']['fold']['s'], 'warning')
-            self.assertEqual(tick['links']['laptop-2']['s'], 'offline')
-            self.assertEqual(tick['links']['edge']['s'], 'live')
+            self.assertEqual(tick['links'][ws1]['s'], 'offline')
+            if gateway_enabled:
+                self.assertEqual(tick['links']['edge']['s'], 'live')
+            else:
+                self.assertNotIn('edge', tick['links'])
             # Compact wire payload budget (~200-350 bytes per 2 s tick, well under 1 kB/s).
             encoded = link_latency._encode_ndjson(tick)
             self.assertLess(len(encoded), 400)
@@ -5227,8 +5236,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
             now_m[0] += 32.0
             now_w[0] += 32.0
             rec = await sampler.sample_once()
-            self.assertEqual(rec['links']['laptop-2']['s'], 'live')
-            self.assertEqual(rec['links']['laptop-2']['m'], 22.0)
+            self.assertEqual(rec['links'][ws1]['s'], 'live')
+            self.assertEqual(rec['links'][ws1]['m'], 22.0)
 
             # Bounded 150-sample history + fixture CPU budget check (< 0.2% of one core across 20 s window).
             cpu_start = time.process_time()
@@ -5242,7 +5251,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
             self.assertLess(cpu_pct_of_core, 0.2, f'fixture sampler CPU {cpu_pct_of_core:.4f}% exceeded 0.2% budget')
 
             snap = sampler.snapshot_payload()
-            for key in ('laptop-1', 'laptop-2', 'fold', 'edge'):
+            self.assertEqual(list(snap['links']), expected_keys)
+            for key in expected_keys:
                 self.assertEqual(len(snap['links'][key]['samples']), link_latency.MAX_SAMPLES)
 
             # Explicit unavailable on daemon refusal.
@@ -5253,7 +5263,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
             ref_tick = await refused_sampler.sample_once()
             self.assertEqual(ref_tick['status'], 'unavailable')
             self.assertEqual(ref_tick['reason'], 'permission_denied')
-            for key in ('laptop-1', 'laptop-2', 'fold', 'edge'):
+            self.assertEqual(list(ref_tick['links']), expected_keys)
+            for key in expected_keys:
                 self.assertEqual(ref_tick['links'][key]['s'], 'unavailable')
                 self.assertIsNone(ref_tick['links'][key]['m'])
 

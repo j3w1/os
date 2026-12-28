@@ -194,7 +194,7 @@ jobs:
             --lift-step1-lock
 
   second_settings:
-    name: Second settings (${{ matrix.variant }})
+    name: Second settings (${{ matrix.variant }}, part ${{ matrix.part }}/2)
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     needs: coverage
     runs-on: ubuntu-24.04
@@ -203,6 +203,7 @@ jobs:
       fail-fast: false
       matrix:
         variant: [no-gateway, with-gateway]
+        part: [1, 2]
     steps:
       - *checkout
       - *python
@@ -224,7 +225,7 @@ jobs:
           cp kit/browser/engine/{package.json,package-lock.json} "$RUNNER_TEMP/engine/"
           npm --prefix "$RUNNER_TEMP/engine" ci --ignore-scripts --omit=dev --no-audit --no-fund
       - *dependencies
-      - name: Run grow-only c1 module list under second settings (${{ matrix.variant }})
+      - name: Run enrolled c1 modules under second settings (${{ matrix.variant }}, part ${{ matrix.part }}/2)
         timeout-minutes: 18
         env:
           OM_BROWSER_ENGINE_REQUIRED: '1'
@@ -232,19 +233,20 @@ jobs:
         run: >-
           python3 tools/c1-second-settings.py run
           --variant "${{ matrix.variant }}"
+          --part "${{ matrix.part }}"
           --jobs 4
           --baseline-planned "$RUNNER_TEMP/inventory/tests-planned.txt"
           --baseline-skipped "$RUNNER_TEMP/inventory/tests-skipped.json"
-          --timings-out "$RUNNER_TEMP/c1-${{ matrix.variant }}.json"
+          --timings-out "$RUNNER_TEMP/c1-${{ matrix.variant }}-p${{ matrix.part }}.json"
       - name: Show failures, skips and the ten slowest tests
         if: ${{ !cancelled() }}
-        run: python3 tools/ci-groups.py "$RUNNER_TEMP/c1-${{ matrix.variant }}.json"
+        run: python3 tools/ci-groups.py "$RUNNER_TEMP/c1-${{ matrix.variant }}-p${{ matrix.part }}.json"
       - name: Save second-settings timings
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: c1-${{ matrix.variant }}-${{ github.run_id }}-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/c1-${{ matrix.variant }}.json
+          name: c1-${{ matrix.variant }}-p${{ matrix.part }}-${{ github.run_id }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/c1-${{ matrix.variant }}-p${{ matrix.part }}.json
           if-no-files-found: error
           retention-days: 14

@@ -866,7 +866,8 @@ class PreviewsChromium(PreviewHarness):
                 with (patch.object(previews, 'LOCAL_REG', initial_reg),
                       patch.object(previews, 'MONITOR_STORAGE_PATH', initial_storage),
                       patch.object(previews, 'read_registry', side_effect=read_frame_registry),
-                      patch.object(previews.om_core, 'iso_now', return_value=now)):
+                      patch.object(previews.om_core, 'iso_now', return_value=now),
+                      patch.object(server.om_core, 'TIME_ZONE', 'Asia/Shanghai')):
                     proc = await asyncio.create_subprocess_exec(
                         'node', 'tests/ui/previews.mjs', origin, scenario, om_core.PREVIEW_DOMAIN, om_core.DOMAIN,
                         cwd=support.ROOT,

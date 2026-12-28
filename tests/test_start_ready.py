@@ -4813,7 +4813,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         launcher_return: dict | None = None,
         lead_run: str | None = None,
     ):
-        repo_slug = f'j3w1/{project}'
+        repo_slug = f'{c.GITHUB_USER}/{project}'
         issues = [_gh_issue(2, f'{project} issue 2', ['ready'], repo=repo_slug)] if gh_issues is None else gh_issues
         objs = [] if pod_objectives is None else pod_objectives
         terms = [] if live_terminals is None else live_terminals
@@ -4917,7 +4917,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         return {
             'schema': start_ready.RECORD_SCHEMA,
             'project': project,
-            'repository': f'j3w1/{project}',
+            'repository': f'{c.GITHUB_USER}/{project}',
             'issue': issue_num,
             'task_slug': f'issue-{issue_num}',
             'worktree': str(self.worktrees_root / project / f'issue-{issue_num}'),
@@ -4962,11 +4962,11 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
     def test_255_c1_projects_have_separate_folders_and_same_issue_number_never_collides(self):
         env_a, _, launcher_a = self._project_env(
             project='alpha',
-            gh_issues=[_gh_issue(7, 'Alpha issue seven', ['ready'], repo='j3w1/alpha')],
+            gh_issues=[_gh_issue(7, 'Alpha issue seven', ['ready'], repo=f'{c.GITHUB_USER}/alpha')],
         )
         env_b, _, launcher_b = self._project_env(
             project='beta',
-            gh_issues=[_gh_issue(7, 'Beta issue seven', ['ready'], repo='j3w1/beta')],
+            gh_issues=[_gh_issue(7, 'Beta issue seven', ['ready'], repo=f'{c.GITHUB_USER}/beta')],
         )
 
         code_a, res_a = start_ready.run_start_issue(7, env=env_a)
@@ -5002,7 +5002,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
             )
             before_bytes[path] = path.read_bytes()
 
-        issue = _gh_issue(2, 'OS ready issue two', ['ready'], repo='j3w1/os')
+        issue = _gh_issue(2, 'OS ready issue two', ['ready'], repo=f'{c.GITHUB_USER}/os')
         path_wt = self.worktrees_root / 'os' / 'issue-2'
         terminal = {
             'handle': 'term_os-2', 'incarnationId': 'inc_os_2', 'ptyId': 'pty_os_2',
@@ -5152,8 +5152,8 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
 
         # Unidentifiable damaged flat record blocks #23 in another project too, while #25 starts there.
         beta_issues = [
-            _gh_issue(23, 'Beta issue 23', ['ready'], repo='j3w1/beta'),
-            _gh_issue(25, 'Beta issue 25', ['ready'], repo='j3w1/beta'),
+            _gh_issue(23, 'Beta issue 23', ['ready'], repo=f'{c.GITHUB_USER}/beta'),
+            _gh_issue(25, 'Beta issue 25', ['ready'], repo=f'{c.GITHUB_USER}/beta'),
         ]
         env_beta, _, launcher_beta = self._project_env(project='beta', gh_issues=beta_issues)
         rc_b23, res_b23 = start_ready.run_start_issue(23, env=env_beta)
@@ -5295,7 +5295,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
 
                 env, _, launcher = self._project_env(
                     project=project,
-                    gh_issues=[_gh_issue(50, 'Blocked by unsafe folder', ['ready'], repo=f'j3w1/{project}')],
+                    gh_issues=[_gh_issue(50, 'Blocked by unsafe folder', ['ready'], repo=f'{c.GITHUB_USER}/{project}')],
                 )
                 env.state_dir = case_state
                 patch_ctx = (
@@ -5426,7 +5426,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         beta_lead = 'run_betalead123456'
         env_beta, _, _ = self._project_env(
             project='beta',
-            gh_issues=[_gh_issue(61, 'Beta ready', ['ready'], repo='j3w1/beta')],
+            gh_issues=[_gh_issue(61, 'Beta ready', ['ready'], repo=f'{c.GITHUB_USER}/beta')],
             lead_run=beta_lead,
         )
         _mon_b, monitor_b, _store_b, mails_b, _deliver_b = self._watch_fixture(project='beta', lead_run=beta_lead)

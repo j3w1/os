@@ -2021,7 +2021,8 @@ class AgentsRealServerChromiumTests(tbu.Harness):
 
         with patch.object(server, 'OM_COMMS_PATH', comms_path), \
              patch.object(server, 'OM_ROSTER_PATH', roster_path), \
-             patch.object(server, 'OM_PROJECTION_PATH', pub_path):
+             patch.object(server, 'OM_PROJECTION_PATH', pub_path), \
+             patch.object(server.om_core, 'TIME_ZONE', 'Asia/Shanghai'):
             report = await self._run_real_driver('real-live', {
                 'socketPath': str(self.sock_path),
                 'host': tbu.HOST,
