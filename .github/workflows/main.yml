@@ -87,8 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo useradd -m -d /home/alex alex
-          sudo install -d -m 0755 /etc/om
-          sudo tee /etc/om/settings.toml >/dev/null <<'TOML'
+          sudo tee "$RUNNER_TEMP/c1-settings.toml" >/dev/null <<'TOML'
           owner_name = "alex"
           linux_user = "alex"
           home = "/home/alex"
@@ -151,17 +150,19 @@ jobs:
           home_device = ""
           swap = false
           TOML
-          sudo chown root:root /etc/om/settings.toml
-          sudo chmod 0644 /etc/om/settings.toml
+          sudo chown root:root "$RUNNER_TEMP/c1-settings.toml"
+          sudo chmod 0644 "$RUNNER_TEMP/c1-settings.toml"
           mkdir -p "$RUNNER_TEMP/c1-lift"
           cat >"$RUNNER_TEMP/c1-lift/sitecustomize.py" <<'PY'
-          import os, sys
+          import os, pathlib, sys
           _kit = os.path.join(os.getcwd(), 'kit', 'lib')
           if os.path.isdir(_kit) and _kit not in sys.path:
               sys.path.insert(0, _kit)
           try:
               import om_settings as _s
               _s._check_step1_compatibility = lambda _data: []
+              if os.environ.get('OM_C1_SETTINGS_FILE'):
+                  _s.SETTINGS_PATH = pathlib.Path(os.environ['OM_C1_SETTINGS_FILE'])
           except Exception:
               pass
           PY
@@ -172,6 +173,7 @@ jobs:
           SUBJECT: *subject
           MODULES: ${{ inputs.modules }}
           PYTHONPATH: ${{ runner.temp }}/c1-lift
+          OM_C1_SETTINGS_FILE: ${{ runner.temp }}/c1-settings.toml
           OM_BROWSER_ENGINE_REQUIRED: '1'
           OM_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
         run: |
