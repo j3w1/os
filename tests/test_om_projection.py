@@ -414,8 +414,12 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                              {'os#183', 'os#205'})
             self.assertEqual({row['id'] for row in full['work'] if row.get('pod_hold')}, {'os#183'})
             held = rows['os#183']
+            rep_short = support.configured_time(
+                datetime.datetime.fromtimestamp(NOW - 60, datetime.timezone.utc),
+                now=datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc),
+            ).short
             self.assertEqual((held['holder'], held['report_reason'], held['report_short']),
-                             ('Coordinator', report['reason'], '11:59'))
+                             ('Coordinator', report['reason'], rep_short))
             self.assertEqual(rows['os#205']['stage'], 'paused')
             self.assertNotIn('report_state', rows['os#205'])
             self.assertEqual(rows['os#362']['stage'], 'backlog')
@@ -3160,7 +3164,9 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertEqual(badge['fresh_until'], cl['fresh_until'])
             self.assertEqual(cl['weekly']['used_percent'], 13.0)
             self.assertEqual(set(cl['weekly']), {'used_percent', 'resets_at', 'expired'})
-            self.assertTrue(cl['weekly']['resets_at'].endswith('+08:00'))
+            self.assertTrue(cl['weekly']['resets_at'].endswith(
+                support.configured_time(datetime.datetime.fromisoformat(cl['weekly']['resets_at'])).offset
+            ))
             self.assertEqual(cl['fable_weekly']['used_percent'], 4.0)
             self.assertIsNone(cl['session'])
             self.assertEqual(cl['stop_percent'], 99)
@@ -4463,17 +4469,17 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
                 wt = by_wt['os/subsec-review']
                 self.assertEqual(len(wt['rounds']), 2)
                 self.assertEqual(wt['rounds'][0]['tokens'], 660)
-                self.assertEqual(wt['rounds'][0]['review_started_at'],
-                                 datetime.datetime.fromtimestamp(r1_start, CHINA).isoformat(timespec='auto'))
-                self.assertEqual(wt['rounds'][0]['review_ended_at'],
-                                 datetime.datetime.fromtimestamp(r1_end, CHINA).isoformat(timespec='auto'))
-                self.assertIn('.250000+08:00', wt['rounds'][0]['review_started_at'])
-                self.assertIn('.750500+08:00', wt['rounds'][0]['review_ended_at'])
+                r1s = support.configured_time(datetime.datetime.fromtimestamp(r1_start, datetime.timezone.utc))
+                r1e = support.configured_time(datetime.datetime.fromtimestamp(r1_end, datetime.timezone.utc))
+                r2s = support.configured_time(datetime.datetime.fromtimestamp(r2_start, datetime.timezone.utc))
+                r2e = support.configured_time(datetime.datetime.fromtimestamp(r2_end, datetime.timezone.utc))
+                self.assertEqual(wt['rounds'][0]['review_started_at'], r1s.iso)
+                self.assertEqual(wt['rounds'][0]['review_ended_at'], r1e.iso)
+                self.assertIn(f'.250000{r1s.offset}', wt['rounds'][0]['review_started_at'])
+                self.assertIn(f'.750500{r1e.offset}', wt['rounds'][0]['review_ended_at'])
                 self.assertEqual(wt['rounds'][1]['tokens'], 560)
-                self.assertEqual(wt['rounds'][1]['review_started_at'],
-                                 datetime.datetime.fromtimestamp(r2_start, CHINA).isoformat(timespec='seconds'))
-                self.assertEqual(wt['rounds'][1]['review_ended_at'],
-                                 datetime.datetime.fromtimestamp(r2_end, CHINA).isoformat(timespec='seconds'))
+                self.assertEqual(wt['rounds'][1]['review_started_at'], r2s.iso)
+                self.assertEqual(wt['rounds'][1]['review_ended_at'], r2e.iso)
 
     def test_task_backed_lead_slug_keeps_task_metrics_while_verified_standing_seats_stay_excluded(self):
         import om_admin_store as st
@@ -4717,8 +4723,32 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
     def _history_759() -> dict:
         """The shape of the production hourly history (#759): 138 hourly rows over seven China days, a 3 h
         sampler outage on the last day, the agy pools unread for 21 h, early resets for Codex and agy-gemini."""
+        from zoneinfo import ZoneInfo
+        import om_settings
+
         path = pathlib.Path(__file__).resolve().parent / 'fixtures/quota-history-759.json'
-        return json.loads(path.read_text(encoding='utf-8'))
+        doc = json.loads(path.read_text(encoding='utf-8'))
+        tz_name = om_settings.core_snapshot()['time_zone']
+        if tz_name == 'Asia/Shanghai':
+            return doc
+        # Re-anchor the fixture onto the configured zone's own day and hour borders (no expected-number shifting).
+        src_tz = ZoneInfo('Asia/Shanghai')
+        dst_tz = ZoneInfo(tz_name)
+
+        def reanchor(ts):
+            if not isinstance(ts, (int, float)):
+                return ts
+            wall = datetime.datetime.fromtimestamp(ts, src_tz)
+            return wall.replace(tzinfo=dst_tz).timestamp()
+
+        for row in doc['samples']:
+            row['sampled_at'] = reanchor(row['sampled_at'])
+            for point in (*row.get('pools', {}).values(), row.get('fable_weekly')):
+                if isinstance(point, dict):
+                    for key in ('updated_at', 'resets_at'):
+                        if key in point:
+                            point[key] = reanchor(point[key])
+        return doc
 
     # China day -> sum of positive same-window hourly deltas, from the fixture rows (see the arithmetic in comments).
     HISTORY_759_DAYS = ['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26']
@@ -4759,10 +4789,11 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
 
         # Unobserved runs: the 21 h agy outage touches both days, the 3.5 h sampler outage only the last one.
         by_day = {r['date']: r for r in rows}
-        agy_run = [['2026-11-25T18:16:29+08:00', '2026-11-26T14:57:38+08:00']]
+        zt = support.configured_time(datetime.datetime(2026, 11, 25, 12, 0, tzinfo=datetime.timezone.utc))
+        agy_run = [[f'2026-11-25T18:16:29{zt.offset}', f'2026-11-26T14:57:38{zt.offset}']]
         self.assertEqual(by_day['2026-11-25']['partial_pools'], ['agy_gemini', 'agy_claude'])
         self.assertEqual(by_day['2026-11-25']['gap_spans'], {'agy_gemini': agy_run, 'agy_claude': agy_run})
-        outage = [['2026-11-26T06:25:02+08:00', '2026-11-26T09:58:20+08:00']]
+        outage = [[f'2026-11-26T06:25:02{zt.offset}', f'2026-11-26T09:58:20{zt.offset}']]
         self.assertEqual(by_day['2026-11-26']['partial_pools'], ['claude', 'codex', 'agy_gemini', 'agy_claude'])
         self.assertEqual(by_day['2026-11-26']['gap_spans']['claude'], outage)
         for earlier in self.HISTORY_759_DAYS[:5]:
@@ -4770,8 +4801,8 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             self.assertNotIn('gap_spans', by_day[earlier])
         notes = [g for g in usage['gaps'] if g.startswith('Daily quota chart: no ')]
         self.assertEqual(len(notes), 2)
-        self.assertIn('no agy-gemini and agy-claude readings Wed 18:16 - Thu 14:57 China time (21 h)', notes[0])
-        self.assertIn('no claude-max and codex readings Thu 06:25 - Thu 09:58 China time (4 h)', notes[1])
+        self.assertIn(f'no agy-gemini and agy-claude readings Wed 18:16 - Thu 14:57{zt.suffix} (21 h)', notes[0])
+        self.assertIn(f'no claude-max and codex readings Thu 06:25 - Thu 09:58{zt.suffix} (4 h)', notes[1])
         self.assertTrue(all('never as zero' in g for g in notes))
 
     def test_production_history_publishes_the_same_days_in_the_sliced_usage_tab(self):
@@ -4811,7 +4842,8 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         self.assertEqual([r['codex_percent'] for r in usage['per_day']], self.HISTORY_759_CODEX)
         self.assertEqual([r['agy_gemini_percent'] for r in usage['per_day']], self.HISTORY_759_GEMINI)
         self.assertEqual([r['agy_claude_percent'] for r in usage['per_day']], self.HISTORY_759_CLAUDE_GPT)
-        self.assertEqual(usage['per_day'][-2]['gap_spans']['agy_claude'][0][0], '2026-11-25T18:16:29+08:00')
+        zt = support.configured_time(datetime.datetime(2026, 11, 25, 12, 0, tzinfo=datetime.timezone.utc))
+        self.assertEqual(usage['per_day'][-2]['gap_spans']['agy_claude'][0][0], f'2026-11-25T18:16:29{zt.offset}')
         self.assertEqual(published['board']['build'][0]['usage']['per_day'], usage['per_day'])
 
     def test_unobserved_pool_stays_none_and_never_becomes_a_zero_or_bridged_bar(self):

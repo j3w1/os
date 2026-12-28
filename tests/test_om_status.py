@@ -361,8 +361,12 @@ class ReleaseHistoryTests(unittest.TestCase):
         match = self.dev_op('4.6.2', 'a' * 40, '2026-11-17T16:05:00Z', 'op-000000000003')
         current = status._release_history(dev, [other, wrong])
         self.assertIsNone(current['current']['dev']['date'])
+        import datetime as dt
         joined = status._release_history(dev, [other, match])
-        self.assertEqual(joined['current']['dev']['date'], '2026-11-18')
+        self.assertEqual(
+            joined['current']['dev']['date'],
+            support.configured_time(dt.datetime.fromisoformat('2026-11-17T16:05:00Z')).date,
+        )
         self.assertEqual(joined['current']['dev']['manifest_digest'], 'b' * 64)
         self.assertEqual([r['commit'] for r in joined['history']['dev']], ['c' * 40])
         later = self.dev_op('4.6.3', 'd' * 40, '2026-11-20T00:00:00Z', 'op-000000000006')
@@ -381,8 +385,12 @@ class ReleaseHistoryTests(unittest.TestCase):
         tx = dict(id='c' * 32, role='dev', status='complete', source_sha='a' * 12,
                   to_version='4.6.2', manifest_sha256='b' * 64,
                   completed_at='2026-11-19T16:00:00Z', updated_at='2026-11-25T00:00:00Z')
+        import datetime as dt
         read = lambda record: status._release_history(dev, None, record)['current']['dev']
-        self.assertEqual(read(tx)['date'], '2026-11-20')
+        self.assertEqual(
+            read(tx)['date'],
+            support.configured_time(dt.datetime.fromisoformat(tx['completed_at'])).date,
+        )
         for mismatch in (dict(source_sha='d' * 12), dict(manifest_sha256='e' * 64),
                          dict(role='edge'), dict(status='failed'), dict(completed_at=None)):
             with self.subTest(mismatch=mismatch):
@@ -1274,19 +1282,24 @@ class StatusTests(unittest.TestCase):
                  self.edge_read('edge.health', '4.6.162', '2026-11-14T01:11:00+00:00', state='failed'),
                  self.edge_read('edge.health', 'not-a-version', '2026-11-14T01:12:00+00:00'),
                  self.edge_read('edge.preview.list', '4.6.163', '2026-11-14T01:13:00+00:00')]
+        import datetime as dt
+        t0 = support.configured_time(dt.datetime.fromisoformat('2026-11-13T20:00:00+00:00'))
+        t1 = support.configured_time(dt.datetime.fromisoformat('2026-11-14T01:06:39.272620+00:00'))
+        t2 = support.configured_time(dt.datetime.fromisoformat('2026-11-14T01:11:00+00:00'))
+        t3 = support.configured_time(dt.datetime.fromisoformat('2026-11-14T01:12:00+00:00'))
         lines = self.lines(dev, reads[:2])
-        self.assertEqual(lines[0], 'Dev 4.6.161 · Gateway 4.6.160 observed by edge.health on Nov 14 at 09:06 China time')
+        self.assertEqual(lines[0], f'Dev 4.6.161 · Gateway 4.6.160 observed by edge.health on {t1.month_day} at {t1.hhmm}{t1.suffix}')
         observed = status.gateway_reading(reads[:2], self.EDGE)
         self.assertEqual((observed[0].isoformat(), *observed[1:]),
-                         ('2026-11-14T09:06:39.272620+08:00', '4.6.160', 'op-000000000002'))
+                         (t1.iso, '4.6.160', 'op-000000000002'))
         same = self.lines(dict(dev, version='4.6.160'), reads[:2])[0]
-        self.assertEqual(same, 'Dev 4.6.160 · Gateway 4.6.160 observed by edge.health on Nov 14 at 09:06 China time')
+        self.assertEqual(same, f'Dev 4.6.160 · Gateway 4.6.160 observed by edge.health on {t1.month_day} at {t1.hhmm}{t1.suffix}')
         found = self.lines(dev, reads[:1])[0]
-        self.assertEqual(found, 'Dev 4.6.161 · Gateway 4.6.159 observed by edge.health on Nov 14 at 04:00 China time')
-        for attempts, clock in ((reads[:3], '09:11'), (reads, '09:12'), (reads[:2] + [reads[1]], '09:06')):
-            with self.subTest(clock=clock):
+        self.assertEqual(found, f'Dev 4.6.161 · Gateway 4.6.159 observed by edge.health on {t0.month_day} at {t0.hhmm}{t0.suffix}')
+        for attempts, t_exp in ((reads[:3], t2), (reads, t3), (reads[:2] + [reads[1]], t1)):
+            with self.subTest(clock=t_exp.hhmm):
                 self.assertEqual(self.lines(dev, attempts)[0],
-                                 f'Dev 4.6.161 · Gateway version unknown (last attempt Nov 14 at {clock} China time)')
+                                 f'Dev 4.6.161 · Gateway version unknown (last attempt {t_exp.month_day} at {t_exp.hhmm}{t_exp.suffix})')
         # Only observations for the accepted target count. An unusable timestamp cannot establish order.
         foreign = self.edge_read('edge.health', '4.6.170', '2026-11-14T02:00:00+00:00',
                                  edge=dict(self.EDGE, address='198.51.100.11'))
@@ -1407,11 +1420,13 @@ class StatusTests(unittest.TestCase):
 
     def test_the_digest_is_eight_lines_at_most_with_two_needs_rows_versions_and_finished_operations(self):
         import datetime
-        now = datetime.datetime(2026, 11, 13, 1, 0, tzinfo=datetime.timezone.utc).timestamp()
+        now_dt = datetime.datetime(2026, 11, 13, 1, 0, tzinfo=datetime.timezone.utc)
+        now = now_dt.timestamp()
         result = status.generate(self.worst_case, now=now)
         digest = result['digest'].splitlines()
         self.assertEqual(len(digest), 8)
-        self.assertEqual(digest[0], 'OS status — Nov 13 09:00 China time')
+        t = support.configured_time(now_dt)
+        self.assertEqual(digest[0], f'OS status — {t.month_day} {t.hhmm}{t.suffix}')
         self.assertTrue(digest[1].startswith(f'Needs {OWNER_NAME} 1/3: [request oq-1; Telegram card 41] test/job1: Question 1?'))
         self.assertTrue(digest[2].startswith(f'Needs {OWNER_NAME} 2/3: [request oq-2; Telegram card 42] test/job2: Question 2?'))
         self.assertNotIn('oq-3', result['digest'])
@@ -3896,15 +3911,34 @@ class OrcaQuotaReaderTests(unittest.TestCase):
         # The real history shape (tests/fixtures/quota-history-759.json: four pools plus fable_weekly), Nov 24 00:00
         # to Nov 25 02:59, with one change: the 00:59 poll on Nov 25 still carries Claude's 23:58 stamp from Nov 24,
         # and Claude's next reading is stamped 01:20, 82 minutes later: a missed hour, not a coverage gap.
+        from zoneinfo import ZoneInfo
+        import om_settings
+
         doc = json.loads((support.ROOT / 'tests/fixtures/quota-history-759.json').read_text(encoding='utf-8'))
+        tz_name = om_settings.core_snapshot()['time_zone']
+        src_tz = ZoneInfo('Asia/Shanghai')
+        dst_tz = ZoneInfo(tz_name)
         rows = [copy.deepcopy(r) for r in doc['samples'] if '2026-11-24T00' <= r['hour'] <= '2026-11-25T02']
-        cached = dt.datetime(2026, 11, 24, 23, 58, 12, tzinfo=status.CHINA).timestamp()
+        if tz_name != 'Asia/Shanghai':
+            def reanchor(ts):
+                if not isinstance(ts, (int, float)):
+                    return ts
+                return dt.datetime.fromtimestamp(ts, src_tz).replace(tzinfo=dst_tz).timestamp()
+
+            for r in rows:
+                r['sampled_at'] = reanchor(r['sampled_at'])
+                for point in (*r.get('pools', {}).values(), r.get('fable_weekly')):
+                    if isinstance(point, dict):
+                        for key in ('updated_at', 'resets_at'):
+                            if key in point:
+                                point[key] = reanchor(point[key])
+        cached = dt.datetime(2026, 11, 24, 23, 58, 12, tzinfo=dst_tz).timestamp()
         first = next(r for r in rows if r['hour'] == '2026-11-25T00')
         for point in (first['pools']['claude-max'], first['fable_weekly']):
             point['updated_at'] = cached
         after = next(r for r in rows if r['hour'] == '2026-11-25T01')
         for point in (after['pools']['claude-max'], after['fable_weekly']):
-            point['updated_at'] = dt.datetime(2026, 11, 25, 1, 20, tzinfo=status.CHINA).timestamp()
+            point['updated_at'] = dt.datetime(2026, 11, 25, 1, 20, tzinfo=dst_tz).timestamp()
         pools = ('claude-max', 'codex', 'agy-gemini', 'agy-claude')
         now = rows[-1]['sampled_at'] + 60.0
 
@@ -3943,9 +3977,12 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
     def test_history_validates_persisted_clocks_and_counts_each_stored_hour_once(self):
         import datetime as dt
+        from zoneinfo import ZoneInfo
         import om_orca_quota as oq
+        import om_settings
 
-        now = dt.datetime(2026, 11, 21, 0, 3, tzinfo=status.CHINA).timestamp()
+        tz = ZoneInfo(om_settings.core_snapshot()['time_zone'])
+        now = dt.datetime(2026, 11, 21, 0, 3, tzinfo=tz).timestamp()
         reset = now + 3600
         point = {'used_percent': 20, 'resets_at': reset, 'updated_at': now}
         row = {'hour': '2026-11-21T00', 'day': '2026-11-21', 'sampled_at': now,
@@ -3974,6 +4011,40 @@ class OrcaQuotaReaderTests(unittest.TestCase):
                 with self.subTest(sample=bad):
                     unavailable = read(bad)
                     self.assertFalse(unavailable['available'])
+
+    def test_daily_usage_preserves_both_repeated_hours_across_berlin_october_clock_change(self):
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+        import om_orca_quota as oq
+        import om_settings
+
+        berlin = ZoneInfo('Europe/Berlin')
+        # Sunday 2026-10-25 in Europe/Berlin is a 25-hour fall-back day (02:00+02:00 and 02:00+01:00).
+        start_utc = dt.datetime(2026, 10, 24, 22, 5, tzinfo=dt.timezone.utc)  # 2026-10-25 00:05+02:00
+        reset_ts = (start_utc + dt.timedelta(days=5)).timestamp()
+        samples = []
+        for idx in range(25):
+            at = start_utc + dt.timedelta(hours=idx)
+            local = at.astimezone(berlin)
+            ts = at.timestamp()
+            point = {'used_percent': float(10 + idx), 'resets_at': reset_ts, 'updated_at': ts}
+            samples.append({
+                'hour': local.strftime('%Y-%m-%dT%H'),
+                'day': local.strftime('%Y-%m-%d'),
+                'sampled_at': ts,
+                'pools': {'claude-max': dict(point), 'codex': dict(point)},
+            })
+        now = (start_utc + dt.timedelta(hours=24, minutes=30)).timestamp()
+        with patch.object(om_settings, 'core_snapshot',
+                          return_value=dict(om_settings.fallback_values(), time_zone='Europe/Berlin')):
+            days = oq.summarize_daily_usage(samples, now=now)
+        self.assertEqual([d['day'] for d in days], ['2026-10-25'])
+        day = days[0]
+        self.assertEqual(day['sample_count'], 25)
+        self.assertEqual(day['pools']['claude-max']['used_percent'], 24.0)
+        self.assertFalse(day['pools']['claude-max']['partial_coverage'])
+        self.assertEqual(day['pools']['codex']['used_percent'], 24.0)
+        self.assertFalse(day['pools']['codex']['partial_coverage'])
                     self.assertEqual(unavailable['code'], 'invalid')
 
     @staticmethod
@@ -5659,7 +5730,8 @@ class ObservePodLocalTests(unittest.TestCase):
             self.assertEqual(fc['claude-max']['used'], 41.0)
             self.assertAlmostEqual(fc['claude-max']['rate'], 0.5, places=4)
             self.assertAlmostEqual(fc['claude-max']['resetIn'], 89.0, places=3)
-            self.assertEqual(fc['claude-max']['reset'], 'Mon 09:00')
+            self.assertEqual(fc['claude-max']['reset'],
+                             support.configured_time(dt.datetime.fromtimestamp(reset_cl, dt.timezone.utc)).day_hhmm)
             self.assertIs(fc['claude-max']['outBefore'], False)
             self.assertAlmostEqual(fc['claude-max']['atReset'], 85.5, places=4)
             self.assertNotIn('out', fc['claude-max'])
@@ -5669,7 +5741,8 @@ class ObservePodLocalTests(unittest.TestCase):
             self.assertAlmostEqual(fc['codex']['rate'], 1.0, places=4)
             self.assertIs(fc['codex']['outBefore'], True)
             self.assertEqual(fc['codex']['atReset'], 100.0)
-            self.assertEqual(fc['codex']['out'], 'Sat 14:00')
+            self.assertEqual(fc['codex']['out'],
+                             support.configured_time(dt.datetime.fromtimestamp(t_now + 46 * 3600, dt.timezone.utc)).day_hhmm)
             self.assertEqual(fc['codex']['before'], '31h')
 
             # a6 finding 1: strictly newer provider timestamp in trusted history suppresses forecast

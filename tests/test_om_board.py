@@ -10014,9 +10014,22 @@ class ProjectionTests(unittest.TestCase):
         read.idle_sender = Mock(return_value=True)
         row = by_id(board.page(status.generate(read, now=NOW)['board'])['work'])['os#183']
         self.assertEqual((row['status'], row['work_state']), ('Blocked', 'in-review'))
-        self.assertEqual((row['work_changed_short'], row['report_short']), ('11:58', '11:59'))
+        now_dt = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)
+        self.assertEqual(
+            (row['work_changed_short'], row['report_short']),
+            (
+                support.configured_time(datetime.datetime.fromtimestamp(NOW - 120, datetime.timezone.utc), now=now_dt).short,
+                support.configured_time(datetime.datetime.fromtimestamp(NOW - 60, datetime.timezone.utc), now=now_dt).short,
+            ),
+        )
         self.assertEqual((row['report_reason'], row['blocker'], row['unblocker']),
                          ('Review is waiting.', 'The fixture is missing.', 'Supply the fixture.'))
+        # Keep literal China-time assertions for the board area with Asia/Shanghai set openly.
+        import om_settings
+        with patch.object(om_settings, 'core_snapshot',
+                          return_value=dict(om_settings.fallback_values(), time_zone='Asia/Shanghai')):
+            cn_row = by_id(board.page(status.generate(read, now=NOW)['board'])['work'])['os#183']
+            self.assertEqual((cn_row['work_changed_short'], cn_row['report_short']), ('11:58', '11:59'))
 
     def test_ambiguous_pod_run_and_objective_cannot_validate_reports(self):
         objective = readings()('pod')[0]
@@ -10094,7 +10107,11 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(snapshot(NOW + 300, ValueError('Unread'))['status'], 'Unknown')
         self.assertNotEqual(snapshot(NOW + 600, [row], dict(observed, at=NOW + 626))['status'], 'Silent')
         silent = snapshot(NOW + 600, [row], dict(observed, at=NOW + 627))
-        self.assertEqual((silent['status'], silent['silent_short']), ('Silent', '12:00'))
+        silent_short = support.configured_time(
+            datetime.datetime.fromtimestamp(NOW + 27, datetime.timezone.utc),
+            now=datetime.datetime.fromtimestamp(NOW + 600, datetime.timezone.utc),
+        ).short
+        self.assertEqual((silent['status'], silent['silent_short']), ('Silent', silent_short))
         self.assertEqual(snapshot(NOW + 900, [row], dict(observed, state='working', quiet=None, at=NOW + 901))['status'],
                          'Working')
         self.assertNotEqual(snapshot(NOW + 1200, [row], dict(observed, at=NOW + 1201))['status'], 'Silent')
@@ -10220,8 +10237,12 @@ class ProjectionTests(unittest.TestCase):
         read = readings(pod=[row], work=[task], **{'idle-reports': {item['id']: report}})
         read.observe_pod = Mock(return_value={'holder': (pane, 'runtime-fixture', 1), 'state': 'working'})
         result = by_id(board.page(status.generate(read, now=NOW)['board'])['work'])['os#183']
+        rep_short = support.configured_time(
+            datetime.datetime.fromtimestamp(NOW + 20, datetime.timezone.utc),
+            now=datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc),
+        ).short
         self.assertEqual((result['status'], result.get('report_at'), result['report_short']),
-                         ('Blocked', NOW + 20, '12:00'))
+                         ('Blocked', NOW + 20, rep_short))
         self.assertEqual((result['blocker'], result['unblocker']), ('Missing input.', 'Supply the input.'))
 
     def test_unexpected_pod_observation_error_keeps_the_other_rows(self):
@@ -10532,7 +10553,15 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(row['blocker'], 'A fixture is missing.')
         self.assertEqual(row['next'], 'Reviewer supplies the fixture.')
         self.assertEqual(row['why'], 'Make the names consistent.')
-        self.assertEqual((row['opened_short'], row['changed_short'], row['report_short']), ('04:33', '11:58', '11:59'))
+        now_dt = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)
+        self.assertEqual(
+            (row['opened_short'], row['changed_short'], row['report_short']),
+            (
+                support.configured_time(datetime.datetime.fromisoformat('2026-11-13T20:33:00Z'), now=now_dt).short,
+                support.configured_time(datetime.datetime.fromisoformat('2026-11-14T03:58:00Z'), now=now_dt).short,
+                support.configured_time(datetime.datetime.fromtimestamp(NOW - 60, datetime.timezone.utc), now=now_dt).short,
+            ),
+        )
         self.assertEqual(row['holder'], 'Coordinator')
         self.assertIs(row['pod_hold'], True)
         read.idle_sender.return_value = None
@@ -10586,8 +10615,12 @@ class ProjectionTests(unittest.TestCase):
         row, _ = render(stale=False)
         self.assertIs(row['pod_objective'], True)
         self.assertIs(row['pod_hold'], True)
+        rep_short = support.configured_time(
+            datetime.datetime.fromtimestamp(NOW - 60, datetime.timezone.utc),
+            now=datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc),
+        ).short
         self.assertEqual((row['report_state'], row['report_reason'], row['report_short']),
-                         ('blocked', report['reason'], '11:59'))
+                         ('blocked', report['reason'], rep_short))
         self.assertEqual((row['holder'], row['holder_route'], row['who']), ('Coordinator', 'codex', 'lead'))
         self.assertNotIn(pane['handle'], json.dumps(row))
         self.assertNotIn(pane['incarnationId'], json.dumps(row))
@@ -12526,8 +12559,10 @@ class PageFieldTests(Fixture):
                              {**dict.fromkeys(('variant', 'branch', 'issue', 'issue_url', 'issue_title', 'last_active',
                                                'task_status', 'handle', 'handle_short', 'run', 'worktree_status'), ''),
                               'last_output_minutes': None}, row['node'])
-        self.assertEqual([(row['date'], row['at']) for row in found['releases']],
-                         [('', ''), ('', '2026-11-14T11:55:00+08:00')])
+        self.assertEqual(
+            [(row['date'], row['at']) for row in found['releases']],
+            [('', ''), ('', support.configured_time(datetime.datetime.fromisoformat('2026-11-14T11:55:00+08:00')).iso)],
+        )
         for row in found['steps']:
             self.assertEqual((row['order'], row['blocker']), (0, ''))
         done = by_id(found['work'])['os#407']
@@ -12565,7 +12600,8 @@ class PageFieldTests(Fixture):
         self.assertEqual([(r['id'], r['dev']) for r in rows],
                          [('OS 4.6.164', 'Installed'), ('ce-edge 4.6.163', '')])
         self.assertEqual(rows[1]['contains'], 'Gateway version observed by edge.health')
-        self.assertEqual(rows[1]['at'], '2026-11-14T11:55:00+08:00')
+        self.assertEqual(rows[1]['at'],
+                         support.configured_time(datetime.datetime.fromisoformat('2026-11-14T11:55:00+08:00')).iso)
         operations = readings()('operations')
         failed = dict(operations[-1], state='failed', updated_at='2026-11-14T03:58:00+00:00')
         self.refresh(operations=operations + [failed])
@@ -13883,7 +13919,7 @@ class TimelineTests(Fixture):
         self.assertNotIn('segments', tl)
 
     def test_overlapping_sources_precedence_observations_and_close_cutoff(self):
-        observed = datetime.datetime(2026, 11, 20, 12, tzinfo=status.CHINA).timestamp()  # 04:00:00Z
+        observed = datetime.datetime(2026, 11, 20, 4, tzinfo=datetime.timezone.utc).timestamp()  # 04:00:00Z
         # Source precedence: report hold > coordinator (report / newer different-state orca) > pod > operation.
         events = [
             board._event('operation', 'transition', '2026-11-20T00:30:00Z', 'running'),
@@ -14183,8 +14219,10 @@ class ReleaseHistoryPageTests(Fixture):
         self.assertEqual(payload['association'], 'version-only')
         self.assertEqual(payload['current']['dev'], dict(
             state='verified', version='4.6.238', commit='a' * 40, tree=None, manifest_digest='b' * 64,
-            date='2026-11-18', source='release-update-status.json', record='9' * 32))
-        self.assertEqual(by_id(page['releases'])['ce-edge 4.6.237']['at'], '2026-11-20T00:02:00+08:00')
+            date=support.configured_time(datetime.datetime.fromisoformat(transaction['completed_at'])).date,
+            source='release-update-status.json', record='9' * 32))
+        self.assertEqual(by_id(page['releases'])['ce-edge 4.6.237']['at'],
+                         support.configured_time(datetime.datetime.fromisoformat('2026-11-19T16:02:00Z')).iso)
         self.assertEqual([(r['version'], r['commit'], r['manifest_digest'], r['record']) for r in payload['history']['dev']],
                          [('4.6.237', 'e' * 40, 'f' * 64, 'op-000000000012'),
                           ('4.6.237', 'c' * 40, 'd' * 64, 'op-000000000011')])
