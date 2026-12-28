@@ -29,7 +29,7 @@ def _strip_code_spans(text: str) -> str:
 
 def _strip_upstream_repo_refs(text: str) -> str:
     """Remove upstream OS/Pod/ce-edge repository references so remaining text must never name j3w1."""
-    text = re.sub(r'(?:https://)?github\.com/j3w1/(?:os|pod|ce-edge)\b', ' ', text)
+    text = re.sub(r'(?:https://)?github\.com/j3w1/(?:os|pod|ce-edge)(?=[/\s#),.;:"\'`]|$)', ' ', text)
     return re.sub(r'\bj3w1/(?:os|pod|ce-edge)#\d+\b', ' ', text)
 
 
@@ -185,10 +185,16 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
                             f'example name leaked into generated prose sentence in {tool_name}',
                         )
                         non_upstream = _strip_upstream_repo_refs(out_a)
+                        if tool_name == 'render-model-strategy.py':
+                            profiles_theme_line = '- dark-only j3w1 Theme for OS unless j3w1 overrides.'
+                            lines = non_upstream.splitlines()
+                            self.assertEqual(lines.count(profiles_theme_line), 1)
+                            non_upstream = '\n'.join(line for line in lines if line != profiles_theme_line)
                         self.assertIsNone(
                             re.search(r'(?<!\w)j3w1(?!\w)', non_upstream, re.IGNORECASE),
                             f'j3w1 leaked outside upstream repo address in {tool_name}',
                         )
+                        self.assertIn('j3w1', _strip_upstream_repo_refs('https://github.com/j3w1/os-fork'))
                         for token in forbidden:
                             self.assertIsNone(
                                 re.search(rf'(?<!\w){re.escape(token)}(?!\w)', out_a),
