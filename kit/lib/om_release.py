@@ -3467,12 +3467,12 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                     import om_hold
                     if stage is not None:
                         lane.record_candidate(lane_prepared, stage)
-                    om_hold.assert_no_hold('release.promote')
                     try:
+                        om_hold.assert_no_hold('release.promote')
                         now_stop = _read_control_stop()
                         if now_stop[0] != 'normal' or now_stop[1] != start_stop[1]:
                             raise ControlStopError('Administrator control state stopped or epoch changed before exchange; nothing was changed.')
-                    except ControlStopError:
+                    except (ControlStopError, om_hold.StageDHoldError):
                         lane.abort_before_exchange(lane_prepared, prev_highest)
                         raise
                 before_exchange()

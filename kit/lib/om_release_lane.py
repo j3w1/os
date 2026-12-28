@@ -86,7 +86,8 @@ def _read_record(path):
         if len(raw) > MAX_RECORD_BYTES:
             raise Unreadable('lane_record_bound')
     record = json.loads(raw)
-    if not isinstance(record, dict) or record.get('schema') != 1 or not re.fullmatch(r'[0-9a-f]{32}', str(record.get('transaction_id', ''))):
+    tx_id = record.get('transaction_id') if isinstance(record, dict) else None
+    if not isinstance(record, dict) or record.get('schema') != 1 or not isinstance(tx_id, str) or not re.fullmatch(r'[0-9a-f]{32}', tx_id):
         raise Unreadable('invalid_lane_record')
     if record.get('status') not in SETTLED | {'PREPARE', 'FORWARD', 'ACCEPT', 'RESTORE'}:
         raise Unreadable('invalid_lane_record')
