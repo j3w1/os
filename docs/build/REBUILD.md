@@ -57,7 +57,7 @@ is a `omctl` command.
 
 ## 2. Install Arch Linux
 
-1. Follow the [installation checklist](ESXI-ARCH.md#archinstall) and check the target disk and administrator account independently.
+1. Follow the [installation checklist](ESXI-ARCH.md#archinstall) and check the target disk and administrator account independently. Until step 2b unlocks custom owner identities, this release requires the built-in owner identity in `kit/lib/om_settings.py` (`owner_name`, `linux_user`, `home`, and `github_user`); creating a different Linux user will fail settings validation in step 4.
 2. On the **VM console**, as the configured owner user, turn on the services, join the tailnet and read the host key:
 
    ```bash
@@ -80,7 +80,7 @@ is a `omctl` command.
 From **a registered workstation**, in PowerShell 7 and the
 unpacked release folder from step 1. Repeat this enrollment for each registered workstation;
 keep an existing destination key deliberately rather than overwriting it. The old section
-anchor remains available. Replace `alex` with the owner's Linux login in the SSH examples.
+anchor remains available. In the SSH examples below, `alex` is an example login; replace it with the machine's actual Linux login (the built-in owner login until step 2b unlocks custom owner identities).
 
 1. Create this workstation's dev key only if it has none, and make the first,
    fingerprint-checked login:
@@ -158,8 +158,11 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
    ```
 
    Fill in the actual deployment values, including the owner account, machine name, home device
-   and gateway. Set `gateway.enabled = true` and supply its host and LAN address. Check the file
-   against the machine, put it in place with root ownership and mode 0644, then run the preflight:
+   and gateway. Set `gateway.enabled = true` and supply its host and LAN address. Until step 2b
+   unlocks custom owner identities, `om_settings.py check` requires `owner_name`, `linux_user`,
+   `home`, `github_user`, and `gateway.enabled = true` to match the built-in values in
+   `kit/lib/om_settings.py`. Check the file against the machine, put it in place with root
+   ownership and mode 0644, then run the preflight:
 
    ```bash
    sudo python3 /root/om-bootstrap/os/kit/lib/om_settings.py check /root/om-bootstrap/settings.toml --machine --strict-perms
