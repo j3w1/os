@@ -20,7 +20,7 @@ there is a redacted view anyone may read. Its operation counts include `unreadab
 file cannot be read; public admin status shows that gap and exits 1. Until setup, every request is
 refused with `not_set_up`.
 
-Trusted-owner Orca uses `j3w1` with the owner's sudo. It replaces the retired public
+Trusted-owner Orca runs as the configured owner user with the owner's sudo. It replaces the retired public
 `omctl agents admin` launcher; Hermes's internal `om-admin-*` owner executor, admission,
 credentials and separately confined units are unchanged. Root-capable Orca agents can alter local
 policy and records, so those are cooperative controls, not tamper-proof barriers.
@@ -42,7 +42,7 @@ Once, from your own SSH login on dev:
 
    | Item | From | Missing means |
    |---|---|---|
-   | `owner` | GitHub's answer for your gh login: login `j3w1` and its numeric account id | Every request refused, `not_set_up` |
+   | `owner` | GitHub's answer for your gh login: the configured GitHub login (`github_user`, currently locked to the same built-in name as `linux_user`) and its numeric account id | Every request refused, `not_set_up` |
    | `edge` | Gateway address, user and verified host key |
    | `github-native` | `~/.config/gh/hosts.yml` | GitHub, git and `dev.pins.publish` get no login |
    | `gateway-key` | The explicitly configured dedicated identity for the gateway |
@@ -152,7 +152,7 @@ with the integration that saw it, never with what the model wrote:
 | You wrote it | `source` | OS checks |
 |---|---|---|
 | In your Telegram DM with the bot | `{"kind": "telegram"}` for the last input OS handed Hermes, with `"update_id"` (the Telegram update number, or its mapped relay-served number, not the chat's message id) for an explicit one | The relay's ingress record says the update came from you, in your DM, and was not forwarded or sent through a bot: the last handed input within the last hour by Telegram's own date, or a named one within 14 days (a day for a change). A newer held arrival never becomes an implicit source. Original identity and age survive every re-offer |
-| On GitHub, as `j3w1` | `{"kind": "github", "repo", "object", "content_sha256"}` with `number` for an `issue` or `pull`, `id` for an `issue_comment` or `review_comment`, both for a `review`; `content_sha256` is what `github.read` reported for the text the caller read | `github.attribution` reads it with your login: GitHub must name `j3w1` with your numeric account id as the author, and its text (title and body of an issue or pull request, the body of a comment) must still hash to `content_sha256`; for a change, an issue or pull request must have been created within a day, and a comment or review last edited within a day (an issue's last activity moves with every comment, OS's receipts included, so it does not count; to act on an old issue again, add a fresh comment). Posts by your own tooling count |
+| On GitHub, as the configured GitHub account (`github_user`) | `{"kind": "github", "repo", "object", "content_sha256"}` with `number` for an `issue` or `pull`, `id` for an `issue_comment` or `review_comment`, both for a `review`; `content_sha256` is what `github.read` reported for the text the caller read | `github.attribution` reads it with your login: GitHub must name that account with your numeric account id as the author, and its text (title and body of an issue or pull request, the body of a comment) must still hash to `content_sha256`; for a change, an issue or pull request must have been created within a day, and a comment or review last edited within a day (an issue's last activity moves with every comment, OS's receipts included, so it does not count; to act on an old issue again, add a fresh comment). Posts by your own tooling count |
 | In a chat you opened over SSH | `{"kind": "chat"}` | Only a `omctl host hermes chat` unit can name it |
 | At your terminal | none | `sudo omctl host admin …` from your SSH session is you |
 
@@ -189,7 +189,7 @@ Example request shape (use actual assigned references):
 The native caller endpoint uses the client's native handle/pane. Root derives the exact caller, incarnation,
 local host, worktree, provider route/session and Run. `authority` names exactly one of: an enumerated own
 standing duty (`duty`), a [confirmation card](#confirmation-cards) (`card`, which admits nothing and asks
-j3w1), or — exclusively for post-merge `dev.release.install` — the root-sealed `oq-…` ship confirmation card
+the owner), or — exclusively for post-merge `dev.release.install` — the root-sealed `oq-…` ship confirmation card
 (`request`). Generic delivered WorkRecords handover requests (`wm-…`) were retired in R3 and refuse
 (`om_admin_callers._request`); `authority` accepts no `source`, principal or role claim. Blocking native reads
 are followed by fresh state and peer checks, and the same binding is revalidated before each effect, credential
@@ -248,8 +248,8 @@ This does not authorize additional rows for the Director. The Director uses thes
 | Typed status sweep (`director-status-sweep`) | With empty arguments, `ce.update_status`, `ce.projects`, `ce.previews`, `ce.orca`, `dev.orca.status`, `dev.host.check`, `edge.health`, and `edge.preview.list` |
 | Typed record read (`director-record-read`) | `admin.capabilities` and `work.overview` with empty arguments, and `dev.roles.status` with `{"role":"director"}`. `work.decisions` refuses (`director_scope_refused`): the Director reads decisions where they live, in Pod and GitHub. |
 | Typed standing delegation (`director-standing-delegation`) | Enumerated host operations outside the confirmation list. |
-| Typed operation under j3w1's delivered request (WorkRecords handover, retired in R3) | Generic delivered WorkRecords handover requests currently refuse (`om_admin_callers._request`), including for listed host rows such as `dev.reboot`, `dev.system.maintain`, and `dev.release.install`. Use standing duties for unlisted rows, ordinary confirmation cards for other listed host rows, and the sealed `oq-…` ship confirmation card (`authority.request`) for post-merge `dev.release.install`. |
-| By card: j3w1 confirms, OS runs it | `dev.reboot`; `dev.system.maintain`; `dev.release.install` (ship card: full candidate SHA -> `Ship it`/`Decline` -> post-merge install with exact merged SHA and `authority.request`); `dev.config.replace` (REPLACE card with exact diff attached via `owner.file.send`); `dev.orca.maintain` (`restart`, or `restart`/`update` with `drain:true` as a DRAINED card); `dev.roles.start`; `dev.roles.retire`; `dev.roles.switch`; `dev.roles.resume` or `dev.roles.reestablish` with `model`, `effort` or `agent`; `github.labels.delete` for a registered repository without a lead; `omctl projects add\|unregister SLUG apply`; `admin.resolve` when the preview selects `resolve_without_role` |
+| Typed operation under the owner's delivered request (WorkRecords handover, retired in R3) | Generic delivered WorkRecords handover requests currently refuse (`om_admin_callers._request`), including for listed host rows such as `dev.reboot`, `dev.system.maintain`, and `dev.release.install`. Use standing duties for unlisted rows, ordinary confirmation cards for other listed host rows, and the sealed `oq-…` ship confirmation card (`authority.request`) for post-merge `dev.release.install`. |
+| By card: the owner confirms, OS runs it | `dev.reboot`; `dev.system.maintain`; `dev.release.install` (ship card: full candidate SHA -> `Ship it`/`Decline` -> post-merge install with exact merged SHA and `authority.request`); `dev.config.replace` (REPLACE card with exact diff attached via `owner.file.send`); `dev.orca.maintain` (`restart`, or `restart`/`update` with `drain:true` as a DRAINED card); `dev.roles.start`; `dev.roles.retire`; `dev.roles.switch`; `dev.roles.resume` or `dev.roles.reestablish` with `model`, `effort` or `agent`; `github.labels.delete` for a registered repository without a lead; `omctl projects add\|unregister SLUG apply`; `admin.resolve` when the preview selects `resolve_without_role` |
 | CLI with sudo | Only for unlisted host work permitted by the same delegation. |
 
 Although a trusted-owner Orca agent has working sudo, the governed typed enforcement of `dev.release.install`
@@ -258,13 +258,13 @@ working sudo in a Director Orca tab grants no direct post-merge dev release inst
 and confirmation list, even though raw `sudo omctl host update apply` enforces only the exact protected
 checkout copy rather than the `host admin` SSH principal guard. Post-merge `main` dev release installs from
 the Director therefore use the sealed ship card plus exact merged SHA through `om-govr`, separately from
-j3w1's own owner SSH apply (`omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT`)
+the owner's own SSH apply (`omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT`)
 and
 the commands in [COMMANDS.md](../reference/COMMANDS.md) remain the way for eligible CLI work.
 
 <a id="confirmation-cards"></a>
-**Confirmation cards.** For an operation on the confirmation list an agent never asks j3w1 to run a command:
-it asks for a card, j3w1 taps, and OS runs the operation. The request is the ordinary typed request with
+**Confirmation cards.** For an operation on the confirmation list an agent never asks the owner to run a command:
+it asks for a card, the owner taps, and OS runs the operation. The request is the ordinary typed request with
 the `card` authority, which holds only the agent's one-line reason (plain ASCII, at most 200 characters):
 
 ```json
@@ -314,9 +314,9 @@ Expires 19:02.
   arguments as ASCII JSON, and the reason is JSON-quoted, so no agent text can leave its quotes or imitate
   root's lines. The expiry is in China time.
 - **Confirm (ordinary cards).** For ordinary confirmation cards (all classes except `dev.release.install`), the
-  relay records j3w1's `Approve` tap, then `owner.deliver` admits the operation in root's admission
+  relay records the owner's `Approve` tap, then `owner.deliver` admits the operation in root's admission
   unit: initiator `owner-card`, no typed caller, source `{kind: owner-card, id, update_id, message_id, run}`
-  with the asking agent's Run. Root reads everything again first: the row is j3w1's authentic tap of this
+  with the asking agent's Run. Root reads everything again first: the row is the owner's authentic tap of this
   epoch for the current owner account, at most 15 minutes old, unused and not withdrawn or replaced, and the
   sealed operation still validates against today's list (the same operation, effect text and waiting time)
   and capability table. Planning can wait, so the same approval is read once more with the store lock held
@@ -364,7 +364,7 @@ Expires 19:02.
   The asking agent withdraws an open card with `omctl tasks resolve-request oq-…`.
 - **Refusals at the request:** `card_proposer`, `card_not_listed`, `card_scope` (a lead outside its
   repository's settlement), `card_limit`, `card_plan: …` (the operation cannot start now, so no card is
-  asked), `card_settlement` (the preview does not select `resolve_without_role`; use j3w1's SSH command
+  asked), `card_settlement` (the preview does not select `resolve_without_role`; use the owner's SSH command
   to inspect the exact result).
 - See [Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery) for which sessions return and who acts.
 - A retire card can end the running session. When Orca shows the recorded terminal is connected,
@@ -386,11 +386,11 @@ Expires 19:02.
     any changed, unattributable (such as a detached background agent), or unreliable census fails closed and
     requires a new card. Because installed Orca exposes no native admission freeze for direct local panes,
     a terminal opened in the last moment before the stop may also end (disclosed on the card and accepted by
-    j3w1). Post-crossing compensation stops are restricted to a proved workload-free replacement invocation,
+    the owner). Post-crossing compensation stops are restricted to a proved workload-free replacement invocation,
     and interrupted update recovery stays separate. A drain ends panes only by stopping Orca. It never parks,
     retires or edits a role record or receipt, so every ended seat becomes owed and `/os_recover` or the
     existing bring-back path resumes it in its same session.
-  - **Model-free Telegram recovery (`/os_recover`):** accepted only from j3w1's verified private Telegram
+  - **Model-free Telegram recovery (`/os_recover`):** accepted only from the owner's verified private Telegram
     DM through the kernel-pinned relay (`relay.recover.*`) and works with the Director down. Opens one card
     with the read-only seat report first, a link to `/agents` at the configured viewer, and buttons for
     **Bring back the Director** (`dev.roles.switch` `bring-back`), **Restart Orca when idle**
@@ -417,7 +417,7 @@ Expires 19:02.
     descriptor-pinned fd staging (`fchmod`/`fchown`) and atomic inode verification to preserve competing
     concurrent edits. The executor records rollback copies and write intents before filesystem commits
     and requires native readback for systemd stops and scoped sysctl loads.
-- **j3w1's own commands stay:** `projects rename` and `projects migrate` (they need Orca stopped), and
+- **The owner's own commands stay:** `projects rename` and `projects migrate` (they need Orca stopped), and
   every person-only boundary in [ROLES.md](../agents/ROLES.md#owner-defaults).
 
 Hermes's MCP retains only `work.handover`, `work.how_decided`, `work.overview`, `work.decisions`,
@@ -570,7 +570,7 @@ For Password Manager Default changes:
 
 An `unknown` operation keeps its locks, so later work on the same resource waits, and nothing is
 retried before its effect was read back or resolved. What no readback can prove is settled by
-the owner after checking native evidence, in one of two ways: j3w1's own
+the owner after checking native evidence, in one of two ways: their own
 `sudo omctl host admin resolve op-… succeeded|failed apply`, or their tap on a
 [confirmation card](#confirmation-cards) that the Director, or the lead of the operation's repository,
 asks for with `admin.resolve` and the evidence it checked. Cards require a preview action of
@@ -612,7 +612,7 @@ everything else after 30.
 
 ## Owner commands
 
-On dev, from j3w1's own SSH session, run `sudo omctl --for-request REQUEST COMMAND [ARGS]` to mail a
+On dev, from the owner's own SSH session, run `sudo omctl --for-request REQUEST COMMAND [ARGS]` to mail a
 command receipt to the Orca Run recorded on that exact owner request. Use its `oq-…` reference. For example,
 `sudo omctl --for-request REQUEST host admin status` mails the command name, exit status and China time.
 Command output stays on the terminal. OS verifies the recorded asker before starting and before
@@ -624,7 +624,7 @@ manual.
 
 A plain `sudo omctl COMMAND` from that same session settles its Workboard step in the same way, without a card or
 a mail: it must match the command part of exactly one open step. An agent's command never settles a step.
-Steps that j3w1 runs without `sudo`, with redirected output or outside `omctl` are finished by hand.
+Steps that the owner runs without `sudo`, with redirected output or outside `omctl` are finished by hand.
 `omctl tasks needs-you` lists every step that is still open.
 
 | Command | Does |
@@ -661,8 +661,8 @@ never holds it.
   empty, and the step does not run.
 - A native placement must be yours, of class `NATIVE_NONEXPORTABLE` and for the admin executor; it
   is read at effect time, without following links, with owner, mode, size and shape checks.
-  `github-native` is gh's `hosts.yml` login for `github.com` and `j3w1` alone (a keyring login is
-  refused), and every GitHub step first checks that `GET /user` answers `j3w1`. `gateway-key` is one
+  `github-native` is gh's `hosts.yml` login for `github.com` and the configured GitHub account alone (a keyring login is
+  refused), and every GitHub step first checks that `GET /user` returns that login. These checks use `linux_user`, which the current settings lock keeps equal to `github_user`. `gateway-key` is one
   unencrypted ed25519 key only you can read, matching the recorded fingerprint.
 - The credential `step` carries the step's inputs, plan facts and your login and numeric GitHub id,
   so no request content appears on a command line.
@@ -691,7 +691,7 @@ Placement details are in [SECRETS.md](../secure/SECRETS.md).
 
 ## GitHub (`G`)
 
-Each G row runs in its own `om-govx-…` unit with your gh login, on any `j3w1/…` repository. It calls
+Each G row runs in its own `om-govx-…` unit with your gh login, on any `<github_user>/…` repository. It calls
 a small, fixed set of REST routes on `api.github.com`, with no redirect and no proxy; no input
 becomes a route. The result is what GitHub reads back, never a copy of the request.
 
@@ -729,7 +729,7 @@ repository. Send one request per repository through `omctl tasks operation reque
 For a registered repository without a lead, the verified Director supplies
 `"authority":{"card":"Remove unused labels in the example project after #991."}` and that repository's exact
 name and label list. Each card shows one repository and every requested name. OS runs the
-operation after j3w1 approves. A repository with an assigned lead uses the own-repository duty,
+operation after the owner approves. A repository with an assigned lead uses the own-repository duty,
 including while its lead is parked.
 
 Send exact, case-sensitive names. OS refuses the whole request for `priority:*`, `release:*`,
@@ -809,15 +809,15 @@ never resent under a fresh identity. The operations use detached family fronts s
 wait does not occupy the OM Hermes. Owner updates are verified through the existing admission
 source checks; no caller supplies a trusted `source` or `role` dictionary.
 
-The optional handover flag `yolo: true` (`/pod ... yolo`) is kept on the handover with j3w1's
+The optional handover flag `yolo: true` (`/pod ... yolo`) is kept on the handover with the owner's
 verified source and exact words, and binds nothing: lead commissioning is removed
-([lead task records](#lead-task-records)), and OS applies no yolo scope to Pod. A merge follows j3w1's `merge_authorization` in Pod or j3w1's words
+([lead task records](#lead-task-records)), and OS applies no yolo scope to Pod. A merge follows the owner's `merge_authorization` in Pod or the owner's words
 recorded with `pod record --authorize --words "..."`; a summary is never promoted to authority.
 
 The [role contract](../agents/ROLES.md#who-acts) owns project-less routing and fixed routes.
 The native General placement prerequisite is specific:
 General must already exist as a local Orca folder context at
-`/home/j3w1/.cache/om/tasks/os/general`, named **General**, beneath the actual
+`<home>/.cache/om/tasks/os/general`, named **General**, beneath the actual
 Director worktree. OS only reads its exact folder identity, name and parent before any job
 effect. The public interface has not established independent General creation and parenting;
 this remains an unwaived native acceptance prerequisite. Setup metadata alone proves no usable
@@ -837,7 +837,7 @@ omctl tasks result --json
 The legacy `tasks work record` `report_status` client is retired (R4). Repository leads and Pod
 coordinators keep live objective status in Pod (`pod status --all --json`, `pod record`) and Orca
 Run threads rather than a separate OS work-status store. Write status lines, blockers and next
-steps for j3w1 in short, nonsecret plain words naming what is waiting, why, who acts next, and
+steps for the owner in short, nonsecret plain words naming what is waiting, why, who acts next, and
 roughly when (using issue numbers as the only IDs). Workers report progress to their coordinator,
 who updates the objective they coordinate.
 
@@ -870,7 +870,7 @@ Legacy work-record routing (`tasks work route`, `tasks work record`, `tasks work
 `tasks work fallback`), lead admission (`tasks lead`, `admit_task`, `admit_merge`, `set_queue`,
 `record_proof`, `release_merge`), `work.safe_point` / `record_safe_point`, and Director
 `assign_request` / `bind_programme_requirement` are retired (#403, R4). The lead sequences or folds
-overlapping work itself using Pod (`pod status --all --json`), and `pod deliver` / j3w1's
+overlapping work itself using Pod (`pod status --all --json`), and `pod deliver` / the owner's
 `merge_authorization` own proof and merge authority.
 
 The monitor records no main move and sends no main-moved notice since Pod 0.22. A worktree-ps
@@ -1043,7 +1043,7 @@ a different incarnation, and the recorded Claude provider PID and start ticks
 are positively gone. For Codex the old handle must report `terminal_handle_stale`
 (a recycled handle does not count), and its recorded session must have exactly
 one trusted rollout file in Orca's Codex session store. A bounded host `/proc`
-read must prove that no process of j3w1 has that rollout open, including an idle
+read must prove that no process running as the configured owner user has that rollout open, including an idle
 Codex or a process outside Orca. It checks both the file's device/inode and
 rollout names for that session, including deleted files; it reads no transcript,
 arguments, environment or account. Complete process and descriptor inventories,
@@ -1165,7 +1165,7 @@ reference after reviewing the recorded outcome. The operation records each targe
 the remaining approved leads while their authority and bindings still hold. The batch succeeds when every target
 succeeds. An unverified effect makes the batch outcome unknown.
 
-From j3w1's SSH terminal, omit `apply` to preview:
+From the owner's SSH terminal, omit `apply` to preview:
 
 ```bash
 sudo omctl tasks roles lead theme switch --model claude-opus-5-6 --effort high apply --json
@@ -1249,7 +1249,7 @@ process checks when closing an idle shell or settling an earlier native operatio
 is uncertain.
 
 To recover a restored or retired-by-accident lead pane without a relaunch, preview and apply from
-j3w1's SSH terminal:
+the owner's SSH terminal:
 
 ```bash
 sudo omctl tasks roles lead PROJECT reconcile --json
@@ -1259,7 +1259,7 @@ sudo omctl tasks roles lead PROJECT reconcile apply --json
 Check for `reconciled_rebound` with `state` set back to `running`, or `reconciled_retired`
 (`absent`) when reconciling a retired record with no live process to sync a forward
 `run_generation`. A matching Run generation is recorded when available. A Director or lead with an
-unfenced provider exits normally and leaves the shell open before j3w1 runs the corresponding
+unfenced provider exits normally and leaves the shell open before the owner runs the corresponding
 `adopt-this-tab` command below.
 
 The Director can also prepare a fenced exec in the idle shell. OS checks the caller's
@@ -1329,7 +1329,7 @@ statusline or MCP mismatch it observed. Unverified Claude launch evidence makes 
 incomplete. Recovery is a separate, guarded operator action.
 A Director or lead with a verified OS launch in its role worktree and a single live provider can
 reconcile even when Orca returns stale layout or Run holder details. The report includes those
-details as warnings. An unfenced provider must exit normally before j3w1 resumes the retained
+details as warnings. An unfenced provider must exit normally before the owner resumes the retained
 session with `adopt-this-tab`. For a foreign provider session, inspect which session occupies the
 role worktree before recovering the retained session. Operations that close a terminal still verify
 the exact target.
@@ -1353,7 +1353,7 @@ sudo omctl tasks roles lead PROJECT bring-back apply --json
 After an Orca start this also works while the role's old tab is still listed asleep: run it alone, and close the old
 tab afterwards. Do not open the sleeping tab first; Orca would start the agent there without OS's settings.
 
-If Orca's layout readback blocks standing-role recovery, j3w1 can adopt the open
+If Orca's layout readback blocks standing-role recovery, the owner can adopt the open
 tab directly. Run the matching command inside that Orca tab, from the standing role's worktree.
 
 ```bash
@@ -1361,7 +1361,7 @@ sudo omctl tasks roles director adopt-this-tab
 sudo omctl tasks roles lead PROJECT adopt-this-tab
 ```
 
-The command takes effect with j3w1's own sudo. It records the override in the role's
+The command takes effect with the owner's own sudo. It records the override in the role's
 runtime history and updates the role binding even when Orca cannot confirm layout or
 the Run holder. In an idle shell it resumes the retained session with OS's role
 settings. It refuses if another live process holds the role or its session.
@@ -1463,7 +1463,7 @@ invoke. A historical owner-opened task chat retains its exact recorded scope.
 #### Quota reading
 
 OS never moves or returns a lead or Director provider by itself ([rule](../agents/ROLES.md#roles-and-fixed-routes)). A lead's
-provider changes only on j3w1's explicit choice of that lead's route ([lead model and effort](#lead-model-and-effort)).
+provider changes only on the owner's explicit choice of that lead's route ([lead model and effort](#lead-model-and-effort)).
 `om_claude_usage.read()` runs one bounded observation unit as you. It reads the current Claude Code OAuth
 access token from `~/.local/state/claude/.credentials.json` in memory only (no link, your file, mode 600,
 at most 64 KiB; never refreshed, copied, logged or printed) and makes one TLS-verified GET of
@@ -1488,7 +1488,7 @@ The lead quota fallback is removed (#403): the `dev.quota.continue` capability, 
 conserve and return commands, the Director's `director-quota-conserve` duty and the Telegram conserve and return
 requests are gone. A Telegram message in that old wording reaches the Director like any host-wide request and
 starts nothing. Stored quota operations are records: `host admin show` and the operation list read them, and
-j3w1 settles an UNKNOWN one like any other (`sudo omctl host admin resolve OPERATION failed apply`), with no
+the owner settles an UNKNOWN one like any other (`sudo omctl host admin resolve OPERATION failed apply`), with no
 role restored.
 
 ##### Direct coordinator launch
@@ -1501,7 +1501,7 @@ The issue's `deep` label selects the Complex coordinator tier. Standard follows
 1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.2-sol/medium` → 3rd `claude/claude-opus-5-6/medium`.
 Complex follows `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high`.
 The earlier “no 4th no cards no astra no terra, just set these fallbacks” instruction still describes Standard.
-For Complex work, j3w1 named Astra at step 2 in #1241 (Coordinator tier routing)
+For Complex work, the owner named Astra at step 2 in #1241 (Coordinator tier routing)
 and raised it to high in #1288 (Accepted model tables).
 See the [coordinator model routes](../agents/MODEL-STRATEGY.md#seats-and-worker-routes).
 
@@ -1551,7 +1551,7 @@ start again. `coordinator_tab_waking` means Orca is still opening such a tab: tr
 idle shell. Worker tabs, plain shells, tabs of another conversation are never closed.
 `start` without `--worktree` is refused, because it would start a coordinator in a tab the launcher did not open.
 
-After installing the release and weekly thereafter, the lead can run the read-only capacity drill as j3w1.
+After installing the release and weekly thereafter, the lead can run the read-only capacity drill as the configured owner user.
 
 ```bash
 /usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch fallback-drill [--json]
@@ -1619,7 +1619,7 @@ job's reserved tier. Any coordinator launch
 Orca-restored pane) already exists in that worktree or when the objective's Run already has a live holder. On
 post-restart or idle resume, `resume` keeps the coordinator's recorded route when it matches an eligible profile step,
 including its effort. A recorded step that has left the chain resumes on the first available step of its tier. A route
-j3w1 approved outside the chain stays. The one exception is the Claude Opus 5.5 step that the job's own tier once had:
+the owner approved outside the chain stays. The one exception is the Claude Opus 5.5 step that the job's own tier once had:
 its approval lasts one more automatic restart in a new tab and then ends.
 A changed label leaves the recorded tier in force. Watch uses the same rule
 when relaunching a stopped coordinator. `resume` adopts and reuses an eligible restored connected coordinator pane by sending
@@ -1669,7 +1669,7 @@ another coordinator, issue or route is always refused.
 that sentence, because an explanation could change what a `Yes` means; send it as a separate message. An answer such as
 `Yes` or `Approve agy-opus` passes; `agy-opus`, `agy-sonnet` and `agy-gemini` stand for the Antigravity route the card
 names. Recommend the approving option, type it `owner` and the other one `hold` (`--option-types`), and pass
-`--afk-exclusions none`, so AFK mode leaves the card to j3w1; an answer AFK mode gave never approves a switch. Before sending, run the same `omctl tasks ask` with `--check`: it names the answers that approve the switch, or
+`--afk-exclusions none`, so AFK mode leaves the card to the owner; an answer AFK mode gave never approves a switch. Before sending, run the same `omctl tasks ask` with `--check`: it names the answers that approve the switch, or
 says that none does. The lead who runs the switch must send the card; the check cannot see who sends it.
 
 **Automatic monitor trigger (#915, #1086, #1090).** During its existing sweep (no
@@ -1730,19 +1730,19 @@ Positional text after `--` never supplies route or session facts.
 
 ##### Close finished Analysts
 
-The Workboard shows j3w1 **Analyst ready for Close all** under System → Needs a look. That page refuses
+The Workboard shows the owner **Analyst ready for Close all** under System → Needs a look. That page refuses
 agents, so at the stalled-work check the Director reads the facts behind the row: an open plan with a live
 Analyst workspace is ready when it has no `Unfiled:` entries, its `Touches:` line names at least one issue and
 `gh issue view` shows every one closed. Match its project and task to the same open plan and exact Analyst workspace
 before adding it to the existing **Close all N** card. Send one card for the batch and skip plans
-already on an open card. On j3w1's approval, recheck the plan, issue states and exact seat bindings.
+already on an open card. On the owner's approval, recheck the plan, issue states and exact seat bindings.
 Run this command from the Director seat once for each approved Lab workspace:
 
 ```sh
-/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'
+/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'owner authorization'
 ```
 
-Use the full native workspace selector and j3w1's actual words. The command verifies the Analyst,
+Use the full native workspace selector and the owner's actual words. The command verifies the Analyst,
 Designer and Challenger bindings, closes their terminals by exact handle, removes the workspace row,
 drops the Pod seat objective, then writes a `Status: Closed (YYYY-MM-DD, analyst closed)` marker at
 the top of `~/evidence/PROJECT/analysts/TASK/PLAN.md` when that file exists. It copies
@@ -1755,7 +1755,7 @@ Closing removes the entire workspace, including spare shells. If the command nam
 inspect it, save its work and close it first. Then repeat the close with the same approval.
 
 For older retired plans whose Analyst workspace was already closed before `close-analyst` wrote the
-marker, j3w1 can run the one-time backfill to plan first and then apply markers (marker only; never
+marker, the owner can run the one-time backfill to plan first and then apply markers (marker only; never
 deletes or moves evidence, and never touches plans with a live Analyst workspace). Closing assumes
 no live Analyst editor; a non-locking concurrent writer is out of scope:
 
@@ -1769,23 +1769,23 @@ no live Analyst editor; a non-locking concurrent writer is out of scope:
 Follow the lifecycle, placement and brief rules in the [Analyst guide](/usr/local/lib/om/templates/roles/analyst.md)
 (summary in [ROLES.md](../agents/ROLES.md#roles-and-fixed-routes)). Every Analyst runs in its own **non-root** native
 workspace inside the one permanent local Orca folder project **Analysts** (exact root
-`/home/j3w1/.local/share/ce-dev-analysts`, real directory owned by `j3w1`, mode `0700`, non-symlink, no `.git`)
+`<home>/.local/share/ce-dev-analysts`, real directory owned by the configured owner user, mode `0700`, non-symlink, no `.git`)
 for **any** scope (`single-repo`, `cross-repo`, or `host-wide`). Scope is recorded metadata only; never create an
 Analyst as a repository Git worktree (`omctl tasks add`) and never pass `--parent path:LEAD` or
 `--parent path:DIRECTOR`.
 
 Its sidebar place (**Analysts → Lab → each Analyst**) follows the [Sidebar rule](../agents/ORCA.md#sidebar).
 The launcher discovers **Analysts** strictly by its exact root path (never by display name alone and never
-hardcoding a host project ID), verifies **Lab** by its exact native ID (`<project>::/home/j3w1/.local/share/ce-dev-analysts`)
+hardcoding a host project ID), verifies **Lab** by its exact native ID (`<project>::<home>/.local/share/ce-dev-analysts`)
 and `instanceId`, never creates, recreates, re-registers, or renames **Analysts** or **Lab**, and keeps the
 **Lab** root workspace untouched (refusing it as an Analyst seat by `isMainWorktree` and native ID,
 never by path).
 
 **Shared-ROOT non-root workspaces and display:** in Orca, every sibling Analyst workspace in **Analysts** has its
-own non-root native `worktree.id` (`<project>::/home/j3w1/.local/share/ce-dev-analysts::workspace:<instanceId>`)
-and `instanceId`, parented directly under the local **Lab** root workspace (`<project>::/home/j3w1/.local/share/ce-dev-analysts`),
+own non-root native `worktree.id` (`<project>::<home>/.local/share/ce-dev-analysts::workspace:<instanceId>`)
+and `instanceId`, parented directly under the local **Lab** root workspace (`<project>::<home>/.local/share/ce-dev-analysts`),
 while `worktree.path`, `terminal.worktreePath`, and process `cwd` are all shared **ROOT**
-(`/home/j3w1/.local/share/ce-dev-analysts`). There is no path-derived seat identity and no subpath/`cd` workaround.
+(`<home>/.local/share/ce-dev-analysts`). There is no path-derived seat identity and no subpath/`cd` workaround.
 Choose a registered repository `PROJECT` and task slug `TASK`, create a fresh non-root workspace under
 **Analysts** with `orca worktree create --environment local --name 'TASK' --repo id:<ANALYSTS_PROJECT_ID> --parent-worktree id:<LAB_ROOT_WORKTREE_ID> --json`
 (Orca 1.4.278 `create` returns a non-root workspace without `address` and may omit the parent), pass its exact raw
@@ -1806,9 +1806,9 @@ The launcher checks the fresh workspace for a single initial shell. Scoped artif
 `workspace_id`, `workspace_instance_id`, and `workspace_selector` for `plan-review` and future Agent Map
 folder-seat rendering; the existing Agent Map renderer continues to display legacy seats until its separate
 folder-seat lane ships). If an optional private notes directory is retained at
-`/home/j3w1/.local/share/ce-dev-analysts/PROJECT/TASK`, it must be a real `0700` directory owned by `j3w1` with
+`<home>/.local/share/ce-dev-analysts/PROJECT/TASK`, it must be a real `0700` directory owned by the configured owner user with
 no `.git`, and is never used as workspace binding or Pod `cwd`. Valid providers are `antigravity`, `codex` and
-`claude` with an admitted model and effort; if j3w1 gives no route, apply [MODEL-STRATEGY.md](../agents/MODEL-STRATEGY.md).
+`claude` with an admitted model and effort; if the owner gives no route, apply [MODEL-STRATEGY.md](../agents/MODEL-STRATEGY.md).
 
 ```sh
 # 1. Discover the existing permanent local Analysts folder project by exact path (never recreate or rename it or Lab):
@@ -1816,7 +1816,7 @@ orca repo list --environment local --json
 
 # 2. Create a new non-root workspace under Analysts (never touch Lab itself),
 #    then inspect it by exact raw selector via worktree show:
-#    LAB_ROOT_WORKTREE_ID is ANALYSTS_PROJECT_ID::/home/j3w1/.local/share/ce-dev-analysts
+#    LAB_ROOT_WORKTREE_ID is ANALYSTS_PROJECT_ID::<home>/.local/share/ce-dev-analysts
 orca worktree create --environment local --name 'TASK' --repo id:ANALYSTS_PROJECT_ID --parent-worktree id:LAB_ROOT_WORKTREE_ID --json
 orca worktree show --environment local --worktree id:RAW_WORKTREE_ID --json
 #    On Orca 1.4.278, create may omit the parent. ONLY if the workspace has no parent
@@ -1842,7 +1842,7 @@ canonical `id:` selector (`worktree.address.worktree`, full raw `worktree.id` in
 from `orca worktree show --environment local --worktree id:RAW_WORKTREE_ID --json` after `worktree create`.
 The default Analyst route order lives in [MODEL-STRATEGY.md](../agents/MODEL-STRATEGY.md). The dispatcher chooses the
 fallback route before launch when appropriate and never auto-retries after the launcher has claimed the seat;
-seats j3w1 names explicitly keep their routes.
+seats the owner names explicitly keep their routes.
 
 Pass `--startup-shell HANDLE` only when you have independently identified the exact initial shell.
 After verifying the new Analyst, the launcher rechecks the exact workspace, single-pane tab, PTY session and root PID. Cleanup requires
@@ -1851,7 +1851,7 @@ prompt or inconclusive evidence leaves the pane open with a `startup_shell_kept_
 If the result says `confirmed: false`, inspect the returned terminal before attempting recovery.
 
 To switch a stopped Analyst to another route, use its existing workspace selector and the previous
-Analyst terminal handle. First save the handoff with the Analyst's plan. With j3w1's authorization,
+Analyst terminal handle. First save the handoff with the Analyst's plan. With the owner's authorization,
 the Director closes the Analyst's tab through Orca. Use the same repository, task, dispatcher and
 Analyst scope as the previous launch.
 
@@ -1876,7 +1876,7 @@ fits the receipt. Workspace and terminal names, evidence paths, Run and Pod bind
 scope all continue to use their existing inputs, including the canonical `<repo> · <task-slug>` topic.
 
 At launch, `/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch start --role analyst` validates
-the permanent `Analysts` root on disk (real directory, owned by `j3w1`, exact mode `0700`, non-symlink, no `.git`)
+the permanent `Analysts` root on disk (real directory, owned by the configured owner user, exact mode `0700`, non-symlink, no `.git`)
 and in local Orca (`kind: "folder"` discovered by exact path) plus its local **Lab** root workspace
 (`id: <project>::ROOT`, `isMainWorktree: true`, valid `instanceId`, refusing `analyst_root_invalid` on missing,
 symlinked, wrong-mode, wrong-owner, or foreign/misbound project or Lab root), proves the exact non-root
@@ -2033,7 +2033,7 @@ pane, inspect the pane, Run and objective before making another attempt.
 
 ##### Retitle a live Lab Analyst
 
-Run this from the verified standing Director's local Orca terminal after j3w1 approves the exact Analyst and title.
+Run this from the verified standing Director's local Orca terminal after the owner approves the exact Analyst and title.
 Use the Analyst's full native terminal handle from local Orca.
 
 ```sh
@@ -2051,7 +2051,7 @@ title for the Analyst and its verified same-folder Designer on the next normal A
 
 The lead task adapter (`tasks lead start`, `tasks lead answer` and `tasks lead delivery`) and its commissioning,
 consultation and delivery steps are removed (#403). Leads start coordinators directly
-([direct coordinator launch](#direct-coordinator-launch)), questions for j3w1 go through
+([direct coordinator launch](#direct-coordinator-launch)), questions for the owner go through
 [`tasks ask`](#ask-the-owner-from-an-orca-agent). Commission, delivery and
 cleanup records an earlier release left on task rows stay readable in the work records; nothing advances them.
 A lead is held only by open tasks, open Pod objectives, a waiting request and an operation it requested that
@@ -2177,7 +2177,7 @@ Use two to four `--option` flags, one per genuine choice, and mark one with `--r
 Each choice can contain up to 100 characters. OS adds ★ to the recommended button.
 The command refuses authored recommendation marks such as ★ and `(Recommended)`, built-in action names,
 and option text that duplicates a direct reply, such as `Request changes`, `Reply for corrections` or `Other`.
-Read the exact question and its options before treating a tap as j3w1's decision.
+Read the exact question and its options before treating a tap as the owner's decision.
 Write a specific question of at least 10 characters after trimming. Empty questions and placeholders
 such as `QUESTION`, `REFERENCE`, `TODO` and `TBD` are refused. Check examples only with fixtures or a dry run
 that sends no card. Put example commands in a quoted heredoc when mailing them.
@@ -2194,20 +2194,20 @@ For a question settled directly in Orca, retire its Telegram card with
 
 After about two hours without an answer while work is blocked, the Director checks `omctl tasks needs-you`
 and sends one Telegram reminder digest card listing all open decisions. Use one `omctl tasks wake --at TIME`
-to check whether the reminder is needed. j3w1 answers each decision on its original card.
+to check whether the reminder is needed. The owner answers each decision on its original card.
 
 When you submit the card, keep using the Run already bound to your terminal. If the terminal has no bound Run, use
 `orca orchestration run-use --id RUN` to bind your existing Run, or
 `orca orchestration run-create --objective "TASK"` if you need a new one. OS verifies that the native
 asking terminal owns the Run before it records a new question or sends a Telegram card.
-For a Pod merge, follow [Consent and yolo](../agents/ROLES.md#consent-and-yolo). When Pod requires j3w1's exact words,
+For a Pod merge, follow [Consent and yolo](../agents/ROLES.md#consent-and-yolo). When Pod requires the owner's exact words,
 put the verbatim authorizing sentence naming the merge and commit in the card body. Until the bound-tap
 form is available, ask for an exact typed reply on the card. The bound-tap form uses the fixed button
-`★ Allow (sentence above)`. Record the exact displayed sentence together with j3w1's verified tap on that
+`★ Allow (sentence above)`. Record the exact displayed sentence together with the owner's verified tap on that
 card and revision. Pass the authorized sentence to `pod record --authorize --words "..."`.
 
 **Sign-in and approval prompts (P1-P6).** Every agent follows these orders when a sign-in, 2FA,
-device approval, passkey or consent screen needs j3w1. They prepare the human step an authorized
+device approval, passkey or consent screen needs the owner. They prepare the human step an authorized
 task needs; routine saved-password use still needs no permission question.
 
 - **P1 Scope first.** The first card repeats the exact change the sign-in is for in one line:
@@ -2222,11 +2222,11 @@ task needs; routine saved-password use still needs no permission question.
   A changed or expired challenge needs a fresh page reading and a new card that replaces the old
   one with the new number; an answer to the old prompt grants nothing for the new one.
 - **P4 Telegram codes only.** An agent gets a one-time code through OS's **Telegram code prompt**:
-  `browser_login` asks on Telegram, j3w1 replies to that protected prompt, and OS fills it.
-  A code is never asked in an ordinary card or chat message. An agent never asks j3w1 to open the viewer or take over OM Browser
+  `browser_login` asks on Telegram, the owner replies to that protected prompt, and OS fills it.
+  A code is never asked in an ordinary card or chat message. An agent never asks the owner to open the viewer or take over OM Browser
   for a sign-in step, and an approval card carries no viewer link. If the Telegram code prompt is
   unavailable, the agent stops and reports to its lead. Passwords use the saved-password login;
-  never ask for one in an ordinary message. Agents only read while j3w1 controls the browser.
+  never ask for one in an ordinary message. Agents only read while the owner controls the browser.
 - **P5 Read the failure.** Read the current page and offer only the alternatives it actually
   shows, such as a backup code, text, security key or another device, as card options. Never
   substitute an open "Problem?" question or invent an alternative.
@@ -2236,7 +2236,7 @@ task needs; routine saved-password use still needs no permission question.
 OS's device-approval card form (P7, #454) reads its number and prompt through `browser_login`
 and shows the number prominently. The browser replaces a changed challenge's card at most once
 without triggering another sign-in; another change stops the login. P4 above supersedes the
-original draft's viewer instructions and P7 viewer link (#456, j3w1's later decision).
+original draft's viewer instructions and P7 viewer link (#456, the owner's later decision).
 
 The kit installs a Claude Code `PreToolUse` hook matching only `AskUserQuestion`. Question rules live in
 `/etc/om/AGENTS.md`, which Claude imports and the managed Codex and Antigravity instruction files
@@ -2263,7 +2263,7 @@ limit. The hook has a 45-second limit and `onFailure: "block"`, so a timeout, mi
 question, with a visible reason. Check `tasks needs-you` and retry the same reference/revision after
 uncertain admission. No agent polls for an answer or treats silence as consent.
 
-Only j3w1 may opt out for their own interactive session by starting it with `OM_OWNER_SESSION=1`,
+Only the owner may opt out for their own interactive session by starting it with `OM_OWNER_SESSION=1`,
 for example `OM_OWNER_SESSION=1 claude` or `OM_OWNER_SESSION=1 codex` in an Orca shell. This
 variable is per session; agents never set it to bypass the rule. Plain owner CLI sessions without
 Orca or OS agent markers bypass automatically, before the Claude adapter starts. An OS agent outside
@@ -2274,7 +2274,7 @@ Development-agent configuration applies only on the development host.
 
 Malformed or unreadable Claude settings, or the owner's `disableAllHooks: true`, stop dev configuration
 at the question-policy step without rewriting those question settings. Earlier installation steps
-may already have completed. j3w1 inspects and repairs the canonical
+may already have completed. The owner inspects and repairs the canonical
 `~/.local/state/claude/settings.json` before the lead retries the reviewed release; agents never clear
 an owner-set global hook-disable flag themselves. For a personal interactive session, use the
 per-session opt-out above. See [release installation](MAINTAIN.md#install-a-release-on-dev).
@@ -2296,13 +2296,13 @@ A new revision replaces the open card with the same reference. The answer of `ta
 whether it had been sent (`replaced_warning` with `--json`). Give a different question its own reference.
 `--readback` lets the original verified sender recover a legacy optionless request using its exact original
 reference, question, revision and expiry. It creates and sends nothing. Before creating a new ordinary card,
-OS searches the last 14 days of verified card answers and recorded inbound Telegram messages from j3w1
+OS searches the last 14 days of verified card answers and recorded inbound Telegram messages from the owner
 for exact key matches (same `REFERENCE`, issue number such as `#NNN` or `pod#NNN`, store code `S\d{3}`, or
 non-generic option label). On a strong match (same `REFERENCE`, or the same issue number plus at least one
-matching non-generic option label), `omctl tasks ask` creates no card, prints j3w1's earlier words verbatim
+matching non-generic option label), `omctl tasks ask` creates no card, prints the owner's earlier words verbatim
 with their short China time and source, and exits with status `4`; pass `--new-question` to send the card
 anyway and record that earlier answers were shown. On an advisory match (issue number or store code alone),
-`omctl tasks ask` shows j3w1's earlier words verbatim and still sends the card so a new question on the same
+`omctl tasks ask` shows the owner's earlier words verbatim and still sends the card so a new question on the same
 issue or store is never swallowed. To read an answered ordinary
 request by exact `oq-` request ID (as its verified sender or verified current role seat), use
 `omctl tasks show-request REQUEST --json`.
@@ -2314,7 +2314,7 @@ whose card has no confirmed Telegram message ID. It shows a safe transport reaso
 An unconfirmed card may still have appeared. A verified tap on that exact nonce-bound bot card can
 recover a lost binding. The next owner-request sweep attempts one Orca notice to the Run verified
 when the question was asked. If the sweep is down, the notice is best effort when it resumes and
-the question is still open. Check whether j3w1 received the original card before asking again with
+the question is still open. Check whether the owner received the original card before asking again with
 a new revision. OS keeps the original send attempt on record and does not replay it.
 An admission outage leaves an answer unconfirmed for the same update to be checked again.
 OS sends one unconfirmed notice and paces those checks. At least three identical structured errors
@@ -2394,8 +2394,8 @@ star on the recommendation.
   Only **Split and retry** and **One more round** qualify, and only when offered. For example,
   `omctl tasks ask review-82 "Both fixes need the same change." --kind review-cap --second-cap --plain-summary "Two checks failed on the same input." --recommend 2 --afk-exclusions none --json`
   recommends **One more round**.
-- Pass `--known-limit TEXT` only when shipping with the stated limit is a real option. If j3w1
-  chooses it, use his words to record the applicable Pod waiver before proceeding.
+- Pass `--known-limit TEXT` only when shipping with the stated limit is a real option. If the owner
+  chooses it, use their words to record the applicable Pod waiver before proceeding.
 - When the case supplies no automatic recommendation, put your reason in the quoted question
   position after REFERENCE and use `--recommend N` for the offered choice. The choices are
   **Ship with a known limit** when supplied, **Split and retry** when available, **One more
@@ -2452,7 +2452,7 @@ sweep sends the running Director one alert per card (`final-refused-answer:REQUE
 
 | Alert says | Meaning | Director's next step |
 | --- | --- | --- |
-| `could not be delivered (REASON)` | The seat changed or did not match, and nothing was sent. REASON comes from a fixed list, such as `recorded agent identity changed` or `recorded role seat moved to a different terminal`. | Read j3w1's answer on Telegram and relay it by hand. If the seat that asked is unchanged, have it run `omctl tasks resolve-request REQUEST` afterwards; a changed seat is refused, and the card stays in `needs-you`. |
+| `could not be delivered (REASON)` | The seat changed or did not match, and nothing was sent. REASON comes from a fixed list, such as `recorded agent identity changed` or `recorded role seat moved to a different terminal`. | Read the owner's answer on Telegram and relay it by hand. If the seat that asked is unchanged, have it run `omctl tasks resolve-request REQUEST` afterwards; a changed seat is refused, and the card stays in `needs-you`. |
 | `hit asking Run not found; delivery is unconfirmed` | Orca did not find the Run. | Do not only wait: no second alert follows while the asking terminal is live. OS sends again by itself only when the receipt proves nothing was sent and the same seat has another verified Run. Look at the card again in `omctl tasks needs-you --json`. If you relay by hand, have the asker run `omctl tasks resolve-request REQUEST` as soon as the answer is there, so OS cannot send it a second time. |
 | `has an unconfirmed final delivery receipt` | The answer may or may not have arrived. | Check the receipt before relaying, so the answer is not given twice. |
 
@@ -2489,10 +2489,10 @@ quoted, nonsecret reply.
 omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json
 ```
 
-OS queues the reply to j3w1's exact Telegram message. A legacy change request keeps its
+OS queues the reply to the owner's exact Telegram message. A legacy change request keeps its
 original card closed. The exchange is discussion only and grants no approval. A legacy change
 reply that has not started is withdrawn when you resolve its follow-up,
-when j3w1 edits that Telegram message, or when your agent is no longer the same native incarnation;
+when the owner edits that Telegram message, or when your agent is no longer the same native incarnation;
 a reply already sent keeps its record. Reuse the exact reference, text and `--html` choice to check delivery.
 Replies accept the same `--html` tags and preserve line breaks. For example,
 `omctl tasks reply oq-0123456789abcdef01234567 '<b>Both checks passed.</b>' --html --json`.
@@ -2568,20 +2568,20 @@ If a file write interrupts a batch, the recorded receipts remain; retry the same
 owner session while the set and control state are unchanged to finish that exact batch.
 This bulk form accepts no request id and has no `show` action; plan reads the current remaining set.
 
-The small `/run/om-admin/owner-requests.sock` socket is `0660 root:j3w1`. Each connection starts
+The small `/run/om-admin/owner-requests.sock` socket is `0660 root:<linux_user>`. Each connection starts
 `om-owner-requests@.service`, which runs the same admission program in the same sandbox as
 `om-gov-admission@.service`. It changes neither `admission.sock` access nor service capabilities.
 The connector is kernel-pinned with pidfd and per-message credentials; asking, resolving and
-acknowledging require j3w1 in the exact Orca service cgroup. OS separately records the caller's
+acknowledging require the configured owner user in the exact Orca service cgroup. OS separately records the caller's
 supplied handle/pane and the native local connected agent, incarnation and worktree facts it
 verified. A non-Orca owner shell may read Needs you, generated `work.status` and yolo status.
 Any of these peers reads the Workboard (`board.read`). Its steps are written over this socket (`board.step`)
-only by the Director, verified by the same role-sender check as its typed operations; j3w1 writes them in process
+only by the Director, verified by the same role-sender check as its typed operations; the owner writes them in process
 with sudo from the owner's SSH login session (the owner principal), never as a
 non-Orca peer, which a Hermes task also is ([the Workboard](../agents/ROLES.md#the-workboard-and-j3w1s-steps)).
 The private Browser controller uses the same owner-account read socket
 for the Workboard at `/` (`work.status` and `board.read`), behind its existing UI login/session/CSRF checks.
-This is cooperative same-owner attribution: another trusted j3w1 Orca process can copy attribution,
+This is cooperative same-owner attribution: another trusted Orca process running as the configured owner user can copy attribution,
 and root can alter local
 records. It is not hostile same-UID isolation. No question endpoint grants generic administration
 or access to protected-input handlers.
@@ -2590,7 +2590,7 @@ or access to protected-input handlers.
 [Records, questions and results](../agents/ROLES.md#records-questions-and-results). The command a Pod 0.21 coordinator ran after each checkpoint
 (`tasks notify-questions`) was removed, and OS no longer reads Pod's recorded questions or relays an
 answer to a Pod 0.21 objective (#403). The question rows a Pod 0.21 objective left are records:
-- one an earlier release held for its lead (a pending consultation) is released to j3w1 by the same rules
+- one an earlier release held for its lead (a pending consultation) is released to the owner by the same rules
   as before: at once when it is answered in its tab or its lead is absent, not running or has a pending
   change, and otherwise after 30 minutes;
 - an answer due for delivery on a Pod route is settled `superseded` once, and nothing is sent; the delivery
@@ -2646,10 +2646,10 @@ identity, and an unreadable recipient keeps the earlier attempt's uncertainty re
 
 <a id="consent-cards-and-yolo-operations"></a>
 
-**Merges and the yolo record.** A merge follows j3w1's `merge_authorization` in Pod: until
-`pod config --json` shows `coordinator`, a merge needs j3w1's words recorded with
+**Merges and the yolo record.** A merge follows the owner's `merge_authorization` in Pod: until
+`pod config --json` shows `coordinator`, a merge needs the owner's words recorded with
 `pod record --authorize --words "..."`. In `coordinator` mode, the coordinator or lead authorizes
-the merge after a Codex review passes and the checks are green, then tells j3w1. OS relays no
+the merge after a Codex review passes and the checks are green, then tells the owner. OS relays no
 merge consent or yolo scope to Pod. The merge card (`tasks consent`), the merge verifier action,
 `tasks yolo verifier`, `tasks yolo apply` and `tasks notify-questions` were removed.
 [ROLES.md](../agents/ROLES.md#consent-and-yolo) is the single policy home;
@@ -2667,7 +2667,7 @@ repository, objective and choice, plus the card and its review failures or scope
 Pod 0.23.70 requests.
 
 The legacy `tasks yolo` CLI and OM Hermes `work.yolo` capability are retired (R6b): Pod 0.22 reads
-none of OS's old yolo policy store, and j3w1 sets `merge_authorization` directly in Pod or in
+none of OS's old yolo policy store, and the owner sets `merge_authorization` directly in Pod or in
 each objective's own tab. Agents cannot set, widen or renew merge defaults. Stored historical
 `work.yolo` operations remain readable as retired records.
 
@@ -2686,10 +2686,10 @@ also sends no wake. Closure is unaffected in each case.
 
 ### AFK mode
 
-From his SSH session, j3w1 can run `omctl tasks afk on --words "AFK mode"` when he
-steps away and `omctl tasks afk off` when he returns. The switch takes effect without a
+From their SSH session, the owner can run `omctl tasks afk on --words "AFK mode"` when they
+step away and `omctl tasks afk off` when they return. The switch takes effect without a
 confirmation card. AFK mode has no time limit (no 09:00 automatic end) and stays on over
-reboots and installs until j3w1 ends it.
+reboots and installs until the owner ends it.
 
 In the verified Telegram chat, only an exact whole message of “AFK mode” or “AFK mode on”
 (any case, optional surrounding blanks and at most one trailing `.` or `!`) starts AFK.
@@ -2702,17 +2702,17 @@ of the same update leaves the current state intact.
 
 Any verified seat can run `omctl tasks afk status --json`. A missing record reads as off.
 Old records that already ended with `backstop_0900` remain readable. A record that is truly
-unreadable reads as off and Watch tells j3w1 once. The record stores the start time, words
+unreadable reads as off and Watch tells the owner once. The record stores the start time, words
 and source.
 
 **Type every card.** While AFK is on, a card gets its recommended option at Watch's first pass after it is 2 minutes old, recorded as
-**Delegated (AFK)** and never as j3w1's words. OS reads the types the asker gave. It never reads
+**Delegated (AFK)** and never as the owner's words. OS reads the types the asker gave. It never reads
 the option text. Give one type per option, in order, and the protected flags:
 
 ```bash
 omctl tasks ask --check --html fixture-target '<b>Choose a test target</b>
 
-<b>TL;DR</b> Which disposable target should I use?' --option Local --option 'Wait for j3w1' --recommend 1 \
+<b>TL;DR</b> Which disposable target should I use?' --option Local --option 'Wait for the owner' --recommend 1 \
   --option-types progress,hold --afk-exclusions none --json
 ```
 
@@ -2720,38 +2720,38 @@ omctl tasks ask --check --html fixture-target '<b>Choose a test target</b>
 | --- | --- | --- |
 | `progress` | Work continues | Can apply it |
 | `park`, `drop`, `hold`, `stop` | Work stops or waits | Never applies it |
-| `owner` | Only j3w1 can choose it, such as shipping with a waived finding | The card waits when this is recommended |
+| `owner` | Only the owner can choose it, such as shipping with a waived finding | The card waits when this is recommended |
 
 If the recommendation is `park`, `drop`, `hold` or `stop`, AFK takes the first `progress` option on the card.
-With none, the card waits. Flags keep the whole card for j3w1: `money`, `secrets`, `replace`, `drained`,
+With none, the card waits. Flags keep the whole card for the owner: `money`, `secrets`, `replace`, `drained`,
 `default-password`, `waiver` and `data-integrity`. Use `--afk-exclusions none` only after checking them all.
 On a review-cap card, `data-integrity` still allows **One more round** and **Split and retry**. A type or flag
 grants nothing: the command that would do a protected action keeps its own checks.
 
-An untyped card waits for j3w1. `tasks ask` returns an `afk_warning` for one. Asking again with the flags
+An untyped card waits for the owner. `tasks ask` returns an `afk_warning` for one. Asking again with the flags
 leaves that card unchanged; use the new `--revision` the warning names, which replaces the card. While AFK
 is on, `tasks ask` refuses a new untyped card with a `fix:` line. The phone start card always waits, because
-it needs j3w1's hand.
+it needs the owner's hand.
 
 **Cards AFK cannot read.** While AFK is on, Watch mails the asking Run once per AFK window and question about an
 open card that is 2 minutes old and has options without types, or is a review-cap card that never bound to
 Pod. A card written without `--kind review-cap` that recommends **One more round**, **Split and retry** or
 **Fix this one point and ship** counts as unbound too, because Pod could not record its answer. The asker asks again with the next `--revision`; no second letter follows if that card cannot bind either.
-A card j3w1 has answered is never replaced this way.
+A card the owner has answered is never replaced this way.
 
 **Ordinary cards.** Watch records the answer and OS mails it to the asking Run as a normal answer, labelled
 Delegated (AFK). The card stays open, headed **Answered by AFK**, and shows the applied option; the same heading
 marks a Pod card once its asker has recorded the answer. An ordinary card leaves `needs-you` and the Workboard only
-once that answer is delivered, and returns if j3w1 then asks a question or wants other options. A later tap on
-another option is j3w1's answer: the asking Run gets it with a line saying which Delegated answer it replaces. A tap
-on the option the asking Run already has settles the card: the record says j3w1 confirmed it, and nothing is sent.
+once that answer is delivered, and returns if the owner then asks a question or wants other options. A later tap on
+another option is the owner's answer: the asking Run gets it with a line saying which Delegated answer it replaces. A tap
+on the option the asking Run already has settles the card: the record says the owner confirmed it, and nothing is sent.
 A tap before the mail goes out cancels the Delegated answer.
 
-**A question from j3w1 stops AFK on that card.** AFK waits until the asker has the question and another
+**A question from the owner stops AFK on that card.** AFK waits until the asker has the question and another
 30 minutes have passed. A tap on **Ask a question** without a question only restarts the card's 2 minutes.
 A Delegated answer that was recorded but not yet mailed waits too, and is dropped if AFK ends meanwhile.
 
-**Summary.** When j3w1 ends AFK, Watch sends one Telegram notice. It gives the
+**Summary.** When the owner ends AFK, Watch sends one Telegram notice. It gives the
 start and end, each Delegated answer with how to undo it, and each waiting card with its reason. A tap on another
 option of the card is the undo while that card is open; work already done stays. A window that ended more than a
 day ago gets no summary, and neither does one that a new AFK start replaced before Watch's next pass.
@@ -2765,7 +2765,7 @@ coordinator runs `pod record --auto-round-not-allowed "WHY"` first (and then
 `pod record --nothing-to-cut "WHY"` if `rescope_left` is also `1` and nothing can honestly be cut),
 then sends the card (or the same card with the next `--revision`) so it binds to Pod.
 
-When a step fails, the card stays open for j3w1 and its record keeps the reason in `afk_wait`. Watch answers
+When a step fails, the card stays open for the owner and its record keeps the reason in `afk_wait`. Watch answers
 cards and sends the two command mails below at the start of its turn, before it reads GitHub.
 
 Watch checks open, eligible Pod cards that the coordinator is waiting on. Once a card is
@@ -2779,7 +2779,7 @@ An issue hold prevents the alert. If no other lead can select, the Director stil
 
 Watch closes a review card when Pod shows the current delegated decision for that objective,
 Run, action and AFK window. An unreadable status, a different or superseded decision, or a
-new question from j3w1 leaves the card open. A confirmed scope card leaves `needs-you` and
+new question from the owner leaves the card open. A confirmed scope card leaves `needs-you` and
 the Workboard but stays open for a later response.
 
 Once selected, a Pod card needs a new revision to change its choices. The selection expires
@@ -2799,7 +2799,7 @@ itself ([direct coordinator launch](#direct-coordinator-launch)). The OS command
 removed Pod 0.21 commands are removed: `tasks lead` (start, delivery, answer), the `tasks work record`
 admission methods, `tasks notify-questions`, `tasks consent`, `tasks yolo apply` and `tasks yolo verifier`.
 Card routing and owner questions follow [Records, questions and results](../agents/ROLES.md#records-questions-and-results)
-(command syntax: [`tasks ask`](#ask-the-owner-from-an-orca-agent)); a merge follows j3w1's
+(command syntax: [`tasks ask`](#ask-the-owner-from-an-orca-agent)); a merge follows the owner's
 `merge_authorization` ([consent and yolo](../agents/ROLES.md#consent-and-yolo)).
 
 **The family is retired (#403).** The nine `pod.objective.*` operations served OS-started Pod 0.21
@@ -2808,21 +2808,21 @@ objectives: `start`, `continue`, `observe`, `reconcile`, `message`, `redeliver`,
 `unknown_capability`, and a stored one still loads, shows and can be settled, as a record only
 (`om_admin_capabilities.RETIRED`). Nothing starts, resumes or reconciles one. A Pod 0.21 question or answer an
 earlier release recorded is settled once and never delivered, and a question it held for a lead is released to
-j3w1 by the same rules as before. The monitor no longer tracks objectives.
+the owner by the same rules as before. The monitor no longer tracks objectives.
 
 What stays of the family's code (`om_admin_fam_pod`, no longer a family module) has live callers elsewhere: the
 owner-confined `orca` and `pod` calls; the work board's reading of Pod's readiness contract (`pod-readiness/v1`, which
 only Pod 0.21 prints); the Run and terminal readers of the roles and of projectless work; the provider-process
-readers of a lead's provider; the start records Orca recovery reads; and the relay
-courier below, which Watch and the work family use.
+readers of a lead's provider; the start records Orca recovery reads; and the direct
+Run sender that replaced the relay courier in R3.
 
 <a id="how-a-message-travels"></a>
-**How a message travels (4.3.29, PES #122, pod#52 Path B).** OS's root services have no Orca terminal, and
+**How a message travels (historical relay, 4.3.29, PES #122, pod#52 Path B).** OS's root services have no Orca terminal, and
 Orca picks a sender only from inside a terminal. So each message (a Watch letter, a work request pointer, a
 handover or an explanation) gets its own relay: a fresh Orca terminal that OS creates in its own canonical
 checkout (`~/dev/os`, never a task worktree), bound to no Run, whose only command is
 `om-hermes-relay send <operation>`. Inside its pane the relay reads the one request OS wrote as root
-(`/var/lib/om/admin/relay`, 0640 root:j3w1, bound to this boot, expiring two minutes later, removed once the
+(`/var/lib/om/admin/relay`, `0640 root:<linux_user>`, bound to this boot, expiring two minutes later, removed once the
 relay is done), posts it with `orchestration send --to <recipient> --retry-request <id>` under the pane's own handle
 (`ORCA_TERMINAL_HANDLE`; it refuses without one, so Orca never picks a sender for it, and it never passes `--from`),
 and exits.
@@ -2886,15 +2886,15 @@ applies only that exact reviewed diff, keeping rollback copies).
 | Row | What runs | Done when |
 |---|---|---|
 | `dev.release.plan` | Reads verified objects only: the installed release, the commit's version (GitHub's `main` when none is named), every changed path and the maintenance plan, with their digests | The plan itself |
-| `dev.release.install` | From the Director, only an explicit merged 40-hex `sha` bound to a `Ship it` card (`oq-…`, [published-release or legacy checkout](#confirmation-cards)), verified on GitHub's `main` (`not_github_main`; on published-release hosts any commit on `main` via GitHub compare, bound to tag, commit, archive SHA-256 and manifest digest with build attestation; on checkout hosts current `main` with two-parent ancestry) with passing checks on that commit (`checks_pending`, `no_checks`, `checks_failing`) and run from a protected copy of that commit in `om-govr-…` (`update apply --no-pull`). `current` when already installed. Owner SSH does not run `dev.release.install` via `sudo omctl host admin` (a typed planner contract does not create an owner CLI subcommand); j3w1's executable owner SSH workflow is `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT` | `release.json` names the commit, and the release transaction is `complete`; global release/transaction records alone do not settle a lost ship result |
+| `dev.release.install` | From the Director, only an explicit merged 40-hex `sha` bound to a `Ship it` card (`oq-…`, [published-release or legacy checkout](#confirmation-cards)), verified on GitHub's `main` (`not_github_main`; on published-release hosts any commit on `main` via GitHub compare, bound to tag, commit, archive SHA-256 and manifest digest with build attestation; on checkout hosts current `main` with two-parent ancestry) with passing checks on that commit (`checks_pending`, `no_checks`, `checks_failing`) and run from a protected copy of that commit in `om-govr-…` (`update apply --no-pull`). `current` when already installed. Owner SSH does not run `dev.release.install` via `sudo omctl host admin` (a typed planner contract does not create an owner CLI subcommand); the owner's executable SSH workflow is `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT` | `release.json` names the commit, and the release transaction is `complete`; global release/transaction records alone do not settle a lost ship result |
 | `dev.system.maintain` | `update apply --system --no-pull` from a protected copy of the installed commit; Orca keeps running. With `only`, `update apply --only TOOLS --no-pull`: no Arch upgrade, and `only: [hermes]` updates OM Hermes alone | `machine-update-status.json` reads `accepted`, scope `system` |
-| `dev.config.replace` | Applies the exact reviewed `REPLACE` diff from j3w1's verified confirmation card (full diff attached via `owner.file.send`) through the real guarded managed-file writers and retirements, preserving rollback copies; refuses any changed diff or stale tap | Exact diff SHA-256 applied, rollback copies saved, and managed ledger updated |
+| `dev.config.replace` | Applies the exact reviewed `REPLACE` diff from the owner's verified confirmation card (full diff attached via `owner.file.send`) through the real guarded managed-file writers and retirements, preserving rollback copies; refuses any changed diff or stale tap | Exact diff SHA-256 applied, rollback copies saved, and managed ledger updated |
 | `dev.pins.publish` | Publishing tool versions is not set up yet. | It comes with a pull request in part 6. |
 | `dev.hermes.restart` | `omctl host hermes restart apply`, outside Hermes's own units; refused while a chat is open | A new `InvocationID`, active, and the activation journal `accepted` |
 | `dev.hermes.configure` | One preference (`busy_messages`, `memory_notifications`, `scheduling`, `loop_max_ticks`, `loop_min_interval_seconds`, `goal_max_turns`, `kanban_dispatch`, `model_catalog`) written to `/etc/om/hermes.json` (a value back at its default leaves the file), then the same restart, then the relay's for `busy_messages`. Refused, changing nothing, while a chat is open or a new Hermes release is staged; a failed restart puts the previous value back unless the activation had already accepted it ([preference transaction](#hermes-preference-transaction)); the same value again changes nothing | The setting in `hermes.json`, a new, accepted invocation, and for `busy_messages` the relay restarted after the change |
 | `dev.host.check` | `omctl host check --json --full --auth` as root: root-only probes run directly (sudo refuses in its NoNewPrivileges unit), your tools and logins are probed as you | The summary and every row that needs attention, redacted |
 | `dev.orca.status` | Orca's terminals, runs and automations through its own CLI as you, OS's hold, the policy, and the installed, reviewed and latest stable versions | The state itself |
-| `dev.orca.maintain` | [Orca maintenance](#orca-maintenance) as one operation: `drain`, `resume`, `restart` or `update` (`target` `latest` or `reviewed`, optional `drain:true` on `restart`/`update` behind j3w1's verified DRAINED card) | Version, invocation, readiness, IPC, listener and policy CURRENT; the paused automations back |
+| `dev.orca.maintain` | [Orca maintenance](#orca-maintenance) as one operation: `drain`, `resume`, `restart` or `update` (`target` `latest` or `reviewed`, optional `drain:true` on `restart`/`update` behind the owner's verified DRAINED card) | Version, invocation, readiness, IPC, listener and policy CURRENT; the paused automations back |
 | `dev.reboot` | `systemctl reboot`; refused (`busy`) while a release transaction, machine maintenance or any package transaction (pacman's lock) runs; a running OS operation needs `consequence` (you agreed it may end) and is named in the notice; `/os_recover` reboot cards additionally carry a sealed internal guard requiring Orca proved idle or stopped and refusing live work without `consequence` | A new boot id, read back after the boot |
 | `dev.unit.start` | `systemctl start` of `om-project-audit.service` or `om-preview-local-expire.service` (routine repair) | `Result=success` |
 | `dev.preview.down` | `omctl preview local remove ID`, the local half; the edge route is `edge.preview.remove`'s, or expires | The record is gone and the unit is not active |
@@ -2908,7 +2908,7 @@ applies only that exact reviewed diff, keeping rollback copies).
   installs rather than direct Director CLI sudo, even though raw `sudo omctl host update apply` enforces
   only the exact protected checkout copy rather than the `host admin` SSH principal guard.
   `sudo omctl host admin` has no `dev.release.install` subcommand (a typed planner contract does not create
-  an owner CLI subcommand). Separate from that Director flow, j3w1's own owner SSH apply is
+  an owner CLI subcommand). Separate from that Director flow, the owner's own SSH apply is
   `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT`.
 - **Maintenance binds its inputs:** the sync database, the installed packages, the full package
   transaction with versions and SHA-256, tool versions and artifact digests, the npm lock, the Hermes
@@ -2961,7 +2961,7 @@ Hermes restart included) without stopping it:
    every Orca start ([the common recovery path](../agents/ORCA.md#restore-agent-sessions-after-maintenance));
 6. reopen the paused automations, except one you changed meanwhile. One that cannot be re-enabled
    stays in the hold for a freshly authorized resume. The monitor reports it and never reopens it;
-7. that service sends j3w1 one Telegram report: every seat is BACK, or each held seat with its reason and its exact
+7. that service sends the owner one Telegram report: every seat is BACK, or each held seat with its reason and its exact
    command. A seat still missing after five minutes: `sudo omctl host orca resume-owed apply`. `sudo omctl tasks
    roles report` also lists any stale recorded pane with its one fix command.
 
@@ -3059,7 +3059,7 @@ Revoked cleanup keeps its exact hold.
 The Director submits a typed `dev.orca.maintain` update under `director-standing-delegation`. A standalone
 restart requires an owner confirmation card. Both actions use the same busy gate, including a fresh census
 at the moment Orca stops. A job-controlled background job (`cmd &`, as qualified above) is outside the census. Neither idle action needs DRAINED.
-Adding `drain:true` to `restart` or `update` always requires j3w1's verified drain confirmation card listing
+Adding `drain:true` to `restart` or `update` always requires the owner's verified drain confirmation card listing
 every live session by plain name and count and binding the exact stable session identity digest (15-minute
 tap window, re-read at the actual stop; any changed or unreliable census fails closed and requires a new card).
 A drain ends panes only by stopping Orca. It never parks, retires or edits a role record or receipt, so every
@@ -3154,7 +3154,7 @@ When metadata or directory scans are
 missing while Orca's DB exists, inaccessible, oversize, malformed, unavailable/replaced, or at/above
 their scan/roster caps, the
 fingerprint is marked incomplete and refuses to claim authoritative `unchanged`. When all inputs are
-complete, unchanged, and `/run/om-admin/om/om.json` (`root:j3w1 0640`) is still fresh, it skips rebuilds
+complete, unchanged, and `/run/om-admin/om/om.json` (`root:<linux_user> 0640`, using the owner user's primary group) is still fresh, it skips rebuilds
 with zero subprocesses. When inputs change (or an explicit `refresh.req` was cleared), it runs live native
 Pod/Orca/roles/ops/dev reads and reads cached GitHub and Git observations from
 `/var/lib/om/monitor/om-inputs-cache.json` with zero `gh` or `git` subprocesses. The fingerprint,
@@ -3195,7 +3195,7 @@ moved/recreated directories and WAL) to tail Orca's `orchestration.db-wal` (read
 message bodies). The tailer responds to DB/WAL changes and ignores close-only SQLite events, which
 also occur when its own read-only connections close. It observes Pod objective repo files, admin store inputs, dev release stamp/receipt, and
 monitor quota caches. It appends scrubbed `<=140`-char
-summaries into the bounded ring `/run/om-admin/om/comms.ndjson` (`root:j3w1 0640`, 100 events), and writes
+summaries into the bounded ring `/run/om-admin/om/comms.ndjson` (`root:<linux_user> 0640`, owner user's primary group, 100 events), and writes
 `/run/om-admin/om/wake.pending` (only while monitoring is active) when observed projection inputs or the
 semantic worker/route generation changes — ignoring message-only WAL traffic and unrelated monitor sweep
 writes. The first wake after quiet uses the short debounce. Within 35 seconds of a successful watcher
@@ -3206,13 +3206,13 @@ The 120-second projector timer checks the authoritative inputs if the watcher ex
 queued. Replay of a 10-minute 5.0.57 trace estimates 6–18 fewer builds per hour, with at most 35 seconds
 of extra latch delay on the normal path. After each read the watcher republishes, only when it changed,
 the live roster `/run/om-admin/om/roster.json`
-(`root:j3w1 0640`): the Orca dispatches still running (context pending or dispatched, worker not settled),
+(`root:<linux_user> 0640`, owner user's primary group): the Orca dispatches still running (context pending or dispatched, worker not settled),
 each with its creator's terminal, task role and observed launch route (or the
 model Orca's worker dock recorded), its worktree, its presence and its latest message subject. The roster is published
 before the new messages are appended, so a message to a worker that just started finds its card. Any live seat tab
 (coordinator, builder, reviewer, scout, analyst, challenger — including `pod_owned` seats) with a real task id that
 still has Orca's default title for its own task (`worker-<task id>`) or one of that pane's verified worktree path
-titles is renamed once, as j3w1 through OS's root-to-j3w1 Orca path (`om_admin_fam_pod.Native`, off
+titles is renamed once, as the configured owner user through OS's Orca path from root to that user (`om_admin_fam_pod.Native`, off
 the event loop), to `<Role> │ <model>/<effort> │ <job, at most 34 characters>`. It renames only while
 administration is set up and in mode `normal` (read once per naming run), so `/os_stop` stops these writes too. Standing
 roles and any custom or Pod-set title are never touched. Naming runs only when the roster changed or a failed tab's
@@ -3258,7 +3258,7 @@ waits in their own objective worktree with repeatable
 `pod record --wait TYPE:VALUE` and `pod record --clear-wait TYPE:VALUE` (run separately from `pod record --note TEXT`).
 A valid response omitting `waits` (Pod 0.23.45 when empty) means no waits. An unreadable, partial, stale,
 or ambiguous snapshot shows **Waits unavailable** with no stale marks. The same applies when the reply
-cannot fit all waits. j3w1's steps
+cannot fit all waits. The owner's steps
 live in `/var/lib/om/admin/board.json` (root, 0600). `omctl tasks board build --json` reads both through
 the owner-request socket and writes diagnostic datasets through `om_work.board.page` to `~/.cache/om/board/`.
 The private Workboard at `/` reads that same conversion directly (`board.read` with fixed `part: page`), with no dataset
@@ -3286,7 +3286,7 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
 - **A finished operation.** When a typed operation ends and the reply to its request was not already
   the final answer (it was still running or waiting when OS answered), the requester's Run is
   mailed its id and final state, once. A read, or anything else answered inside its request, is never mailed.
-  An operation that ends with its own step sends this mail itself, right after j3w1's notice, and spends about
+  An operation that ends with its own step sends this mail itself, right after the owner's notice, and spends about
   15 seconds on it at most. If Orca does not confirm it, the next Watch sweep sends the same request again, so it
   never arrives twice. Other endings, such as a role change or a handover, are mailed by the next Watch sweep.
   The operation's result never depends on the mail.
@@ -3420,7 +3420,7 @@ enables nothing; setup's last phase turns monitoring on, and upgrades and reboot
 A stop of administration does not stop the sweeps or the reports; it holds repairs.
 
 During each sweep, `om-monitor` also runs per-pool Antigravity quota upkeep (`agy-gemini` and
-`agy-claude` independently) through the confined `j3w1` owner runtime targeting `~/.config/pod/config.yaml`:
+`agy-claude` independently) through the confined runtime for the configured owner user targeting `~/.config/pod/config.yaml`:
 active holds and owner metadata are read and verified via bounded `pod config --json` (exact target path,
 failing closed on absent or malformed responses), and writes are restricted to exact AGY pool keys with
 explicit `--owner` (`pod models --drain/--pause/--unpause <pool> --owner om-quota`, plus `--ttl` when a
