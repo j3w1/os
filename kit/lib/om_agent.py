@@ -197,12 +197,18 @@ def unit_argv(unit,tool,r,cwd,*,admin,options,cfg=None,props=(),env=None):
     return args
 
 
+def _linux_user() -> str:
+    import om_settings
+
+    return str(om_settings.core_snapshot()['linux_user']).strip()
+
+
 def launch(repo,tool,arguments,test_mode=False,admin=False):
     if test_mode and not pathlib.Path(__file__).resolve().is_relative_to(INSTALLED):
         raise ValueError('Run the boundary test from the installed tree, not a checkout: the '
                          'record would carry installed hashes for code that did not run.')
     require_host(DEV_HOST,root=False)
-    if os.geteuid()==0: raise ValueError('Run omctl agents run as j3w1 from an owner SSH session, not as root.')
+    if os.geteuid()==0: raise ValueError(f'Run omctl agents run as {_linux_user()} from an owner SSH session, not as root.')
     if pwd.getpwuid(os.getuid()).pw_name!=OWNER: raise ValueError('Expected '+OWNER+'.')
     own=om_context.inspect(os.getpid())
     if own.get('no_new_privileges')!=0:
@@ -210,7 +216,7 @@ def launch(repo,tool,arguments,test_mode=False,admin=False):
         # unrestricted one. sudo -n would also fail here, so this is defence in depth.
         raise ValueError('Already restricted. Use omctl agents status; exit to the outer owner SSH shell before launching another worker.')
     if admin and capture(['sudo','-n','true'])[0]!=0:
-        raise ValueError('Admin mode requires working noninteractive sudo for j3w1 in this shell; none available. Nothing was launched.')
+        raise ValueError(f'Admin mode requires working noninteractive sudo for {_linux_user()} in this shell; none available. Nothing was launched.')
     c=config(); r=name(repo,REPO)
     if r not in c['repos']:
         matches=difflib.get_close_matches(r,c['repos'],n=3,cutoff=.65)
@@ -255,7 +261,7 @@ def launch(repo,tool,arguments,test_mode=False,admin=False):
         print('Returned to outer shell. Run omctl agents status to inspect it.')
         return result.returncode
     print('='*72+f'\nCE ADMIN AGENT — {tool} in {r}\n'
-          "This session inherits j3w1's NOPASSWD: ALL. It is NOT a sandbox: no NNP,\n"
+          f"This session inherits {_linux_user()}'s NOPASSWD: ALL. It is NOT a sandbox: no NNP,\n"
           'no filesystem protection, SSH keys readable, host policy writable.\n'
           f'unit {unit}.service   cwd {cwd}\n'
           f'Session recorded in {ADMIN_SESSIONS}. Use exit/Ctrl+D to end it.\n'+'='*72,flush=True)
