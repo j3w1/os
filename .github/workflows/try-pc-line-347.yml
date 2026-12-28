@@ -1,0 +1,328 @@
+name: Throwaway Windows try for PR 347
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/try-pc-line-347.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-pc-line:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install age and inspect runner environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install age.portable -y --no-progress | Select-Object -Last 10
+          refreshenv 2>$null | Out-Null
+          $ageBin = (Get-ChildItem 'C:\ProgramData\chocolatey\bin' -Filter 'age*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
+          if ($ageBin) { Add-Content -Path $env:GITHUB_PATH -Value $ageBin }
+          Write-Host "=== ENVIRONMENT ==="
+          Write-Host ("pwsh: " + (pwsh --version))
+          Write-Host ("powershell 5.1: " + (powershell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'))
+          Write-Host ("git: " + (git --version))
+          Write-Host ("git-lfs: " + (git lfs version))
+          Write-Host ("real ssh.exe: " + (Get-Command ssh.exe).Source)
+          Write-Host "Get-ExecutionPolicy -List (pwsh):"
+          Get-ExecutionPolicy -List | Format-Table -AutoSize | Out-String | Write-Host
+          Write-Host "Get-ExecutionPolicy -List (Windows PowerShell 5.1):"
+          powershell -NoProfile -Command 'Get-ExecutionPolicy -List | Format-Table -AutoSize | Out-String' | Write-Host
+
+      - name: Run all PC-LINE.md cases on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'try347'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+
+          # Helper: check no ce-hermes-* left in a TEMP dir
+          function Assert-CleanTemp([string]$TempDir, [string]$Label) {
+            $left = @(Get-ChildItem -LiteralPath $TempDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'ce-hermes-*' })
+            if ($left.Count -gt 0) {
+              Write-Host "LEFTOVER_TEMP[$Label]: $($left.Name -join ', ')"
+              throw "Leftover ce-hermes-* in $TempDir after $Label"
+            } else {
+              Write-Host "CLEAN_TEMP[$Label]: ok (no ce-hermes-*)"
+            }
+          }
+
+          # 1. Generate invented owner key & server key
+          $ownerKey = Join-Path $root 'owner.key'
+          $serverKey = Join-Path $root 'server.key'
+          & age-keygen -o $ownerKey 2>$null
+          & age-keygen -o $serverKey 2>$null
+          $ownerPub = (Select-String -Path $ownerKey -Pattern '^# public key: (age1\S+)$').Matches[0].Groups[1].Value
+          $serverPub = (Select-String -Path $serverKey -Pattern '^# public key: (age1\S+)$').Matches[0].Groups[1].Value
+          Write-Host "Invented keys generated (owner/server public keys ready)."
+
+          # 2. Build invented bare Git + Git LFS backup repo (valid) and damaged repo
+          function New-InventedBackup([string]$Name, [bool]$Damaged) {
+            $src = Join-Path $root "${Name}_src"
+            $bare = Join-Path $root "${Name}.git"
+            New-Item -ItemType Directory -Path (Join-Path $src 'payload') -Force | Out-Null
+            & git init -b main $src | Out-Null
+            & git -C $src config user.name "Test Owner"
+            & git -C $src config user.email "test@example.invalid"
+            & git -C $src config core.autocrlf false
+            & git -C $src lfs install --local | Out-Null
+            & git -C $src lfs track "payload/*.tar.zst.age" | Out-Null
+            $manifest = '{"schema_version": 3, "components": {"databases": {"file": "payload/databases.tar.zst.age"}}}'
+            [IO.File]::WriteAllText((Join-Path $src 'manifest.json'), $manifest, [Text.UTF8Encoding]::new($false))
+            $plain = Join-Path $root "${Name}_plain.bin"
+            [IO.File]::WriteAllText($plain, "invented backup payload for $Name", [Text.UTF8Encoding]::new($false))
+            $enc = Join-Path $src 'payload\databases.tar.zst.age'
+            if ($Damaged) {
+              # Encrypt with the WRONG key (serverPub instead of ownerPub) so age --decrypt fails cleanly
+              & age --encrypt --recipient $serverPub --output $enc $plain
+            } else {
+              & age --encrypt --recipient $ownerPub --output $enc $plain
+            }
+            Remove-Item -LiteralPath $plain -Force
+            & git -C $src add .gitattributes manifest.json payload/databases.tar.zst.age
+            & git -C $src commit -m "invented backup" | Out-Null
+            & git init --bare $bare | Out-Null
+            $bareUrl = 'file:///' + ($bare -replace '\\', '/')
+            & git -C $src remote add origin $bareUrl
+            & git -C $src push -u origin main 2>&1 | Out-Null
+            # Copy LFS objects into bare repo so file:// git-lfs fetch works offline
+            $lfsSrc = Join-Path $src '.git\lfs\objects'
+            $lfsDst = Join-Path $bare 'lfs\objects'
+            if (Test-Path $lfsSrc) {
+              Copy-Item -Path $lfsSrc -Destination $lfsDst -Recurse -Force
+            }
+            return $bareUrl
+          }
+
+          $goodUrl = New-InventedBackup 'backup' $false
+          $badUrl = New-InventedBackup 'damaged' $true
+          Write-Host "Invented repos ready: good=$goodUrl damaged=$badUrl"
+
+          # 3. Create ssh.cmd / scp.cmd stand-ins backed by fake_server.py
+          $tools = Join-Path $root 'tools'
+          $srvRoot = Join-Path $root 'fake_srv'
+          New-Item -ItemType Directory -Path $tools, $srvRoot -Force | Out-Null
+          $logFile = Join-Path $root 'server_calls.log'
+
+          $pyCode = @'
+          import hashlib, os, pathlib, shutil, sys
+
+          mode = sys.argv[1]
+          args = sys.argv[2:]
+          srv_root = pathlib.Path(os.environ['FAKE_SRV_ROOT'])
+          log_file = pathlib.Path(os.environ['FAKE_SRV_LOG'])
+          server_pub = os.environ['FAKE_SRV_PUB']
+          remote_dir = '/tmp/hermes-read-back.AbCdEf1234'
+          local_dir = srv_root / 'hermes-read-back.AbCdEf1234'
+
+          with log_file.open('a', encoding='utf-8') as f:
+              f.write(f'{mode}: {args!r}\n')
+
+          if mode == 'scp':
+              # scp -q NAME dev-server:/tmp/hermes-read-back.AbCdEf1234/NAME
+              quiet, src, dst = args[0], args[1], args[2]
+              rel = dst.split(remote_dir + '/', 1)[1]
+              target = local_dir / rel
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(pathlib.Path.cwd() / src, target)
+              sys.exit(0)
+
+          # ssh -T dev-server "ONE COMMAND"
+          cmd = args[2]
+          if cmd == 'sudo -n omctl host hermes restore --import-prepare':
+              lines = [
+                  'PLAN ONLY: omctl host hermes',
+                  'Action: Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported.',
+                  'Prepared a transport key for one import (root-only in /var/lib/ce-dev/hermes/import, valid 24 h). Its recipient:',
+                  '',
+                  f'  {server_pub}',
+                  '',
+                  'On your workstation, with your recovery identity:',
+                  f'  pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision COMMIT -Recipient {server_pub} -Identity <your recovery identity file> -Out <folder>',
+                  'It prints a SHA-256; copy <folder> here, then:',
+                  '  sudo omctl host hermes restore --import <folder> --target scratch apply',
+              ]
+              sys.stdout.write('\n'.join(lines) + '\n')
+              sys.exit(0)
+
+          if cmd == 'umask 077; mktemp -d /tmp/hermes-read-back.XXXXXXXXXX':
+              local_dir.mkdir(parents=True, exist_ok=True)
+              sys.stdout.write(remote_dir + '\n')
+              sys.exit(0)
+
+          if cmd == f'mkdir {remote_dir}/payload':
+              (local_dir / 'payload').mkdir(parents=True, exist_ok=True)
+              sys.exit(0)
+
+          if cmd == f'sudo -n omctl host hermes restore --import {remote_dir} --target scratch':
+              digest = hashlib.sha256((local_dir / 'EXPORT.json').read_bytes()).hexdigest().lower()
+              sys.stdout.write(f'  Export SHA-256       {digest} (compare with what Export-HermesRestore.ps1 printed)\n')
+              sys.stdout.write('  Read back            3 files, 0 links and 1 databases, exactly as backed up\n')
+              sys.exit(0)
+
+          if cmd.startswith('rm -f '):
+              # Remove only named files, then payload dir, then folder
+              parts = [p.strip() for p in cmd.split(';')]
+              for part in parts:
+                  if part.startswith('rm -f '):
+                      for tok in part[6:].split():
+                          rel = tok.split(remote_dir + '/', 1)[1]
+                          (local_dir / rel).unlink()
+                  elif part == f'rmdir {remote_dir}/payload':
+                      (local_dir / 'payload').rmdir()
+                  elif part == f'rmdir {remote_dir}':
+                      local_dir.rmdir()
+              sys.exit(0)
+
+          sys.stderr.write(f'unexpected ssh command: {cmd}\n')
+          sys.exit(1)
+          '@
+          [IO.File]::WriteAllText((Join-Path $tools 'fake_server.py'), $pyCode, [Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText((Join-Path $tools 'ssh.cmd'), "@echo off`r`npython `"%~dp0fake_server.py`" ssh %*`r`n", [Text.Encoding]::ASCII)
+          [IO.File]::WriteAllText((Join-Path $tools 'scp.cmd'), "@echo off`r`npython `"%~dp0fake_server.py`" scp %*`r`n", [Text.Encoding]::ASCII)
+
+          $env:FAKE_SRV_ROOT = $srvRoot
+          $env:FAKE_SRV_LOG = $logFile
+          $env:FAKE_SRV_PUB = $serverPub
+
+          $commit = '3fd518ba6e538d85f59d22898a092e9a4186bfa7'
+          $goodHash = '30b5025c72428d06a4da166fec901929abd755932de1f641e4cb63d042925f34'
+          $badHash  = '30b5025c72428d06a4da166fec901929abd755932de1f641e4cb63d042925f35'
+
+          # Exact line from PC-LINE.md (for verification & reuse)
+          $exactLine = "pwsh -NoProfile -Command '`$f=Join-Path (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))).FullName ''Export-HermesRestore.ps1''; Invoke-WebRequest ''https://raw.githubusercontent.com/j3w1/os/$commit/machines/windows/Export-HermesRestore.ps1'' -OutFile `$f; if ((Get-FileHash `$f).Hash -eq ''$goodHash'') {pwsh -NoProfile -File `$f -ReadBack} else {''STOPPED: this is not the reviewed file. Nothing was started.''}'"
+
+          # Check Zone.Identifier on Invoke-WebRequest download
+          Write-Host "`n=== ZONE.IDENTIFIER CHECK ==="
+          $probe = Join-Path $root 'probe.ps1'
+          Invoke-WebRequest "https://raw.githubusercontent.com/j3w1/os/$commit/machines/windows/Export-HermesRestore.ps1" -OutFile $probe
+          Write-Host ("Downloaded SHA-256: " + (Get-FileHash $probe).Hash)
+          $zi = Get-Item -LiteralPath $probe -Stream Zone.Identifier -ErrorAction SilentlyContinue
+          Write-Host ("Has Zone.Identifier stream: " + ($null -ne $zi))
+
+          # Helper to run a pasted command line in pwsh or Windows PowerShell 5.1
+          function Invoke-PastedLine([string]$ShellExe, [string]$Line, [string]$Label, [hashtable]$EnvOverrides = @{}) {
+            Write-Host "`n=== $Label (shell=$ShellExe) ==="
+            $saved = @{}
+            foreach ($k in $EnvOverrides.Keys) {
+              $saved[$k] = [Environment]::GetEnvironmentVariable($k)
+              [Environment]::SetEnvironmentVariable($k, $EnvOverrides[$k])
+            }
+            try {
+              $psi = [Diagnostics.ProcessStartInfo]::new($ShellExe)
+              $psi.ArgumentList.Add('-NoProfile')
+              $psi.ArgumentList.Add('-NonInteractive')
+              $psi.ArgumentList.Add('-Command')
+              $psi.ArgumentList.Add($Line)
+              $psi.UseShellExecute = $false
+              $psi.RedirectStandardOutput = $true
+              $psi.RedirectStandardError = $true
+              $psi.RedirectStandardInput = $true
+              $p = [Diagnostics.Process]::Start($psi)
+              $p.StandardInput.Close()
+              $out = $p.StandardOutput.ReadToEnd()
+              $err = $p.StandardError.ReadToEnd()
+              $p.WaitForExit()
+              Write-Host "EXIT: $($p.ExitCode)"
+              if ($out) { Write-Host "STDOUT:`n$out" }
+              if ($err) { Write-Host "STDERR:`n$err" }
+              return @{ Exit = $p.ExitCode; Out = $out; Err = $err }
+            } finally {
+              foreach ($k in $EnvOverrides.Keys) {
+                [Environment]::SetEnvironmentVariable($k, $saved[$k])
+              }
+            }
+          }
+
+          $origPath = $env:PATH
+          $fakePath = "$tools;$origPath"
+
+          # CASE 1a: Exact line unchanged from pwsh
+          $r1a = Invoke-PastedLine 'pwsh' $exactLine 'CASE 1a: Exact unchanged line from pwsh'
+
+          # CASE 1b: Exact line unchanged from Windows PowerShell 5.1
+          $r1b = Invoke-PastedLine 'powershell.exe' $exactLine 'CASE 1b: Exact unchanged line from Windows PowerShell 5.1'
+
+          # CASE 2a & 2b: Wrong SHA-256 (1 wrong digit)
+          $badHashLine = $exactLine.Replace($goodHash, $badHash)
+          $r2a = Invoke-PastedLine 'pwsh' $badHashLine 'CASE 2a: Wrong SHA-256 from pwsh'
+          $r2b = Invoke-PastedLine 'powershell.exe' $badHashLine 'CASE 2b: Wrong SHA-256 from Windows PowerShell 5.1'
+          if ($r2a.Out -notmatch 'STOPPED: this is not the reviewed file') { throw 'CASE 2a did not print STOPPED' }
+          if ($r2b.Out -notmatch 'STOPPED: this is not the reviewed file') { throw 'CASE 2b did not print STOPPED' }
+
+          # CASE 3a: Full happy path from pwsh
+          $passArgs = "-Server dev-server -Repository j3w1/private-state -Identity $ownerKey -Url $goodUrl"
+          $passLine = $exactLine.Replace('-ReadBack}', "-ReadBack $passArgs}")
+          $temp3a = Join-Path $root 'tmp_3a'
+          New-Item -ItemType Directory -Path $temp3a -Force | Out-Null
+          if (Test-Path $logFile) { Remove-Item $logFile -Force }
+          $r3a = Invoke-PastedLine 'pwsh' $passLine 'CASE 3a: Happy path PASSED from pwsh' @{ PATH = $fakePath; TEMP = $temp3a; TMP = $temp3a }
+          Write-Host "SERVER CALLS (3a):`n$(Get-Content $logFile -Raw)"
+          Assert-CleanTemp $temp3a 'CASE 3a'
+          if (Test-Path (Join-Path $srvRoot 'hermes-read-back.AbCdEf1234')) { throw 'Fake server folder left behind in 3a' }
+          if ($r3a.Exit -ne 0 -or $r3a.Out -notmatch 'PASSED: 3 files read back and compared') { throw 'CASE 3a did not PASS' }
+
+          # CASE 3b: Full happy path from Windows PowerShell 5.1
+          $temp3b = Join-Path $root 'tmp_3b'
+          New-Item -ItemType Directory -Path $temp3b -Force | Out-Null
+          if (Test-Path $logFile) { Remove-Item $logFile -Force }
+          $r3b = Invoke-PastedLine 'powershell.exe' $passLine 'CASE 3b: Happy path PASSED from Windows PowerShell 5.1' @{ PATH = $fakePath; TEMP = $temp3b; TMP = $temp3b }
+          Assert-CleanTemp $temp3b 'CASE 3b'
+          if (Test-Path (Join-Path $srvRoot 'hermes-read-back.AbCdEf1234')) { throw 'Fake server folder left behind in 3b' }
+          if ($r3b.Exit -ne 0 -or $r3b.Out -notmatch 'PASSED: 3 files read back and compared') { throw 'CASE 3b did not PASS' }
+
+          # CASE 3c: Happy path with a folder with a SPACE in its name (TEMP with space + key in folder with space)
+          $spaceDir = Join-Path $root 'folder with spaces'
+          $temp3c = Join-Path $spaceDir 'temp dir'
+          New-Item -ItemType Directory -Path $temp3c -Force | Out-Null
+          $spaceKey = Join-Path $spaceDir 'owner.key'
+          Copy-Item -LiteralPath $ownerKey -Destination $spaceKey -Force
+          $passSpaceLine = $exactLine.Replace('-ReadBack}', "-ReadBack -Server dev-server -Repository j3w1/private-state -Identity ''$spaceKey'' -Url $goodUrl}")
+          $r3c = Invoke-PastedLine 'powershell.exe' $passSpaceLine 'CASE 3c: Happy path with SPACE in TEMP & key path (from PS 5.1)' @{ PATH = $fakePath; TEMP = $temp3c; TMP = $temp3c }
+          Assert-CleanTemp $temp3c 'CASE 3c'
+          if ($r3c.Exit -ne 0 -or $r3c.Out -notmatch 'PASSED: 3 files read back and compared') { throw 'CASE 3c (space in path) did not PASS' }
+
+          # CASE 4a: Wrong key path
+          $temp4a = Join-Path $root 'tmp_4a'
+          New-Item -ItemType Directory -Path $temp4a -Force | Out-Null
+          $badKeyLine = $exactLine.Replace('-ReadBack}', "-ReadBack -Server dev-server -Repository j3w1/private-state -Identity $root\no_such_owner.key -Url $goodUrl}")
+          $r4a = Invoke-PastedLine 'pwsh' $badKeyLine 'CASE 4a: Wrong key path' @{ PATH = $fakePath; TEMP = $temp4a; TMP = $temp4a }
+          Assert-CleanTemp $temp4a 'CASE 4a'
+          if ($r4a.Out -notmatch 'FAILED at:') { throw 'CASE 4a did not print FAILED at:' }
+
+          # CASE 4b: Server not reachable using REAL Windows ssh.exe against 127.0.0.1 (no sshd listening)
+          $temp4b = Join-Path $root 'tmp_4b'
+          New-Item -ItemType Directory -Path $temp4b -Force | Out-Null
+          $unreachLine = $exactLine.Replace('-ReadBack}', "-ReadBack -Server 127.0.0.1 -Repository j3w1/private-state -Identity $ownerKey -Url $goodUrl}")
+          $r4b = Invoke-PastedLine 'pwsh' $unreachLine 'CASE 4b: Server not reachable (REAL Windows ssh.exe to 127.0.0.1)' @{ PATH = $origPath; TEMP = $temp4b; TMP = $temp4b }
+          Assert-CleanTemp $temp4b 'CASE 4b'
+          if ($r4b.Out -notmatch 'FAILED at:') { throw 'CASE 4b did not print FAILED at:' }
+
+          # CASE 4c: Wrong server name
+          $temp4c = Join-Path $root 'tmp_4c'
+          New-Item -ItemType Directory -Path $temp4c -Force | Out-Null
+          $badSrvLine = $exactLine.Replace('-ReadBack}', "-ReadBack -Server bad!server -Repository j3w1/private-state -Identity $ownerKey -Url $goodUrl}")
+          $r4c = Invoke-PastedLine 'pwsh' $badSrvLine 'CASE 4c: Wrong server name' @{ PATH = $fakePath; TEMP = $temp4c; TMP = $temp4c }
+          Assert-CleanTemp $temp4c 'CASE 4c'
+          if ($r4c.Out -notmatch 'FAILED at:') { throw 'CASE 4c did not print FAILED at:' }
+
+          # CASE 4d: Damaged file (payload encrypted with wrong key -> decrypt fails during export)
+          $temp4d = Join-Path $root 'tmp_4d'
+          New-Item -ItemType Directory -Path $temp4d -Force | Out-Null
+          $dmgLine = $exactLine.Replace('-ReadBack}', "-ReadBack -Server dev-server -Repository j3w1/private-state -Identity $ownerKey -Url $badUrl}")
+          $r4d = Invoke-PastedLine 'pwsh' $dmgLine 'CASE 4d: Damaged file' @{ PATH = $fakePath; TEMP = $temp4d; TMP = $temp4d }
+          Assert-CleanTemp $temp4d 'CASE 4d'
+          if ($r4d.Out -notmatch 'FAILED at:') { throw 'CASE 4d did not print FAILED at:' }
+
+          # CASE 4e: pwsh missing (run exact line from Windows PowerShell 5.1 with pwsh removed from PATH)
+          $temp4e = Join-Path $root 'tmp_4e'
+          New-Item -ItemType Directory -Path $temp4e -Force | Out-Null
+          $noPwshPath = (($origPath -split ';') | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'pwsh.exe')) }) -join ';'
+          $r4e = Invoke-PastedLine 'powershell.exe' $exactLine 'CASE 4e: pwsh missing (from Windows PowerShell 5.1)' @{ PATH = $noPwshPath; TEMP = $temp4e; TMP = $temp4e }
+          Assert-CleanTemp $temp4e 'CASE 4e'
+          if ($r4e.Exit -eq 0) { throw 'CASE 4e should fail when pwsh is missing' }
+
+          Write-Host "`n=== ALL CASES COMPLETED ==="
