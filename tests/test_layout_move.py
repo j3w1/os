@@ -3108,6 +3108,39 @@ class MoveTests(unittest.TestCase):
         self.assertIn("startswith('user.ce_')", (ROOT / 'kit/lib/om_browser_ctl/files.py').read_text(encoding='utf-8'))
         self.assertIn('.ce-systems', om_project_contract.FORBIDDEN_ROOTS)
 
+        # 6) New Critical/High stored-or-sent values from mechanical full-tree audit.
+        import om_browser_instances
+        import om_browser_ui.web as browser_web
+        import om_hermes_broker
+        import om_hermes_preserve
+        import om_priority
+        import om_roles_thin
+        import om_telegram_relay
+        self.assertEqual(om_priority.HOLD_LABEL, 'on-hold:j3w1')
+        self.assertIn("'ce_explanation'", (ROOT / 'kit/lib/om_telegram_relay.py').read_text(encoding='utf-8'))
+        self.assertIn('auto_load: [ce-operator, ce-operator-notes]',
+                      (ROOT / 'kit/templates/hermes-managed.yaml').read_text(encoding='utf-8'))
+        self.assertEqual(om_roles_thin.placement('lead', 'os')['branch'], 'orca/ce-lead')
+        self.assertEqual(om_browser_instances.MAIN.mcp_name, 'ce-browser')
+        self.assertEqual(om_browser_instances.MAIN.hermes_name, 'CE-Browser')
+        self.assertEqual(browser_web.SESSION_COOKIE, '__Host-ce-browser')
+        self.assertIn("'CE-Workstation-SSH'",
+                      (ROOT / 'machines/windows/Enable-WorkstationSSHServer.ps1').read_text(encoding='utf-8'))
+        self.assertIn('com.example.ce_browser',
+                      (ROOT / 'kit/templates/chromium-native-messaging-host.json').read_text(encoding='utf-8'))
+        self.assertIn('ce-hermes-restore-export',
+                      (ROOT / 'machines/windows/Export-HermesRestore.ps1').read_text(encoding='utf-8'))
+        self.assertEqual(om_hermes_preserve.EXPORT_KIND, 'ce-hermes-restore-export')
+        self.assertIn('OS OM 09:00', (ROOT / 'kit/lib/om_hermes_broker.py').read_text(encoding='utf-8'))
+        self.assertIn('ce-om-digest.py', (ROOT / 'kit/lib/om_hermes_broker.py').read_text(encoding='utf-8'))
+        self.assertIn('OS Watch: your wake · ', (ROOT / 'kit/lib/om_work/status.py').read_text(encoding='utf-8'))
+        self.assertIn('CE_ORCA_MOBILE_PAIRING', (ROOT / 'kit/bin/orca-serve-start').read_text(encoding='utf-8'))
+        self.assertIn('CE_DEV_OWNER_SESSION', (ROOT / 'kit/lib/om_agent_questions.py').read_text(encoding='utf-8'))
+        self.assertEqual(om_telegram_relay.COMMANDS, ('ce_stop', 'ce_status', 'ce_needs_you', 'ce_work', 'ce_recover'))
+        self.assertIn('ce-cert-window.json', (ROOT / 'kit/lib/om_browser_launch.py').read_text(encoding='utf-8'))
+        self.assertIn('ce_workboard_last_looked',
+                      (ROOT / 'kit/browser/ui/static/om-dashboard.js').read_text(encoding='utf-8'))
+
     def test_preflight_stored_format_check_prints_names_only_and_refuses_unknown_missing_or_unreadable(self):
         import io
         import json
@@ -3162,6 +3195,157 @@ class MoveTests(unittest.TestCase):
         (pm_dir / 'store.json').write_text('{not-json\n')
         errs = m.check_stored_formats(str(home), **roots)
         self.assertTrue(any('store.json' in e for e in errs), errs)
+
+    def test_point2_a_pod_config_verifier_single_string_rewrite_mode_0600_and_back(self):
+        import json
+        import os
+        ma = self.move.move_agents
+        uid = os.getuid()
+        home = self.root / 'pod_home'
+        s_file = home / '.local/state/claude/settings.json'
+        s_file.parent.mkdir(parents=True, exist_ok=True)
+        s_file.write_text(json.dumps({
+            'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')},
+            'hooks': {'PreToolUse': list(ma.old_hooks()[:2])},
+        }) + '\n')
+        s_file.chmod(0o600)
+        pod_cfg = home / '.config/pod/config.yaml'
+        pod_cfg.parent.mkdir(parents=True, exist_ok=True)
+        orig = (
+            b'# Pod config comment\n'
+            b'authorization_verifier:\n'
+            b'- /usr/local/lib/ce-dev/bin/ce-pod-verifier\n'
+            b'decision_policy:\n'
+            b'  mode: strict\n'
+        )
+        pod_cfg.write_bytes(orig)
+        pod_cfg.chmod(0o600)
+        st = {'home': str(home), 'uid': uid}
+        ma.main(st, 'plan')
+        ma.main(st, 'forward')
+        expected_fwd = orig.replace(
+            b'/usr/local/lib/ce-dev/bin/ce-pod-verifier',
+            b'/usr/local/lib/om/bin/om-pod-verifier',
+        )
+        self.assertEqual(pod_cfg.read_bytes(), expected_fwd)
+        self.assertEqual(os.stat(pod_cfg).st_mode & 0o777, 0o600)
+        ma.main(st, 'back')
+        self.assertEqual(pod_cfg.read_bytes(), orig)
+        self.assertEqual(os.stat(pod_cfg).st_mode & 0o777, 0o600)
+        # Missing verifier string refuses.
+        pod_cfg.write_bytes(b'authorization_verifier:\n- /usr/bin/other\n')
+        pod_cfg.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, r'pod/config\.yaml'):
+            ma.main({'home': str(home), 'uid': uid}, 'plan')
+        # Duplicate verifier string refuses.
+        pod_cfg.write_bytes(
+            b'authorization_verifier:\n'
+            b'- /usr/local/lib/ce-dev/bin/ce-pod-verifier\n'
+            b'- /usr/local/lib/ce-dev/bin/ce-pod-verifier\n'
+        )
+        pod_cfg.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, r'pod/config\.yaml'):
+            ma.main({'home': str(home), 'uid': uid}, 'plan')
+
+    def test_point2_b_neon_wrappers_and_codex_runtime_home_config_rewrite_and_back(self):
+        import json
+        import os
+        import pathlib
+        import om_auth
+        ma = self.move.move_agents
+        uid = os.getuid()
+        home = self.root / 'neon_home'
+        s_file = home / '.local/state/claude/settings.json'
+        s_file.parent.mkdir(parents=True, exist_ok=True)
+        s_file.write_text(json.dumps({
+            'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')},
+            'hooks': {'PreToolUse': list(ma.old_hooks()[:2])},
+        }) + '\n')
+        s_file.chmod(0o600)
+        pod_cfg = home / '.config/pod/config.yaml'
+        pod_cfg.parent.mkdir(parents=True, exist_ok=True)
+        pod_cfg.write_bytes(b'authorization_verifier:\n- /usr/local/lib/ce-dev/bin/ce-pod-verifier\n')
+        pod_cfg.chmod(0o600)
+        codex_rt = home / '.config/orca/codex-runtime-home/home/config.toml'
+        codex_rt.parent.mkdir(parents=True, exist_ok=True)
+        codex_rt_orig = b'[mcp_servers.ce-browser]\ncommand = "/usr/local/lib/ce-dev/bin/ce-browser-mcp"\n'
+        codex_rt.write_bytes(codex_rt_orig)
+        codex_rt.chmod(0o600)
+        neon_dir = home / '.local/bin'
+        neon_dir.mkdir(parents=True, exist_ok=True)
+        orig_wrappers = {}
+        for name, scope in (('neon', 'account'), ('neon-account', 'account'), ('neon-org', 'org')):
+            body = (
+                "#!/usr/bin/env python3\n"
+                "# Managed by ce-devbox. API key is loaded for this process only.\n"
+                "import sys\n"
+                "sys.path.insert(0,'/usr/local/lib/ce-devbox/lib')\n"
+                "from ce_auth import neon_exec\n"
+                f"try: neon_exec({scope!r},sys.argv[1:])\n"
+                "except Exception as e: print('ERROR: '+str(e),file=sys.stderr);sys.exit(2)\n"
+            ).encode()
+            p = neon_dir / name
+            p.write_bytes(body)
+            p.chmod(0o700)
+            orig_wrappers[name] = body
+        st = {'home': str(home), 'uid': uid}
+        ma.main(st, 'plan')
+        ma.main(st, 'forward')
+        self.assertIn(b'/usr/local/lib/om/bin/om-browser-mcp', codex_rt.read_bytes())
+        self.assertNotIn(b'/usr/local/lib/ce-dev/', codex_rt.read_bytes())
+        for name in orig_wrappers:
+            p = neon_dir / name
+            text = p.read_text()
+            self.assertIn('/usr/local/lib/om/lib', text)
+            self.assertIn('from om_auth import neon_exec', text)
+            self.assertIn('# Managed by omctl', text)
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o700)
+        ma.main(st, 'back')
+        self.assertEqual(codex_rt.read_bytes(), codex_rt_orig)
+        for name, body in orig_wrappers.items():
+            p = neon_dir / name
+            self.assertEqual(p.read_bytes(), body)
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o700)
+        # om_auth.install_wrappers() also accepts old '# Managed by ce-devbox' launchers.
+        with patch.object(om_auth, 'HOME', home), patch.object(om_auth, 'INSTALLED', pathlib.Path('/usr/local/lib/om')):
+            om_auth.install_wrappers()
+        self.assertIn('from om_auth import neon_exec', (neon_dir / 'neon').read_text())
+
+    def test_point2_c_preflight_settings_scan_prints_names_only_and_refuses_unknown_file(self):
+        import io
+        m = self.move
+        sub = self.root / 'settings_scan'
+        home = sub / 'home/demo'
+        etc = sub / 'etc'
+        for d in (home / '.config/pod', home / '.local/bin', home / '.config/orca',
+                  home / '.local/state/claude', etc / 'profile.d'):
+            d.mkdir(parents=True)
+        secret_tok = 'SETTINGS_SCAN_SECRET_TOKEN_NEVER_PRINT'
+        (home / '.config/pod/config.yaml').write_text(
+            f'token: {secret_tok}\nauthorization_verifier:\n- /usr/local/lib/ce-dev/bin/ce-pod-verifier\n'
+        )
+        (home / '.local/bin/neon').write_text("sys.path.insert(0,'/usr/local/lib/ce-devbox/lib')\n")
+        (home / '.local/state/claude/settings.json.bak').write_text('{"hook":"/usr/local/lib/ce-dev/bin/x"}\n')
+        (home / '.config/orca/orca-claude-usage.json').write_text('{"p":"/usr/local/lib/ce-dev"}\n')
+        (etc / 'passwd').write_text('ce-hermes:x:999:999::/home/ce-hermes:/usr/sbin/nologin\n')
+        (etc / 'profile.d/ce-dev.sh').write_text('export PATH=/usr/local/lib/ce-dev/bin:$PATH\n')
+        buf = io.StringIO()
+        with patch('sys.stdout', buf):
+            errors = m.check_settings_paths(str(home), etc=etc)
+        self.assertEqual(errors, [])
+        out = buf.getvalue()
+        self.assertIn('config.yaml', out)
+        self.assertNotIn(secret_tok, out)
+        # Invented unknown settings file referencing an old path stops the move, printing filename only.
+        unknown = home / '.config/invented-app/settings.toml'
+        unknown.parent.mkdir(parents=True)
+        unknown.write_text(f'secret = "{secret_tok}"\nhelper = "/usr/local/lib/ce-dev/bin/ce-pod-verifier"\n')
+        buf2 = io.StringIO()
+        with patch('sys.stdout', buf2):
+            errs = m.check_settings_paths(str(home), etc=etc)
+        self.assertTrue(any('invented-app/settings.toml' in e for e in errs), errs)
+        self.assertNotIn(secret_tok, buf2.getvalue())
+        self.assertNotIn(secret_tok, '\n'.join(errs))
 
 
 if __name__ == '__main__':
