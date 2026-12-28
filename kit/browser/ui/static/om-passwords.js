@@ -840,7 +840,7 @@ export function mountPasswords(target, props = {}) {
     const proposalsTabPanel = el('section', { id: 'proposals', role: 'tabpanel', 'aria-labelledby': 'proposals-title', class: 'panel', hidden: true },
         el('div', { class: 'panel-hd' },
             el('span', { id: 'proposals-title', class: 'hd-l' }, kIcon('clock', 'ic-sm'), el('span', { text: 'Default changes waiting for you' })),
-            el('span', { class: 'hd-r', text: 'only j3w1 can confirm' })),
+            el('span', { class: 'hd-r', text: 'only ' + (window.CEUI?.deployment?.owner || 'owner') + ' can confirm' })),
         el('div', { class: 'panel-body' }, proposalCardsBox));
 
     main.append(announceNode, bannerNode, waitsTabPanel, offersTabPanel, accountsTabPanel, certsTabPanel, proposalsTabPanel);
@@ -1156,9 +1156,10 @@ export function mountPasswords(target, props = {}) {
             waitsGlyphTone = tone;
             clear(waitsHeadingGlyph).append(kGlyph(tone));
         }
+        const ownerName = window.CEUI?.deployment?.owner || 'owner';
         const headingText = totalWaiting > 0
-            ? ' ' + totalWaiting + ' waiting on j3w1'
-            : ' Nothing waiting on j3w1';
+            ? ' ' + totalWaiting + ' waiting on ' + ownerName
+            : ' Nothing waiting on ' + ownerName;
         if (waitsHeadingCount.textContent !== headingText) {
             waitsHeadingCount.textContent = headingText;
         }
@@ -1271,7 +1272,7 @@ export function mountPasswords(target, props = {}) {
                             kKind('steps', 'Owner step · Default change'),
                             whenEl),
                         el('div', { class: 'wait-card-title', text: 'Review the Default password proposal' + (label && label !== '—' ? ' · ' + label : '') }),
-                        el('div', { class: 'wait-card-meta', text: 'Only j3w1 can confirm a Default change.' }),
+                        el('div', { class: 'wait-card-meta', text: 'Only ' + (window.CEUI?.deployment?.owner || 'owner') + ' can confirm a Default change.' }),
                         el('button', {
                             type: 'button', class: 'wait-act',
                             onclick: () => {

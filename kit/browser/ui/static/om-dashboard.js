@@ -322,9 +322,13 @@ function uiTone(state) {
   return 'neutral';
 }
 
+function ownerName() {
+  return C.deployment?.owner || 'owner';
+}
+
 function stateWord(state) {
   if (state === 'review') return 'in review';
-  if (state === 'you') return 'waiting on j3w1';
+  if (state === 'you') return `waiting on ${ownerName()}`;
   if (state === 'done' || state === 'superseded') return 'closed';
   return state || 'unknown';
 }
@@ -906,7 +910,7 @@ export function buildDashboardModel(boardPayload, answersPayload = null, nowMs =
       id: r.id,
       repo: cleanText(r.repo, 80) || 'os',
       title: formatWorkLabel(r),
-      meta: cleanText(r.next || r.report_reason || r.why, MAX_TEXT) || 'Waiting on j3w1',
+      meta: cleanText(r.next || r.report_reason || r.why, MAX_TEXT) || `Waiting on ${ownerName()}`,
       openedAtMs: Number.isFinite(r.reportMs) ? r.reportMs : NaN,
       href: safeHttpsUrl(r.url),
     }));
@@ -964,7 +968,7 @@ export function buildDashboardModel(boardPayload, answersPayload = null, nowMs =
     }
     const w = entry.data;
     return {
-      kind: 'Waiting on j3w1',
+      kind: `Waiting on ${ownerName()}`,
       icon: 'steps',
       plan: w.repo || 'os',
       title: w.title,
@@ -1452,7 +1456,7 @@ function renderWaitingCard(entry, index, waiting, nowMs, disarmed) {
     ? `<a class="wait-act" data-focus-id="${C.esc(focusPrefix)}:open" href="${C.url(w.href)}" target="_blank" rel="noopener noreferrer">${C.ic('ext', 'ic-sm')}<span>Open item</span></a>`
     : '';
   return `<article class="wait-card" data-wait-kind="work"${rowAttr}>
-    <div class="wait-card-top">${C.kindInline('steps', 'Waiting on j3w1')}<span>${C.esc(time)}${isOldest ? ' · oldest' : ''}</span></div>
+    <div class="wait-card-top">${C.kindInline('steps', `Waiting on ${ownerName()}`)}<span>${C.esc(time)}${isOldest ? ' · oldest' : ''}</span></div>
     <div class="wait-card-title">${C.iss(w.title)}</div>
     <div class="wait-card-meta">${C.esc(w.meta)}</div>
     ${openBtn}
@@ -1476,7 +1480,7 @@ function renderWaitingPanel(model, uiState) {
     const heading = authDenied ? 'Session authorization required' : 'Workboard unavailable';
     return `<section class="wait-panel" aria-labelledby="wait-panel-title" data-wait-panel data-wait-unavailable="1">
       <header class="panel-hd">
-        <h2 class="hd-l" id="wait-panel-title">${C.sg(tone)}<span>Waiting on j3w1</span></h2>
+        <h2 class="hd-l" id="wait-panel-title">${C.sg(tone)}<span>Waiting on ${C.esc(ownerName())}</span></h2>
         <span class="hd-r"><span>unavailable</span></span>
       </header>
       <div class="empty inline" data-wait-empty data-focus-id="wait-scroll" tabindex="-1"><span class="eg t-${tone}">${C.sg(tone)}</span><b>${C.esc(heading)}</b><span>${C.esc(waiting.notice)}</span></div>
@@ -1490,7 +1494,7 @@ function renderWaitingPanel(model, uiState) {
   const count = waiting.items.length;
   const emptyUncertain = count === 0 && waiting.workReadIncomplete;
   const countLabel = emptyUncertain ? '—' : count;
-  const heading = `${countLabel} waiting on j3w1`;
+  const heading = `${countLabel} waiting on ${ownerName()}`;
   const notice = waiting.notice;
   const hasUndelivered = Array.isArray(waiting.undelivered) && waiting.undelivered.length > 0;
   const emptyTone = waiting.complete && !emptyUncertain && !hasUndelivered ? 'ok' : 'neutral';

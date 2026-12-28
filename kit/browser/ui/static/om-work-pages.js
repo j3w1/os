@@ -496,7 +496,7 @@ export function renderStuckPanel(tasks, { note = '' } = {}) {
     <div class="panel-hd"><span class="hd-l">Where work gets stuck <span class="hd-n">${tasks.length} in flight today</span></span><span class="hd-r">${renderStageKey()}</span></div>
     <div class="sk-list" role="table" aria-label="Review rounds and time per stage, per task"><div class="sk-row sk-head" role="row"><span role="columnheader">Task</span><span role="columnheader">Reviews</span><span role="columnheader">Time per stage</span><span role="columnheader">Slowest stage</span><span role="columnheader" class="num">Total</span></div>
     ${rows}</div>
-    <div class="panel-foot"><span>${note ? `${C.esc(note)} ` : ''}Two failed reviews is the limit: after that the next step is the smallest change, or j3w1 decides.</span></div>
+    <div class="panel-foot"><span>${note ? `${C.esc(note)} ` : ''}Two failed reviews is the limit: after that the next step is the smallest change, or ${C.esc(C.deployment?.owner || 'owner')} decides.</span></div>
   </section>`;
 }
 
@@ -519,7 +519,7 @@ export const TASK_SLUG_RE = /^(?:([a-z0-9][a-z0-9_.-]{0,55})\.)?([1-9][0-9]{0,6}
 const ROUND_ASSIGNMENT_RE = /^a[1-9][0-9]*$/;
 const WORK_OMITTED_GAP_RE = /^Board(?: page)?: \d+ work omitted to fit the reply$/;
 const TASK_SEGMENT_STAGES = Object.freeze({ queued: 'queued', working: 'working', 'in-review': 'in review', 'on-train': 'awaiting publication' });
-const TASK_OTHER_WORDS = Object.freeze({ 'needs-you': 'waiting on j3w1', 'cancel-requested': 'cancel requested' });
+const TASK_OTHER_WORDS = Object.freeze({ 'needs-you': `waiting on ${C.deployment?.owner || 'owner'}`, 'cancel-requested': 'cancel requested' });
 const TASK_SEG_SPAN_MS = 2 * 86_400_000;
 const TASK_ROW_STATUS = new Map(Object.entries({
   'waiting on you': 'you', 'needs you': 'you', 'needs-you': 'you',
@@ -560,7 +560,7 @@ function taskRowTone(state) {
 
 function taskRowWord(state) {
   if (state === 'review') return 'in review';
-  if (state === 'you') return 'waiting on j3w1';
+  if (state === 'you') return `waiting on ${C.deployment?.owner || 'owner'}`;
   if (state === 'done' || state === 'superseded') return 'closed';
   return state || 'unknown';
 }

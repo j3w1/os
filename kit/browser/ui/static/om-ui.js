@@ -3,6 +3,7 @@
   const meta = typeof document !== 'undefined' && document && document.querySelector?.('meta[name="om-deployment"]');
   const deployment = Object.freeze({
     dev: '', edge: '', workstations: [], viewer: '', preview: '', reservedLabels: [], lanExample: '',
+    owner: 'owner', githubUser: '',
     ...JSON.parse(meta?.content || '{}'),
   });
   const PROV_PATH = {

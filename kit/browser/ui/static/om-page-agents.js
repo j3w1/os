@@ -95,7 +95,8 @@ const STATE_MAP = Object.freeze({
   you: 'you',
   waiting: 'you',
   'needs-you': 'you',
-  'waiting-on-j3w1': 'you',
+  [`waiting-on-${(window.CEUI?.deployment?.owner || 'owner').toLowerCase()}`]: 'you',
+  'waiting-on-owner': 'you',
   finished: 'finished',
   done: 'finished',
   delivered: 'finished',
@@ -490,9 +491,10 @@ export function adaptBoardToMap(payload, opts = {}) {
       kids: [],
     };
     if (words) node.words = words;
-    if (current && role === 'coordinator' && ['gate', 'review', 'j3w1 card'].includes(a.wait_reason)) {
+    const ownerCardReason = `${(window.CEUI?.deployment?.owner || 'owner')} card`;
+    if (current && role === 'coordinator' && ['gate', 'review', ownerCardReason, 'owner card'].includes(a.wait_reason)) {
       node.waitReason = a.wait_reason;
-      node.st = a.wait_reason === 'j3w1 card' ? 'you' : 'waiting';
+      node.st = (a.wait_reason === ownerCardReason || a.wait_reason === 'owner card') ? 'you' : 'waiting';
       node.since = '';
     } else if (current && rawRole === 'concierge' && rawStLower === 'waiting') {
       node.waitReason = 'provider';
@@ -938,7 +940,8 @@ function observedTerminalHandle(raw) {
   const h = plainText(raw, 128);
   if (!h || h.startsWith('run:') || h.startsWith('dispatch:')) return '';
   const low = h.toLowerCase();
-  if (low === 'owner' || low === 'j3w1' || low === 'concierge' || low === 'director') return '';
+  const ownerLow = (window.CEUI?.deployment?.owner || 'owner').toLowerCase();
+  if (low === 'owner' || low === ownerLow || low === 'concierge' || low === 'director') return '';
   return h;
 }
 
@@ -1267,7 +1270,7 @@ export function buildLegendMarkup(C, A, M = null) {
     + `<span class="kr">${C.sg('review')}in review</span>`
     + `<span class="kr">${C.sg('ok')}finished</span>`
     + `<span class="kr">${C.sg('danger')}failed</span>`
-    + `<span class="kr">${C.sg('warn')}waiting on j3w1</span>`
+    + `<span class="kr">${C.sg('warn')}waiting on ${C.esc(window.CEUI?.deployment?.owner || 'owner')}</span>`
     + (M?.data.complete ? `<span class="kr">${C.sg('queued')}waiting</span>` : '')
     + `<span class="kr">${C.sg('neutral')}idle</span>`
     + `<span class="kr">${C.sg('queued').replace('t-queued', 't-neutral')}queued</span>`

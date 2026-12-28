@@ -693,6 +693,8 @@ class Assets:
                 'viewer': om_core.VIEWER_NAME, 'preview': om_core._DEPLOY['preview']['address'],
                 'reservedLabels': om_core.RETIRED_VIEWER_LABELS,
                 'lanExample': om_core.DEV_LAN.rpartition('.')[0] + '.57',
+                'owner': om_core._DEPLOY['owner_name'],
+                'githubUser': om_core.GITHUB_USER,
             }), quote=True)
             text = text.replace('</head>', f'<meta name="om-deployment" content="{deployment}">\n</head>', 1)
             if adapter := RENOVATION_ADAPTERS.get(name):

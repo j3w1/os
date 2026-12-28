@@ -378,7 +378,7 @@ export function mountPhoneView(root, options = {}) {
     const sideControls = node('div', { class: 'drw-sec' },
         node('span', { class: 'eyebrow', text: 'Control' }),
         node('div', { class: 'ph-ctl-row' }, takeover, watch),
-        node('span', { class: 'kit-note', text: 'The agent pauses while j3w1 holds the phone.' }));
+        node('span', { class: 'kit-note', text: 'The agent pauses while ' + (window.CEUI?.deployment?.owner || 'owner') + ' holds the phone.' }));
     const sideDevices = node('div', { class: 'drw-sec' }, node('span', { class: 'eyebrow', text: 'Device' }),
         devices, node('dl', { class: 'kv-grid' }, node('dt', { text: 'Android' }), platform));
     const linkSection = node('div', { class: 'drw-sec', hidden: true }, node('span', { class: 'eyebrow', text: 'Link' }));

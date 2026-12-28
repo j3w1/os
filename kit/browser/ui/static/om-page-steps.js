@@ -343,7 +343,8 @@ export function renderStepsListMarkup(model, uiState = {}) {
   } else if (count === 0) {
     const emptyTone = model.cards.complete ? 'ok' : 'neutral';
     const emptyTitle = model.cards.complete ? 'No open steps' : 'No open steps shown';
-    const emptySub = model.cards.complete ? 'Nothing waits on j3w1.' : 'Current owner cards could not be fully verified in this read.';
+    const owner = C.deployment?.owner || 'owner';
+    const emptySub = model.cards.complete ? `Nothing waits on ${owner}.` : 'Current owner cards could not be fully verified in this read.';
     mainPanel = `<section class="panel" data-steps-empty>
       ${noticeHtml}${undeliveredHtml}
       <div class="empty"><span class="eg t-${emptyTone}">${C.sg(emptyTone)}</span><b>${C.esc(emptyTitle)}</b><span>${C.esc(emptySub)}</span></div>
@@ -351,11 +352,12 @@ export function renderStepsListMarkup(model, uiState = {}) {
     </section>`;
   } else {
     const cardsMarkup = model.waitingItems.map((entry, idx) => renderWaitCard(entry, idx, model, uiState.landedSlug || '', uiState.arrivedPulse !== false)).join('');
+    const owner = C.deployment?.owner || 'owner';
     const listWrap = count <= 3
       ? `<div class="wait-band-h">${cardsMarkup}</div>`
-      : `<div class="wait-scroll t-scroll" tabindex="0" role="region" aria-label="${C.esc(`${count} items waiting on j3w1`)}" data-land-scroll>${cardsMarkup}</div>`;
+      : `<div class="wait-scroll t-scroll" tabindex="0" role="region" aria-label="${C.esc(`${count} items waiting on ${owner}`)}" data-land-scroll>${cardsMarkup}</div>`;
     mainPanel = `<section class="wait-panel" data-d32-group="steps" aria-label="Open steps">
-      <div class="panel-hd"><span class="hd-l"><span><i class="sg t-warn g-warn" aria-hidden="true"></i> ${count} waiting on j3w1</span></span><span class="hd-r">oldest first</span></div>
+      <div class="panel-hd"><span class="hd-l"><span><i class="sg t-warn g-warn" aria-hidden="true"></i> ${count} waiting on ${C.esc(owner)}</span></span><span class="hd-r">oldest first</span></div>
       ${noticeHtml}${undeliveredHtml}${listWrap}${historyHtml}
     </section>`;
   }
