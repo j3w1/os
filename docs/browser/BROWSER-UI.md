@@ -212,7 +212,7 @@ controller and presence responses. Keep those PNGs and `layout-report.json` as e
 With the harness's Chromium, Node 24 or newer and Playwright dependencies available, run from this checkout:
 
 ```bash
-OM_LIVE_TESTS=0 OM_BROWSER_UI_SCREENSHOTS=/home/j3w1/evidence/os/browser-ui-fixtures python3 tools/run-tests.py --only test_browser_ui_layout --jobs 1
+OM_LIVE_TESTS=0 OM_BROWSER_UI_SCREENSHOTS="$HOME/evidence/os/browser-ui-fixtures" python3 tools/run-tests.py --only test_browser_ui_layout --jobs 1
 ```
 
 Choose a fresh evidence directory for each run. Check that the Chromium tests ran rather than skipped; retain the
@@ -255,15 +255,15 @@ sudo omctl host browser viewer disable apply
   status --json`; a request from one of them is refused. The owner may add others. `viewer status` shows them and
   says when the machine has one the file lacks. These are a second line: before it serves a request, the UI also asks
   `tailscale whois` about its source (below).
-- `refused_peers`: ce-edge and the tailnet addresses `enable` found for it. If edge is absent from the tailnet,
-  this entry has no addresses. The owner may explicitly add other refused peers. The UI refuses requests from
-  these addresses and reads the named peers' current addresses at startup and every minute after. It serves
-  nothing unless ce-edge is named.
+- `refused_peers`: when the gateway is enabled, `enable` records its configured host name (`ce-edge` in
+  this example) and any tailnet addresses it finds. It keeps earlier addresses. The owner may explicitly add
+  other refused peers. The UI refuses requests from these addresses and reads the named peers' current addresses
+  at startup and every minute after. With the gateway enabled, it serves nothing unless the gateway is named.
   A file from an earlier enable, without this key, makes the UI refuse every request until
   `sudo omctl host browser viewer enable apply` runs again; `viewer status` says so. These are a second line too.
 
 The UI re-reads the file when it changes. It requires a valid root-owned file writable only by root,
-a nonempty `owner_login` and `self_addresses`, and a `refused_peers` entry for ce-edge.
+a nonempty `owner_login` and `self_addresses`, and a `refused_peers` map that names the gateway when enabled.
 `viewer status` identifies any missing requirement.
 
 ## The private name
@@ -372,12 +372,14 @@ The UI has two sockets, one for each way in. Both are made by systemd as root, m
    is not 443. That origin is the request's origin from here on.
 5. **The source is one of the owner's own nodes, now.** Last, the UI asks `tailscale whois` which node the source
    address belongs to now (an answer is reused for 30 seconds). It refuses the request when whois fails or takes
-   longer than 5 seconds, and when the node is one of the kit's machines (the development host and the gateway, by host
-   name or DNS name, a re-enrolled `ce-edge-1` included), tagged, or another user's. Serve names the owner for a
-   connection from any of the owner's untagged nodes. Dev's own node is one of them, and an agent on dev reaches
-   ce-edge over SSH, so without this an agent on a kit machine would be the owner. Through Serve, whois is asked
-   only for a request that passed checks 1 to 4; through the terminator it is asked at check 3, once per address
-   for 30 seconds. This holds for pages, API calls, downloads and WebSockets, an existing session included.
+   longer than 5 seconds, and when the node is a kit machine, tagged, or another user's. The UI compares the host
+   name and first DNS label against the development host and enabled gateway names. Either exact match suffices.
+   A re-enrolled gateway with DNS label `ce-edge-1` still matches if its host name matches the configured name.
+   Serve names the owner for a connection from any of the owner's untagged nodes. Dev's own node is one of them,
+   and an agent on dev reaches the gateway over SSH, so without this an agent on a kit machine would be the owner.
+   Through Serve, whois is asked only for a request that passed checks 1 to 4. Through the terminator it is
+   asked at check 3, once per address for 30 seconds. This holds for pages, API calls, downloads and WebSockets,
+   an existing session included.
 6. **A session ties the page to its calls.** The page sets `__Host-om-browser`. The cookie is
    session bound to that login and to the request's origin, `Secure; HttpOnly; SameSite=Lax;
    Path=/`, no domain. The page carries the session's CSRF token in a `<meta>` tag. Every `/api/` call needs the
@@ -407,12 +409,12 @@ fetch metadata checks protect the API, downloads and WebSockets.
 
 What this does not protect against: anyone who can use one of the owner's unlocked tailnet devices is the
 owner to the UI, and so is anyone who controls tailscaled or root on this machine. The kit's own machines are
-refused (this machine and ce-edge, found by their exact host names), so an agent on dev that reaches them
+refused (this machine and the enabled gateway), so an agent on dev that reaches them
 gains nothing. Any other device of the owner is the owner: a device dev can reach (for example over SSH, such as a
 PC that agents copy pastes from) lets an agent on dev be the owner through it. Keep dev's access to the owner's
-other devices off, or tag them. The kit's machines are recognised by name: root on ce-edge could rename
-it before the UI first sees it. Edge holds a preview certificate whose explicit SAN includes
-the configured `web_address` as well as the Namecheap key that can repoint it. Control of edge could therefore
+other devices off, or tag them. The kit's machines are recognised by name: root on the gateway could rename
+it before the UI first sees it. The gateway holds a preview certificate whose explicit SAN includes
+the configured `web_address` as well as the Namecheap key that can repoint it. Control of the gateway could therefore
 let someone impersonate the private name with a trusted certificate. If Tailscale ever names an operator user
 (`tailscale up --operator=…` or `tailscale set --operator=…`), every process running as that user can
 make Tailscale Serve forward raw connections to the UI
@@ -424,7 +426,8 @@ After `sudo omctl host browser viewer enable apply`, check before trusting the v
 - from an Orca agent on dev, `curl -sk https://<dev>/ -o /dev/null -w '%{http_code}'` gives 403;
 - from OM Hermes, the same gives 403;
 - A request from another refused machine must return 403.
-- the UI's journal names each refusal (`refused a request that came from this machine (…)`, `… from ce-edge (…)`);
+- the UI logs `ui: refused a request that came from %s (%s): %s` with the machine name (for example, `this machine`
+  or the configured gateway name), address key and reason, once per key for the first 64 keys;
 - `omctl host browser viewer status` shows the own addresses, the refused peers and `Tailscale operator none`
   (`tailscale debug prefs` has no `OperatorUser`);
 - the UI's journal shows no `tailscale whois could not name the node of …` for the owner's phone;
@@ -726,14 +729,14 @@ Open **More → Files** for the panel, or `/files` for the standalone page. Both
 - **Downloads, newest first** (those still downloading on top), one row each: the name in bold, cut in the middle
   when it is long so the end and the extension stay visible, then the size and a short China time (`19:02` today,
   `Thu 16:05` in the last six days, `Nov 17` before). **Save** downloads it. The copy icon copies its path on the
-  browser's machine (`/home/j3w1/Downloads/om-browser/NAME`) and briefly shows a green check. The list is read again on every
+  browser's machine (`<home>/Downloads/om-browser/NAME`) and briefly shows a green check. The list is read again on every
   open and after each upload.
 - **Where it sits.** On a desktop (961 px and wider) and on a phone in landscape the panel is a side panel on the
   right, 400 px wide (360 px in phone landscape), and the desktop's screen ends where it starts. On a phone in
   portrait it is a sheet between the screen and the bottom dock, and the screen shrinks above it. Nothing covers the
   desktop. The same holds on Browser.
 - **Evidence, newest first (read-only).** Beside **Downloads**, the **Evidence** tab lists `~/evidence` and OS
-  reports (`/home/j3w1/.local/state/om/reports`, bound read-only into the controller unit) through
+  reports (`<home>/.local/state/om/reports`, bound read-only into the controller unit) through
   `om_evidence.list_files`, `om_evidence.label` and `om_evidence.read_file`. Folders and direct files appear newest
   first (reports first, then evidence projects and loose files interleaved by newest descendant) with truthful
   visible/total counts, short China times, redacted names, opaque file and folder handles, and a numbered redacted text preview.
@@ -745,7 +748,7 @@ Open **More → Files** for the panel, or `/files` for the standalone page. Both
 
 The list is the controller's downloads (`downloads()`). A completed one downloads through
 `/files/download/NAME`. The name must be a single file name, and the path the controller returns must be a
-regular file directly in `/home/j3w1/Downloads/om-browser`, never a link. Otherwise the answer is 404. A
+regular file directly in `<home>/Downloads/om-browser`, never a link. Otherwise the answer is 404. A
 download is always sent as `application/octet-stream` with `Content-Disposition: attachment`, under a
 sandboxing CSP, so the device saves it and never shows or runs it. Single byte ranges are served, for resumed
 downloads.
@@ -887,7 +890,7 @@ messages are fixed UI text, never the broker's error text or a value.
 
 Every one is an `/api/` call through the same route as the others: the session cookie and `X-OM-CSRF`, `Origin` equal
 to the configured origin for each POST, `Sec-Fetch-Site` `same-origin` or `none`, after the identity checks above
-(requests from this machine, ce-edge and other refused nodes are refused with 403). Every answer carries the security
+(requests from this machine, the enabled gateway and other refused nodes are refused with 403). Every answer carries the security
 headers and `Cache-Control: no-store`. The controller makes the broker request as `owner_ui` and journals it without a
 value (a search and the pending count only when refused, since the page repeats them).
 

@@ -288,62 +288,68 @@ def validate_settings(data, repos=None) -> dict:
     return d
 
 
+def controls(owner: str | None = None) -> tuple[tuple[str, str, str], ...]:
+    """Every control around OM Hermes, by purpose; pass owner='the owner' for public guide rendering."""
+    who = om_settings.core_snapshot()['owner_name'] if owner is None else owner
+    return (
+        ('Owner-only Telegram: allowlist and the relay\'s owner DM', 'boundary',
+         'Only the owner instructs Hermes; forwarded messages and other people\'s words are information.'),
+        ('The bot token stays in the relay', 'boundary',
+         'Hermes cannot message anyone else, take over the bot or read the token.'),
+        ('Model routes pinned to the Codex subscription, no fallbacks', 'boundary',
+         'The sign-in goes to one endpoint, and nothing starts spending elsewhere.'),
+        ('Protected environment names', 'boundary',
+         'An environment file cannot redirect code, interpreters, the network or credentials.'),
+        ('No plugins, hooks or secrets helper in Hermes\'s home', 'boundary',
+         'Unreviewed code would run inside the process that holds the OS tools, before any check could judge it.'),
+        ('MCP servers: OS\'s own and those the owner declares', 'boundary',
+         'A server starts with Hermes\'s identity, so only root-installed commands the owner named run.'),
+        ('No runtime installs, self-update or workspace probe', 'boundary',
+         'What runs is the installed, verified release.'),
+        ('The owner\'s home is hidden from Hermes (ProtectHome=tmpfs)', 'boundary',
+         'Hermes cannot read the owner\'s files wholesale (except what OM Browser\'s DevTools shows through desktop '
+         'input; see docs/browser/BROWSER.md Limits); owner.file.send delivers the ones asked for.'),
+        ('One profile with Telegram polling', 'boundary',
+         'One bot through the relay. On dev the Hermes service may have one IPv4 loopback TCP listener.'),
+        ('One process on the Hermes home', 'boundary',
+         'A chat or an OS investigation pauses the Telegram gateway: no other process of the same account shares the '
+         'owner\'s terminal or the relay token with a running model.'),
+        ('OS\'s guide is read-only; Hermes keeps its own notes', 'boundary',
+         'The guide is the installed release\'s text; a note never grants authority or overrides an OS refusal.'),
+        ('No borrowed logins', 'boundary', 'Hermes never adopts the owner\'s provider logins; nothing is imported silently.'),
+        ('GitHub attribution', 'boundary',
+         'GitHub text is the owner\'s instruction only when GitHub attributes it to the owner\'s account and it is unchanged.'),
+        ('Owner files to Telegram (owner.file.send)', 'boundary',
+         'Only files under the shared folders, with one name and no links, at most 50 MB, never named or holding like a '
+         'credential.'),
+        ('Task worktrees', 'boundary',
+         'Direct edits stay in ~/worktrees/<project>/<task> on hermes/<task>, with network only where task_network allows.'),
+        ('Credential literals refused in commands and published text', 'safeguard',
+         'A token written into a request would be stored, published or run.'),
+        ('A consequence for a destructive command', 'safeguard',
+         'A command that looks destructive says what it ends, and OS sends that to the owner before it runs.'),
+        ('Orca drain gate', 'safeguard',
+         f"Orca restarts only when nothing is busy, or when {who}'s verified drain card matches the exact live sessions at the stop."),
+        ('REPLACE for a hand-edited generated file', 'safeguard',
+         'An owner edit is never overwritten until the owner has read the difference.'),
+        ('Locks, client_ref and unknown outcomes', 'safeguard',
+         'No action runs twice, and an uncertain one is checked before anything retries it.'),
+        ('/os_stop', 'safeguard', 'Stops OS administration without the model.'),
+        ('Limits on acting on an older instruction', 'safeguard',
+         'A change cites the owner input OS last handed Hermes (within the hour), a named one at most a day old, an issue or pull '
+         'request created at most a day ago, or a comment or review last edited at most a day ago; OS cannot tell a '
+         'scheduled turn from a live one, so these limits are the bound.'),
+        ('Resource slices and timeouts', 'safeguard', 'Hermes and its jobs cannot starve Orca or the coding agents.'),
+        ('Browser tool', 'not in this build',
+         'Hermes\'s own browser toolset is not installed (it is not a security rule); Hermes uses the owner\'s OM Browser '
+         'through OS\'s om-browser MCP server instead.'),
+    )
+
+
 #: Every control around OM Hermes, by purpose: a boundary protects identity, credentials, code or the
 #: release and is not a setting; a safeguard keeps operations reliable; a preference is the owner's choice
 #: (PREFERENCES, changed with dev.hermes.configure). docs/agents/HERMES.md "Controls" is generated from this.
-CONTROLS = (
-    ('Owner-only Telegram: allowlist and the relay\'s owner DM', 'boundary',
-     'Only the owner instructs Hermes; forwarded messages and other people\'s words are information.'),
-    ('The bot token stays in the relay', 'boundary',
-     'Hermes cannot message anyone else, take over the bot or read the token.'),
-    ('Model routes pinned to the Codex subscription, no fallbacks', 'boundary',
-     'The sign-in goes to one endpoint, and nothing starts spending elsewhere.'),
-    ('Protected environment names', 'boundary',
-     'An environment file cannot redirect code, interpreters, the network or credentials.'),
-    ('No plugins, hooks or secrets helper in Hermes\'s home', 'boundary',
-     'Unreviewed code would run inside the process that holds the OS tools, before any check could judge it.'),
-    ('MCP servers: OS\'s own and those the owner declares', 'boundary',
-     'A server starts with Hermes\'s identity, so only root-installed commands the owner named run.'),
-    ('No runtime installs, self-update or workspace probe', 'boundary',
-     'What runs is the installed, verified release.'),
-    ('The owner\'s home is hidden from Hermes (ProtectHome=tmpfs)', 'boundary',
-     'Hermes cannot read the owner\'s files wholesale (except what OM Browser\'s DevTools shows through desktop '
-     'input; see docs/browser/BROWSER.md Limits); owner.file.send delivers the ones asked for.'),
-    ('One profile with Telegram polling', 'boundary',
-     'One bot through the relay. On dev the Hermes service may have one IPv4 loopback TCP listener.'),
-    ('One process on the Hermes home', 'boundary',
-     'A chat or an OS investigation pauses the Telegram gateway: no other process of the same account shares the '
-     'owner\'s terminal or the relay token with a running model.'),
-    ('OS\'s guide is read-only; Hermes keeps its own notes', 'boundary',
-     'The guide is the installed release\'s text; a note never grants authority or overrides an OS refusal.'),
-    ('No borrowed logins', 'boundary', 'Hermes never adopts the owner\'s provider logins; nothing is imported silently.'),
-    ('GitHub attribution', 'boundary',
-     'GitHub text is the owner\'s instruction only when GitHub attributes it to the owner\'s account and it is unchanged.'),
-    ('Owner files to Telegram (owner.file.send)', 'boundary',
-     'Only files under the shared folders, with one name and no links, at most 50 MB, never named or holding like a '
-     'credential.'),
-    ('Task worktrees', 'boundary',
-     'Direct edits stay in ~/worktrees/<project>/<task> on hermes/<task>, with network only where task_network allows.'),
-    ('Credential literals refused in commands and published text', 'safeguard',
-     'A token written into a request would be stored, published or run.'),
-    ('A consequence for a destructive command', 'safeguard',
-     'A command that looks destructive says what it ends, and OS sends that to the owner before it runs.'),
-    ('Orca drain gate', 'safeguard',
-     f"Orca restarts only when nothing is busy, or when {om_settings.core_snapshot()['owner_name']}'s verified drain card matches the exact live sessions at the stop."),
-    ('REPLACE for a hand-edited generated file', 'safeguard',
-     'An owner edit is never overwritten until the owner has read the difference.'),
-    ('Locks, client_ref and unknown outcomes', 'safeguard',
-     'No action runs twice, and an uncertain one is checked before anything retries it.'),
-    ('/os_stop', 'safeguard', 'Stops OS administration without the model.'),
-    ('Limits on acting on an older instruction', 'safeguard',
-     'A change cites the owner input OS last handed Hermes (within the hour), a named one at most a day old, an issue or pull '
-     'request created at most a day ago, or a comment or review last edited at most a day ago; OS cannot tell a '
-     'scheduled turn from a live one, so these limits are the bound.'),
-    ('Resource slices and timeouts', 'safeguard', 'Hermes and its jobs cannot starve Orca or the coding agents.'),
-    ('Browser tool', 'not in this build',
-     'Hermes\'s own browser toolset is not installed (it is not a security rule); Hermes uses the owner\'s OM Browser '
-     'through OS\'s om-browser MCP server instead.'),
-)
+CONTROLS = controls()
 
 #: Preferences dev.hermes.configure changes on request (mcp_servers is edited in hermes.json itself).
 CONFIGURABLE = tuple(k for k in PREFERENCES if k != 'mcp_servers')

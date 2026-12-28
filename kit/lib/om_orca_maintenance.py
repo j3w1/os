@@ -3278,6 +3278,17 @@ def check_preparation(store, op_id):
 
 # ---------- the step ----------
 
+def _owner_name() -> str:
+    import om_settings
+
+    return str(om_settings.core_snapshot()['owner_name']).strip()
+
+
+def _check_commit_held_not_cancelled(op):
+    if op.get('state') in ('cancel-requested', 'cancelled'):
+        raise StepError('cancelled', f'Cancelled by {_owner_name()} before recording held phase.', definite=True)
+
+
 def plan(args, ctx) -> dict:
     """Planner (confined broker): the bound facts are only what the owner asked; the notice says what
     Orca holds now, in plain words. Whatever the inventory says, the step reads it again."""
@@ -3291,7 +3302,7 @@ def plan(args, ctx) -> dict:
         drain_binding = ctx.get('drain_binding')
         if (not isinstance(drain_binding, dict) or not isinstance(drain_binding.get('digest'), str)
                 or not drain_binding['digest'].startswith('sha256:')):
-            raise PlanError('drain_card', 'dev.orca.maintain with drain:true requires j3w1\'s verified drain confirmation card.')
+            raise PlanError('drain_card', f"dev.orca.maintain with drain:true requires {_owner_name()}'s verified drain confirmation card.")
     if action == 'resume':
         st_store = ctx.get('store')
         try:
@@ -4593,8 +4604,7 @@ def _maintain_step(step, *, read, store, sleep, clock, wait_clock) -> dict:
                                 raise StepError('stopped', 'Administration stopped before recording held phase.', definite=True)
                             if st_state.get('epoch') != o.get('epoch'):
                                 raise StepError('epoch', 'Administration epoch changed before recording held phase.', definite=True)
-                        if o.get('state') in ('cancel-requested', 'cancelled'):
-                            raise StepError('cancelled', 'Cancelled by j3w1 before recording held phase.', definite=True)
+                        _check_commit_held_not_cancelled(o)
                         if budget is not None:
                             budget.remaining()
                         elif clock() >= deadline:

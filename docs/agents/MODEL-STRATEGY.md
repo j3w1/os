@@ -61,7 +61,7 @@ Claude-family routes stay last by their position in the chain: because `review_a
 `--words`. `review_independence` may remain as a recorded tag only.
 After a settled provider refusal, Pod follows the existing `on-refusal` routing during the pending hop.
 A manual `Pin` or explicit `--route` selecting Claude-family review still requires `--words` covering
-the specific work j3w1 named. Chain-order review routing takes effect with the companion Pod release for
+the specific work the owner named. Chain-order review routing takes effect with the companion Pod release for
 `j3w1/pod#452`; on Pod `0.23.61` and earlier, Pod's review resolver still prefers a different family first.
 
 <!-- END GENERATED MODEL ROUTES -->

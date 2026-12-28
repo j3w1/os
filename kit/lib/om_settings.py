@@ -449,7 +449,37 @@ def load_core() -> dict[str, Any]:
     Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
     ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
     """
+    global _REAL_SETTINGS_READ
+    _REAL_SETTINGS_READ = True
     return load(SETTINGS_PATH, allow_missing=not _is_installed(), owner_uid=0, check_mode=True, check_account=True)
+
+
+_PUBLIC_DEFAULTS_PINNED = False
+_REAL_SETTINGS_READ = False
+
+
+def public_example_values() -> dict[str, Any]:
+    """Return the published public example defaults (matching render_example() / settings.example.toml)."""
+    out: dict[str, Any] = {}
+    for spec in SETTINGS:
+        val = list(spec.default) if spec.kind == 'list' else spec.default
+        (out.setdefault(spec.section, {}) if spec.section else out)[spec.key] = val
+    return out
+
+
+def pin_public_defaults() -> None:
+    """Pin core_snapshot() to public example defaults for checkout-only documentation generators.
+
+    Refuses when running from an installed tree and refuses if settings were already read in this process.
+    """
+    global _PUBLIC_DEFAULTS_PINNED
+    if _is_installed():
+        raise RuntimeError('pin_public_defaults() is forbidden on an installed OS tree.')
+    if _PUBLIC_DEFAULTS_PINNED:
+        return
+    if _REAL_SETTINGS_READ or _snapshot.cache_info().currsize > 0:
+        raise RuntimeError('pin_public_defaults() must be called before settings are read in this process.')
+    _PUBLIC_DEFAULTS_PINNED = True
 
 
 @functools.lru_cache(maxsize=1)
@@ -459,6 +489,12 @@ def _snapshot(loader, path, installed) -> dict[str, Any]:
 
 
 def core_snapshot() -> dict[str, Any]:
+    global _REAL_SETTINGS_READ
+    if _PUBLIC_DEFAULTS_PINNED:
+        if _is_installed():
+            raise RuntimeError('pin_public_defaults() is forbidden on an installed OS tree.')
+        return public_example_values()
+    _REAL_SETTINGS_READ = True
     return _snapshot(load_core, SETTINGS_PATH, _is_installed())
 
 

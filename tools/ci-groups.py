@@ -66,7 +66,7 @@ GROUPS = {
         test_password_manager test_pins test_pm_api test_pm_certs test_pm_cli test_pm_csv test_pm_integration
         test_pm_integration_admin test_pm_preserve test_pm_store test_pm_sync test_policy test_polkit
         test_redact test_request_retirement test_secrets test_secrets_access_289 test_secrets_admission
-        test_secrets_broker test_secrets_setup test_send_guard test_settings test_settings_a_compared test_settings_b1_help_caps test_settings_b2_cards_cli test_settings_browser_guide test_settings_container_trial test_settings_e2_e3 test_settings_home_paths test_settings_home_system test_settings_nonrisk_names test_settings_step2a test_settings_texts_1 test_settings_texts_2 test_settings_texts_3 test_settings_texts_4 test_settings_texts_5 test_tasks_ask
+        test_secrets_broker test_secrets_setup test_send_guard test_settings test_settings_a_compared test_settings_b1_help_caps test_settings_b2_cards_cli test_settings_b2b_names test_settings_browser_guide test_settings_container_trial test_settings_e2_e3 test_settings_generators test_settings_home_paths test_settings_home_system test_settings_nonrisk_names test_settings_owner_words test_settings_step2a test_settings_texts_1 test_settings_texts_2 test_settings_texts_3 test_settings_texts_4 test_settings_texts_5 test_tasks_ask
         test_telegram_relay test_two_messages_1302 test_vault test_vault_cli
     """.split(),
     'Install, Windows & tools': """
@@ -76,7 +76,7 @@ GROUPS = {
         test_links_land_854 test_machine_update test_maintenance_inputs test_manage test_native_guard
         test_layout_move test_protected_install test_protected_tree test_rebuild test_release_build test_release_identity
         test_release_lane test_release_transaction test_report test_retention test_retired_tools
-        test_ship_install test_toolchain test_tools test_update test_verification_tiers test_version_order
+        test_settings_windows_export test_ship_install test_toolchain test_tools test_update test_verification_tiers test_version_order
         test_windows test_workstation_key_recovery
     """.split(),
 }

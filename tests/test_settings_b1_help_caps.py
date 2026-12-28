@@ -508,6 +508,7 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                         self.assertIn('GitHub account alex-dev', joined)
                         self.assertIn('/srv/alex/worktrees', joined)
                         self.assertIn('alex-dev/os', joined)
+                        self.assertIn('omctl tasks add north.test OM-0102', joined)
 
                         pub_data = json.dumps(
                             cli.help_data(
@@ -518,6 +519,33 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                             )
                         )
                         self.assertIn('/home/j3w1/worktrees', pub_data)
+
+                        # Public help_data (afk operations, catalog, group) and rendered COMMANDS.md
+                        # must keep public defaults and never leak the configured second owner.
+                        pub_afk = json.dumps(
+                            cli.help_data(
+                                ('tasks', 'afk'),
+                                registry.by_path(('tasks', 'afk')),
+                                registry.DEV,
+                                public_defaults=True,
+                            )
+                        )
+                        self.assertNotIn('Alex', pub_afk)
+                        self.assertIn('j3w1', pub_afk)
+                        pub_catalog = json.dumps(cli.help_data((), None, registry.DEV, public_defaults=True))
+                        self.assertNotIn('Alex', pub_catalog)
+                        pub_group = json.dumps(cli.help_data(('tasks',), None, registry.DEV, public_defaults=True))
+                        self.assertNotIn('Alex', pub_group)
+                        import importlib.util
+                        ref_spec = importlib.util.spec_from_file_location(
+                            '_render_command_reference',
+                            support.ROOT / 'tools/render-command-reference.py',
+                        )
+                        ref_mod = importlib.util.module_from_spec(ref_spec)
+                        ref_spec.loader.exec_module(ref_mod)
+                        rendered_ref = ref_mod.render()
+                        self.assertNotIn('Alex', rendered_ref)
+                        self.assertNotIn('north.test', rendered_ref)
 
                         # Untrusted user input and live values containing placeholder syntax must never be substituted.
                         untrusted_group = cli.group_help(('{owner}',), registry.DEV)

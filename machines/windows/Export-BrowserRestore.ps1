@@ -37,8 +37,66 @@ $PayloadName='^\d{8}T\d{6}Z(-\d+)?\.tar\.zst\.age$'
 if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
 if ($Payload -and $Payload -cnotmatch $PayloadName) {throw 'Payload must be a backup name restore printed, such as 20261014T120000Z.tar.zst.age.'}
 if ($PSCmdlet.ParameterSetName -eq 'Repository') {
-    if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
-    if (-not $Url) {$Url="https://github.com/$Repository.git"}
+    $SetupHint = 'New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\om" | Out-Null; [IO.File]::WriteAllText("$env:USERPROFILE\.config\om\settings.toml", ''github_user = "YOUR_GITHUB_USER"'')'
+    if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        Write-Host $SetupHint
+        throw "Missing settings file (%USERPROFILE%\.config\om\settings.toml). Create it once with the command above."
+    }
+    $SettingsPath = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.config') 'om') 'settings.toml'
+    if (-not (Test-Path -LiteralPath $SettingsPath -PathType Leaf)) {
+        Write-Host $SetupHint
+        throw "Missing settings file ($SettingsPath). Create it once with the command above."
+    }
+    if (((Get-Item -LiteralPath $SettingsPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing reparse point: $SettingsPath"
+    }
+    $GitHubUser = $null
+    try {
+        $SettingsLines = [IO.File]::ReadAllLines($SettingsPath, [Text.UTF8Encoding]::new($false, $true))
+    } catch [Text.DecoderFallbackException] {
+        Write-Host $SetupHint
+        throw "Invalid settings.toml ($SettingsPath): must be valid UTF-8. Set it once with the command above."
+    }
+    foreach ($RawLine in $SettingsLines) {
+        $Line = $RawLine.Trim()
+        if (-not $Line -or $Line.StartsWith('#')) { continue }
+        if ($Line -cmatch '^github_user\s*=\s*(?:"([^"\\]+)"|''([^'']+)'')\s*(?:#.*)?\z') {
+            if ($null -ne $GitHubUser) {
+                Write-Host $SetupHint
+                throw "Invalid settings.toml ($SettingsPath): duplicate github_user. Set it once with the command above."
+            }
+            $GitHubUser = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        } else {
+            Write-Host $SetupHint
+            throw "Invalid settings.toml ($SettingsPath): only github_user is allowed. Set it once with the command above."
+        }
+    }
+    if (-not $GitHubUser -or $GitHubUser -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\z') {
+        Write-Host $SetupHint
+        throw "Invalid settings.toml ($SettingsPath): github_user must be a valid GitHub username. Set it once with the command above."
+    }
+    if ($Repository -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z' -or $Repository -like '*..*') {
+        throw "Unexpected repository: $Repository"
+    }
+    $RepoOwner = ($Repository -split '/', 2)[0]
+    if ($RepoOwner -ine $GitHubUser) {
+        throw "Repository $Repository does not match configured github_user $GitHubUser (from $SettingsPath)."
+    }
+    if (-not $Url) {
+        $Url = "https://github.com/$Repository.git"
+    } else {
+        $AllowedUrls = @(
+            "https://github.com/$Repository.git",
+            "https://github.com/$Repository",
+            "git@github.com:$Repository.git",
+            "git@github.com:$Repository",
+            "ssh://git@github.com/$Repository.git",
+            "ssh://git@github.com/$Repository"
+        )
+        if ($AllowedUrls -cnotcontains $Url) {
+            throw "Unexpected URL for ${Repository}: $Url"
+        }
+    }
 }
 $Age=(Get-Command age -ErrorAction Stop).Source
 $Paths=@($Identity,$Out)
@@ -71,6 +129,7 @@ if ($Backup) {
     $LfsVersion=& $Git lfs version 2>&1
     if ($LASTEXITCODE -ne 0) {throw "git-lfs is required: $($LfsVersion -join ' ')"}
     Write-Host "PLAN: re-encrypt the $(if ($Payload) {$Payload} else {'newest'}) $Title backup of $Repository ($Branch)"
+    Write-Host "  GitHub account: $GitHubUser (from $SettingsPath)"
     Write-Host "  Fresh clone of $Url, branch $Branch only, into a temporary folder (ciphertext only), removed afterwards"
     Write-Host '  Only that backup''s LFS object is fetched, and checked against its pointer and its record'
 }

@@ -1629,7 +1629,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('After a settled provider refusal, Pod follows the existing `on-refusal` routing '
                       'during the pending hop.', review)
         self.assertIn('A manual `Pin` or explicit `--route` selecting Claude-family review still requires '
-                      '`--words` covering the specific work j3w1 named.', review)
+                      '`--words` covering the specific work the owner named.', review)
         self.assertIn('Chain-order review routing takes effect with the companion Pod release for '
                       "`j3w1/pod#452`; on Pod `0.23.61` and earlier, Pod's review resolver still prefers "
                       'a different family first.', review)

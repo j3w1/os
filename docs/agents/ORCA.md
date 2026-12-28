@@ -3,8 +3,8 @@
 Orca ([stablyai/orca](https://github.com/stablyai/orca)) is the multi-agent coding server. On dev it
 runs headless as `orca-serve.service` and owns the repositories, worktrees, terminals, agents and
 provider accounts. Registered workstations and the phone connect as clients: this is
-Orca's **remote server mode**, not a second Orca on your workstation reaching dev over SSH. Never add `ce-edge`
-as an Orca SSH host; its relay needs Node and build tools, which do not belong on edge.
+Orca's **remote server mode**, not a second Orca on your workstation reaching dev over SSH. Never add the gateway
+as an Orca SSH host; its relay needs Node and build tools, which do not belong on the gateway.
 
 The kit pins Orca **v1.4.324** and its AppImage byte count and SHA-256 in
 `kit/templates/toolchain.json`. Fresh installs try the GitHub release first, then the
@@ -19,7 +19,7 @@ Foundation installed Orca. As part of [REBUILD.md](../build/REBUILD.md), with th
 2. [Pair each workstation](#pair-workstations), then [pair phone](#pair-phone).
 3. `omctl host orca repos apply` adds every cloned project to Orca with its `~/worktrees` base.
 4. `omctl host orca skills apply` installs the [skills](#skills) on the server.
-5. `sudo omctl projects orca-default /home/j3w1/worktrees` checks Orca's own default worktree folder
+5. `sudo omctl projects orca-default ~/worktrees` checks Orca's own default worktree folder
    ([why](#where-worktrees-go)). If it differs, the command fails and names the step in Orca Settings.
 6. [Check](#check-it) that a worktree made in Orca lands under `~/worktrees`.
 
@@ -201,11 +201,11 @@ batch, save it to a file and read the whole file. A preview leaves the batch unr
 
 Who wants an answer sends `--type question`; mail of any other type is never counted as an ask.
 When Watch relays an overdue ask, the Director answers within standing rules or recorded decisions,
-replies to the original ask, and informs the lead. A new decision goes to j3w1 by card.
+replies to the original ask, and informs the lead. A new decision goes to the owner by card.
 
 ## Trusted-owner execution
 
-The generated `/etc/systemd/system/orca-serve.service` runs as `j3w1`, with the owner's ordinary
+The generated `/etc/systemd/system/orca-serve.service` runs as the configured owner user, with the owner's ordinary
 sudo, HOME, tools, SSH and user-system access. It retains firewall admission, `om-workloads.slice`,
 and its restart and kill settings. The three legacy restriction drop-ins are removed on staging,
 with rollback copies; an unfamiliar edited file needs the owner's `REPLACE` decision. Unrelated
@@ -282,7 +282,7 @@ report; revoke old grants with Orca's own revocation.
 
 ## Pair phone
 
-From j3w1's own terminal on dev (outside Orca, without sudo):
+From the owner's own terminal on dev (outside Orca, without sudo):
 
 ```bash
 omctl host orca pair --mobile
@@ -315,7 +315,7 @@ profile.
 
 ```bash
 omctl host orca skills             # dry run: which skills, for which detected agents
-omctl host orca skills apply       # as j3w1, never as root
+omctl host orca skills apply       # as the configured owner user, never as root
 orca-ide skills installed --json
 ```
 
@@ -410,7 +410,7 @@ For dedicated workspaces, use `Coordinator │ neon/med`, `Lead │ pod · opus/
 
 ## Where worktrees go
 
-Projects live in `/home/j3w1/dev/REPO` and worktrees in `/home/j3w1/worktrees/REPO/TASK`; the
+Projects live in `<home>/dev/REPO` and worktrees in `<home>/worktrees/REPO/TASK`; the
 workspace convention remains the same under trusted-owner execution. Orca picks a worktree folder from, in order:
 
 1. the repository's own worktree base;
@@ -465,13 +465,13 @@ added by hand (`orca repo add --path …` sets no base), use Orca's own command:
 
 ```bash
 orca project setups --json                     # find the repository's setup id
-orca project setup-update --setup SETUP_ID --worktree-base-path /home/j3w1/worktrees
+orca project setup-update --setup SETUP_ID --worktree-base-path ~/worktrees
 ```
 
 ### Check the server's own default: `omctl projects orca-default`
 
 ```bash
-sudo omctl projects orca-default /home/j3w1/worktrees
+sudo omctl projects orca-default ~/worktrees
 ```
 
 It reads the setting from the database Orca uses, `profile-state.db`; the `orca-data.json` beside it is an
@@ -497,7 +497,7 @@ Never edit Orca's profile files by hand.
 
 1. Create one throwaway worktree from Orca.
 2. Check with `omctl tasks list REPO` and `omctl projects check --deep` that it landed under
-   `/home/j3w1/worktrees`.
+   `<home>/worktrees`.
 3. Remove it.
 
 A folder outside the workspace convention needs review; never move someone's work merely to silence a check. To remove finished
@@ -662,7 +662,8 @@ state at `/run/om-owner-pts/orca-serve.service` for inspection; activation remai
 with `sudo ls -la /run/om-owner-pts/orca-serve.service` before rollback. A marker left by an interrupted
 command does not prove the running invocation is still confined: status reads its NNP and generation.
 
-After activation, a fresh terminal must prove `j3w1`, `sudo -n true`, controlled root write/read/remove
+After activation, a fresh terminal must prove it runs as the configured owner user and demonstrate
+`sudo -n true`, controlled root write/read/remove
 under `/var/lib/om-trust-probe`, an ordinary owner file read and an authorized
 `ssh -o BatchMode=yes` connection without printing a key. A fresh `agents run` worker must still
 prove confinement. Source fixtures and clean containers cannot replace that native evidence.
