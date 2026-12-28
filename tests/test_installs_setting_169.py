@@ -26,7 +26,7 @@ class InstallsSettingTests(unittest.TestCase):
         root = pathlib.Path(self._tmp.name)
         self.store = st.Store(root=root / 'admin', anchor=root / 'anchor' / 'instance')
         self.store.init()
-        self.admin = om_admin.Admin(store=self.store)
+        self.admin = om_admin.Admin(store=self.store, registered={})
 
     def _run_cli(self, argv, *, root_uid=True, owner_ssh=True):
         buf = io.StringIO()
