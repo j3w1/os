@@ -1750,12 +1750,21 @@ async def check_pages():
                 ).encode('ascii')
                 writer.write(req)
                 await writer.drain()
-                raw = await asyncio.wait_for(reader.read(), timeout=10)
+                head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), timeout=10)
+                head_lines = head[:-4].decode('ascii', errors='replace').split('\r\n')
+                status_line = head_lines[0] if head_lines else ''
+                code = int(status_line.split()[1]) if len(status_line.split()) >= 2 else 0
+                hdrs = {}
+                for hl in head_lines[1:]:
+                    if ':' in hl:
+                        k, v = hl.split(':', 1)
+                        hdrs[k.strip().lower()] = v.strip()
+                if 'content-length' in hdrs:
+                    body = await asyncio.wait_for(reader.readexactly(int(hdrs['content-length'])), timeout=10)
+                else:
+                    body = await asyncio.wait_for(reader.read(), timeout=10)
                 writer.close()
                 await writer.wait_closed()
-                head, _, body = raw.partition(b'\r\n\r\n')
-                status_line = head.split(b'\r\n', 1)[0].decode('ascii', errors='replace')
-                code = int(status_line.split()[1]) if len(status_line.split()) >= 2 else 0
                 body_text = body.decode('utf-8', errors='replace')
                 page_hits = scan_text(body_text)
                 routes_out[route] = {'status': code, 'bytes': len(body), 'hits': page_hits}
