@@ -397,7 +397,8 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
             for bad_owner in ('', None, 'j3w1 root', '*', 'j3w1\nPermitRootLogin yes', 'root'):
                 with self.subTest(bad_owner=bad_owner):
                     self.assertIsNotNone(ce_settings._check_value(spec, bad_owner))
-                    with patch.object(access, 'OWNER', bad_owner), \
+                    with patch.object(c, 'OWNER', bad_owner), \
+                            patch.object(access, 'OWNER', bad_owner), \
                             patch.object(access, 'STATE', untouched_state), \
                             patch.object(access, 'require_host'), \
                             patch.object(access, 'atomic', side_effect=AssertionError('file touched')), \
@@ -406,8 +407,8 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
                             access.ssh_text('dev')
                         with self.assertRaises(ValueError):
                             access.main(['dev', 'apply'])
+                        self.assertTrue(policy.sshd_violations(default_ssh))
                     self.assertFalse(untouched_state.exists())
-                    self.assertTrue(policy.sshd_violations(default_ssh, owner=bad_owner))
 
         with tempfile.TemporaryDirectory() as tmp:
             alex_home = pathlib.Path(tmp) / 'alex'
