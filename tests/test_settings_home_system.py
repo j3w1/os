@@ -5,6 +5,7 @@ import copy
 import os
 import pathlib
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -61,7 +62,15 @@ class SystemRollbackHomeTests(unittest.TestCase):
             (om_system.ROLLBACK / rel / '.ssh/authorized_keys', default_home / '.ssh/authorized_keys'),
         )
 
-    def _run_finalize_with_home(self, home_path: pathlib.Path, *, snap: dict, owner_uid: int):
+    def _run_finalize_with_home(self, home_path: pathlib.Path, *, snap: dict, owner_uid: int | None):
+        seen_users: list[str] = []
+
+        def fake_getpwnam(name: str):
+            seen_users.append(name)
+            if owner_uid is None:
+                raise KeyError(name)
+            return SimpleNamespace(pw_uid=owner_uid)
+
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             rollback = root / 'rollback'
@@ -72,9 +81,10 @@ class SystemRollbackHomeTests(unittest.TestCase):
                     patch.object(om_system, 'BOOT_MARKER', marker), \
                     patch.object(om_system, 'home_verified', return_value=(True, 'ext4')), \
                     patch.object(om_system, 'boot_id', return_value='current-boot'), \
-                    patch.object(om_system, 'uidgid', return_value=(owner_uid, owner_uid)), \
+                    patch.object(om_system.pwd, 'getpwnam', side_effect=fake_getpwnam), \
                     patch.object(om_settings, 'core_snapshot', return_value=snap):
-                om_system.home_finalize(apply=False)
+                rc = om_system.home_finalize(apply=False)
+        return rc, seen_users
 
     def test_home_finalize_refuses_missing_home_in_settings(self):
         snap = {k: v for k, v in _owner_settings('/home/alex').items() if k != 'home'}
@@ -102,6 +112,58 @@ class SystemRollbackHomeTests(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 self._run_finalize_with_home(home_dir, snap=snap, owner_uid=other_uid)
         self.assertIn('not owned by alex', str(ctx.exception))
+
+    def test_home_finalize_refuses_unknown_owner_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home_dir = pathlib.Path(tmp) / 'alex'
+            home_dir.mkdir()
+            snap = _owner_settings(str(home_dir))
+            with self.assertRaises(ValueError) as ctx:
+                self._run_finalize_with_home(home_dir, snap=snap, owner_uid=None)
+        self.assertIn("Configured owner 'alex' does not exist", str(ctx.exception))
+
+    def test_home_finalize_plan_succeeds_for_valid_owned_home(self):
+        seen_users: list[str] = []
+
+        def fake_getpwnam(name: str):
+            seen_users.append(name)
+            return SimpleNamespace(pw_uid=os.getuid())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rollback = root / 'rollback'
+            rollback.mkdir()
+            marker = root / 'boot-marker'
+            marker.write_text('previous-boot\n', encoding='utf-8')
+            home_dir = root / 'alex-home'
+            home_dir.mkdir()
+            key_bytes = b'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey alex@example\n'
+            before = rollback / 'alex' / '.ssh' / 'authorized_keys'
+            before.parent.mkdir(parents=True)
+            before.write_bytes(key_bytes)
+            after = home_dir / '.ssh' / 'authorized_keys'
+            after.parent.mkdir(parents=True)
+            after.write_bytes(key_bytes)
+            real_lstat = os.lstat
+
+            def fake_lstat(path):
+                if pathlib.Path(path) == pathlib.Path('/home/alex'):
+                    return real_lstat(home_dir)
+                return real_lstat(path)
+
+            snap = _owner_settings('/home/alex')
+            with patch.object(om_system, 'ROLLBACK', rollback), \
+                    patch.object(om_system, 'BOOT_MARKER', marker), \
+                    patch.object(om_system, 'home_verified', return_value=(True, 'ext4')), \
+                    patch.object(om_system, 'boot_id', return_value='current-boot'), \
+                    patch.object(om_system.os, 'lstat', side_effect=fake_lstat), \
+                    patch.object(om_system.pwd, 'getpwnam', side_effect=fake_getpwnam), \
+                    patch.object(om_system, '_rollback_authorized_keys', return_value=(before, after)), \
+                    patch.object(om_settings, 'core_snapshot', return_value=snap), \
+                    patch.object(om_system, 'echo'):
+                rc = om_system.home_finalize(apply=False)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen_users, ['alex'])
 
 
 if __name__ == '__main__':

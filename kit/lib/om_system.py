@@ -8,10 +8,11 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import pwd
 import shutil
 import stat
 
-from om_core import DEV_HOST, HOME, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply, uidgid, validated_home
+from om_core import DEV_HOST, HOME, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply, validated_home
 import om_settings
 from omctl.style import echo
 from om_manage import confirm, managed_write
@@ -80,7 +81,7 @@ def home_finalize(apply: bool = False) -> int:
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise ValueError(f'Configured home {live_home} must be a real directory, not a symlink; keep rollback data.')
     try:
-        owner_uid, _ = uidgid(owner_user)
+        owner_uid = pwd.getpwnam(owner_user).pw_uid
     except KeyError:
         raise ValueError(f'Configured owner {owner_user!r} does not exist; keep rollback data.') from None
     if st.st_uid != owner_uid:
