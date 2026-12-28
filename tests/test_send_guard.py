@@ -2334,6 +2334,117 @@ elif mode == 'mapped-root':
             self.assertIn('rule 2', str(caught.exception))
             self.assertNotIn('MauveMoon', str(caught.exception))
 
+    def test_private_release_files_and_public_refusals(self):
+        import contextlib
+        from om_privacy_gh import OPAQUE, UNKNOWN, gh_args, Refused
+        self.configure()
+        self.fake_gh(
+            'case "$*" in '
+            '*repos/demo/private*) echo private;; '
+            '*repos/demo/public*|*repos/demo/trial*) echo public;; '
+            '*) exit 1;; '
+            'esac'
+        )
+        support.git(self.repo, 'remote', 'add', 'origin', 'https://github.com/demo/private.git')
+
+        with contextlib.chdir(self.repo), patch.dict(os.environ, dict(self.env, GH_REPO='demo/private')):
+            # Private repository: release upload, release create with files, and release delete-asset pass.
+            for args in (
+                ['release', 'upload', 'v1.0.0', 'dist/app.tar.gz', 'dist/app.tar.gz.sha256', '--clobber'],
+                ['release', 'create', 'v1.0.0', 'dist/app.tar.gz#Archive', '--notes', 'Private release'],
+                ['release', 'delete-asset', 'v1.0.0', 'app.tar.gz', '--yes'],
+            ):
+                with self.subTest(private_ok=args):
+                    self.assertEqual(gh_args(self.gh, args), args)
+
+            # Secret content in an unknown flag is still scanned and refused even on a private repository.
+            for args in (
+                ['release', 'upload', 'v1.0.0', 'dist/app.tar.gz', '--MauveMoon'],
+                ['release', 'create', 'v1.0.0', 'dist/app.tar.gz', '--MauveMoon'],
+                ['release', 'delete-asset', 'v1.0.0', 'app.tar.gz', '--MauveMoon'],
+            ):
+                with self.subTest(private_bad_flag=args):
+                    with self.assertRaises(Refused) as caught:
+                        gh_args(self.gh, args)
+                    self.assertIn('rule 2', str(caught.exception))
+                    self.assertNotIn('MauveMoon', str(caught.exception))
+
+            # A word looking like another public repository or an explicit public --repo refuses on a private checkout.
+            for args in (
+                ['release', 'upload', 'v1.0.0', 'https://github.com/demo/public/releases/download/v1/a.tar.gz'],
+                ['release', 'create', 'v1.0.0', 'github.com/demo/public/a.tar.gz', '--notes', 'ok'],
+                ['release', 'delete-asset', 'v1.0.0', 'github.com/demo/public/a.tar.gz'],
+                ['release', 'upload', 'v1.0.0', 'dist/app.tar.gz', '--repo', 'demo/public'],
+                ['release', 'create', 'v1.0.0', 'dist/app.tar.gz', '--repo', 'demo/public', '--notes', 'ok'],
+                ['release', 'delete-asset', 'v1.0.0', 'app.tar.gz', '--repo', 'demo/public'],
+            ):
+                with self.subTest(mixed_public_target=args):
+                    with self.assertRaises(Refused) as caught:
+                        gh_args(self.gh, args)
+                    self.assertEqual(str(caught.exception), OPAQUE)
+
+            # Unreadable visibility is refused, whether via --repo or a repository-like word.
+            for args in (
+                ['release', 'upload', 'v1.0.0', 'dist/app.tar.gz', '--repo', 'demo/missing'],
+                ['release', 'create', 'v1.0.0', 'github.com/demo/missing/a.tar.gz', '--notes', 'ok'],
+                ['release', 'delete-asset', 'v1.0.0', 'https://github.com/demo/missing/a.tar.gz'],
+            ):
+                with self.subTest(unreadable_visibility=args):
+                    with self.assertRaises(Refused) as caught:
+                        gh_args(self.gh, args)
+                    self.assertEqual(str(caught.exception), UNKNOWN)
+
+            # Other multi-word commands stay refused on a private repository.
+            for args in (
+                ['release', 'edit', 'v1.0.0', 'extra', '--notes', 'ok'],
+                ['release', 'delete', 'v1.0.0', 'extra', '--yes'],
+                ['pr', 'merge', '1', 'extra', '--merge'],
+                ['label', 'create', 'bug', 'extra'],
+            ):
+                with self.subTest(other_multi_word=args):
+                    with self.assertRaises(Refused) as caught:
+                        gh_args(self.gh, args)
+                    self.assertEqual(str(caught.exception), OPAQUE)
+
+            # A flag before or between the command words never matches the release-files exemption.
+            for args in (
+                ['-R', 'demo/private', 'release', 'upload', 'v1.0.0', 'a.tar.gz'],
+                ['--repo', 'demo/private', 'release', 'create', 'v1.0.0', 'a.tar.gz'],
+                ['release', '-R', 'demo/private', 'upload', 'v1.0.0', 'a.tar.gz'],
+                ['release', '--clobber', 'upload', 'v1.0.0', 'a.tar.gz'],
+                ['release', '-y', 'delete-asset', 'v1.0.0', 'a.tar.gz'],
+            ):
+                with self.subTest(flag_before_or_between=args), self.assertRaises(Refused):
+                    gh_args(self.gh, args)
+
+        # Public repository: all three commands stay refused identically to today, and secret content stays refused.
+        support.git(self.repo, 'remote', 'set-url', 'origin', 'https://github.com/demo/public.git')
+        with contextlib.chdir(self.repo), patch.dict(os.environ, dict(self.env, GH_REPO='demo/public')):
+            for args in (
+                ['release', 'upload', 'v1.0.0', 'dist/app.tar.gz'],
+                ['release', 'create', 'v1.0.0', 'dist/app.tar.gz', '--notes', 'ok'],
+                ['release', 'delete-asset', 'v1.0.0', 'app.tar.gz'],
+                ['release', 'upload', 'v1.0.0', 'dist/app.tar.gz', '--repo', 'demo/private'],
+            ):
+                with self.subTest(public_multi_word=args):
+                    with self.assertRaises(Refused) as caught:
+                        gh_args(self.gh, args)
+                    self.assertEqual(str(caught.exception), OPAQUE)
+
+            for args, expected in (
+                (['release', 'upload', 'v1.0.0'], 'gh release upload is not supported on public repositories.'),
+                (['release', 'delete-asset', 'v1.0.0'], 'gh release delete-asset is not supported on public repositories.'),
+            ):
+                with self.subTest(public_single_word=args):
+                    with self.assertRaises(Refused) as caught:
+                        gh_args(self.gh, args)
+                    self.assertEqual(str(caught.exception), expected)
+
+            with self.assertRaises(Refused) as caught:
+                gh_args(self.gh, ['release', 'create', 'v1.0.0', '--notes', 'MauveMoon'])
+            self.assertIn('rule 2', str(caught.exception))
+            self.assertNotIn('MauveMoon', str(caught.exception))
+
 
 if __name__ == '__main__':
     unittest.main()
