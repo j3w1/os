@@ -448,10 +448,10 @@ def _github_checks(cap, args, ctx):
     if cap.id == 'github.pr.merge' and args.get('override_failed_checks') and not args.get('consequence'):
         raise Invalid('consequence', 'Merging past failed checks needs the consequence OS tells the owner first.')
     if cap.id == 'github.labels.delete':
-        from om_core import OWNER
+        import om_core as c
         from om_start_ready import HOLD_LABEL, READY_LABEL
 
-        is_os_repo = str(args.get('repo', '')).casefold() == f'{OWNER}/os'.casefold()
+        is_os_repo = str(args.get('repo', '')).casefold() == c.owner_repo('os').casefold()
         prefixes = ('priority:', 'release:', 'wait:', 'on-hold:') if is_os_repo else ('priority:', 'release:')
         for name in args['names']:
             if name in ('.', '..') or _credential(name) or not _control_free(name, newlines=False):

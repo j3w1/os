@@ -1414,6 +1414,7 @@ class AdminCredentialAndReadbackGithubUserTests(unittest.TestCase):
                 o.update(state='starting'),
             ))
             with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                    patch.object(c, 'config', return_value={'repos': ['os']}), \
                     patch.object(cred, 'owner_github_id', return_value=9001), \
                     patch.object(adm.Admin, 'effect_binding', return_value=None):
                 step1 = json.loads(cred.deliver(unit1, 'step', store))

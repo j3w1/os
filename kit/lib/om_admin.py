@@ -305,9 +305,9 @@ def validate_policy(data, registered) -> dict:
         raise Refusal('policy', str(POLICY) + ': schema_version must be 1.')
     owner = d['owner']
     if owner is not None and not (isinstance(owner, dict) and set(owner) == {'login', 'github_id'}
-                                  and owner['login'] == c.OWNER and type(owner['github_id']) is int
+                                  and owner['login'] == c.GITHUB_USER and type(owner['github_id']) is int
                                   and owner['github_id'] > 0):
-        raise Refusal('policy', str(POLICY) + ': owner holds exactly login (' + c.OWNER + ') and github_id (a number).')
+        raise Refusal('policy', str(POLICY) + ': owner holds exactly login (' + c.GITHUB_USER + ') and github_id (a number).')
     if d['edge'] is not None:
         import ipaddress
         edge = d['edge']
@@ -3556,7 +3556,7 @@ class Admin:
         """A Director card may delegate one registered repository with no assigned lead."""
         from om_roles_thin import RoleRecords
 
-        project = args['repo'].removeprefix(c.OWNER + '/')
+        project = c.strip_owner_repo(args['repo'])
         if project not in self.registered:
             raise Refusal('card_scope', 'A label deletion card requires an exact registered repository.')
         roles = RoleRecords(self.store)
@@ -4653,7 +4653,7 @@ def operation_project(op):
     """The registered project one operation acts on, from its own recorded args; None when it names none."""
     args = op.get('args') or {}
     if isinstance(args.get('repo'), str):
-        return args['repo'].removeprefix(c.OWNER + '/')
+        return c.strip_owner_repo(args['repo'])
     return args.get('project') if isinstance(args.get('project'), str) else None
 
 
