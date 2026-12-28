@@ -918,9 +918,9 @@ class Admin:
         the row's authorization is read again under the creation lock, after planning."""
         from om_decisions import is_drain_operation, is_recover_confirm
         if is_drain_operation(cap.id, args) and (card is None or drain_binding is None):
-            raise Refusal('drain_card', cap.id + ' requires j3w1\'s verified drain confirmation card.')
+            raise Refusal('drain_card', f"{cap.id} requires {c._DEPLOY['owner_name']}'s verified drain confirmation card.")
         if cap.id == 'dev.config.replace' and (card is None or replace_binding is None):
-            raise Refusal('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
+            raise Refusal('replace_card', f"dev.config.replace requires {c._DEPLOY['owner_name']}'s verified REPLACE confirmation card.")
         recover_reboot = (cap.id == 'dev.reboot' and card is not None and is_recover_confirm(card))
         if recover_reboot:
             recover_reboot_guard = True
@@ -1467,10 +1467,10 @@ class Admin:
         import om_decisions as decisions
         if decisions.is_drain_operation(cap.id, op.get('args')):
             if actor != 'owner-card' or op.get('drain_card') is None:
-                raise Refusal('drain_card', cap.id + ' requires j3w1\'s verified drain confirmation card.')
+                raise Refusal('drain_card', f"{cap.id} requires {c._DEPLOY['owner_name']}'s verified drain confirmation card.")
         if cap.id == 'dev.config.replace':
             if actor != 'owner-card' or op.get('replace_card') is None:
-                raise Refusal('replace_card', 'dev.config.replace requires j3w1\'s verified REPLACE confirmation card.')
+                raise Refusal('replace_card', f"dev.config.replace requires {c._DEPLOY['owner_name']}'s verified REPLACE confirmation card.")
         if actor == 'admitted-continuation' and sum(op.get(key) is not None for key in (
                 'work_continuation', 'orca_resume', 'boot_restore')) != 1:
             raise Refusal('continuation', 'The admitted continuation lost its exact parent binding.')
@@ -3405,7 +3405,7 @@ class Admin:
         preview = self.preview_resolution(args['op'], args['outcome'])
         if preview['outcome'] != 'preview' or preview['reason']['action'] != 'resolve_without_role':
             raise Refusal('card_settlement', 'card_settlement: the preview does not select a settlement eligible for a card. '
-                          'Check the result with j3w1\'s SSH command (' + str(preview['reason']['code']) + ').')
+                          f"Check the result with {c._DEPLOY['owner_name']}'s SSH command (" + str(preview['reason']['code']) + ').')
         target = self.store.read(args['op'])
         identity = st.digest({key: target.get(key) for key in ('id', 'capability', 'args', 'created_at', 'store_instance')})
         return preview, {'operation': identity, 'capability': target['capability'], 'class': preview['class']}

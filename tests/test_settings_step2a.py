@@ -862,6 +862,32 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         with patch.object(om_core, 'OWNER', 'alex'):
             self.assertTrue(om_orca_names.is_branch_slug('alex/feature branch'))
 
+    def test_risk_path_modules_use_settings_owner_and_validated_home(self):
+        import om_owner_requests
+        import om_secrets
+
+        expected_home = str(om_core.validated_home())
+        self.assertEqual(om_secrets.OWNER, om_core.OWNER)
+        self.assertEqual(om_secrets.ORCA_TREE, f'{expected_home}/.orca')
+        self.assertIsNotNone(om_secrets.PLACEMENT_PATHS['gh-hosts'].fullmatch(f'{expected_home}/.config/gh/hosts.yml'))
+        self.assertIsNotNone(om_secrets.PLACEMENT_PATHS['ssh-key'].fullmatch(f'{expected_home}/.ssh/id_ed25519'))
+        self.assertIsNone(om_secrets.PLACEMENT_PATHS['gh-hosts'].fullmatch('/home/other/.config/gh/hosts.yml'))
+        self.assertIsNone(om_secrets.PLACEMENT_PATHS['ssh-key'].fullmatch('/home/other/.ssh/id_ed25519'))
+
+        fake_pw = SimpleNamespace(pw_name='j3w1')
+        fake_ctx = {'euid': os.geteuid(), 'no_new_privileges': 0, 'mode': om_secrets.OWNER_MODES[0]}
+        with patch.object(om_secrets, 'OWNER', 'alex'), \
+                patch.object(om_secrets, 'inspect', return_value=fake_ctx), \
+                patch.object(om_secrets.pwd, 'getpwuid', return_value=fake_pw), \
+                patch.object(om_secrets.os, 'getuid', return_value=os.geteuid()):
+            with self.assertRaises(om_secrets.Refusal):
+                om_secrets.owner_shell()
+
+        self.assertIn('from j3w1 on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
+        snap = dict(settings.core_snapshot(), owner_name='Alex')
+        with patch.object(settings, 'core_snapshot', return_value=snap):
+            self.assertIn('from Alex on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
+
 
 if __name__ == '__main__':
     unittest.main()
