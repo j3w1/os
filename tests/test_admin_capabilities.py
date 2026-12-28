@@ -152,7 +152,7 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
         self.assertEqual(fam_dev.REPO, ce_kit.RELEASE_REPO)
         self.assertEqual(fam_dev.REPO, 'j3w1/os')
         self.assertEqual(
-            caps.CAPABILITIES['github.main'].validate({'repo': 'j3w1/os'}, CTX)['repo'],
+            caps.get('github.main').validate({'repo': 'j3w1/os'}, CTX)['repo'],
             'j3w1/os',
         )
 
@@ -161,11 +161,11 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
                 patch.object(caps, 'GITHUB_USER', 'alex'), \
                 patch.object(fam_git, 'GITHUB_USER', 'alex'):
             self.assertEqual(
-                caps.CAPABILITIES['github.main'].validate({'repo': 'alex/os'}, CTX)['repo'],
+                caps.get('github.main').validate({'repo': 'alex/os'}, CTX)['repo'],
                 'alex/os',
             )
             with self.assertRaisesRegex(caps.Invalid, r'must be alex/<name>'):
-                caps.CAPABILITIES['github.main'].validate({'repo': 'j3w1/os'}, CTX)
+                caps.get('github.main').validate({'repo': 'j3w1/os'}, CTX)
 
             work_caps = caps._work_capabilities()
             handover = work_caps['work.handover']
