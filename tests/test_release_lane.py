@@ -3440,26 +3440,32 @@ class RecordAndHoldA3Tests(unittest.TestCase):
             (kit_src / 'bin/omctl').chmod(0o755)
             store = __import__('om_admin_store').Store(base / 'admin2')
             import om_admin_setup
-            with patch.object(lane, 'INSTALL_LANE_ENABLED', True), \
-                    patch.object(lane, 'INSTALLED', installed), \
-                    patch.object(lane, 'ROLLBACK', rollback), \
-                    patch.object(lane, 'RECORD', rec), \
-                    patch.object(lane, 'ROOT_UID', os.getuid()), \
-                    patch.object(lane, '_prepare_units', return_value={}), \
-                    patch.object(lane, 'baseline', return_value={'failing': [], 'coverage': [], 'observed': [], 'excluded': {}, 'excluded_pass_count': 0, 'hermes': 'pass', 'digest': '0' * 64}), \
-                    patch.object(om_release, 'preflight_apply', return_value={'ok': True, 'refusals': []}), \
-                    patch.object(om_admin_setup, 'store', return_value=store), \
-                    patch.object(store, 'state', return_value={'mode': 'normal', 'epoch': 1}), \
-                    patch.object(om_install, 'KIT', kit_src), \
-                    patch.object(om_install, 'DEST', installed), \
-                    patch.object(om_install, 'ROLLBACK', rollback), \
-                    patch.object(om_install, 'BINDIR', base / 'bin'), \
-                    patch.object(om_install, 'release_document', return_value={'schema_version': 1, 'version': '4.1.636', 'source_commit': 'b' * 40, 'manifest_digest': '2' * 64}), \
-                    patch.object(om_install, 'exchange_dirs', side_effect=fake_exchange), \
-                    patch.object(om_install, '_precompile_stage'), \
-                    patch.object(om_install, 'fsync_tree'), \
-                    patch.object(om_install, 'fsync_directory'), \
-                    Harness(a_plan([SOURCE_CHANGE])) as h, contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.ExitStack() as stack:
+                for target, attr, val in (
+                    (lane, 'INSTALL_LANE_ENABLED', True), (lane, 'INSTALLED', installed),
+                    (lane, 'ROLLBACK', rollback), (lane, 'RECORD', rec),
+                    (lane, 'ROOT_UID', os.getuid()),
+                    (om_install, 'KIT', kit_src), (om_install, 'DEST', installed),
+                    (om_install, 'ROLLBACK', rollback), (om_install, 'BINDIR', base / 'bin'),
+                ):
+                    stack.enter_context(patch.object(target, attr, val))
+                stack.enter_context(patch.object(lane, '_prepare_units', return_value={}))
+                stack.enter_context(patch.object(lane, 'baseline', return_value={
+                    'failing': [], 'coverage': [], 'observed': [], 'excluded': {},
+                    'excluded_pass_count': 0, 'hermes': 'pass', 'digest': '0' * 64,
+                }))
+                stack.enter_context(patch.object(om_release, 'preflight_apply', return_value={'ok': True, 'refusals': []}))
+                stack.enter_context(patch.object(om_admin_setup, 'store', return_value=store))
+                stack.enter_context(patch.object(store, 'state', return_value={'mode': 'normal', 'epoch': 1}))
+                stack.enter_context(patch.object(om_install, 'release_document', return_value={
+                    'schema_version': 1, 'version': '4.1.636', 'source_commit': 'b' * 40, 'manifest_digest': '2' * 64,
+                }))
+                stack.enter_context(patch.object(om_install, 'exchange_dirs', side_effect=fake_exchange))
+                stack.enter_context(patch.object(om_install, '_precompile_stage'))
+                stack.enter_context(patch.object(om_install, 'fsync_tree'))
+                stack.enter_context(patch.object(om_install, 'fsync_directory'))
+                h = stack.enter_context(Harness(a_plan([SOURCE_CHANGE])))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 (base / 'bin').mkdir(exist_ok=True)
                 h.mocks['sync_source'].side_effect = lambda *a, **kw: om_install._sync_source(*a, **kw)
                 om_release.apply('dev')
