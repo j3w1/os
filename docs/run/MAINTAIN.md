@@ -1364,7 +1364,8 @@ return `false` for `restart_ok` and explain why in the `reasons` array of string
 ## OS evening release
 
 **Cut release** runs automatically on GitHub every day at 19:05 China time (`11:05` UTC,
-from `main` only) and can still be started by hand from `main` (including with `dry_run: true`).
+from `main` only) as the sole maker of routine evening releases. Starting Cut by hand from `main`
+requires a non-empty `urgent_reason` unless `dry_run: true` is set.
 Manual and scheduled Cuts share one concurrency group so two Cuts never run at once.
 Nothing depends on an exact start time: if GitHub starts late or skips a day, the next Cut
 bundles everything merged to `main` since the last release tag.
@@ -1385,13 +1386,20 @@ Before selecting a commit, Cut writes a summary listing what merged since the la
   (the commit GitHub attests), even if `main` moved forward during the wait; it never publishes
   another commit. If a newer push coalesced and cancelled the older queued `Main` run, Cut ends
   quietly as superseded and records that in its summary.
-- **Red `main`:** if `Main` fails or does not turn green within 8 minutes, Cut publishes nothing
-  and ends red once with one clear sentence in the workflow summary naming the commit and run.
-- **Urgent repairs:** `om_kit`, `build-release.py`, and the offline repair check accept an
-  optional signed `"urgent": true` field inside `RELEASE.json` (omitted on routine releases;
-  any other value or extra key is refused). The Cut workflow does not expose an urgent dispatch
-  input until a release that understands `"urgent": true` is installed everywhere. After an
-  urgent repair, the evening Cut still runs when something new has merged.
+- **Red `main` or failed Cut:** if `Main` fails, times out after 8 minutes, or any check before
+  publish fails, Cut publishes nothing and stops red once with the run link and pending changes in
+  its workflow summary (and Watch alerts the lead). If a transient post-publish readback fails after
+  the release is already public, re-running the failed `publish` job within the 1-day artifact
+  retention window verifies and reconciles the exact complete release without overwriting anything,
+  while leaving any incomplete release red.
+- **Daily routine limit & urgent repairs:** at most one routine release publishes per China day:
+  any published `0.6.N` release of that China day without an `Urgent:` header counts as the routine
+  one, no matter which run, retry, or hand finished it (including late post-midnight releases), and
+  an unreadable release list stops red. There is no daily limit on the server. A manual Cut requires
+  a public `urgent_reason` (single line, ≤200 characters, visible text with no control characters,
+  HTML comments, or unclosed Markdown) that is written as an `Urgent:` header on the release page
+  (no mark in `RELEASE.json`), stays across **Ship as Latest**, and does not use up the evening Cut.
+  Dry runs remain free without a reason.
 
 Keep versions in the `0.6.N` series and increase `N` by one for each release. If a version
 is bad, replace it with the next version. Never retag or overwrite a published version.

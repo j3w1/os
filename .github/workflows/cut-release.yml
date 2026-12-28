@@ -37,6 +37,11 @@ on:
         required: false
         type: boolean
         default: false
+      urgent_reason:
+        description: Urgent reason (required for a manual Cut unless dry_run is true; public on the release page and stays across Ship)
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -98,6 +103,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           python3 tools/build-release.py cut-preview \
@@ -111,7 +117,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
           DRY_RUN: ${{ inputs.dry_run }}
+          OS_URGENT_REASON: ${{ inputs.urgent_reason }}
         run: |
           set -euo pipefail
           extra=()
@@ -196,6 +205,7 @@ jobs:
           TRIAL_PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
           TRIAL_PREV_SHA: ${{ needs.resolve.outputs.prev_sha }}
           SHA: ${{ needs.resolve.outputs.sha }}
+          OS_URGENT_REASON: ${{ inputs.urgent_reason }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/notes"
@@ -353,7 +363,7 @@ jobs:
   gate:
     name: Verify container trials before publish
     needs: [resolve, build, trial_update, trial_recovery]
-    if: ${{ always() && needs.resolve.outputs.outcome != 'nothing_new' && needs.resolve.outputs.outcome != 'superseded' }}
+    if: ${{ always() && needs.resolve.outputs.outcome != 'nothing_new' && needs.resolve.outputs.outcome != 'superseded' && needs.resolve.outputs.outcome != 'already_released_today' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -448,15 +458,15 @@ jobs:
             echo "::error::Archive digest mismatch: expected ${EXPECTED_SHA256}, got ${actual}."
             exit 1
           fi
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/release/os-${{ needs.resolve.outputs.version }}.tar.gz
-      - name: Reserve tag, upload to draft, verify, and publish pre-release
+      - name: Check existing pre-release on retry
+        id: reconcile
+        if: ${{ github.run_attempt != '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
           SHA: ${{ needs.resolve.outputs.sha }}
           VERSION: ${{ needs.resolve.outputs.version }}
           TAG: ${{ needs.resolve.outputs.tag }}
@@ -476,4 +486,42 @@ jobs:
             --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
             --expected-notes-sha256 "$EXPECTED_NOTES_SHA256" \
             --layout-transition "$LAYOUT_TRANSITION" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --reconcile-only \
+            --github-output "$GITHUB_OUTPUT" \
+            --require-main-ref
+      - name: Attest build provenance
+        if: ${{ steps.reconcile.outputs.reconciled != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/os-${{ needs.resolve.outputs.version }}.tar.gz
+      - name: Reserve tag, upload to draft, verify, and publish pre-release
+        if: ${{ steps.reconcile.outputs.reconciled != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+          EXPECTED_NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
+          LAYOUT_TRANSITION: ${{ needs.trial_update.outputs.layout_transition }}
+        run: |
+          set -euo pipefail
+          tarball="$RUNNER_TEMP/release/os-${VERSION}.tar.gz"
+          python3 tools/build-release.py publish-prerelease \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" \
+            --version "$VERSION" \
+            --sha "$SHA" \
+            --archive "$tarball" \
+            --expected-sha256 "$EXPECTED_SHA256" \
+            --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
+            --expected-notes-sha256 "$EXPECTED_NOTES_SHA256" \
+            --layout-transition "$LAYOUT_TRANSITION" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --require-main-ref

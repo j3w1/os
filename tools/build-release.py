@@ -17,6 +17,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import datetime
 import gzip
 import hashlib
 import html
@@ -55,6 +56,12 @@ PENDING_RUN_STATUSES = frozenset({'queued', 'in_progress', 'waiting', 'pending',
 DEFAULT_WAIT_SECONDS = 480
 DEFAULT_POLL_INTERVAL = 15
 PLANNED_CUT_SCHEDULE = '19:05 China time (11:05 UTC daily)'
+CHINA_TZ = datetime.timezone(datetime.timedelta(hours=8))
+ISO8601_TIMESTAMP_RE = re.compile(
+    r'\A[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])'
+    r'T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?'
+    r'(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z'
+)
 URGENT_LINE_PREFIX = 'Urgent: '
 URGENT_MARKER_RE = re.compile(r'^\s*Urgent:', re.IGNORECASE)
 MAX_URGENT_REASON_LEN = 200
@@ -240,7 +247,13 @@ def _gh_api_json(endpoint: str, *, paginate: bool = False) -> Any:
         raise ReleaseError(f'GitHub API returned invalid JSON for {endpoint}: {exc}') from None
 
 
-def _gh_paginated_list(endpoint: str, *, key: str | None = None, max_pages: int | None = None) -> list[dict]:
+def _gh_paginated_list(
+    endpoint: str,
+    *,
+    key: str | None = None,
+    max_pages: int | None = None,
+    strict_items: bool = False,
+) -> list[dict]:
     if max_pages is not None:
         items: list[dict] = []
         sep = '&' if '?' in endpoint else '?'
@@ -249,8 +262,9 @@ def _gh_paginated_list(endpoint: str, *, key: str | None = None, max_pages: int 
             rows = page if key is None else (page.get(key) if isinstance(page, dict) else None)
             if not isinstance(rows, list):
                 raise ReleaseError(f'Unexpected GitHub API payload for {endpoint} page {page_num}.')
-            dict_rows = [row for row in rows if isinstance(row, dict)]
-            items.extend(dict_rows)
+            if strict_items and any(not isinstance(row, dict) for row in rows):
+                raise ReleaseError(f'GitHub returned an unreadable entry for {endpoint} page {page_num}; nothing published.')
+            items.extend(row for row in rows if isinstance(row, dict))
             if len(rows) < 100:
                 break
         return items
@@ -262,10 +276,14 @@ def _gh_paginated_list(endpoint: str, *, key: str | None = None, max_pages: int 
         if key is None:
             if not isinstance(page, list):
                 raise ReleaseError(f'Expected list page for {endpoint}.')
+            if strict_items and any(not isinstance(row, dict) for row in page):
+                raise ReleaseError(f'GitHub returned an unreadable entry for {endpoint}; nothing published.')
             items.extend(row for row in page if isinstance(row, dict))
         else:
             if not isinstance(page, dict) or not isinstance(page.get(key), list):
                 raise ReleaseError(f'Expected object with {key!r} list for {endpoint}.')
+            if strict_items and any(not isinstance(row, dict) for row in page[key]):
+                raise ReleaseError(f'GitHub returned an unreadable entry for {endpoint}; nothing published.')
             items.extend(row for row in page[key] if isinstance(row, dict))
     return items
 
@@ -666,6 +684,65 @@ def extract_urgent_reason(body: Any, *, strict: bool = False) -> str:
     return ''
 
 
+def _parse_china_time(raw: Any, label: str) -> datetime.datetime:
+    """Strictly parse an RFC 3339 / ISO-8601 timestamp with bounded timezone offset into China time (UTC+8)."""
+    if not isinstance(raw, str) or not raw:
+        raise ReleaseError(f'{label} has an unreadable timestamp ({raw!r}); nothing published.')
+    if not ISO8601_TIMESTAMP_RE.fullmatch(raw):
+        raise ReleaseError(f'{label} has a malformed timestamp ({raw!r}); nothing published.')
+    try:
+        parsed = datetime.datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ReleaseError(f'{label} has an unreadable timestamp ({raw!r}); nothing published.') from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ReleaseError(f'{label} has a timestamp without valid timezone ({raw!r}); nothing published.')
+    return parsed.astimezone(CHINA_TZ)
+
+
+def _cut_run_url(repo: str, run_id: str) -> str:
+    if not repo or not run_id:
+        return ''
+    return f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
+
+
+def _routine_release_today(
+    *,
+    existing_releases: list[dict],
+    today_china: datetime.date,
+) -> tuple[str, datetime.datetime] | None:
+    """Return (tag, published_china) if any published v0.6.N on today_china has no Urgent: mark."""
+    if not isinstance(existing_releases, list):
+        raise ReleaseError('Could not read GitHub release list; nothing published.')
+    matched: list[tuple[int, str, datetime.datetime]] = []
+    for rel in existing_releases:
+        if not isinstance(rel, dict):
+            raise ReleaseError('GitHub returned an unreadable release entry; nothing published.')
+        draft = rel.get('draft')
+        if not isinstance(draft, bool):
+            raise ReleaseError('GitHub returned a release entry with an unreadable draft flag; nothing published.')
+        if draft:
+            continue
+        tag = rel.get('tag_name')
+        if not isinstance(tag, str) or not tag.strip():
+            raise ReleaseError('GitHub returned a published release with an unreadable tag_name; nothing published.')
+        num = parse_tag_number(tag)
+        if num is None:
+            continue
+        published = _parse_china_time(rel.get('published_at'), f'Release {tag}')
+        if published.date() != today_china:
+            continue
+        body = rel.get('body')
+        if not isinstance(body, str) or not body.strip():
+            raise ReleaseError(f'Release {tag} has an unreadable release page; nothing published.')
+        if extract_urgent_reason(body, strict=True):
+            continue
+        matched.append((num, tag, published))
+    if not matched:
+        return None
+    _, tag, published = max(matched, key=lambda item: item[0])
+    return tag, published
+
+
 def resolve_cut_commit(
     *,
     target_sha: str,
@@ -686,22 +763,61 @@ def resolve_cut_commit(
     poll_interval: int = DEFAULT_POLL_INTERVAL,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    event_name: str = '',
+    urgent_reason: str = '',
+    now: Callable[[], datetime.datetime] | None = None,
 ) -> dict[str, Any]:
-    """Resolve the Cut target commit with quiet no-op, up-to-8m wait, and superseded handling.
+    """Resolve the Cut target commit with quiet no-op, schedule-only daily guard, up-to-8m wait, and superseded handling.
 
     Real Cuts publish only `target_sha` (the exact commit GitHub attests), even if `main` moved
     forward while waiting for `target_sha`'s Main run to finish green.
     """
     if not SHA40_RE.fullmatch(target_sha or ''):
         raise ReleaseError(f'Invalid target commit SHA: {target_sha!r}')
+    cleaned_urgent = clean_urgent_reason(urgent_reason)
+    if event_name == 'workflow_dispatch' and not dry_run and not cleaned_urgent:
+        raise ReleaseError(
+            'Manual Cut requires a non-empty urgent_reason; routine releases run on schedule, or set dry_run=true.'
+        )
+    if event_name == 'schedule' and cleaned_urgent:
+        raise ReleaseError('Scheduled Cut cannot set urgent_reason.')
     highest_tag, highest_sha = _highest_versioned_tag(existing_tags)
-    if highest_tag and (
-        target_sha == highest_sha
-        or (SHA40_RE.fullmatch(highest_sha) and is_ancestor(target_sha, highest_sha))
-    ):
+    at_or_behind_highest = bool(
+        highest_tag and (
+            target_sha == highest_sha
+            or (SHA40_RE.fullmatch(highest_sha) and is_ancestor(target_sha, highest_sha))
+        )
+    )
+    if not isinstance(existing_releases, list):
+        raise ReleaseError('Could not read GitHub release list; nothing published.')
+    if at_or_behind_highest:
         fault = _incomplete_release_fault(highest_tag, highest_sha, existing_releases)
         if fault is not None:
             raise ReleaseError(fault)
+    if event_name == 'schedule' and not dry_run:
+        current_utc = now() if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        if current_utc.tzinfo is None or current_utc.utcoffset() is None:
+            raise ReleaseError('Current clock time must be timezone-aware.')
+        today_china = current_utc.astimezone(CHINA_TZ).date()
+        prior = _routine_release_today(
+            existing_releases=existing_releases,
+            today_china=today_china,
+        )
+        if prior is not None:
+            prior_tag, prior_at = prior
+            return {
+                'outcome': 'already_released_today',
+                'nothing_new': 'true',
+                'sha': '', 'tree': '', 'version': '', 'tag': '',
+                'prev_tag': highest_tag, 'prev_version': highest_tag.removeprefix('v') if highest_tag else '',
+                'prev_sha': highest_sha, 'notes_prev_tag': '', 'notes_prev_version': '', 'notes_prev_sha': '',
+                'run_id': '', 'run_url': '',
+                'reason': (
+                    f'Routine release {prior_tag} already came out at '
+                    f'{prior_at.strftime("%H:%M")} China time on {today_china.isoformat()}; ending quietly.'
+                ),
+            }
+    if at_or_behind_highest:
         if allow_noop:
             return {
                 'outcome': 'nothing_new',
@@ -918,6 +1034,7 @@ def build_cut_preview(
     checkout_branch: str | None = None,
     release_baseline_unavailable: bool = False,
     schedule: str = PLANNED_CUT_SCHEDULE,
+    cut_run_url: str = '',
 ) -> str:
     """Render a plain-word pre-Cut summary: what is in, what is open, and planned Cut time."""
     if release_baseline_unavailable:
@@ -932,6 +1049,8 @@ def build_cut_preview(
         f'- **Planned Cut:** {schedule}',
         f'- **Previous release:** {prev_text}',
     ]
+    if cut_run_url:
+        lines.append(f'- **Cut run:** {cut_run_url}')
     status_detail = f' ({main_run_url})' if main_run_url else ''
     if checkout_branch and checkout_branch != branch:
         head_label = f'Current checkout (`{checkout_branch}`, not `{branch}`)'
@@ -2744,13 +2863,22 @@ def publish_prerelease(
     expected_sha256: str,
     notes: str,
     layout_transition: bool = False,
-    api_request: Callable[..., tuple[int, Any]] = _gh_api_request,
+    reconcile_existing: bool = False,
+    reconcile_only: bool = False,
+    enforce_daily_limit: bool = False,
+    list_releases: Callable[[], list[dict]] | None = None,
+    now: Callable[[], datetime.datetime] | None = None,
+    api_request: Callable[..., tuple[int, Any]] | None = None,
 ) -> dict[str, Any]:
     """Confirm absence (HTTP 404), atomically reserve the tag, upload to a draft, verify, then publish.
 
-    Never treats a transient API error as absence and never lets `gh release create` reuse an
-    existing tag pointing at another commit.
+    When `reconcile_existing` or `reconcile_only` is True (publish retry), an already-existing tag and
+    complete matching published pre-release for the exact commit, archive digest, and notes are verified
+    read-only without overwriting anything; incomplete or mismatched releases stay red. When `reconcile_only`
+    is True and both tag and release are absent (HTTP 404), returns `reconciled=False` without publishing.
     """
+    if api_request is None:
+        api_request = _gh_api_request
     if layout_transition and LAYOUT_TRANSITION_NOTICE not in notes:
         notes = f'> **{LAYOUT_TRANSITION_NOTICE}**\n\n{notes}' if notes else f'> **{LAYOUT_TRANSITION_NOTICE}**'
     if parse_tag_number(tag) is None or tag != f'v{version}':
@@ -2765,10 +2893,66 @@ def publish_prerelease(
     if actual_sha256 != expected_sha256:
         raise ReleaseError(f'Archive digest mismatch: expected {expected_sha256}, got {actual_sha256}.')
 
-    # 1. Require confirmed HTTP 404 for both tag ref and release.
+    def _require_no_routine_today(stage_note: str) -> None:
+        if not enforce_daily_limit:
+            return
+        live_releases = (
+            list_releases()
+            if list_releases is not None
+            else _gh_paginated_list(f'repos/{repo}/releases?per_page=100', strict_items=True)
+        )
+        current_utc = now() if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        if current_utc.tzinfo is None or current_utc.utcoffset() is None:
+            raise ReleaseError('Current clock time must be timezone-aware.')
+        today_china = current_utc.astimezone(CHINA_TZ).date()
+        prior = _routine_release_today(existing_releases=live_releases, today_china=today_china)
+        if prior is not None:
+            prior_tag, prior_at = prior
+            raise ReleaseError(
+                f'Routine release {prior_tag} already came out at '
+                f'{prior_at.strftime("%H:%M")} China time on {today_china.isoformat()}; {stage_note}'
+            )
+
+    # 1. Require confirmed HTTP 404 for both tag ref and release (or reconcile exact complete release on retry).
     tag_status, _ = api_request(f'repos/{repo}/git/ref/tags/{tag}', method='GET')
     if tag_status == 200:
-        raise ReleaseError(f'Tag {tag} already exists; refusing to overwrite.')
+        if not (reconcile_existing or reconcile_only):
+            raise ReleaseError(f'Tag {tag} already exists; refusing to overwrite.')
+        live_sha = _resolve_live_tag_commit(repo, tag, api_request)
+        if live_sha != sha:
+            raise ReleaseError(f'Tag {tag} already exists at {live_sha}, expected {sha}; refusing to overwrite.')
+        rel_status, rel_data = api_request(f'repos/{repo}/releases/tags/{tag}', method='GET')
+        if rel_status != 200 or not isinstance(rel_data, dict):
+            raise ReleaseError(
+                f'Tag {tag} exists without a complete published release (HTTP {rel_status}); refusing to overwrite.'
+            )
+        raw_assets = rel_data.get('assets')
+        valid_single_asset = isinstance(raw_assets, list) and len(raw_assets) == 1 and isinstance(raw_assets[0], dict)
+        asset_name = f'os-{version}.tar.gz'
+        body_norm = (rel_data.get('body') or '').replace('\r\n', '\n') if isinstance(rel_data.get('body'), str) else None
+        if (
+            type(rel_data.get('id')) is not int or rel_data['id'] <= 0
+            or rel_data.get('tag_name') != tag
+            or rel_data.get('draft') is not False
+            or rel_data.get('prerelease') is not True
+            or body_norm != notes.replace('\r\n', '\n')
+            or not valid_single_asset
+            or type(raw_assets[0].get('id')) is not int or raw_assets[0]['id'] <= 0
+            or raw_assets[0].get('name') != asset_name
+            or raw_assets[0].get('digest') != f'sha256:{expected_sha256}'
+        ):
+            raise ReleaseError(
+                f'Existing release {tag} is incomplete or does not match the tested build; refusing to overwrite.'
+            )
+        return {
+            'release_id': rel_data['id'],
+            'asset_id': raw_assets[0]['id'],
+            'tag': tag,
+            'sha': sha,
+            'asset': asset_name,
+            'sha256': expected_sha256,
+            'reconciled': True,
+        }
     if tag_status != 404:
         raise ReleaseError(f'Could not confirm tag {tag} is absent (HTTP {tag_status}); refusing to publish.')
 
@@ -2777,6 +2961,17 @@ def publish_prerelease(
         raise ReleaseError(f'Release {tag} already exists; refusing to overwrite.')
     if rel_status != 404:
         raise ReleaseError(f'Could not confirm release {tag} is absent (HTTP {rel_status}); refusing to publish.')
+    if reconcile_only:
+        return {
+            'tag': tag,
+            'sha': sha,
+            'asset': f'os-{version}.tar.gz',
+            'sha256': expected_sha256,
+            'reconciled': False,
+        }
+
+    # 1b. Refresh the live daily routine guard immediately before reserving a new tag for scheduled Cuts.
+    _require_no_routine_today('refusing to publish a second routine release today.')
 
     # 2. Atomically create the tag ref on the exact tested commit (create-only; 422 if raced).
     ref_status, ref_data = api_request(
@@ -2846,6 +3041,9 @@ def publish_prerelease(
     live_sha = _resolve_live_tag_commit(repo, tag, api_request)
     if live_sha != sha:
         raise ReleaseError(f'Tag {tag} points to {live_sha}, expected {sha}; release {release_id} remains a draft.')
+
+    # 5b. Re-verify daily routine limit directly before PATCH so a release finished during upload leaves this one in draft.
+    _require_no_routine_today(f'release {release_id} remains a draft.')
 
     # 6. Publish the verified draft as a pre-release (never Latest).
     pub_status, pub_data = api_request(
@@ -3377,76 +3575,79 @@ def _read_existing_tags(git_dir: pathlib.Path) -> dict[str, str]:
 
 
 def _cmd_select_commit(args: argparse.Namespace) -> int:
-    if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
-        raise ReleaseError(
-            f"Cut release must run from refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
-        )
-    git_dir = pathlib.Path(args.git_dir)
-    rev_list = _git(git_dir, 'rev-list', '--first-parent', '-n', str(args.limit), 'HEAD')
-    if rev_list.returncode != 0:
-        raise ReleaseError(f'git rev-list failed: {rev_list.stderr.strip()}')
-    main_commits = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()]
-    existing_tags = _read_existing_tags(git_dir)
-    releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100')
-
-    def fetch_runs() -> list[dict]:
-        return _gh_paginated_list(
-            f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&per_page=100',
-            key='workflow_runs',
-            max_pages=3,
-        )
-
-    def jobs_for_run(run_id: int) -> list[dict]:
-        return _gh_paginated_list(
-            f'repos/{args.repo}/actions/runs/{run_id}/jobs?per_page=100',
-            key='jobs',
-        )
-
-    def is_ancestor(older: str, newer: str) -> bool:
-        proc = _git(git_dir, 'merge-base', '--is-ancestor', older, newer)
-        if proc.returncode not in (0, 1):
-            raise ReleaseError(f'git merge-base failed comparing {older} and {newer}.')
-        return proc.returncode == 0
-
-    def tree_for_commit(sha: str) -> str:
-        proc = _git(git_dir, 'rev-parse', '--verify', f'{sha}^{{tree}}')
-        if proc.returncode != 0:
-            raise ReleaseError(f'git rev-parse tree failed for {sha}.')
-        return proc.stdout.strip()
-
-    def live_main_sha() -> str:
-        status, data = _gh_api_request(f'repos/{args.repo}/git/ref/heads/{args.branch}', method='GET')
-        if status != 200 or not isinstance(data, dict):
+    current_run_id = os.environ.get('GITHUB_RUN_ID', '')
+    try:
+        if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
             raise ReleaseError(
-                f'Could not read live {args.branch} branch head from GitHub (HTTP {status}); nothing published.'
+                f"Cut release must run from refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
             )
-        obj = data.get('object') if isinstance(data.get('object'), dict) else {}
-        sha = str(obj.get('sha') or '')
-        if not SHA40_RE.fullmatch(sha):
-            raise ReleaseError(
-                f'GitHub returned an unreadable {args.branch} branch head; nothing published.'
-            )
-        return sha
+        git_dir = pathlib.Path(args.git_dir)
+        rev_list = _git(git_dir, 'rev-list', '--first-parent', '-n', str(args.limit), 'HEAD')
+        if rev_list.returncode != 0:
+            raise ReleaseError(f'git rev-list failed: {rev_list.stderr.strip()}')
+        main_commits = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()]
+        existing_tags = _read_existing_tags(git_dir)
+        releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100', strict_items=True)
 
-    def is_commit_on_main(older: str, newer: str) -> bool:
-        if older == newer:
-            return True
-        status, data = _gh_api_request(f'repos/{args.repo}/compare/{older}...{newer}', method='GET')
-        if status != 200 or not isinstance(data, dict):
-            raise ReleaseError(
-                f'Could not verify whether {older[:12]} is still on {args.branch} via GitHub (HTTP {status}); '
-                'nothing published.'
+        def fetch_runs() -> list[dict]:
+            return _gh_paginated_list(
+                f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&per_page=100',
+                key='workflow_runs',
+                max_pages=3,
             )
-        compare_status = data.get('status')
-        if compare_status not in ('ahead', 'identical', 'behind', 'diverged'):
-            raise ReleaseError(
-                f'GitHub returned an unreadable compare status for {older[:12]} on {args.branch}; '
-                'nothing published.'
-            )
-        return compare_status in ('ahead', 'identical')
 
-    if args.target_sha:
-        try:
+        def jobs_for_run(run_id: int) -> list[dict]:
+            return _gh_paginated_list(
+                f'repos/{args.repo}/actions/runs/{run_id}/jobs?per_page=100',
+                key='jobs',
+            )
+
+        def is_ancestor(older: str, newer: str) -> bool:
+            proc = _git(git_dir, 'merge-base', '--is-ancestor', older, newer)
+            if proc.returncode not in (0, 1):
+                raise ReleaseError(f'git merge-base failed comparing {older} and {newer}.')
+            return proc.returncode == 0
+
+        def tree_for_commit(sha: str) -> str:
+            proc = _git(git_dir, 'rev-parse', '--verify', f'{sha}^{{tree}}')
+            if proc.returncode != 0:
+                raise ReleaseError(f'git rev-parse tree failed for {sha}.')
+            return proc.stdout.strip()
+
+        def live_main_sha() -> str:
+            status, data = _gh_api_request(f'repos/{args.repo}/git/ref/heads/{args.branch}', method='GET')
+            if status != 200 or not isinstance(data, dict):
+                raise ReleaseError(
+                    f'Could not read live {args.branch} branch head from GitHub (HTTP {status}); nothing published.'
+                )
+            obj = data.get('object') if isinstance(data.get('object'), dict) else {}
+            sha = str(obj.get('sha') or '')
+            if not SHA40_RE.fullmatch(sha):
+                raise ReleaseError(
+                    f'GitHub returned an unreadable {args.branch} branch head; nothing published.'
+                )
+            return sha
+
+        def is_commit_on_main(older: str, newer: str) -> bool:
+            if older == newer:
+                return True
+            status, data = _gh_api_request(f'repos/{args.repo}/compare/{older}...{newer}', method='GET')
+            if status != 200 or not isinstance(data, dict):
+                raise ReleaseError(
+                    f'Could not verify whether {older[:12]} is still on {args.branch} via GitHub (HTTP {status}); '
+                    'nothing published.'
+                )
+            compare_status = data.get('status')
+            if compare_status not in ('ahead', 'identical', 'behind', 'diverged'):
+                raise ReleaseError(
+                    f'GitHub returned an unreadable compare status for {older[:12]} on {args.branch}; '
+                    'nothing published.'
+                )
+            return compare_status in ('ahead', 'identical')
+
+        if args.target_sha:
+            event_name = os.environ.get('GITHUB_EVENT_NAME', '')
+            urgent_reason = args.urgent_reason if args.urgent_reason is not None else os.environ.get('OS_URGENT_REASON', '')
             result = resolve_cut_commit(
                 target_sha=args.target_sha,
                 main_commits=main_commits,
@@ -3464,74 +3665,78 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
                 allow_noop=args.allow_noop,
                 wait_seconds=args.wait_seconds,
                 poll_interval=args.poll_interval,
+                event_name=event_name,
+                urgent_reason=urgent_reason,
             )
-        except ReleaseError as exc:
-            _append_summary(args.summary_out, f'### Cut stopped\n\n{exc}')
-            raise
-    else:
-        runs = _gh_paginated_list(
-            f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&status=completed&per_page=100',
-            key='workflow_runs',
-            max_pages=3,
-        )
-        result = {
-            'outcome': 'cut',
-            'nothing_new': 'false',
-            'reason': '',
-            **select_green_commit(
-                main_commits=main_commits,
-                runs=runs,
-                jobs_for_run=jobs_for_run,
-                existing_tags=existing_tags,
-                existing_releases=releases,
-                is_ancestor=is_ancestor,
-                tree_for_commit=tree_for_commit,
-                branch=args.branch,
-                first_number=args.first_number,
-            ),
-        }
+        else:
+            runs = _gh_paginated_list(
+                f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&status=completed&per_page=100',
+                key='workflow_runs',
+                max_pages=3,
+            )
+            result = {
+                'outcome': 'cut',
+                'nothing_new': 'false',
+                'reason': '',
+                **select_green_commit(
+                    main_commits=main_commits,
+                    runs=runs,
+                    jobs_for_run=jobs_for_run,
+                    existing_tags=existing_tags,
+                    existing_releases=releases,
+                    is_ancestor=is_ancestor,
+                    tree_for_commit=tree_for_commit,
+                    branch=args.branch,
+                    first_number=args.first_number,
+                ),
+            }
 
-    if result['outcome'] != 'cut':
-        result['installer_files_changed'] = 'false'
-        result['recovery_install_required'] = 'false'
-        result['recovery_install_reason'] = result['outcome']
-        _append_summary(args.summary_out, f"### Cut skipped ({result['outcome']})\n\n{result['reason']}")
+        if result['outcome'] != 'cut':
+            result['installer_files_changed'] = 'false'
+            result['recovery_install_required'] = 'false'
+            result['recovery_install_reason'] = result['outcome']
+            _append_summary(args.summary_out, f"### Cut skipped ({result['outcome']})\n\n{result['reason']}")
+            if args.github_output:
+                _write_github_output(pathlib.Path(args.github_output), {k: str(v) for k, v in result.items()})
+            if args.json:
+                print(json.dumps(result, indent=2, sort_keys=True))
+            else:
+                print(result['reason'])
+            return 0
+
+        def changed_files(_prev_tag: str, sha: str) -> list[str] | None:
+            base_sha = result.get('prev_sha') or ''
+            if not SHA40_RE.fullmatch(base_sha):
+                return None
+            proc = _git(git_dir, 'diff', '--no-renames', '--name-only', '-z', base_sha, sha)
+            if proc.returncode != 0:
+                return None
+            return [p for p in proc.stdout.split('\0') if p]
+
+        installer_check = detect_installer_changes(
+            prev_tag=result['prev_tag'],
+            selected_sha=result['sha'],
+            changed_files_fn=changed_files,
+        )
+        result['installer_files_changed'] = 'true' if installer_check['installer_files_changed'] else 'false'
+        result['recovery_install_required'] = 'true' if installer_check['recovery_install_required'] else 'false'
+        result['recovery_install_reason'] = installer_check['recovery_install_reason']
+
         if args.github_output:
             _write_github_output(pathlib.Path(args.github_output), {k: str(v) for k, v in result.items()})
         if args.json:
-            print(json.dumps(result, indent=2, sort_keys=True))
+            print(json.dumps({**result, 'matched_installer_files': installer_check['matched_files']}, indent=2, sort_keys=True))
         else:
-            print(result['reason'])
+            print(
+                f"Selected {result['tag']} at {result['sha']} (run {result['run_id']}, "
+                f"recovery_install_required={result['recovery_install_required']}: {result['recovery_install_reason']})"
+            )
         return 0
-
-    def changed_files(_prev_tag: str, sha: str) -> list[str] | None:
-        base_sha = result.get('prev_sha') or ''
-        if not SHA40_RE.fullmatch(base_sha):
-            return None
-        proc = _git(git_dir, 'diff', '--no-renames', '--name-only', '-z', base_sha, sha)
-        if proc.returncode != 0:
-            return None
-        return [p for p in proc.stdout.split('\0') if p]
-
-    installer_check = detect_installer_changes(
-        prev_tag=result['prev_tag'],
-        selected_sha=result['sha'],
-        changed_files_fn=changed_files,
-    )
-    result['installer_files_changed'] = 'true' if installer_check['installer_files_changed'] else 'false'
-    result['recovery_install_required'] = 'true' if installer_check['recovery_install_required'] else 'false'
-    result['recovery_install_reason'] = installer_check['recovery_install_reason']
-
-    if args.github_output:
-        _write_github_output(pathlib.Path(args.github_output), {k: str(v) for k, v in result.items()})
-    if args.json:
-        print(json.dumps({**result, 'matched_installer_files': installer_check['matched_files']}, indent=2, sort_keys=True))
-    else:
-        print(
-            f"Selected {result['tag']} at {result['sha']} (run {result['run_id']}, "
-            f"recovery_install_required={result['recovery_install_required']}: {result['recovery_install_reason']})"
-        )
-    return 0
+    except ReleaseError as exc:
+        run_url = _cut_run_url(args.repo, current_run_id)
+        tail = f'\n\nRun: {run_url}' if run_url else ''
+        _append_summary(args.summary_out, f'### Cut stopped\n\n{exc}{tail}')
+        raise
 
 
 def _cmd_cut_preview(args: argparse.Namespace) -> int:
@@ -3606,6 +3811,7 @@ def _cmd_cut_preview(args: argparse.Namespace) -> int:
         open_prs=open_prs,
         checkout_branch=checkout_branch,
         release_baseline_unavailable=release_baseline_unavailable,
+        cut_run_url=_cut_run_url(args.repo, os.environ.get('GITHUB_RUN_ID', '')),
     )
     _append_summary(args.summary_out, text)
     sys.stdout.write(text)
@@ -3613,16 +3819,23 @@ def _cmd_cut_preview(args: argparse.Namespace) -> int:
 
 
 def _cmd_check_publish_gate(args: argparse.Namespace) -> int:
-    verdict = check_publish_gate(
-        resolve_result=args.resolve_result,
-        build_result=args.build_result,
-        update_result=args.update_result,
-        recovery_result=args.recovery_result,
-        prev_tag=args.prev_tag,
-        installer_files_changed=args.installer_files_changed,
-        recovery_install_required=args.recovery_install_required,
-        layout_transition=args.layout_transition,
-    )
+    try:
+        verdict = check_publish_gate(
+            resolve_result=args.resolve_result,
+            build_result=args.build_result,
+            update_result=args.update_result,
+            recovery_result=args.recovery_result,
+            prev_tag=args.prev_tag,
+            installer_files_changed=args.installer_files_changed,
+            recovery_install_required=args.recovery_install_required,
+            layout_transition=args.layout_transition,
+        )
+    except ReleaseError as exc:
+        if args.resolve_result != 'failure':
+            run_url = _cut_run_url(os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_RUN_ID', ''))
+            tail = f'\n\nRun: {run_url}' if run_url else ''
+            _append_summary(os.environ.get('GITHUB_STEP_SUMMARY', ''), f'### Cut failed\n\n{exc}{tail}')
+        raise
     print(json.dumps(verdict, sort_keys=True))
     return 0
 
@@ -3704,44 +3917,58 @@ def _cmd_run_trial(args: argparse.Namespace) -> int:
 
 
 def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
-    if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
-        raise ReleaseError(
-            f"Publish requires refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
-        )
-    if args.layout_transition not in ('true', 'false', ''):
-        raise ReleaseError(f'Invalid --layout-transition value {args.layout_transition!r}.')
-    is_transition = args.layout_transition == 'true'
-    if args.notes_file:
-        notes_path = pathlib.Path(args.notes_file)
-        if not notes_path.is_file():
-            raise ReleaseError(f'Missing notes file {notes_path}.')
-        if args.expected_notes_sha256:
-            actual_notes_sha = _sha256_file(notes_path)
-            if actual_notes_sha != args.expected_notes_sha256:
-                raise ReleaseError(
-                    f'Release notes digest mismatch: expected {args.expected_notes_sha256}, got {actual_notes_sha}.'
-                )
-        notes_text = notes_path.read_text(encoding='utf-8')
-        if is_transition and LAYOUT_TRANSITION_NOTICE not in notes_text:
+    try:
+        if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
             raise ReleaseError(
-                'Layout transition pre-release notes file is missing the required transition notice.'
+                f"Publish requires refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
             )
-    elif args.notes:
-        notes_text = args.notes
-    else:
-        raise ReleaseError('Either --notes or --notes-file is required.')
-    result = publish_prerelease(
-        repo=args.repo,
-        tag=args.tag,
-        version=args.version,
-        sha=args.sha,
-        tarball_path=pathlib.Path(args.archive),
-        expected_sha256=args.expected_sha256,
-        notes=notes_text,
-        layout_transition=is_transition,
-    )
-    print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
+        if args.layout_transition not in ('true', 'false', ''):
+            raise ReleaseError(f'Invalid --layout-transition value {args.layout_transition!r}.')
+        is_transition = args.layout_transition == 'true'
+        if args.notes_file:
+            notes_path = pathlib.Path(args.notes_file)
+            if not notes_path.is_file():
+                raise ReleaseError(f'Missing notes file {notes_path}.')
+            if args.expected_notes_sha256:
+                actual_notes_sha = _sha256_file(notes_path)
+                if actual_notes_sha != args.expected_notes_sha256:
+                    raise ReleaseError(
+                        f'Release notes digest mismatch: expected {args.expected_notes_sha256}, got {actual_notes_sha}.'
+                    )
+            notes_text = notes_path.read_text(encoding='utf-8')
+            if is_transition and LAYOUT_TRANSITION_NOTICE not in notes_text:
+                raise ReleaseError(
+                    'Layout transition pre-release notes file is missing the required transition notice.'
+                )
+        elif args.notes:
+            notes_text = args.notes
+        else:
+            raise ReleaseError('Either --notes or --notes-file is required.')
+        result = publish_prerelease(
+            repo=args.repo,
+            tag=args.tag,
+            version=args.version,
+            sha=args.sha,
+            tarball_path=pathlib.Path(args.archive),
+            expected_sha256=args.expected_sha256,
+            notes=notes_text,
+            layout_transition=is_transition,
+            reconcile_existing=args.run_attempt > 1,
+            reconcile_only=args.reconcile_only,
+            enforce_daily_limit=(os.environ.get('GITHUB_EVENT_NAME', '') == 'schedule'),
+        )
+        if args.github_output:
+            _write_github_output(
+                pathlib.Path(args.github_output),
+                {'reconciled': 'true' if result.get('reconciled') else 'false'},
+            )
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    except ReleaseError as exc:
+        run_url = _cut_run_url(args.repo, os.environ.get('GITHUB_RUN_ID', ''))
+        tail = f'\n\nRun: {run_url}' if run_url else ''
+        _append_summary(os.environ.get('GITHUB_STEP_SUMMARY', ''), f'### Cut publish failed\n\n{exc}{tail}')
+        raise
 
 
 def _cmd_promote_ship(args: argparse.Namespace) -> int:
@@ -3918,6 +4145,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sel.add_argument('--allow-noop', action='store_true')
     p_sel.add_argument('--wait-seconds', type=int, default=DEFAULT_WAIT_SECONDS)
     p_sel.add_argument('--poll-interval', type=int, default=DEFAULT_POLL_INTERVAL)
+    p_sel.add_argument('--urgent-reason', default=None)
     p_sel.add_argument('--summary-out', default='')
     p_sel.add_argument('--github-output', default='')
     p_sel.add_argument('--json', action='store_true')
@@ -3985,6 +4213,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument('--notes-file', default='')
     p_pub.add_argument('--expected-notes-sha256', default='')
     p_pub.add_argument('--layout-transition', default='false')
+    p_pub.add_argument('--run-attempt', type=int, default=1)
+    p_pub.add_argument('--reconcile-only', action='store_true')
+    p_pub.add_argument('--github-output', default='')
     p_pub.add_argument('--require-main-ref', action='store_true')
     p_pub.set_defaults(func=_cmd_publish_prerelease)
 
