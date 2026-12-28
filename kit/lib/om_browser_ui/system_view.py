@@ -65,7 +65,8 @@ VALID_FINDING_LEVELS = frozenset({'PASS', 'INFO', 'WARN', 'FAIL', 'UNKNOWN', 'PA
 OWNER_HINT_KEYS = frozenset({'relay/custody', 'relay/identity', 'relay/token', 'dev/release', 'admin/store'})
 
 WORKSTATION_NAMES = om_core.WORKSTATIONS
-GATEWAY_KEYS = ('edge',) if om_core.EDGE_HOST else ()
+GATEWAY_ENABLED = bool(om_core._DEPLOY['gateway']['enabled'])
+GATEWAY_KEYS = ('edge',) if (GATEWAY_ENABLED and om_core.EDGE_HOST) else ()
 NODE_KEYS = ('dev', *GATEWAY_KEYS, *WORKSTATION_NAMES, 'fold')
 LINK_PEER_KEYS = (*WORKSTATION_NAMES, 'fold', *GATEWAY_KEYS)
 LINK_PEER_LABELS = {

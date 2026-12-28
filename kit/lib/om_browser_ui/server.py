@@ -549,10 +549,15 @@ def kit_machine(node) -> str | None:
     return next((name for name in KIT_MACHINES if hostname == name or label == name), None)
 
 
+def _gateway_host():
+    return om_core.EDGE_HOST if (om_core._DEPLOY['gateway']['enabled'] and om_core.EDGE_HOST) else ''
+
+
 def client_class(machine, *, owner=False):
     if machine in ('this machine', om_core.DEV_HOST):
         return 'dev'
-    if om_core.EDGE_HOST and machine == om_core.EDGE_HOST:
+    edge = _gateway_host()
+    if edge and machine == edge:
         return 'edge'
     return 'tailnet-owner' if owner else 'other'
 
@@ -684,7 +689,7 @@ class Assets:
                 '<svg hidden="" aria-hidden="true">', '<svg hidden="" aria-hidden="true" display="none">', 1)
             text = self.pages[RENOVATION_TEMPLATE].replace('{{sprite}}', sprite.strip()).replace('{{content}}', text.strip())
             deployment = html.escape(json.dumps({
-                'dev': om_core.DEV_HOST, 'edge': om_core.EDGE_HOST, 'workstations': om_core.WORKSTATIONS,
+                'dev': om_core.DEV_HOST, 'edge': _gateway_host(), 'workstations': om_core.WORKSTATIONS,
                 'viewer': om_core.VIEWER_NAME, 'preview': om_core._DEPLOY['preview']['address'],
                 'reservedLabels': om_core.RETIRED_VIEWER_LABELS,
                 'lanExample': om_core.DEV_LAN.rpartition('.')[0] + '.57',

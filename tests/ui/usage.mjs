@@ -1374,6 +1374,7 @@ with tempfile.TemporaryDirectory() as directory:
     }
   } finally {
     await browser.close();
+    server.closeAllConnections?.();
     server.close();
   }
 }
@@ -2113,6 +2114,7 @@ async function runAbsentState() {
     }
   } finally {
     await browser.close();
+    server.closeAllConnections?.();
     server.close();
   }
 }

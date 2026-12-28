@@ -2,7 +2,7 @@
 import json, os, pathlib, socket, subprocess
 
 from om_core import (EDGE_SSH, WORKSTATIONS, edge_call, edge_ssh_unavailable_for_root, edge_summary,
-                     HOME, INSTALLED, inspectable, local_time)
+                     gateway_configured, HOME, INSTALLED, inspectable, local_time)
 import om_auth_registry as auth_registry
 
 KITBIN = pathlib.Path(__file__).resolve().parents[2] / 'bin'
@@ -304,6 +304,8 @@ def internet():
 
 
 def previews():
+    if not gateway_configured():
+        return Probe('previews', INFO, 'not configured', [], {'local': [], 'edge': []})
     rc, out, refused = _run(ce('preview', 'list'), timeout=90)
     if refused:
         return Probe('previews', NA, 'not inspectable from this context')
@@ -421,6 +423,8 @@ def _gateway_identity_readable() -> bool:
 
 
 def edge_checks():
+    if not gateway_configured():
+        return Probe('edge', INFO, 'not configured', data={'link': 'unconfigured'})
     reason = edge_ssh_unavailable_for_root('omctl net status')
     if reason:
         return Probe('edge', NA, reason)

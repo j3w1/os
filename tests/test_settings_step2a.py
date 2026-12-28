@@ -653,6 +653,68 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                 lock.assert_not_called()
 
 
+class GatewayFreePeerAndLinkListTests(unittest.TestCase):
+    """os#2 c1: browser UI settings, system_view and link_latency omit gateway entries without a gateway."""
+
+    def _reload_with_gateway(self, enabled: bool, edge_host: str):
+        from om_browser_ui import settings as ui_settings, system_view
+        from om_work import link_latency
+
+        deploy = copy.deepcopy(om_core._DEPLOY)
+        deploy['gateway']['enabled'] = enabled
+        deploy['gateway']['host'] = edge_host
+        hosts = {'dev': om_core.DEV_HOST, 'edge': edge_host}
+
+        try:
+            with patch.object(om_core, '_DEPLOY', deploy), \
+                    patch.object(om_core, 'EDGE_HOST', edge_host), \
+                    patch.object(om_core, 'HOSTS', hosts):
+                importlib.reload(ui_settings)
+                importlib.reload(system_view)
+                importlib.reload(link_latency)
+                return {
+                    'kit_peers': ui_settings.KIT_PEERS,
+                    'kit_machines': ui_settings.KIT_MACHINES,
+                    'gateway_keys': system_view.GATEWAY_KEYS,
+                    'node_keys': system_view.NODE_KEYS,
+                    'link_peer_keys': system_view.LINK_PEER_KEYS,
+                    'link_peer_labels': dict(system_view.LINK_PEER_LABELS),
+                    'peer_order': link_latency.PEER_ORDER,
+                    'peer_labels': dict(link_latency.PEER_LABELS),
+                    'link_names': dict(link_latency.LINK_NAMES),
+                }
+        finally:
+            importlib.reload(ui_settings)
+            importlib.reload(system_view)
+            importlib.reload(link_latency)
+
+    def test_gateway_enabled_peer_and_link_lists_stay_identical(self):
+        state = self._reload_with_gateway(True, 'ce-edge')
+        self.assertEqual(state['kit_peers'], ('ce-edge',))
+        self.assertEqual(state['kit_machines'], (om_core.DEV_HOST, 'ce-edge'))
+        self.assertEqual(state['gateway_keys'], ('edge',))
+        self.assertIn('edge', state['node_keys'])
+        self.assertIn('edge', state['link_peer_keys'])
+        self.assertEqual(state['link_peer_labels']['edge'], 'ce-edge')
+        self.assertIn('edge', state['peer_order'])
+        self.assertEqual(state['peer_labels']['edge'], 'ce-edge')
+        self.assertEqual(state['link_names']['edge'], 'dev ↔ ce-edge')
+
+    def test_gateway_free_peer_and_link_lists_omit_edge(self):
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            with self.subTest(enabled=enabled, edge_host=edge_host):
+                state = self._reload_with_gateway(enabled, edge_host)
+                self.assertEqual(state['kit_peers'], ())
+                self.assertEqual(state['kit_machines'], (om_core.DEV_HOST,))
+                self.assertEqual(state['gateway_keys'], ())
+                self.assertNotIn('edge', state['node_keys'])
+                self.assertNotIn('edge', state['link_peer_keys'])
+                self.assertNotIn('edge', state['link_peer_labels'])
+                self.assertNotIn('edge', state['peer_order'])
+                self.assertNotIn('edge', state['peer_labels'])
+                self.assertNotIn('edge', state['link_names'])
+
+
 
 if __name__ == '__main__':
     unittest.main()

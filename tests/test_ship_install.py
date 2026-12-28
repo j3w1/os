@@ -3550,7 +3550,7 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
         files = {
             'kit/lib/om_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
             'kit/bin/omctl': '# fixture\n',
-            'kit/lib/om_release.py': 'LOCKED_RELEASE_BASE = True\n',
+            'kit/lib/om_release.py': "INSTALL_LAYOUT = 'om'\nLOCKED_RELEASE_BASE = True\n",
             'AGENTS.md': 'policy\n',
             'tools/verify-release.py': 'raise RuntimeError("never run this")\n',
         }
@@ -3823,6 +3823,41 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
             with self.assertRaises(adm.Refusal) as err:
                 self.ship_install(ship_id, self.squash_sha, client_ref='older-admit-new-card')
             self.assertEqual(err.exception.code, 'card_changed')
+
+    def test_published_release_card_refuses_unmarked_legacy_layout_at_proposal_without_storing(self):
+        # A pre-move published release (e.g. 0.6.634 and older) lacks INSTALL_LAYOUT = 'om' and must be
+        # refused at ship-card proposal time without storing any card or operation.
+        legacy_repo = self.tmp / 'legacy-release-src'
+        import om_install as inst
+        files = {
+            'kit/lib/om_install.py': 'DOCKER_FREE_DEV_KIT = True\n',
+            'kit/bin/omctl': '# fixture\n',
+            'kit/lib/om_release.py': 'LOCKED_RELEASE_BASE = True\n',
+            'AGENTS.md': 'policy\n',
+            'tools/verify-release.py': 'raise RuntimeError("never run this")\n',
+        }
+        files.update({'docs/' + name: 'policy\n' for name in inst._inventory.RUNTIME_POLICY_DOCUMENTS})
+        support.git_repo(legacy_repo, files)
+        legacy_sha = _git(legacy_repo, 'rev-parse', 'HEAD')
+        legacy_archive = self.tmp / 'os-0.6.634.tar.gz'
+        built = support.tool('build-release').build_archive(legacy_repo, legacy_sha, '0.6.634', legacy_archive)
+        self.archive = legacy_archive
+        self.data = legacy_archive.read_bytes()
+        self.archive_sha256 = built['sha256']
+        self.asset = {'name': legacy_archive.name, 'state': 'uploaded', 'digest': 'sha256:' + self.archive_sha256}
+        self.release_row = {'tag_name': self.tag, 'draft': False, 'prerelease': True, 'assets': [self.asset]}
+        self.tag_ref = {'ref': 'refs/tags/' + self.tag, 'object': {'type': 'commit', 'sha': legacy_sha}}
+        self.main_ref_sha = legacy_sha
+        self.compare_reply = {
+            'status': 'identical', 'ahead_by': 0, 'behind_by': 0,
+            'base_commit': {'sha': legacy_sha}, 'merge_base_commit': {'sha': legacy_sha},
+        }
+        self.proof = {'verificationResult': {'statement': {'subject': [
+            {'name': legacy_archive.name, 'digest': {'sha256': self.archive_sha256}}]}}}
+        with self.assertRaisesRegex(adm.Refusal, 'Incompatible OS layout'):
+            self.ship_propose(legacy_sha, client_ref='ship-legacy-unmarked')
+        self.assertEqual(self.requests.rows(), [])
+        self.assertEqual(self.card_ops(), [])
 
 
 if __name__ == '__main__':

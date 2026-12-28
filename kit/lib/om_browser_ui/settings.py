@@ -46,7 +46,9 @@ import stat
 import typing
 
 import om_browser_instances as instances
-from om_core import EDGE_HOST, HOSTS, VIEWER_NAME, VIEWER_NAMES
+from om_core import EDGE_HOST, HOSTS, VIEWER_NAME, VIEWER_NAMES, _DEPLOY
+
+GATEWAY_ENABLED = bool(_DEPLOY['gateway']['enabled'])
 
 PATH = pathlib.Path('/etc/om/browser-ui.json')
 #: The uid that must own the file; tests point it at themselves.
@@ -62,8 +64,8 @@ MAX_ANCESTORS = 8
 MAX_ADDRESSES = 16
 MAX_PEERS = 8
 #: Settings must refuse every other kit machine. The UI also refuses this machine itself.
-KIT_PEERS = (EDGE_HOST,)
-KIT_MACHINES = tuple(HOSTS.values())
+KIT_PEERS = (EDGE_HOST,) if (GATEWAY_ENABLED and EDGE_HOST) else ()
+KIT_MACHINES = tuple(host for role, host in HOSTS.items() if host and (role != 'edge' or GATEWAY_ENABLED))
 PEER_NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 #: Always this machine's own.
 LOOPBACK = ('127.0.0.1', '::1')

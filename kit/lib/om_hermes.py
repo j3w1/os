@@ -22,7 +22,7 @@ import subprocess
 import sys
 
 import om_hermes_paths as hp
-from om_core import DEV_HOST, INSTALLED, atomic, boot_id, capture, iso_now, require_host, role_of_host, run
+from om_core import DEV_HOST, INSTALLED, OWNER, atomic, boot_id, capture, iso_now, require_host, role_of_host, run
 from omctl.style import echo
 
 ACTIONS = ('status', 'chat', 'start', 'stop', 'restart', 'probe', 'telegram', 'preserve', 'restore', 'recover')
@@ -362,14 +362,14 @@ def probe() -> dict:
         for p in (base, canon, canon / '.git', wt, wt / '.git', scratch):
             os.chown(p, *uidgid())
         os.chmod(base, 0o755)
-        _, args = upd.unit_argv('probe', 'j3w1', hp.task_props(canon, wt, scratch), hp.task_env(scratch),
+        _, args = upd.unit_argv('probe', OWNER, hp.task_props(canon, wt, scratch), hp.task_env(scratch),
                                 ['/usr/bin/python3', '-I', probe_bin, 'task', str(canon), str(wt)])
         p = run(args, check=False, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         results['task'] = _parse_probe(p.stdout)
     finally:
         shutil.rmtree(base, ignore_errors=True)
     from om_hermes_broker import ROOT_PATH, observe_props
-    _, args = upd.unit_argv('probe', 'j3w1', observe_props(bus=True), {'HOME': '/tmp', 'PATH': ROOT_PATH},
+    _, args = upd.unit_argv('probe', OWNER, observe_props(bus=True), {'HOME': '/tmp', 'PATH': ROOT_PATH},
                             ['/usr/bin/python3', '-I', probe_bin, 'observe'])
     p = run(args, check=False, timeout=60, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     results['observe'] = _parse_probe(p.stdout)

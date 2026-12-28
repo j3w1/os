@@ -2889,6 +2889,49 @@ class WorkspaceConditionTests(unittest.TestCase):
         self.assertIn('orca-inactive', ids)
         self.assertIn('workspace-missing-dir', ids)
 
+    def test_gateway_enabled_fleet_keeps_edge_machine_and_probes(self):
+        from omctl import net_machines as machines, net_probes as probes
+        ok_probe = probes.Probe('stub', probes.OK, 'ok', data={})
+        edge_probe = probes.Probe('edge', probes.WARN, 'nginx down',
+                                  data={'link': 'up', 'checks': {'nginx-active': '1', 'tls-renewal': '0', 'expiry': '0'}})
+        other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
+                 'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews', 'workstation')
+        with patch.object(machines, 'GATEWAY_ENABLED', True), patch.object(machines, 'EDGE_HOST', 'ce-edge'):
+            fleet = machines.fleet()
+            self.assertIn('ce-edge', fleet)
+            self.assertEqual(fleet['ce-edge'].kind, 'ssh')
+            with contextlib.ExitStack() as stack:
+                for name in other:
+                    stack.enter_context(patch.object(probes, name, return_value=ok_probe))
+                edge_call = stack.enter_context(patch.object(probes, 'edge_checks', return_value=edge_probe))
+                machines.snapshot(fleet, None)
+            edge_call.assert_called_once()
+            conds = machines.conditions(fleet)
+            self.assertIn({'id': 'edge-nginx-down', 'machine': 'ce-edge', 'detail': 'nginx not active'}, conds)
+
+    def test_gateway_free_fleet_omits_edge_machine_and_probes(self):
+        from omctl import net_machines as machines, net_probes as probes
+        ok_probe = probes.Probe('stub', probes.OK, 'ok', data={})
+        other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
+                 'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews', 'workstation')
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            with self.subTest(enabled=enabled, edge_host=edge_host), \
+                    patch.object(machines, 'GATEWAY_ENABLED', enabled), \
+                    patch.object(machines, 'EDGE_HOST', edge_host):
+                fleet = machines.fleet()
+                self.assertIn(machines.DEV_HOST, fleet)
+                self.assertNotIn('', fleet)
+                self.assertNotIn('ce-edge', fleet)
+                self.assertFalse(any(m.kind == 'ssh' for m in fleet.values()))
+                with contextlib.ExitStack() as stack:
+                    for name in other:
+                        stack.enter_context(patch.object(probes, name, return_value=ok_probe))
+                    edge_call = stack.enter_context(patch.object(probes, 'edge_checks', return_value=ok_probe))
+                    machines.snapshot(fleet, None)
+                edge_call.assert_not_called()
+                conds = machines.conditions(fleet)
+                self.assertFalse(any(c['id'].startswith(('edge-', 'gateway-')) for c in conds))
+
 
 class ReportTests(unittest.TestCase):
     def test_headless_report_waits_for_a_completed_auth_answer(self):

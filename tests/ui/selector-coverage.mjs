@@ -203,7 +203,10 @@ async function startFixtureServer({
   const addr = server.address();
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
-    close: () => new Promise(r => server.close(() => r())),
+    close: () => new Promise(r => {
+      server.closeAllConnections?.();
+      server.close(() => r());
+    }),
   };
 }
 

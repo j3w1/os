@@ -202,7 +202,10 @@ async function startFixtureServer() {
   return {
     base: `http://127.0.0.1:${port}`,
     get deferredMoreApiCalls() { return deferredMoreApiCalls; },
-    close: () => new Promise(done => server.close(done)),
+    close: () => new Promise(done => {
+      server.closeAllConnections?.();
+      server.close(done);
+    }),
   };
 }
 

@@ -170,7 +170,12 @@ def _check_value(spec: Setting, value: Any) -> str | None:
     if spec.kind == 'path':
         if not _is_abs_path(value):
             return f'{key}: must be an absolute path without ".." or whitespace'
-        return f'{key}: must not be /root' if key == 'home' and value == '/root' else None
+        if key == 'home':
+            if value == '/root':
+                return f'{key}: must not be /root'
+            if ':' in value:
+                return f'{key}: must not contain ":"'
+        return None
     if spec.kind == 'address' and not spec.pattern:
         return None if _is_ipv4(value) else f'{key}: must be a valid IPv4 address'
     if spec.pattern and not re.fullmatch(spec.pattern, value):

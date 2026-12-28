@@ -963,7 +963,7 @@ def observe(action, req, runner=owner_unit) -> dict:
         return unavailable('the output exceeds the reply limit')
     limit, owner_checks = CONTEXT_LIMITS.get(action, (None, []))
     return dict(base, status=status, result=result, owner_checks=list(owner_checks),
-                limitations=['run as j3w1 in a confined unit without sudo: checks that need root report NOT_TESTED'
+                limitations=[f'run as {OWNER} in a confined unit without sudo: checks that need root report NOT_TESTED'
                              + ('' if systemd else '; systemd state is not visible here')] + ([limit] if limit else []))
 
 
