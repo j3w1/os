@@ -429,6 +429,18 @@ def read_settings(repos=None) -> dict:
     return validate_settings(data, repos)
 
 
+#: The folder of the Hermes home a release tree fills, where it is not skills/. Hermes itself writes its
+#: scripts/whatsapp-bridge over the copy in its home whenever it looks for the bridge
+#: (gateway/platforms/whatsapp_common.py, resolve_whatsapp_bridge_dir).
+SOURCE_PLACE = {'hermes-scripts': 'scripts/'}
+
+
+def source_sub(source, rel) -> str:
+    """`rel`, a path in the Hermes home, relative to the release tree `source`; '' when that tree does not fill it."""
+    place = SOURCE_PLACE.get(str(source), 'skills/')
+    return rel[len(place):] if isinstance(rel, str) and rel.startswith(place) else ''
+
+
 def restore_repository_option(repo=None) -> str:
     """Render the owner-side export option with a placeholder when unavailable."""
     if not repo:

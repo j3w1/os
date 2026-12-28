@@ -72,19 +72,22 @@ EXCLUSION_REASONS = {'credential': ('.env', 'user.env', 'auth.json', 'auth.lock'
                      'runtime': RUNTIME}
 #: Readable Git files: persona, curated memory, skills and personal scripts.
 READABLE = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
-#: Where an unmodified skill file comes from, so a preservation can leave it out and a restore can
+#: Where an unmodified shipped file comes from, so a preservation can leave it out and a restore can
 #: rebuild it: the running Hermes release's bundled skills (what Hermes's own skills sync copies
-#: into skills/) and CE's installed seed. These trees are the provenance; nothing else is. Hermes's
+#: into skills/), its scripts (hp.SOURCE_PLACE) and CE's installed seed. These trees are the provenance; nothing else is. Hermes's
 #: skills/.bundled_manifest and CE's .ce-seed.json stay personal state, so update and deletion
 #: tracking survive a restore.
 SKILL_SOURCES = {'hermes': pathlib.Path('/opt/ce-hermes/current/src/skills'),
                  # Official optional skills install at the same relative path they have here.
                  'hermes-optional': pathlib.Path('/opt/ce-hermes/current/src/optional-skills'),
+                 'hermes-scripts': pathlib.Path('/opt/ce-hermes/current/src/scripts'),
                  'ce': pathlib.Path('/usr/local/lib/ce-dev/templates/hermes-seed/skills')}
-#: Skill files an earlier preservation proved unmodified stock and that have not changed since,
+#: Shipped files an earlier preservation proved unmodified stock and that have not changed since,
 #: though the installed release has moved on (a skill Hermes stopped updating because another of
 #: its files was edited, or one upstream dropped). Kept exactly, in their own encrypted component.
 STOCK_EARLIER = 'skills-earlier'
+#: Readable files with credential-shaped text: their own encrypted component, never Git as text.
+FLAGGED = 'flagged'
 #: Names that must never reach the readable tree, wherever they appear.
 GIT_NAMES = ('.git', '.gitattributes', '.gitmodules', '.gitignore', '.lfsconfig')
 SIDE_FILES = ('-wal', '-shm', '-journal')
@@ -125,10 +128,10 @@ def _sha256(path: pathlib.Path) -> str:
 
 
 def source_file(source: str, rel: str) -> pathlib.Path | None:
-    """The regular file a source holds for `rel` (a path under skills/), or None. Never a link,
+    """The regular file a source holds for `rel` (a path in the Hermes home), or None. Never a link,
     and never outside the source tree."""
     root = SKILL_SOURCES.get(source)
-    sub = rel[len('skills/'):] if rel.startswith('skills/') else ''
+    sub = hp.source_sub(source, rel)
     parts = pathlib.PurePosixPath(sub).parts
     if root is None or not parts or sub.startswith('/') or '..' in parts or str(pathlib.PurePosixPath(sub)) != sub:
         return None
@@ -143,7 +146,7 @@ def source_file(source: str, rel: str) -> pathlib.Path | None:
 
 
 def provenance(rel: str, digest: str) -> str | None:
-    """Which installed source holds exactly this file ('hermes' or 'ce'), or None: personal."""
+    """Which installed source (a key of SKILL_SOURCES) holds exactly this file, or None: personal."""
     for source in SKILL_SOURCES:
         path = source_file(source, rel)
         try:
@@ -152,6 +155,12 @@ def provenance(rel: str, digest: str) -> str | None:
         except OSError:
             continue
     return None
+
+
+def flagged(data: bytes) -> bool:
+    """Credential-shaped text, by the rules root applies again to what it publishes (ce_hermes_preserve.secret_findings)."""
+    from ce_redact import sanitize
+    return bool(sanitize(data.decode(errors='replace'))[1])
 
 
 def walk(root: pathlib.Path):
@@ -186,8 +195,8 @@ def inventory(root: pathlib.Path | None = None) -> dict:
             errors.append(rel + ': unreadable')
             continue
         row = {'path': rel, 'class': cls, 'component': why, 'bytes': st.st_size, 'link': stat.S_ISLNK(st.st_mode)}
-        if cls == 'readable' and rel.startswith('skills/') and stat.S_ISREG(st.st_mode):
-            # An unmodified stock or CE skill file is not personal state: it is rebuilt from its
+        if cls == 'readable' and stat.S_ISREG(st.st_mode):
+            # An unmodified stock or CE file is not personal state: it is rebuilt from its
             # source at restore. An edited one stays readable, and is scanned like any other.
             digest = _sha256(p)
             source = provenance(rel, digest)
@@ -1004,7 +1013,7 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
     is reused only when its logical digest and the published recipient fingerprint match.
 
     `previous` holds the published recipient fingerprint, components, and `proven`:
-    {path: [sha256, source]} for every skill file proved to be unmodified stock."""
+    {path: [sha256, source]} for every shipped file proved to be unmodified stock."""
     proven = previous.get('proven', {})
     reusable = (previous.get('components', {})
                 if previous.get('recipient_sha256') == hp.recipient_sha256(recipient) else {})
@@ -1030,9 +1039,12 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             data = (HERMES_HOME / rel).read_bytes()
             digest = hashlib.sha256(data).hexdigest()
             before = proven.get(rel)
-            if rel.startswith('skills/') and isinstance(before, list) and before[:1] == [digest]:
+            if isinstance(before, list) and before[:1] == [digest] and hp.source_sub(before[1], rel):
                 groups.setdefault(STOCK_EARLIER, []).append(rel)
                 earlier.append({'path': rel, 'sha256': digest, 'source': before[1]})
+                continue
+            if flagged(data):
+                groups.setdefault(FLAGGED, []).append(rel)
                 continue
             (readable_dir / rel).parent.mkdir(parents=True, exist_ok=True)
             (readable_dir / rel).write_bytes(data)
@@ -1068,13 +1080,18 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
         components[name] = entry
     shutil.rmtree(tmp, ignore_errors=True)
     config = HERMES_HOME / 'config.yaml'
+    summary_flagged = False
     if config.is_file() and not config.is_symlink():
         sanitized = sanitize_config(config.read_text())
-        (readable_dir / 'config.yaml.sanitized').write_text(sanitized)
-        readable.append({'path': 'config.yaml.sanitized', 'sha256': hashlib.sha256(sanitized.encode()).hexdigest(),
-                         'bytes': len(sanitized.encode())})
+        # The original is in the encrypted supporting component either way, and no restore reads the summary.
+        summary_flagged = flagged(sanitized.encode())
+        if not summary_flagged:
+            (readable_dir / 'config.yaml.sanitized').write_text(sanitized)
+            readable.append({'path': 'config.yaml.sanitized', 'sha256': hashlib.sha256(sanitized.encode()).hexdigest(),
+                             'bytes': len(sanitized.encode())})
     return {'complete': True, 'errors': [], 'readable': readable, 'components': components,
-            'excluded': excluded, 'links': links, 'reconstructible': rebuilt, 'stock_earlier': earlier}
+            'excluded': excluded, 'links': links, 'reconstructible': rebuilt, 'stock_earlier': earlier,
+            'summary_flagged': summary_flagged}
 
 
 SECRETISH = ('key', 'token', 'secret', 'password', 'passwd', 'auth', 'cookie', 'credential', 'env', 'header')
@@ -1448,13 +1465,13 @@ def verify_restored(manifest: dict, before) -> dict:
 
 
 def rebuild_entries(manifest: dict) -> list:
-    """The manifest's reconstructible files, each checked to be a skill path of a known source."""
+    """The manifest's reconstructible files, each checked to be a path its known source fills."""
     out = []
     for e in manifest.get('reconstructible', []):
-        rel = e.get('path', '') if isinstance(e, dict) else ''
+        rel, source = (e.get('path', ''), e.get('source')) if isinstance(e, dict) else ('', None)
         parts = pathlib.PurePosixPath(rel).parts
-        if (not rel.startswith('skills/') or rel.startswith('/') or '..' in parts or str(pathlib.PurePosixPath(rel)) != rel
-                or any(x.startswith('.git') for x in parts) or e.get('source') not in SKILL_SOURCES
+        if (not hp.source_sub(source, rel) or '..' in parts or str(pathlib.PurePosixPath(rel)) != rel
+                or any(x.startswith('.git') for x in parts) or source not in SKILL_SOURCES
                 or not isinstance(e.get('sha256'), str) or len(e['sha256']) != 64):
             raise ValueError('Unsafe reconstructible entry in the manifest: ' + repr(rel)[:80])
         out.append(e)
@@ -1472,9 +1489,9 @@ def skill_folder(source: str, rel: str) -> str:
 
 def rebuild_plan(manifest: dict) -> dict:
     """How each reconstructible file will be rebuilt from what is installed now: the same bytes
-    ('exact'); for Hermes, the installed release's own version ('newer', with the skills this
-    touches); for CE, its current seed ('ce_newer', which CE's seeding records by itself); or not at
-    all ('missing')."""
+    ('exact'); for a Hermes skill, the installed release's own version ('newer', with the skills this
+    touches); for CE, its current seed ('ce_newer', which CE's seeding records by itself), and likewise
+    for a Hermes script, which Hermes keeps at its own version; or not at all ('missing')."""
     plan = {'exact': 0, 'newer': [], 'newer_skills': [], 'ce_newer': 0, 'missing': []}
     for e in rebuild_entries(manifest):
         path = source_file(e['source'], e['path'])
@@ -1482,7 +1499,7 @@ def rebuild_plan(manifest: dict) -> dict:
             plan['missing'].append(e['path'])
         elif _sha256(path) == e['sha256']:
             plan['exact'] += 1
-        elif e['source'] == 'ce':
+        elif e['source'] == 'ce' or e['source'] in hp.SOURCE_PLACE:
             plan['ce_newer'] += 1
         else:
             plan['newer'].append(e['path'])

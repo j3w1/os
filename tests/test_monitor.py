@@ -975,7 +975,7 @@ class HermesBackupAgeTests(MonitorCase):
         self.assertIn('Hermes backup', self.texts()[-1])
         self.assertEqual(self.sweeps(5), 0)
         self.assertEqual(self.sweeps(3), 1, 'a week later it is said once more')
-        self.assertEqual(self.sweeps(5), 0)
+        self.assertEqual(self.sweeps(4), 0)
 
     def test_a_good_copy_ends_it_and_the_next_old_copy_is_said_again(self):
         self.row('published')

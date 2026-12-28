@@ -339,12 +339,12 @@ LABELS = {'disk:/': 'disk space on /', 'disk:/boot': 'disk space on /boot', 'dis
           'reachable': 'reachability', 'service': 'service status', 'address': 'Tailscale address',
           'state': 'Tailscale connection', 'ipc': 'Orca IPC', 'listener': 'Orca network listener',
           'isolation': 'Orca isolation', 'policy': 'Orca policy', 'enrolled': 'enrolment',
-          'activation': 'staged release', 'watch': 'Watch alerts',
+          'activation': 'staged release', 'backup': 'Hermes backup', 'watch': 'Watch alerts',
           'watch-restart-held': 'Watch coordinator restart'}
 #: The collectors, named for people (a blind spot says which one could not answer).
 COLLECTORS = {'host-check': 'host check', 'update-status': 'update status', 'secrets-status': 'secrets status',
               'secrets-broker': 'Infisical sign-in record',
-              'hermes': 'Hermes lifecycle', 'relay': 'relay status', 'admin': 'operation store',
+              'hermes': 'Hermes lifecycle', 'hermes-backup': 'Hermes backup record', 'relay': 'relay status', 'admin': 'operation store',
               'secrets': 'secrets status', 'edge': 'edge health',
               'pressure': 'host pressure', 'pressure-memory': 'memory pressure'}
 #: The one next step the owner takes for a condition CE cannot fix itself.
@@ -355,6 +355,7 @@ OWNER_HINTS = {
     'relay/token': ('Telegram rejects the bot token; store the current one.', 'sudo omctl host hermes telegram apply'),
     'dev/release': ('The os lead installs it with the next release.', None),
     'dev/browser-memory:browser': ('Close heavy tabs in the OM Browser viewer', None),
+    'hermes/backup': ('Make a new copy; it says what stops it.', 'sudo omctl host hermes preserve apply'),
     'admin/store': ('The operation store does not match its anchor; every operation waits for you.',
                     'sudo omctl host admin status'),
 }
@@ -389,7 +390,7 @@ _MAINTENANCE_NEVER_SUPPRESS = (
     'dev/disk:', 'dev/inodes:', 'dev/disk-forecast:',
     'dev/firewall', 'dev/firewall-loader', 'dev/sshd-policy',
     'secrets/', 'relay/custody', 'relay/identity', 'relay/token',
-    'admin/', 'backup/', 'dev/backup', 'money/', 'billing/',
+    'admin/', 'backup/', 'dev/backup', 'hermes/backup', 'money/', 'billing/',
 )
 _RESTART_NEVER_SUPPRESS = _MAINTENANCE_NEVER_SUPPRESS + ('edge/',)
 _RESTART_UNITS_BY_ACTION = {
@@ -3497,6 +3498,42 @@ def collect_hermes(lifecycle=None) -> dict:
             'covers': [], 'context': {'lifecycle': {k: life.get(k) for k in ('mode', 'level', 'chat', 'gateway')}}}
 
 
+#: The last good copy of Hermes may be this old; a copy that stays old is said again only after a week (#263).
+BACKUP_KEY = 'hermes/backup'
+BACKUP_MAX_AGE_S = 3 * 86400
+BACKUP_REPEAT_S = 7 * 86400
+
+
+def collect_hermes_backup(now=time.time) -> dict:
+    """The age of the last copy `preserve apply` published or found unchanged, from its own record. Only where
+    Hermes is installed and its copy has a repository and a recovery key; before the first good copy, the
+    time counts from the settings."""
+    import ce_hermes_paths as hp
+    out = {'findings': [], 'covers': [BACKUP_KEY, 'monitor/observed:hermes-backup']}
+    settings = hp.read_settings()
+    if not hp.CURRENT.exists() or not settings['state_repo'] or not settings['age_recipient']:
+        return out
+    try:
+        lines = hp.PRESERVATIONS.read_text().splitlines()
+    except FileNotFoundError:
+        lines = []
+    good = None
+    for line in lines:
+        try:
+            row = json.loads(line)
+            if ('kind' not in row and row['result'] in ('published', 'no-change')
+                    and row['repo'] == settings['state_repo']):
+                good = max(good or 0, dt.datetime.fromisoformat(row['at']).timestamp())
+        except (ValueError, KeyError, TypeError):
+            continue                     # a torn line is no proof of a copy
+    age = now() - (hp.SETTINGS.stat().st_mtime if good is None else good)
+    detail = ('no good copy exists yet' if good is None else
+              'the last good copy is from ' + dt.datetime.fromtimestamp(good, CHINA_TZ).strftime('%b %-d'))
+    out['findings'] = [finding('hermes', 'backup', 'WARN' if age > BACKUP_MAX_AGE_S else 'PASS', detail,
+                               source='Hermes backup record')]
+    return out
+
+
 def relay_findings(reply, now) -> list:
     import ce_telegram_relay as relay
     from ce_telegram_results import telegram_update_pair
@@ -4693,6 +4730,11 @@ def advance(state, judged, covers, now, *, boot_id=None) -> list:
             else:
                 rec.pop('rerun_hold_since', None)
             evs = step(rec, 'b', f['effective'], now, pressure=f.get('pressure'))
+            if key == BACKUP_KEY:
+                if not evs and rec.get('phase') == 'open' and now - rec.get('said', now) >= BACKUP_REPEAT_S:
+                    evs = ['detected']
+                if evs:
+                    rec['said'] = now
             if is_pressure and rec.get('phase') == 'open':
                 rec['cause_detail'] = f['detail']
                 rec['cause_sweeps'] = max(2, int(rec.get('bad') or 0), int(rec.get('cause_sweeps') or 0))
@@ -4716,7 +4758,7 @@ def advance(state, judged, covers, now, *, boot_id=None) -> list:
         if rec.get('phase') == 'ok':
             for field in ('incident', 'opened_at', 'notified', 'repair', 'investigation', 'investigation_wait',
                           'observation', 'observation_wait', 'some_bad', 'full_bad',
-                          'cause_detail', 'cause_sweeps', 'cause_at', 'lead_only', 'rerun_hold_since'):
+                          'cause_detail', 'cause_sweeps', 'cause_at', 'lead_only', 'rerun_hold_since', 'said'):
                 rec.pop(field, None)
             # A frozen fault (held or coalesced) stays visible; a deferred target never needs a record.
             frozen = rec.get('coalesced_into') or (rec.get('held') or {}).get('reason') not in (None, 'deferred')
@@ -5166,6 +5208,7 @@ class Monitor:
 
     def default_collectors(self) -> dict:
         return {'host-check': collect_host_check, 'update-status': collect_update_status, 'hermes': collect_hermes,
+                'hermes-backup': lambda: collect_hermes_backup(self.clock),
                 'relay': lambda: collect_relay(self.control, self.clock), 'admin': lambda: collect_admin(self.store, self.clock),
                 'secrets': collect_secrets,
                 'orca-sidebar': self.collect_sidebar, 'analyst-closure': self.collect_analyst_closure,
