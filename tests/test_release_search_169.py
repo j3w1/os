@@ -18,6 +18,13 @@ def release(number):
                 archive_name=f'os-0.6.{number}.tar.gz', archive_sha256=f'{number:064x}')
 
 
+def too_deep(*args, loads=json.loads, **more):
+    """json.loads as it answers nesting beyond its limit, which depends on the machine."""
+    if b'too deep' in args[0]:
+        raise RecursionError
+    return loads(*args, **more)
+
+
 class TagLookupTests(unittest.TestCase):
     def tags(self, out, code=0):
         return om_kit.release_tags(run=lambda argv, data, timeout: subprocess.CompletedProcess(argv, code, out.encode(), b''),
@@ -127,8 +134,8 @@ class ReleaseSearchTests(unittest.TestCase):
         broken = [json.dumps(self.answer(13, **changes)).encode() for changes in (
             dict(draft=True), dict(tag_name='v0.6.12'), dict(assets=[]), dict(asset={'state': 'new'}),
             dict(asset={'digest': 'sha256:x'}), dict(asset={'name': 'other'}))]
-        for reply in (*broken, b'[' * 100000 + b']' * 100000, b'null', b'{'):
-            with self.subTest(reply[:60]):
+        for reply in (*broken, b'too deep', b'null', b'{'):
+            with self.subTest(reply[:60]), patch.object(json, 'loads', too_deep):
                 self.replies[13] = reply
                 seen = self.look(dict(release=release(11)))
                 self.assertEqual((seen['release'], self.asked), (release(12), ['tags', 13, 12]))
@@ -243,8 +250,9 @@ class WatchTests(unittest.TestCase):
         folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         monitor = om_monitor.Monitor.__new__(om_monitor.Monitor)
         monitor.root, monitor.state_path, monitor.clock = folder, folder / 'state.json', lambda: 7
-        monitor.state_path.write_text('{"found_release": ' + '[' * 100000 + ']' * 100000 + '}')
-        self.assertEqual(monitor.load()['history'], [])
+        monitor.state_path.write_text('too deep')
+        with patch.object(json, 'loads', too_deep):
+            self.assertEqual(monitor.load()['history'], [])
         self.assertTrue((folder / 'state.json.unreadable-7').is_file())
 
     def test_the_round_itself_makes_the_look(self):
