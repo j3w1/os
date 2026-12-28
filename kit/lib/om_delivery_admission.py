@@ -773,7 +773,7 @@ def read_weekly_counters_file(path, *, owner_uid=None):
 
 
 def record_weekly_pass(doc, *, now, never_started_reason=None, gap=False, count_pass=True):
-    """Record one Watch/start-ready observation into bounded durable local ISO-week buckets."""
+    """Record one Watch/start-ready observation into bounded durable fixed UTC+8 ISO-week buckets."""
     ts = float(now)
     state = validate_weekly_counters(doc) or default_weekly_counters()
     if state['measured_since'] is None or ts < state['measured_since']:
