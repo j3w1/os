@@ -1889,6 +1889,34 @@ class PublicGuardTests(unittest.TestCase):
                 with self.subTest(refused=args), self.assertRaises(Refused):
                     gh_args(self.gh, args)
 
+            # One repository setting is allowed: who may open pull requests. It stands alone, with a known value, and the
+            # same holds on a private repository, where other known addresses pass unread.
+            setting = self.root / 'setting.json'
+            setting.write_text('{"pull_request_creation_policy": "collaborators_only"}')
+            patch_repo = ['api', '-X', 'PATCH', 'repos/demo/trial']
+            one = ['-f', 'pull_request_creation_policy=collaborators_only']
+            for hidden in (False, True):
+                with patch('ce_privacy_gh.private', return_value=hidden):
+                    for args in (one, ['-f', 'pull_request_creation_policy=all'], ['-F', *one[1:]],
+                                 [*one, '--jq', '.pull_request_creation_policy']):
+                        with self.subTest(private=hidden, setting=args):
+                            self.assertEqual(gh_args(self.gh, patch_repo + args), patch_repo + args)
+                    for args in ([], ['-f', 'visibility=public'], ['-f', 'name=other'], ['-F', 'archived=true'],
+                                 ['-f', 'default_branch=other'], ['-f', 'security_and_analysis=x'],
+                                 [*one, '-f', 'visibility=public'], ['-f', 'visibility=public', *one], [*one, *one],
+                                 [*one, '-F', 'private=false'], [*one, '--input', str(setting)], ['--input', str(setting)],
+                                 ['-f', 'pull_request_creation_policy=nobody'], ['-f', 'pull_request_creation_policy='],
+                                 ['-f', 'pull_request_creation_policy'],
+                                 ['-F', 'pull_request_creation_policy=@' + str(setting)],
+                                 ['-f', 'pull_request_creation_policy[]=all'],
+                                 [*one, '-H', 'X-HTTP-Method-Override: DELETE']):
+                        with self.subTest(private=hidden, refused=args), self.assertRaises(Refused):
+                            gh_args(self.gh, patch_repo + args)
+                    for route in ('repos/demo/trial/', 'repos/demo/trial?visibility=public', 'repos/demo/../trial',
+                                  'repos/../trial', 'repos/demo', 'repos/{owner}/{repo}', 'orgs/demo'):
+                        with self.subTest(private=hidden, address=route), self.assertRaises(Refused):
+                            gh_args(self.gh, ['api', '-X', 'PATCH', route, *one])
+
             # Nested JSON stays refused for issues, pulls, releases, and flat settings endpoints.
             nested_cases = (
                 ('issues', 'POST', {'title': 'T', 'body': {'nested': 'x'}}),
