@@ -1,7 +1,7 @@
 """Bounded incremental usage projection from the local session log stores."""
 from collections import Counter, defaultdict
 from contextlib import closing, contextmanager, nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import hashlib
 from itertools import islice
 import json
@@ -14,10 +14,10 @@ import stat
 import time
 
 from om_browser import _open_dir
-from om_shared_fmt import _ROLLOUT_NAME
+from om_shared_fmt import _ROLLOUT_NAME, display_tz
 from om_work import agy_token_usage, token_prices
 
-CHINA = timezone(timedelta(hours=8))
+CHINA = display_tz()
 PROVIDERS = ('claude', 'codex', 'agy')
 SEAT_GROUPS = {
     'analyst': 'analysts', 'director': 'director', 'lead': 'leads',
@@ -370,7 +370,7 @@ class _Scan:
         else:
             # A rollout can resume long after its creation date. Scan the
             # date directories for recent file writes and use event timestamps
-            # to enforce the China window.
+            # to enforce the local calendar window.
             yield from self.codex_directories(root, (4, 2, 2))
 
     def codex_directories(self, root, widths):
@@ -600,7 +600,7 @@ def _usd(nano_usd):
 
 
 def _iso_china(at):
-    return datetime.fromtimestamp(at, CHINA).isoformat(timespec='auto')
+    return datetime.fromtimestamp(at, display_tz()).isoformat(timespec='auto')
 
 
 def _cache_hit_ratio(cache_read, all_input):
@@ -959,7 +959,7 @@ def _output(rows, partial, registered, *, now=None, week_daily=None, history_dai
             if provider == 'agy' and model.startswith('claude-'):
                 agy_claude_cache_write_unsplit = True
 
-    # Build 14-day China daily breakdown: live 7-day events + aged retained history.
+    # Build the 14-day local breakdown: live 7-day events + aged retained history.
     today = _china_midnight(time.time() if now is None else now).date()
     daily_keys = [(today - timedelta(days=offset)).isoformat() for offset in range(DAILY_DAYS - 1, -1, -1)]
     today_key = daily_keys[-1]
@@ -1116,7 +1116,7 @@ def _output(rows, partial, registered, *, now=None, week_daily=None, history_dai
 
 
 def _china_midnight(at):
-    return datetime.fromtimestamp(at, CHINA).replace(hour=0, minute=0, second=0, microsecond=0)
+    return datetime.fromtimestamp(at, display_tz()).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _ensure_schema(db):
@@ -1306,7 +1306,7 @@ def collect(db, *, home, owner, now, registered=(), budget=MAX_BYTES, worktrees=
     daily_floor_date = (today_date - timedelta(days=DAILY_DAYS - 1)).isoformat()
     wall_midnight = _china_midnight(time.time())
     # The projection clock selects what to display. Retain Codex counters by
-    # the reader's clock, with an extra China day for a scan crossing midnight.
+    # the reader's clock, with an extra local day for a scan crossing midnight.
     codex_floor = (wall_midnight - timedelta(days=WEEK_DAYS)).timestamp()
     agy_floor = min(week_floor, codex_floor)
     retention_floors = {'claude': week_floor, 'codex': codex_floor, 'agy': agy_floor}
@@ -1384,7 +1384,7 @@ def collect(db, *, home, owner, now, registered=(), budget=MAX_BYTES, worktrees=
             if provider in PROVIDERS and 0 <= day_idx < WEEK_DAYS:
                 week_daily[(week_keys[int(day_idx)], provider)] = row[2:]
         # Persist any retained codex/agy events before week_floor (including late finalized events
-        # on an already-complete China day) so counts advance idempotently and survive pruning.
+        # on an already-complete local day) so counts advance idempotently and survive pruning.
         for row in db.execute(
             _DAILY_EVENT_SELECT.format(where='at >= ? AND at < ?'),
             (daily_floor, daily_floor, week_floor),

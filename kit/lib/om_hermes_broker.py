@@ -40,6 +40,7 @@ import uuid
 import om_core
 import om_hermes_paths as hp
 from om_settings import INVENTED_VALUES
+from om_shared_fmt import display_tz
 from om_core import GITHUB_USER, HOME, INSTALLED, OWNER, SLUG, REPO, env_values, iso_now, pod_bin
 
 TASK_TIMEOUT = 900
@@ -1029,8 +1030,6 @@ def admin_who(who) -> dict:
 
 def _om_digest_schedule(jobs):
     """Read the one approved job and its scheduler-owned next run."""
-    from om_work.status import CHINA
-
     if not OM_DIGEST_JOB:
         return 'disabled', None
     unknown = ('unknown', None)
@@ -1057,7 +1056,7 @@ def _om_digest_schedule(jobs):
         upcoming = dt.datetime.fromisoformat(job.get('next_run_at'))
         if upcoming.tzinfo is None:
             return unknown
-        upcoming = upcoming.astimezone(CHINA)
+        upcoming = upcoming.astimezone(display_tz())
     except (OverflowError, OSError, TypeError, ValueError):
         return unknown
     if upcoming.hour not in (9, 21) or any((upcoming.minute, upcoming.second, upcoming.microsecond)):
@@ -1066,14 +1065,13 @@ def _om_digest_schedule(jobs):
 
 
 def om_digest_slot(jobs, now):
-    """Use the approved job's current 09:00 or 21:00 China slot for dispatch."""
-    from om_work.status import CHINA
+    """Use the approved job's current 09:00 or 21:00 local slot for dispatch."""
 
     mode, _upcoming = _om_digest_schedule(jobs)
     if mode != 'local':
         return mode, None
     try:
-        current = dt.datetime.fromtimestamp(now, CHINA)
+        current = dt.datetime.fromtimestamp(now, display_tz())
     except (OverflowError, OSError, TypeError, ValueError):
         return 'unknown', None
     if current.hour not in (9, 21) or current.minute >= 10:

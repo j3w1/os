@@ -1,6 +1,6 @@
 """Read and mark the status and issue references on Analysts' existing PLAN.md files."""
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 import fcntl
 from itertools import islice
 import os
@@ -12,6 +12,7 @@ import stat
 import om_core as c
 from om_core import REPO
 from om_roles_thin import status_directory
+from om_shared_fmt import display_tz
 
 MAX_PLANS = 128
 MAX_LINE = 4096
@@ -20,7 +21,7 @@ HEADER_LINES = 5
 MAX_UNFILED_ITEMS = 32
 MAX_UNFILED_ITEM_CHARS = 160
 MAX_STATUS_REASON_CHARS = 160
-CHINA_TZ = timezone(timedelta(hours=8))
+CHINA_TZ = display_tz()
 CLOSED_PLAN = re.compile(rb'^Workboard: [0-9]+ / closed(?:\s|$)')
 WORKBOARD_LINE_RE = re.compile(rb'^(Workboard:\s*[0-9]+\s*/\s*)([^\s\r\n]+)')
 STATUS_PREFIX_RE = re.compile(r'^status(?::|\s|$)', re.ASCII | re.IGNORECASE)
@@ -321,7 +322,7 @@ def live_analyst_plans(orca_call, *, status_root=None, analysts_root=None):
 
 def _format_closed_date(closed_date):
     if closed_date is None:
-        return datetime.now(CHINA_TZ).strftime('%Y-%m-%d')
+        return datetime.now(display_tz()).strftime('%Y-%m-%d')
     if not isinstance(closed_date, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', closed_date):
         raise ValueError('invalid_closed_date')
     date.fromisoformat(closed_date)

@@ -3,8 +3,29 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from zoneinfo import ZoneInfo
 
-CHINA = dt.timezone(dt.timedelta(hours=8))  # j3w1 reads times in China time; China keeps no daylight saving
+import om_settings as _settings
+
+
+def display_timezone_name() -> str:
+    return _settings.display_time_zone()
+
+
+def display_tz() -> ZoneInfo:
+    return ZoneInfo(display_timezone_name())
+
+
+def zone_short_name(tz_name: str | None = None) -> str:
+    return _settings.display_zone_short_name(tz_name)
+
+
+def zone_suffix(tz_name: str | None = None) -> str:
+    short = zone_short_name(tz_name)
+    return f' {short} time' if short else ''
+
+
+CHINA = display_tz()  # Backward-compatible export. Formatters read the current settings.
 MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 TIME_FORWARD_SKEW = 60  # New records may arrive while a sweep reads its sources.
 _ROLLOUT_NAME = re.compile(r'rollout-[0-9T-]+-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl\Z')
@@ -27,7 +48,8 @@ def short_time(value, now):
             value = parsed.timestamp() if parsed.tzinfo else None
         if type(value) not in (int, float) or not 0 < value <= now + TIME_FORWARD_SKEW:
             return ''
-        at, today = (dt.datetime.fromtimestamp(t, CHINA) for t in (value, now))
+        tz = display_tz()
+        at, today = (dt.datetime.fromtimestamp(t, tz) for t in (value, now))
     except (ValueError, OverflowError, OSError):
         return ''
     days = (today.date() - at.date()).days

@@ -20,7 +20,7 @@ import datetime as dt
 import html
 import re
 
-from om_shared_fmt import CHINA
+from om_shared_fmt import display_tz
 
 SCHEMA = 'ce.report/1'
 NETWORK_TITLE = 'Network'
@@ -135,7 +135,7 @@ def when(value, *, short_china=False) -> str:
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=dt.timezone.utc)
         if short_china:
-            return moment.astimezone(CHINA).strftime('%a %H:%M')
+            return moment.astimezone(display_tz()).strftime('%a %H:%M')
         return moment.astimezone().strftime('%Y-%m-%d %H:%M %Z').strip()
     except (TypeError, ValueError, OverflowError, OSError):
         if short_china:

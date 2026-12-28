@@ -51,7 +51,7 @@ import om_browser_instances as instances
 import om_release_lane as lane
 import om_telegram_relay_inputs as relay_inputs
 from om_install import KIT, require_host
-from om_shared_fmt import CHINA
+from om_shared_fmt import CHINA as CHINA, display_tz
 
 RECORD = VAR / 'release-update-status.json'
 RECORD_LIMIT = 1024 * 1024
@@ -3066,7 +3066,7 @@ def write_sweep_ready(tx):
         if tx.install_receipt_at is None:
             tx.install_receipt_at = tx.completed_at
             tx.save()
-        at = datetime.fromisoformat(tx.install_receipt_at).astimezone(CHINA).isoformat(timespec='seconds')
+        at = datetime.fromisoformat(tx.install_receipt_at).astimezone(display_tz()).isoformat(timespec='seconds')
         history = [*history, {'version': tx.to_version, 'source_commit': tx.source_commit, 'completed_at': at}]
         # Forward-only rollout. Only this writer's first changed install starts enforcement.
         # Neither retries nor eviction from the bounded cleanup history move that boundary.

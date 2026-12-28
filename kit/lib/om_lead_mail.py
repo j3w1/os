@@ -17,6 +17,7 @@ import om_admin_store as store
 import om_core as core
 import om_lead_asks as asks
 import om_roles_thin as roles
+from om_shared_fmt import display_tz
 
 PROJECT = 'os'
 EVENTS = ('PostToolBatch', 'UserPromptSubmit', 'SessionStart', 'Stop')
@@ -39,7 +40,7 @@ TELEMETRY_MAX_BYTES = 128 * 1024
 MAX_TELEMETRY_EVENTS = 2000
 RATIO_MIN_BATCHES = 4
 RATIO_THRESHOLD = 0.5
-CHINA = dt.timezone(dt.timedelta(hours=8))
+CHINA = display_tz()
 
 
 def hook_settings():
@@ -274,13 +275,14 @@ def _record_hook_event(event, *, peeked=False, reason=None, now=None):
                 state = {}
             if not isinstance(state, dict):
                 state = {}
-            ts = dt.datetime.now(CHINA) if now is None else now
+            tz = display_tz()
+            ts = dt.datetime.now(tz) if now is None else now
             if isinstance(ts, (int, float)) and not isinstance(ts, bool):
                 epoch = float(ts)
-                stamp = dt.datetime.fromtimestamp(epoch, CHINA).isoformat(timespec='seconds')
+                stamp = dt.datetime.fromtimestamp(epoch, tz).isoformat(timespec='seconds')
             else:
                 epoch = ts.timestamp()
-                stamp = ts.astimezone(CHINA).isoformat(timespec='seconds')
+                stamp = ts.astimezone(tz).isoformat(timespec='seconds')
             events = _valid_events(state.get('events'), epoch - TELEMETRY_RETAIN, epoch + 60)
             if event == 'PostToolBatch':
                 events.append([epoch, None if peeked else (reason or 'unknown')])
@@ -387,7 +389,7 @@ def _preview(event, binding, out, folder, data):
             return native_reason
         name = binding['provider_session'] + '.json'
         state = _read_state(directory, 'asks.json')
-        now = dt.datetime.now(CHINA)
+        now = dt.datetime.now(display_tz())
         if event == 'Stop':
             projected = asks.read(binding['run'], binding.get('director_run'))
             _stop(data, binding, out, projected, state, now.timestamp())
@@ -519,7 +521,7 @@ def director_wake(event, out, env):
     rows = asks.read(binding['run'], director)
     if rows is None:
         return
-    now = dt.datetime.now(CHINA).timestamp()
+    now = dt.datetime.now(display_tz()).timestamp()
     lines = [f"Your ask open {max(0, int((now - row['sent']) // 60))}m · {row['id']}"
              for row in rows if row['director'] and row['state'] in ('open', 'held')]
     if lines:

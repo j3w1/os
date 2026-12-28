@@ -32,7 +32,9 @@ import om_settings
 from om_redact import credential_literals, sanitize
 from om_pod_reads import (LIMIT as POD_READ_LIMIT, Problem, Row, assignment_roles, assignment_roles_result,
                           batch_assignment_roles_result, loads as pod_loads, valid_status_decisions)
-from om_shared_fmt import CHINA, MONTHS, TIME_FORWARD_SKEW, _ROLLOUT_NAME, short_time
+from om_shared_fmt import MONTHS, TIME_FORWARD_SKEW, _ROLLOUT_NAME, display_tz, short_time, zone_suffix
+
+CHINA = display_tz()
 
 MAX_AGE = 360  # six-minute freshness contract for the shared snapshot
 DIGEST_OUTCOMES = {'succeeded': 'completed', 'completed-after-cancel': 'completed', 'failed': 'failed',
@@ -774,7 +776,7 @@ def gateway_reading(operations, edge):
 
 
 def _gateway_unknown(at):
-    return f'unknown (last attempt {MONTHS[at.month - 1]} {at.day} at {at:%H:%M} China time)'
+    return f'unknown (last attempt {MONTHS[at.month - 1]} {at.day} at {at:%H:%M}{zone_suffix()})'
 
 
 def release_lines(dev, operations, edge=None):
@@ -783,7 +785,7 @@ def release_lines(dev, operations, edge=None):
     if reading:
         at, version, _ = reading
         if version:
-            gateway = f'Gateway {version} observed by edge.health on {MONTHS[at.month - 1]} {at.day} at {at:%H:%M} China time'
+            gateway = f'Gateway {version} observed by edge.health on {MONTHS[at.month - 1]} {at.day} at {at:%H:%M}{zone_suffix()}'
         else:
             gateway = 'Gateway version ' + _gateway_unknown(at)
     installed = _version(dev.get('version')) if dev.get('state') == 'ok' else None
@@ -796,7 +798,7 @@ def _record_time(value):
         return None
     try:
         at = dt.datetime.fromisoformat(value)
-        return at.astimezone(CHINA) if at.tzinfo else None
+        return at.astimezone(display_tz()) if at.tzinfo else None
     except (ValueError, OverflowError):
         return None
 
@@ -944,7 +946,7 @@ def _dev_install_days(now):
     from om_release import read_sweep_ready
 
     marker = read_sweep_ready() or {}
-    today = dt.datetime.fromtimestamp(now, CHINA).date()
+    today = dt.datetime.fromtimestamp(now, display_tz()).date()
     window = today - dt.timedelta(days=13)
     installs = collections.defaultdict(dict)
     first, complete = today, True
@@ -2098,8 +2100,8 @@ def generate(read, *, now=None, previous=None, silent_proofs=None):
     except Exception:
         edge = None
     sections['Versions'] = release_lines(data.get('dev', {}), data.get('operations', []), edge=edge)
-    stamp = dt.datetime.fromtimestamp(now, CHINA)
-    lines = [f'OS status — {MONTHS[stamp.month - 1]} {stamp.day} {stamp:%H:%M} China time']
+    stamp = dt.datetime.fromtimestamp(now, display_tz())
+    lines = [f'OS status — {MONTHS[stamp.month - 1]} {stamp.day} {stamp:%H:%M}{zone_suffix()}']
     for title, rows in sections.items():
         lines.append(title + ':')
         lines.extend('- ' + row for row in rows[:512])
@@ -2140,7 +2142,7 @@ def generate(read, *, now=None, previous=None, silent_proofs=None):
     try:
         github_at = getattr(read, 'github_at', None)
         if _dated(github_at) and github_at <= now + TIME_FORWARD_SKEW:
-            board['github_at'] = dt.datetime.fromtimestamp(github_at, CHINA).isoformat(timespec='seconds')
+            board['github_at'] = dt.datetime.fromtimestamp(github_at, display_tz()).isoformat(timespec='seconds')
     except Exception as error:
         board.setdefault('gaps', []).append('GitHub reading time unavailable: ' + type(error).__name__)
     if getattr(getattr(read, 'admin', None), 'registered', None) and getattr(read, 'digest_observation', None):
@@ -2182,6 +2184,7 @@ def _relay_public_bot():
 def _last_digest_sent(receipts, now):
     from om_telegram_relay import MAX_CONTROL, NOTICE_TTL, OM_DIGEST_KEY, Relay, telegram_parts
 
+    tz = display_tz()
     matched = []
     for key, value in _dict(receipts).items():
         if not isinstance(key, str) or not OM_DIGEST_KEY.fullmatch(key):
@@ -2194,7 +2197,7 @@ def _last_digest_sent(receipts, now):
                 or not all(type(mid) is int and mid > 0 for mid in messages) or len(set(messages)) != len(messages)):
             continue
         try:
-            slot = dt.datetime.fromisoformat(key.removeprefix('om-digest:')).replace(tzinfo=CHINA)
+            slot = dt.datetime.fromisoformat(key.removeprefix('om-digest:')).replace(tzinfo=tz)
             weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[slot.weekday()]
             heading = f'🗞 <b>OS digest · {weekday} {slot:%H:%M}</b>'
             if (not 0 <= stamp - slot.timestamp() < 600 or text.partition('\n')[0] != heading
@@ -2204,7 +2207,7 @@ def _last_digest_sent(receipts, now):
                 matched.append(stamp)
         except (ValueError, OverflowError, RecursionError):
             continue
-    return dt.datetime.fromtimestamp(max(matched), CHINA).isoformat(timespec='seconds') if matched else None
+    return dt.datetime.fromtimestamp(max(matched), tz).isoformat(timespec='seconds') if matched else None
 
 
 def _digest_display(now):
@@ -2315,7 +2318,7 @@ def _codex_weekly_file(path, owner, registered, now):
 def _codex_weekly_projects(sessions, registered, now, owner):
     from om_hermes_state import _open_dir
 
-    date = dt.datetime.fromtimestamp(now, CHINA).date()
+    date = dt.datetime.fromtimestamp(now, display_tz()).date()
     candidates = []
     for days in range(-1, 8):
         day = sessions / (date - dt.timedelta(days=days)).strftime('%Y/%m/%d')
@@ -2344,7 +2347,7 @@ def _codex_weekly_projects(sessions, registered, now, owner):
 def workboard_usage(quota, sessions, registered, now, *, owner, antigravity_dispatches=None,
                     antigravity_by_pool=None):
     def iso(at):
-        return dt.datetime.fromtimestamp(at, CHINA).isoformat(timespec='seconds')
+        return dt.datetime.fromtimestamp(at, display_tz()).isoformat(timespec='seconds')
 
     usage = {'read_at': iso(now), 'providers': [], 'gaps': []}
     if claude := _claude_weekly(quota, now):
@@ -2557,7 +2560,7 @@ def refresh(admin, *, now=None, read=None, root=None, silent_proofs=None, quota=
                 antigravity_by_pool={'agy-gemini': agy_pools['agy-gemini'], 'agy-claude': agy_pools['agy-claude']},
             )
         except Exception as error:
-            result['board']['usage'] = {'read_at': dt.datetime.fromtimestamp(at, CHINA).isoformat(timespec='seconds'),
+            result['board']['usage'] = {'read_at': dt.datetime.fromtimestamp(at, display_tz()).isoformat(timespec='seconds'),
                                        'providers': [], 'gaps': ['Usage unavailable: ' + type(error).__name__]}
         try:
             paused = read_paused_agents()

@@ -7,7 +7,7 @@ import re
 
 import om_admin_store as st
 from om_redact import credential_literals
-from om_shared_fmt import CHINA, TIME_FORWARD_SKEW, short_time
+from om_shared_fmt import TIME_FORWARD_SKEW, display_tz, short_time
 
 _SOURCES = ('switch', 'telegram')
 # Pre-upgrade ended records stay readable; live transitions end only via _SOURCES.
@@ -101,7 +101,7 @@ def delegated_window_locked(store, *, clock, raise_io=False):
         return None
     return {
         'id': st.digest([row['boot_id'], row['started_ticks'], row['started_at']]),
-        'started_at': dt.datetime.fromtimestamp(row['started_at'], CHINA).isoformat(),
+        'started_at': dt.datetime.fromtimestamp(row['started_at'], display_tz()).isoformat(),
         'start_words': row['words'],
     }
 

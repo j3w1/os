@@ -62,6 +62,7 @@ import time
 import om_admin_store as st
 import om_core as c
 import om_report as rp
+from om_shared_fmt import display_tz, zone_suffix
 
 ROOT = c.VAR / 'monitor'
 NEON_REFUSAL_FINDINGS = 'neon-refusal-findings.json'
@@ -271,8 +272,8 @@ DISK_FORECAST_STEADY_BPD = 1024 * 1024
 DISK_FORECAST_MAX_DAYS = 3650.0
 MOUNTINFO_PATH = pathlib.Path('/proc/self/mountinfo')
 MOUNTINFO_MAX_BYTES = 256 * 1024
-CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
-SPACE_SCAN_ROOT = pathlib.Path('/home') / c.OWNER
+CHINA_TZ = display_tz()
+SPACE_SCAN_ROOT = c.HOME
 SPACE_SCAN_WINDOW_HOURS = (3, 6)
 SPACE_SCAN_MAX_DEPTH = 3
 SPACE_SCAN_MAX_WALK_DEPTH = 64
@@ -2208,8 +2209,8 @@ def should_run_space_scan(
     *,
     window_hours: tuple[int, int] = SPACE_SCAN_WINDOW_HOURS,
 ) -> bool:
-    """True once per China calendar day during the off-peak nightly window (D27)."""
-    china_now = dt.datetime.fromtimestamp(float(now), tz=CHINA_TZ)
+    """True once per local calendar day during the off-peak nightly window (D27)."""
+    china_now = dt.datetime.fromtimestamp(float(now), tz=display_tz())
     start_h, end_h = window_hours
     if not (start_h <= china_now.hour < end_h):
         return False
@@ -2355,6 +2356,8 @@ def _scan_single_mount(
         }
 
     root_dev = root_st.st_dev
+    if owner_home_rel == '.':  # The configured home is itself a mount root.
+        owner_home_rel = ''
     home_parts = tuple(p for p in (owner_home_rel or '').split('/') if p) if owner_home_rel is not None else None
     podman_home_rel = (f'{owner_home_rel}/{SPACE_SCAN_PODMAN_HOME_REL}' if owner_home_rel else SPACE_SCAN_PODMAN_HOME_REL) if owner_home_rel is not None else None
     collapse_map: dict[str, str] = {}
@@ -2376,7 +2379,7 @@ def _scan_single_mount(
     def _group_parts_for(rel_parts: tuple[str, ...]) -> tuple[str, str | None, str | None]:
         """Map a file's directory parts to (depth1_label, depth2_label, depth3_label)."""
         dir_parts = rel_parts[:-1]
-        # When scanning /home with owner_home_rel == 'j3w1', elevate ~/subdir as depth 1 for readable drill-down.
+        # Elevate ~/subdir to depth 1 regardless of the home's depth below the mount.
         if home_parts and dir_parts[:len(home_parts)] == home_parts:
             sub = dir_parts[len(home_parts):]
             if not sub:
@@ -2629,10 +2632,15 @@ def _scan_single_mount(
     }
 
 
+def _space_home_mount(mounts) -> str:
+    """Select the deepest monitored mount containing HOME. The root mount always participates."""
+    return max((m for m in mounts if c.HOME.is_relative_to(m)), key=lambda m: len(pathlib.Path(m).parts))
+
+
 def collect_space_scan(
-    scan_root: pathlib.Path | None = SPACE_SCAN_ROOT,
+    scan_root: pathlib.Path | None = None,
     *,
-    mount: str = '/home',
+    mount: str | None = None,
     part_of_root: bool = False,
     mount_specs: list[dict] | None = None,
     aliases: dict[str, str] | None = None,
@@ -2646,17 +2654,20 @@ def collect_space_scan(
 ) -> dict:
     """Bounded daily off-peak scan across distinct mounts (D27: -x, grouped to depth 3, allocated blocks)."""
     at = float(time.time() if now is None else now)
-    china_day = dt.datetime.fromtimestamp(at, tz=CHINA_TZ).strftime('%Y-%m-%d')
+    china_day = dt.datetime.fromtimestamp(at, tz=display_tz()).strftime('%Y-%m-%d')
     total_cap = max(0.05, float(time_cap_s))
     overall_deadline = float(monotonic()) + total_cap
 
     if mount_specs is None:
         # Single-root invocation (direct unit tests or single-mount fallback).
-        target = pathlib.Path(SPACE_SCAN_ROOT if scan_root is None else scan_root)
+        target = pathlib.Path(c.HOME if scan_root is None else scan_root)
+        is_home = mount is None or target == c.HOME
+        if mount is None:
+            mount = _space_home_mount(m for m in DISK_PATHS if m not in (aliases or {}))
         single = _scan_single_mount(
             target,
             mount_label=mount,
-            owner_home_rel='' if mount == '/home' or str(target) == str(SPACE_SCAN_ROOT) else None,
+            owner_home_rel='' if is_home else None,
             max_group_depth=max_depth,
             deadline=overall_deadline,
             entry_cap=entry_cap,
@@ -2666,7 +2677,7 @@ def collect_space_scan(
         )
         single.update({
             'part_of_root': bool(part_of_root),
-            'root': '~' if mount == '/home' else mount,
+            'root': '~' if is_home else mount,
             'day': china_day,
             'scanned_at': round(at, 3),
             'scanned_iso': iso(at),
@@ -2716,8 +2727,9 @@ def collect_space_scan(
         remaining_specs -= 1
         remaining_entries = max(1, remaining_entries - int(res.get('entries_scanned') or 0))
 
-    # Pick the primary summary mount (/home if distinct and available, else /, else first available).
-    preferred_order = ('/home', '/', '/boot')
+    # Prefer the mount containing the configured home, even when /home is a separate disk.
+    home_mount = next((sp['mount'] for sp in mount_specs if sp.get('owner_home_rel') is not None), None)
+    preferred_order = (home_mount, '/home', '/', '/boot')
     primary_mount = None
     for cand in preferred_order:
         rec = mounts_out.get(cand)
@@ -2764,7 +2776,7 @@ def collect_space_scan(
         'mount': primary_mount,
         'scope': prim.get('scope') or f'{primary_mount} (owner-readable)',
         'part_of_root': alias_map.get('/home') == '/',
-        'root': '~' if primary_mount == '/home' else primary_mount,
+        'root': '~' if primary_mount == home_mount == '/home' else primary_mount,
         'dev': prim.get('dev'),
         'day': china_day,
         'scanned_at': round(at, 3),
@@ -2835,7 +2847,7 @@ def run_space_scan_subprocess(
     import select
 
     at = float(time.time() if now is None else now)
-    china_day = dt.datetime.fromtimestamp(at, tz=CHINA_TZ).strftime('%Y-%m-%d')
+    china_day = dt.datetime.fromtimestamp(at, tz=display_tz()).strftime('%Y-%m-%d')
     wall_cap = max(0.1, float(time_cap_s))
     worker_cap = max(0.05, wall_cap - 0.5) if wall_cap > 1.0 else max(0.05, wall_cap * 0.8)
     lib_dir = str(pathlib.Path(__file__).resolve().parent)
@@ -7305,13 +7317,13 @@ class Monitor:
             watch.update(cursor_updates)
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
-        """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""
+        """Once a day from 09:00 local time, mail each running lead its repository's waiting issues that need a look (#1317)."""
         from om_hermes_broker import canonical_origin_repository
         from om_peer import Refusal
         from om_priority import WAITING_ISSUES_JQ, WAITING_ISSUES_LIMIT, waiting_issue_findings
         from om_roles_thin import RecordError, RoleRecords
 
-        local_day = dt.datetime.fromtimestamp(now, CHINA_TZ)
+        local_day = dt.datetime.fromtimestamp(now, display_tz())
         if local_day.hour < 9:
             return
         try:
@@ -11129,7 +11141,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             except Exception as error:
                 space_scan = {
                     'available': False, 'status': 'unavailable', 'reason': type(error).__name__,
-                    'day': dt.datetime.fromtimestamp(float(now), tz=CHINA_TZ).strftime('%Y-%m-%d'),
+                    'day': dt.datetime.fromtimestamp(float(now), tz=display_tz()).strftime('%Y-%m-%d'),
                     'scanned_at': round(float(now), 3), 'scanned_iso': iso(now),
                 }
             if space_scan is not None and state.get('space_scan') is space_scan:
@@ -11939,10 +11951,10 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         identities = dict((disk_out.get('identities') or {}) if isinstance(disk_out, dict) else {})
         eff_boot = boot_id if boot_id is not None else (disk_out.get('boot_id') if isinstance(disk_out, dict) else None)
         part_of_root = aliases.get('/home') == '/'
-        home_mount = '/' if part_of_root else '/home'
 
         # Build trusted identity map for every distinct primary mount we observe.
         distinct_mounts = [m for m in DISK_PATHS if m not in aliases]
+        home_mount = _space_home_mount(distinct_mounts)
         current_ident_keys: dict[str, str] = {}
         identity_known = bool(isinstance(eff_boot, str) and eff_boot.strip())
         for m in distinct_mounts:
@@ -11956,12 +11968,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         # Build mount_specs covering distinct /, /home, /boot (deduplicating shared filesystems).
         mount_specs: list[dict] = []
         for m in distinct_mounts:
-            if m == '/home':
-                owner_rel = c.OWNER
-            elif m == '/' and part_of_root:
-                owner_rel = f'home/{c.OWNER}'
-            else:
-                owner_rel = None
+            owner_rel = str(c.HOME.relative_to(m)) if m == home_mount else None
             mount_specs.append({'mount': m, 'path': m, 'owner_home_rel': owner_rel})
 
         if (self._space_scan_runner is not None or self.collectors is None) and should_run_space_scan(state, now):
@@ -11989,7 +11996,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 failed = {
                     'available': False, 'status': 'unavailable', 'reason': type(error).__name__,
                     'mount': home_mount, 'part_of_root': part_of_root,
-                    'day': dt.datetime.fromtimestamp(float(now), tz=CHINA_TZ).strftime('%Y-%m-%d'),
+                    'day': dt.datetime.fromtimestamp(float(now), tz=display_tz()).strftime('%Y-%m-%d'),
                     'scanned_at': round(float(now), 3), 'scanned_iso': iso(now),
                 }
                 state['space_scan'] = failed
@@ -12019,7 +12026,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             'reason': 'awaiting_nightly_window',
             'mount': home_mount,
             'part_of_root': part_of_root,
-            'next_window': '03:00-06:00 China time',
+            'next_window': f'03:00-06:00{zone_suffix()}',
         }
 
     def _publish_findings(self, judged, *, sweep_id=None, state=None, release_job=None) -> None:

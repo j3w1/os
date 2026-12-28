@@ -48,7 +48,7 @@ def default_start_ready_state_dir() -> pathlib.Path:
     """Single canonical path resolver for start-ready reservations, journal, and weekly counters."""
     import om_roles_thin as roles_thin
 
-    canonical_claude_dir = pathlib.Path('/home') / c.OWNER / '.cache/om/claude-status'
+    canonical_claude_dir = pathlib.Path(c.HOME) / '.cache/om/claude-status'
     if roles_thin.CLAUDE_STATUS_DIR != canonical_claude_dir:
         return pathlib.Path(roles_thin.CLAUDE_STATUS_DIR) / '.start-ready'
     return pathlib.Path(c.HOME) / '.cache/om/claude-status' / '.start-ready'
