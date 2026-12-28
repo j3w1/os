@@ -26,7 +26,7 @@ from test_secrets_admission import v3
 KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(32))).decode()
 EDGE = {'address': '198.51.100.50', 'host_key': KEY, 'user': adm.c.OWNER}
 ret = {'checkout': 'project.example.com', 'commit': 'a' * 40}
-OWNER = {'login': adm.c.OWNER, 'github_id': 4242}
+OWNER = {'login': adm.c.GITHUB_USER, 'github_id': 4242}
 REGISTERED = ['project.example.com', 'os', 'pod']
 BOOTSTRAP = {'clientId': 'synthetic', 'clientSecret': 'synthetic'}
 #: /etc/om/admin.json as 3.2.1 wrote it.
@@ -223,7 +223,7 @@ class MigrateTests(Migration):
 
     def test_an_accepted_owner_is_never_replaced(self):
         self.install_321()
-        accepted = dict(POLICY_321, owner={'login': adm.c.OWNER, 'github_id': 1111})
+        accepted = dict(POLICY_321, owner={'login': adm.c.GITHUB_USER, 'github_id': 1111})
         self.policy.write_text(json.dumps(accepted))
         self.migrate()
         self.assertEqual(json.loads(self.policy.read_text())['owner'], accepted['owner'])

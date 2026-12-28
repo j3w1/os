@@ -949,7 +949,7 @@ PLAN_BOUND = {
 }
 
 
-POLICY_WITH_RETIRED = {'schema_version': 1, 'owner': {'login': adm.c.OWNER, 'github_id': 4242}, 'routine_repair': []}
+POLICY_WITH_RETIRED = {'schema_version': 1, 'owner': {'login': adm.c.GITHUB_USER, 'github_id': 4242}, 'routine_repair': []}
 
 
 if __name__ == '__main__':

@@ -153,6 +153,45 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: *inventory
 
+  second_owner_trial:
+    name: Second-owner container trial (${{ matrix.variant }})
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [no-gateway, with-gateway]
+    steps:
+      - *checkout
+      - *python
+      - name: Require a swap-free runner for recovery
+        run: |
+          set -euo pipefail
+          sudo swapoff -a || { echo "::error::Could not disable runner swap"; exit 1; }
+          if ! awk '{print} NR == 1 && $1 == "Filename" {header=1} END {exit !(header && NR == 1)}' /proc/swaps; then
+            echo "::error::Recovery requires a readable /proc/swaps with only the header"
+            exit 1
+          fi
+      - name: Run second-owner install + update + audit (${{ matrix.variant }})
+        run: |
+          set -euo pipefail
+          v1=0.6.630
+          v2=0.6.631
+          a1="$RUNNER_TEMP/os-$v1.tar.gz"
+          a2="$RUNNER_TEMP/os-$v2.tar.gz"
+          python3 tools/build-release.py build-archive --commit "$GITHUB_SHA" --version "$v1" --out "$a1"
+          python3 tools/build-release.py build-archive --commit "$GITHUB_SHA" --version "$v2" --out "$a2"
+          python3 tools/build-release.py run-trial \
+            --commit "$GITHUB_SHA" \
+            --version "$v2" \
+            --archive "$a2" \
+            --prev-version "$v1" \
+            --prev-archive "$a1" \
+            --settings-file "tools/trial-settings-${{ matrix.variant }}.toml" \
+            --audit-second-owner \
+            --lift-step1-lock
+
   second_settings:
     name: Second settings (${{ matrix.variant }})
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
