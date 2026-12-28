@@ -730,7 +730,7 @@ class SeatReportTests(unittest.TestCase):
                          ('HELD', 'role_parked', 'live'), live_seat)
 
         # Run positively gone (run_not_found with verified runtime)
-        gone_seat = report_with((1, _error_envelope('run_not_found', runtime=RT1), b''))
+        gone_seat = report_with((1, _error_envelope('run_not_found', rt=RT1), b''))
         self.assertEqual((gone_seat['status'], gone_seat['reason'], gone_seat['run_state']),
                          ('HELD', 'role_parked', 'ended'), gone_seat)
         self.assertIn('gone', gone_seat.get('detail') or '')

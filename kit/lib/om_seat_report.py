@@ -380,7 +380,7 @@ def _classify_role(row: dict, terminals, all_handles: set[str], inv_problem: str
         if wt_connected:
             return _seat(role, seat_id, label, 'HELD', reason=f'unexpected_tab_in_{rec_state}_role',
                          handles=all_wt_handles, next_step='Inspect unexpected tab in Orca.', **common)
-        if role == 'lead' and rec_state == 'parked' and rec_run:
+        if role == 'lead' and rec_state == 'parked' and rec_run and run_reader is not None:
             run_info = run_reader(rec_run)
             run_meta = dict(common, run_state=run_info['state'], run_holder=run_info['coordinator_handle'],
                             run_generation=run_info['generation'])
