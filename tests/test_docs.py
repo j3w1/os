@@ -1565,7 +1565,7 @@ class StandingOrdersTests(unittest.TestCase):
                       'then Neon, then Claude); same-family routes are used in their chain '
                       'position without skipping.', strategy)
         self.assertNotRegex(strategy, r'(?i)claude (quota|weekly) stop|standing-seat floor')
-        self.assertIn("Direct `claude-max` is used for the Director, repository leads, Analysts (by j3w1's choice), UI mockups and UI building (`ui-design` and `ui-light` fallbacks), refusal reviewers (`review-fast` on Sonnet high and `review-deep` on Opus high under the Pod rule below), the final `claude-max` fallback routes in j3w1's permanent Pod profile table above (`scout`, `scout-fast`, `scout-deep`, `build-fast`, `build-deep`, `review-fast`, `review-deep`, `challenger`), the permanent step-3 coordinator fallback (`claude/claude-opus-5-6/medium` under [Direct coordinator launch](../run/ADMIN.md#direct-coordinator-launch), automatic with no owner card), or a specific seat named by j3w1.", strategy)
+        self.assertIn("Direct `claude-max` is used for the Director, repository leads, Analysts (by the owner's choice), UI mockups and UI building (`ui-design` and `ui-light` fallbacks), refusal reviewers (`review-fast` on Sonnet high and `review-deep` on Opus high under the Pod rule below), the final `claude-max` fallback routes in the owner's permanent Pod profile table above (`scout`, `scout-fast`, `scout-deep`, `build-fast`, `build-deep`, `review-fast`, `review-deep`, `challenger`), the permanent step-3 coordinator fallback (`claude/claude-opus-5-6/medium` under [Direct coordinator launch](../run/ADMIN.md#direct-coordinator-launch), automatic with no owner card), or a specific seat named by the owner.", strategy)
         self.assertIn('no 4th no cards no astra no terra, just set these fallbacks', strategy)
         self.assertIn('Short-job Scouts (`scout`, `scout-fast`) default to `agy-claude` (`antigravity/claude-sonnet-5-5/high`), `ui-light` to `antigravity/claude-opus-5-5/medium`, `scout-deep` to `antigravity/gemini-helium/high`, and `ui-design` to `codex/gpt-6.3-astra/high` (falling back to direct `claude-max` Opus high, then `agy-claude` Opus high, then Neon high), per the table above.', strategy)
         self.assertIn('"then change the \'scout\' to terra high for the codex fallback and thats it , make the updated table permanent in rules and codebase"', strategy)
@@ -1585,7 +1585,7 @@ class StandingOrdersTests(unittest.TestCase):
                       'and Antigravity GPT models — distinct from direct Anthropic `claude-max`) is for short jobs '
                       'only; standing and long work stay on direct Anthropic `claude-max`.', strategy)
         self.assertIn('**Keep `xhigh` on the Pareto-frontier tier:** `gemini-4-neon/xhigh`, '
-                      'plus any explicit seat override j3w1 names.',
+                      'plus any explicit seat override the owner names.',
                       strategy)
         self.assertIn('GPT-6.3 Astra is on at `low`, `medium` and `high` only (`xhigh` and `max` are off; '
                       'no persistent mode), GPT-6.2 Astra is removed everywhere with no rollback',
@@ -1601,7 +1601,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertNotIn('gpt-6.2-astra', (ROOT / 'kit/templates/pod-profiles.json').read_text())
         self.assertIn('| Hermes (OM Hermes) | `codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription) |\n', strategy)
         self.assertIn(
-            'Hermes OM Hermes (`codex/gpt-6.2-sol/low` default; nonempty owner setting wins) is used only when j3w1 talks to Hermes directly '
+            'Hermes OM Hermes (`codex/gpt-6.2-sol/low` default; nonempty owner setting wins) is used only when the owner talks to Hermes directly '
             '(plain text, cards, buttons, photos, album photos, owner-reply photos, documents and voice notes route without a model), and has no '
             'backup model; when Codex quota runs out, the relay holds direct '
             'Hermes chat messages with one plain-words China-time notice until quota resets ([HERMES.md](HERMES.md)).',
@@ -1637,7 +1637,7 @@ class StandingOrdersTests(unittest.TestCase):
             'Analysts default to Claude Opus 5.6 high (`claude/claude-opus-5-6/high`), falling back to Gemini 4 Neon high (`antigravity/gemini-4-neon/high`), then GPT-6.3 Astra high (`codex/gpt-6.3-astra/high`), one plan per Analyst.',
             strategy,
         )
-        self.assertIn('The dispatcher selects the fallback route before launch when appropriate without auto-retrying after seat claim; seats j3w1 names explicitly keep their routes.', strategy)
+        self.assertIn('The dispatcher selects the fallback route before launch when appropriate without auto-retrying after seat claim; seats the owner names explicitly keep their routes.', strategy)
         self.assertNotIn('Analysts default to Gemini Neon high', strategy)
         self.assertEqual(strategy.count('https://github.com/j3w1/pod/blob/main/skills/pod/SKILL.md#review'), 1)
         self.assertNotIn('provider_content_gate', strategy)
@@ -1648,8 +1648,8 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('no 4th no cards no astra no terra, just set these fallbacks', admin)
         self.assertIn('om-coordinator-launch resume --worktree WT', admin)
         self.assertIn('For per-seat browser access, see `/etc/om/PROFILES.md`.', strategy)
-        self.assertIn('Haiku and Luna remain enabled by j3w1; coordinators never select them.', strategy)
-        self.assertIn('A route j3w1 names for a specific seat wins over these defaults. It is not a precedent for other seats. No Analyst runs at xhigh.', strategy)
+        self.assertIn('Haiku and Luna remain enabled by the owner; coordinators never select them.', strategy)
+        self.assertIn('A route the owner names for a specific seat wins over these defaults. It is not a precedent for other seats. No Analyst runs at xhigh.', strategy)
         self.assertIn('Escalate only within the review cap.', strategy)
         self.assertIn('Use the right model and effort for the right task.', strategy)
         self.assertIn('Keep reasoning effort to what the task really needs.', strategy)
@@ -1665,7 +1665,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertNotIn('all work stops', strategy)
         self.assertNotIn('>5%` auto-unpause', strategy)
         self.assertIn('Sol and Terra xhigh are disabled; GPT-6.3 Astra is on at `low`, `medium` and `high` only', strategy)
-        self.assertIn('and Sol ultra remains an open question for j3w1.', strategy)
+        self.assertIn('and Sol ultra remains an open question for the owner.', strategy)
         changed = dict(seed, profiles=dict(seed['profiles'], **{'build-fast': 'implement codex/example/low'}))
         self.assertNotEqual(MODEL_STRATEGY.render(changed), MODEL_STRATEGY.render(seed))
         changed_reviewers = dict(seed, review_agents=['codex'])
@@ -2642,7 +2642,10 @@ class AnalystStandardDocTests(unittest.TestCase):
                          if label == 'Designer brief' else 'j3w1 Theme')
                 self.assertIn(theme + ' by default for every artifact or page about os or OS', guidance)
                 self.assertIn('The j3w1 theme is dark only and has no light mode.', guidance)
-                self.assertIn('Use another theme only when j3w1 names it.', guidance)
+                another_theme = ('Use another theme only when j3w1 names it.'
+                                 if label == 'Designer brief'
+                                 else 'Use another theme only when the owner names it.')
+                self.assertIn(another_theme, guidance)
         analyst = ' '.join((ROOT / 'kit/templates/roles/analyst.md').read_text().split())
         self.assertIn('/usr/local/lib/om/docs/agents/ROLES.md#names-and-presentation', analyst)
         self.assertNotIn('The j3w1 theme is dark only and has no light mode.', analyst)
