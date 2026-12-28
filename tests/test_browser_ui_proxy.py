@@ -14,7 +14,7 @@ import support  # noqa: F401
 import om_ws
 import om_browser_instances as instances
 from om_browser_ui import server, settings as ui_settings, web
-from test_browser_ui import Harness, HOST, ORIGIN, OWNER_NODE, PEER, SETTINGS, read_response, request_bytes
+from test_browser_ui import EDGE_PEER, Harness, HOST, ORIGIN, OWNER_NODE, PEER, SETTINGS, read_response, request_bytes
 
 NAME = ui_settings.PRIVATE_NAMES[0]
 PRIVATE_ORIGIN = 'https://' + NAME
@@ -208,12 +208,12 @@ class ProxyConnectionTests(ProxyHarness):
             # More distinct owner addresses than the lifetime refusal-log budget. None of these
             # normal keep-alive closes may consume the slots PoD#2's self/ce-edge warnings need.
             await asyncio.gather(*(expire('100.101.102.' + str(n)) for n in range(10, 80)))
-            for source in (SETTINGS['self_addresses'][0], SETTINGS['refused_peers']['ce-edge'][0]):
+            for source in (SETTINGS['self_addresses'][0], SETTINGS['refused_peers'][EDGE_PEER][0]):
                 self.assertEqual((await self.call('GET', '/', source=source))[0], 403)
         self.assertEqual(len(logged.records), 2)
         self.assertTrue(all(record.levelname == 'WARNING' for record in logged.records))
         self.assertIn('refused a request that came from this machine', logged.output[0])
-        self.assertIn('refused a request that came from ce-edge', logged.output[1])
+        self.assertIn(f'refused a request that came from {EDGE_PEER}', logged.output[1])
 
     async def test_first_request_heads_have_a_deadline_even_when_partly_sent(self):
         self.assertEqual(server.FIRST_HEAD_TIMEOUT, 10)

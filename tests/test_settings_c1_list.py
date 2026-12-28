@@ -17,7 +17,7 @@ C1 = tool('c1-second-settings')
 GROUPS = tool('ci-groups')
 
 # Minimum count of verified modules; only ever increases as more groups pass under c1.
-FLOOR_COUNT = 141
+FLOOR_COUNT = 144
 
 
 def _parse_modules_from_source(source: str) -> tuple[str, ...]:
@@ -85,8 +85,30 @@ class C1SecondSettingsListTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/main.yml').read_text(encoding='utf-8')
         self.assertIn('second_settings:', workflow)
         self.assertIn("github.event_name == 'push' || github.event_name == 'workflow_dispatch'", workflow)
+        self.assertIn('needs: coverage', workflow)
         self.assertIn('variant: [no-gateway, with-gateway]', workflow)
         self.assertIn('tools/c1-second-settings.py run', workflow)
+        self.assertIn('--baseline-skipped', workflow)
+
+    def test_shared_by_name_coverage_allows_baseline_skips_and_rejects_missing_or_extra_skips(self):
+        planned = ['test_a.T.test_1', 'test_a.T.test_2', 'test_a.T.test_setup_skipped']
+        started = ['test_a.T.test_1', 'test_a.T.test_2']
+        skips = [{'id': 'test_a.T.test_setup_skipped', 'reason': 'unshare disallowed'}]
+        ran, whole, skipped_ids = GROUPS.verify_test_coverage(
+            planned, started, skips, baseline_skipped={'test_a.T.test_setup_skipped'}
+        )
+        self.assertEqual(ran, ['test_a.T.test_1', 'test_a.T.test_2'])
+        self.assertEqual(whole, {'test_a.T.test_setup_skipped'})
+        self.assertEqual(skipped_ids, ['test_a.T.test_setup_skipped'])
+
+        # Missing test (neither started nor skipped) fails and names the missing test.
+        with self.assertRaisesRegex(SystemExit, 'test_a.T.test_2'):
+            GROUPS.verify_test_coverage(planned, ['test_a.T.test_1'], skips,
+                                        baseline_skipped={'test_a.T.test_setup_skipped'})
+
+        # A skip present only under second settings (absent from normal baseline) fails and names it.
+        with self.assertRaisesRegex(SystemExit, 'test_a.T.test_setup_skipped'):
+            GROUPS.verify_test_coverage(planned, started, skips, baseline_skipped=set())
 
 
 if __name__ == '__main__':

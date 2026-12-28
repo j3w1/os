@@ -25,11 +25,11 @@ from unittest.mock import patch
 
 import support  # noqa: F401  (kit/lib on the path)
 from om_browser_ui import server, settings as ui_settings, web
-from test_browser_ui import (ACCOUNT, HOST, LOGIN, ORIGIN, OWNER_NODE, PEER, SENTINEL, SETTINGS, FakeFacade, Harness,
+from test_browser_ui import (ACCOUNT, EDGE_PEER, HOST, LOGIN, ORIGIN, OWNER_NODE, PEER, SENTINEL, SETTINGS, FakeFacade, Harness,
                              request_bytes)
 
 OWN = SETTINGS['self_addresses']
-EDGE = SETTINGS['refused_peers']['ce-edge'][0]
+EDGE = SETTINGS['refused_peers'][EDGE_PEER][0]
 PHONE = '100.64.0.52'
 
 

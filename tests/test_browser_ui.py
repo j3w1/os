@@ -38,6 +38,7 @@ import om_ws
 import om_browser_ui
 from om_browser_ui import rfb, server, settings as ui_settings, web
 import om_browser_instances as instances
+import om_core
 import zlib
 from om_browser_ctl.control import Control, Session
 from om_browser_ctl.facade import UiFacade
@@ -53,9 +54,10 @@ ACCOUNT = '/personal/example/demo/'
 PEER = '100.64.0.3'
 #: What a stand-in `tailscale whois` names for the owner's device: untagged, the owner's, not one of the kit's machines.
 OWNER_NODE = {'name': 'owners-phone.tail0000.ts.net.', 'hostname': "Owner's phone", 'tags': [], 'login': LOGIN}
+EDGE_PEER = om_core.EDGE_HOST or 'ce-edge'
 SETTINGS = {'schema_version': 1, 'owner_login': LOGIN, 'origin': ORIGIN, 'port': 443, 'frame_ancestors': [],
             'self_addresses': ['100.64.0.10', 'fd7a:115c:a1e0::1', '127.0.0.1', '::1'],
-            'refused_peers': {'ce-edge': ['100.64.0.16']}}
+            'refused_peers': {EDGE_PEER: ['100.64.0.16']}}
 SERVER_INIT = struct.pack('>HH', 1024, 768) + bytes(16) + struct.pack('>I', 4) + b'ce47'
 UI = ROOT / 'kit' / 'browser' / 'ui'
 #: The Passwords page's ids (om_pm_store's forms), a proposal's old password and its nonce (which never reaches a page).

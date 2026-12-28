@@ -12,6 +12,7 @@ only when MODULES equals the full set of tests/test_*.py modules.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import pathlib
@@ -105,6 +106,7 @@ MODULES: tuple[str, ...] = (
     'test_pins',
     'test_pm_api',
     'test_pm_certs',
+    'test_pm_cli',
     'test_pm_csv',
     'test_pm_integration',
     'test_pm_store',
@@ -133,9 +135,11 @@ MODULES: tuple[str, ...] = (
     'test_seat_recovery_663',
     'test_seats_return_1304',
     'test_second_orca_start_1304',
+    'test_secrets',
     'test_secrets_access_289',
     'test_secrets_admission',
     'test_secrets_broker',
+    'test_secrets_setup',
     'test_send_guard',
     'test_settings_b2b_names',
     'test_settings_browser_guide',
@@ -228,6 +232,10 @@ def render_settings(variant: str) -> str:
         'machine_name': 'anvil',
         'github_user': 'alex-dev',
         'time_zone': 'Europe/Berlin',
+        'locale': 'de_DE.UTF-8',
+        'keyboard': 'de',
+        'projects': ['north-app'],
+        'dev_vcpu': 16,
         'domain': 'north.test',
         'web_address': 'ui.north.test',
         'dev_lan': '192.0.2.20',
@@ -238,15 +246,25 @@ def render_settings(variant: str) -> str:
     data['preview']['address'] = 'previews.north.test'
     data['secrets']['main_project'] = 'vault-north'
     data['accounts']['doctl_context'] = 'north-ops'
+    data['passwords']['environment'] = 'staging'
+    data['backups']['branch'] = 'backup'
+    data['backups']['repo'] = 'alex-dev/north-state'
+    data['telegram']['owner_id'] = '987654321'
+    data['telegram']['digest_job'] = '0123456789ab'
+    data['telegram']['previous_digest_job'] = 'fedcba987654'
     if variant == 'with-gateway':
         data['gateway']['enabled'] = True
         data['gateway']['host'] = 'gate-1'
         data['gateway']['lan'] = '192.0.2.21'
+        data['gateway']['ssh_user'] = 'edgeops'
+        data['gateway']['ssh_host_key'] = 'ssh-ed25519 ' + 'A' * 68
         data['tailscale']['login'] = 'alex@north.test'
     else:
         data['gateway']['enabled'] = False
         data['gateway']['host'] = ''
         data['gateway']['lan'] = ''
+        data['gateway']['ssh_user'] = ''
+        data['gateway']['ssh_host_key'] = ''
         data['tailscale']['login'] = ''
 
     lines = [f'{k} = {_toml_scalar(v)}' for k, v in data.items() if not isinstance(v, dict)]
@@ -271,7 +289,7 @@ def check_modules(root: pathlib.Path = ROOT) -> None:
         raise SystemExit('tools/c1-second-settings.py: unknown test modules: ' + ', '.join(missing))
 
 
-def run_variant(variant: str, jobs: int, timings_out: str | None) -> int:
+def run_variant(variant: str, jobs: int, timings_out: str | None, baseline_skipped_path: str | None = None) -> int:
     check_modules()
     base_tmp = os.environ.get('RUNNER_TEMP') or None
     with tempfile.TemporaryDirectory(prefix=f'c1-{variant}-', dir=base_tmp) as tmp:
@@ -343,28 +361,40 @@ def run_variant(variant: str, jobs: int, timings_out: str | None) -> int:
         ran_mods = {unit.split('[')[0] for unit in data.get('modules', {})}
         expected_mods = set(MODULES)
         missing_mods = sorted(expected_mods - ran_mods)
-        planned = len(data.get('planned_tests', []))
-        ran = int(data.get('ran', 0))
         failed_tests = data.get('failed_tests', {})
         failed_units = data.get('failed_units', [])
-        if (
-            not data.get('ok')
-            or missing_mods
-            or failed_tests
-            or failed_units
-            or planned < len(MODULES)
-            or ran != planned
-        ):
+        if not data.get('ok') or missing_mods or failed_tests or failed_units:
             print(
-                f'FAIL c1 verification ({variant}): ok={data.get("ok")} ran={ran} planned={planned} '
+                f'FAIL c1 verification ({variant}): ok={data.get("ok")} '
                 f'missing_mods={missing_mods} failed_units={failed_units}',
                 file=sys.stderr,
             )
             return 1
+
+        baseline_ids = None
+        if baseline_skipped_path:
+            rows = json.loads(pathlib.Path(baseline_skipped_path).read_text(encoding='utf-8'))
+            baseline_ids = {item['id'] for item in rows}
+
+        tools_dir = str(ROOT / 'tools')
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        ci_groups = importlib.import_module('ci-groups')
+        skipped_rows = data.get('skipped_tests', [])
+        ran_ids, _whole_skipped, skipped_ids = ci_groups.verify_test_coverage(
+            data.get('planned_tests', []),
+            data.get('started_tests', []),
+            skipped_rows,
+            baseline_skipped=baseline_ids,
+        )
+        if skipped_rows:
+            print(f'Skipped tests ({len(skipped_rows)}, all matched normal baseline):')
+            for item in sorted(skipped_rows, key=lambda r: r['id']):
+                print(f"  SKIP {item['id']}: {item.get('reason', '')}")
         print(
             f'PASS c1 second-settings ({variant}): owner=alex github=alex-dev '
-            f'gateway={expected_gw} modules={len(ran_mods)} ran={ran}/{planned} '
-            f'skipped={len(data.get("skipped_tests", []))}'
+            f'gateway={expected_gw} modules={len(ran_mods)} planned={len(data.get("planned_tests", []))} '
+            f'ran={len(ran_ids)} skipped={len(skipped_ids)}'
         )
         return 0
 
@@ -377,12 +407,13 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument('--variant', choices=VARIANTS, required=True)
     p_run.add_argument('--jobs', type=int, default=4)
     p_run.add_argument('--timings-out', default='')
+    p_run.add_argument('--baseline-skipped', default='')
     args = parser.parse_args(argv)
     if args.cmd == 'check':
         check_modules()
         print(f'PASS c1-second-settings: {len(MODULES)} modules')
         return 0
-    return run_variant(args.variant, args.jobs, args.timings_out or None)
+    return run_variant(args.variant, args.jobs, args.timings_out or None, args.baseline_skipped or None)
 
 
 if __name__ == '__main__':
