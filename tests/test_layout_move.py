@@ -124,6 +124,8 @@ class LegacyNames(unittest.TestCase):
                 allowed |= {'ce-edge-1'}  # Example of an invalid suffixed gateway identity.
             if rel == 'kit/lib/ce_release.py' or rel == 'SHA256SUMS':
                 allowed |= {'ce_release'}
+            if rel in ('tools/build-release.py', 'tests/test_release_build.py'):
+                allowed |= {'ce-dev', 'ce_release', 'ce_kit'}  # One-way transition refusal trial.
             if rel.startswith('tests/'):
                 allowed |= PROBES
             if rel == 'tests/test_docs.py':

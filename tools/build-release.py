@@ -97,6 +97,17 @@ SITE_FOOTER_COMMIT_RE = re.compile(
 SITE_FETCH_MAX_BYTES = 2 * 1024 * 1024
 REPO_PART_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 
+LAYOUT_TRANSITION_NOTICE = (
+    'Important: This version is not installed by the normal update. '
+    'It needs the planned layout move (`tools/move-layout.py`), '
+    'after rehearsing with this exact published archive (`REHEARSAL.md`). '
+    'Do not offer this release on an ordinary install card.'
+)
+TRANSITION_REFUSAL_SENTENCE = (
+    "Incompatible OS layout. Follow the target release's manual migration steps. "
+    "Run no other update meanwhile."
+)
+
 
 class ReleaseError(RuntimeError):
     """Fail-closed release error."""
@@ -493,13 +504,15 @@ def check_publish_gate(
     prev_tag: str,
     installer_files_changed: str,
     recovery_install_required: str,
+    layout_transition: str = 'false',
 ) -> dict[str, Any]:
     """Fail-closed publish gate verifying both container jobs before anything is published.
 
     - `resolve` and `build` must succeed.
     - `Update in a container` must succeed on every release except the very first (prev_tag == '').
     - `Recovery install in a container` accepts `success`, or `skipped` ONLY when `resolve`
-      succeeded and explicitly proved installer files did not change since `prev_tag`.
+      succeeded, explicitly proved installer files did not change since `prev_tag`, and this is
+      NOT a layout-transition Cut.
       `failure`, `cancelled`, or any wrongful `skipped` stops publishing.
     """
     if resolve_result != 'success':
@@ -516,6 +529,17 @@ def check_publish_gate(
         )
 
     is_first = not prev_tag.strip()
+    if is_first and update_result == 'skipped' and layout_transition == '':
+        lt = 'false'
+    else:
+        lt = layout_transition
+    if lt not in ('true', 'false'):
+        raise ReleaseError(
+            f'layout_transition output is unreadable ({layout_transition!r}); refusing to publish.'
+        )
+    is_transition = lt == 'true'
+    if is_first and is_transition:
+        raise ReleaseError('Layout transition cannot occur on a first release; refusing to publish.')
     if is_first and recovery_install_required != 'true':
         raise ReleaseError('First release requires Recovery install in a container; refusing to publish.')
     if installer_files_changed == 'true' and recovery_install_required != 'true':
@@ -535,6 +559,11 @@ def check_publish_gate(
     if recovery_result == 'success':
         recovery_verdict = 'ran-and-passed'
     elif recovery_result == 'skipped':
+        if is_transition:
+            raise ReleaseError(
+                'Layout transition Cut requires Recovery install in a container to run and pass '
+                '(got skipped); refusing to publish.'
+            )
         if is_first or installer_files_changed != 'false' or recovery_install_required != 'false':
             raise ReleaseError(
                 'Recovery install in a container was skipped without a passing "not changed" comparison; '
@@ -549,6 +578,7 @@ def check_publish_gate(
     return {
         'ok': True,
         'first_release': is_first,
+        'layout_transition': is_transition,
         'update_result': update_result,
         'recovery_result': recovery_result,
         'recovery_verdict': recovery_verdict,
@@ -1169,6 +1199,384 @@ source /root/archive
            hashlib.sha256(archive.read_bytes()).hexdigest()])
 
 
+def _install_layout_lines(raw: bytes) -> list[bytes]:
+    return [line for line in raw.splitlines() if line.lstrip().startswith(b'INSTALL_LAYOUT')]
+
+
+def _classify_layout_bytes(om_raw: bytes | None, legacy_raw: bytes | None, *, source: str) -> str:
+    """Strictly classify a release tree's install layout from its release marker files.
+
+    Returns 'om' or 'ce-dev'; raises ReleaseError on any missing, conflicting, or unknown marker.
+    """
+    if om_raw is not None:
+        om_lines = _install_layout_lines(om_raw)
+        if om_lines != [b"INSTALL_LAYOUT = 'om'"]:
+            raise ReleaseError(
+                f'{source}: kit/lib/om_release.py must declare exactly INSTALL_LAYOUT = \'om\' '
+                f'(got {om_lines!r}).'
+            )
+        if legacy_raw is not None:
+            legacy_lines = _install_layout_lines(legacy_raw)
+            if legacy_lines != [b"INSTALL_LAYOUT = 'om'"]:
+                raise ReleaseError(
+                    f'{source}: kit/lib/ce_release.py shim disagrees with om_release.py '
+                    f'(got {legacy_lines!r}).'
+                )
+        return 'om'
+
+    if legacy_raw is not None:
+        legacy_lines = _install_layout_lines(legacy_raw)
+        if legacy_lines in ([], [b"INSTALL_LAYOUT = 'ce-dev'"]):
+            return 'ce-dev'
+        raise ReleaseError(
+            f'{source}: kit/lib/ce_release.py has unexpected INSTALL_LAYOUT declaration ({legacy_lines!r}).'
+        )
+
+    raise ReleaseError(f'{source}: neither kit/lib/om_release.py nor kit/lib/ce_release.py is present.')
+
+
+def _archive_layout(archive_path: pathlib.Path) -> str:
+    """Read and classify the install layout declared inside a release archive."""
+    match = ARCHIVE_RE.fullmatch(archive_path.name)
+    if not match:
+        raise ReleaseError(f'Invalid release archive name: {archive_path.name!r}.')
+    prefix = f'os-{match.group(1)}/'
+    want = {
+        prefix + 'kit/lib/om_release.py': 'om',
+        prefix + 'kit/lib/ce_release.py': 'ce',
+    }
+    found: dict[str, bytes] = {}
+    try:
+        with tarfile.open(archive_path, mode='r:gz') as tar:
+            for target_name, key in want.items():
+                try:
+                    member = tar.getmember(target_name)
+                except KeyError:
+                    continue
+                if not member.isreg():
+                    raise ReleaseError(f'{archive_path.name}: expected regular file for {target_name}.')
+                extracted = tar.extractfile(member)
+                if extracted is None:
+                    raise ReleaseError(f'{archive_path.name}: cannot read {target_name}.')
+                found[key] = extracted.read()
+    except ReleaseError:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise ReleaseError(f'Corrupt or unreadable archive {archive_path.name}: {exc}') from None
+    return _classify_layout_bytes(found.get('om'), found.get('ce'), source=archive_path.name)
+
+
+def _check_layout_transition(prev_layout: str, new_layout: str) -> bool:
+    """Allow only one-way ce-dev -> om transition or normal om -> om upgrade."""
+    if new_layout != 'om':
+        raise ReleaseError(
+            f'Target release must declare om layout (got {new_layout!r} from previous {prev_layout!r}).'
+        )
+    if prev_layout == 'ce-dev':
+        return True
+    if prev_layout == 'om':
+        return False
+    raise ReleaseError(f'Unsupported previous release layout {prev_layout!r}.')
+
+
+def _is_layout_transition(prev_archive: pathlib.Path, new_archive: pathlib.Path) -> bool:
+    return _check_layout_transition(_archive_layout(prev_archive), _archive_layout(new_archive))
+
+
+def _git_ref_blob(git_dir: pathlib.Path, ref: str, relpath: str) -> bytes | None:
+    ls = _git(git_dir, 'ls-tree', '-z', ref, '--', relpath)
+    if ls.returncode != 0:
+        raise ReleaseError(f'Could not inspect {ref}:{relpath}: {ls.stderr.strip()}')
+    entry = ls.stdout.strip('\0')
+    if not entry:
+        return None
+    meta, _, _ = entry.partition('\t')
+    parts = meta.split()
+    if len(parts) < 3 or parts[1] != 'blob' or parts[0] not in ('100644', '100755'):
+        raise ReleaseError(f'Expected a regular file at {ref}:{relpath} (got {meta!r}).')
+    blob = _git(git_dir, 'cat-file', 'blob', parts[2], binary=True)
+    if blob.returncode != 0:
+        raise ReleaseError(f'Could not read {ref}:{relpath}.')
+    return blob.stdout
+
+
+def _is_git_layout_transition(git_dir: pathlib.Path, prev_ref: str, new_ref: str) -> bool:
+    prev_layout = _classify_layout_bytes(
+        _git_ref_blob(git_dir, prev_ref, 'kit/lib/om_release.py'),
+        _git_ref_blob(git_dir, prev_ref, 'kit/lib/ce_release.py'),
+        source=prev_ref,
+    )
+    new_layout = _classify_layout_bytes(
+        _git_ref_blob(git_dir, new_ref, 'kit/lib/om_release.py'),
+        _git_ref_blob(git_dir, new_ref, 'kit/lib/ce_release.py'),
+        source=new_ref,
+    )
+    return _check_layout_transition(prev_layout, new_layout)
+
+
+_TRANSITION_SNAPSHOT_SCRIPT = r'''
+import hashlib, json, os, pathlib, stat, subprocess, sys
+
+expect_settings = sys.argv[1] == '1'
+
+def tree_digest(root_str: str) -> str:
+    root = pathlib.Path(root_str)
+    if not root.is_dir() or root.is_symlink():
+        print(f'missing or unsafe directory: {root_str}', file=sys.stderr)
+        sys.exit(2)
+    entries = []
+    root_st = os.lstat(root)
+    entries.append(['.', 'dir', stat.S_IMODE(root_st.st_mode), root_st.st_uid, root_st.st_gid, ''])
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        base = pathlib.Path(dirpath)
+        for name in dirnames + filenames:
+            full = base / name
+            rel = full.relative_to(root).as_posix()
+            st = os.lstat(full)
+            mode = stat.S_IMODE(st.st_mode)
+            if stat.S_ISLNK(st.st_mode):
+                entries.append([rel, 'symlink', mode, st.st_uid, st.st_gid, os.readlink(full)])
+            elif stat.S_ISDIR(st.st_mode):
+                entries.append([rel, 'dir', mode, st.st_uid, st.st_gid, ''])
+            elif stat.S_ISREG(st.st_mode):
+                entries.append([rel, 'file', mode, st.st_uid, st.st_gid,
+                                hashlib.sha256(full.read_bytes()).hexdigest()])
+            else:
+                entries.append([rel, 'other', mode, st.st_uid, st.st_gid, ''])
+    entries.sort(key=lambda item: item[0])
+    return hashlib.sha256(json.dumps(entries, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+settings_path = pathlib.Path('/etc/ce-dev/settings.toml')
+if expect_settings:
+    if settings_path.is_symlink() or not settings_path.is_file():
+        print('expected /etc/ce-dev/settings.toml to be a regular file', file=sys.stderr)
+        sys.exit(2)
+    settings_sha = hashlib.sha256(settings_path.read_bytes()).hexdigest()
+elif settings_path.exists() or settings_path.is_symlink():
+    settings_sha = hashlib.sha256(settings_path.read_bytes()).hexdigest() if settings_path.is_file() else 'symlink'
+else:
+    settings_sha = None
+
+unit_files = subprocess.run(
+    ['systemctl', 'list-unit-files', '--no-legend', '--no-pager', 'ce-*', 'om-*', 'orca-*'],
+    capture_output=True, text=True, check=False,
+)
+units = subprocess.run(
+    ['systemctl', 'list-units', '--all', '--plain', '--no-legend', '--no-pager', 'ce-*', 'om-*', 'orca-*'],
+    capture_output=True, text=True, check=False,
+)
+release_src = pathlib.Path('/var/lib/ce-dev/release-src')
+release_src_entries = sorted(p.name for p in release_src.iterdir()) if release_src.is_dir() else []
+
+print(json.dumps({
+    'version': pathlib.Path('/usr/local/lib/ce-dev/VERSION').read_text(encoding='utf-8').strip(),
+    'lib_digest': tree_digest('/usr/local/lib/ce-dev'),
+    'etc_digest': tree_digest('/etc/ce-dev'),
+    'settings_sha256': settings_sha,
+    'om_paths_absent': (not os.path.lexists('/usr/local/lib/om')) and (not os.path.lexists('/etc/om')),
+    'unit_files': sorted(line.strip() for line in unit_files.stdout.splitlines() if line.strip()),
+    'units': sorted(line.strip() for line in units.stdout.splitlines() if line.strip()),
+    'release_src_entries': release_src_entries,
+}, sort_keys=True))
+'''
+
+_TRANSITION_REFUSAL_SCRIPT = r'''
+import hashlib, pathlib, sys
+from unittest.mock import patch
+
+sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
+import ce_kit
+
+prev_tree = pathlib.Path(sys.argv[1])
+archive_path = pathlib.Path(sys.argv[2])
+version = sys.argv[3]
+commit = sys.argv[4]
+
+# Positive control: installed updater accepts its own same-layout tree.
+ce_kit._require_compatible_installer(prev_tree)
+
+archive_bytes = archive_path.read_bytes()
+release_meta = {
+    'tag': f'v{version}',
+    'version': version,
+    'commit': commit,
+    'archive_name': archive_path.name,
+    'archive_sha256': hashlib.sha256(archive_bytes).hexdigest(),
+}
+
+def _no_reexec(*args, **kwargs):
+    raise AssertionError('Layout-incompatible update must refuse before reexec.')
+
+with patch.object(ce_kit, '_select_github_release', return_value=release_meta), \
+     patch.object(ce_kit, '_public_bytes', return_value=archive_bytes), \
+     patch.object(ce_kit, '_verify_provenance', return_value={'verified': True}), \
+     patch.object(ce_kit, 'reexec_to_checkout', side_effect=_no_reexec):
+    try:
+        rc = ce_kit.update_main(['apply', '--tag', f'v{version}', '--commit', commit, '--yes'])
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(2)
+    except BaseException as exc:
+        print(f'UNEXPECTED_ERROR: {type(exc).__name__}: {exc}', file=sys.stderr)
+        sys.exit(3)
+
+print(f'UNEXPECTED_ACCEPT: exit {rc}', file=sys.stderr)
+sys.exit(0)
+'''
+
+
+def _parse_transition_snapshot(
+    stdout: str,
+    *,
+    label: str,
+    expected_version: str,
+    expect_settings: bool,
+) -> dict[str, Any]:
+    try:
+        snap = json.loads(stdout)
+    except ValueError as exc:
+        raise ReleaseError(f'Invalid layout-transition {label} snapshot JSON: {exc}') from None
+    if not isinstance(snap, dict):
+        raise ReleaseError(f'Invalid layout-transition {label} snapshot payload.')
+    if snap.get('version') != expected_version:
+        raise ReleaseError(
+            f'Layout-transition {label} VERSION mismatch: expected {expected_version!r}, '
+            f'got {snap.get("version")!r}.'
+        )
+    if snap.get('om_paths_absent') is not True:
+        raise ReleaseError(f'Layout-transition {label} snapshot found unexpected /usr/local/lib/om or /etc/om.')
+    for key in ('lib_digest', 'etc_digest'):
+        if not SHA256_HEX_RE.fullmatch(str(snap.get(key) or '')):
+            raise ReleaseError(f'Layout-transition {label} snapshot missing valid {key}.')
+    settings_sha = snap.get('settings_sha256')
+    if expect_settings and not SHA256_HEX_RE.fullmatch(str(settings_sha or '')):
+        raise ReleaseError(f'Layout-transition {label} snapshot missing valid settings_sha256.')
+    for key in ('unit_files', 'units', 'release_src_entries'):
+        if not isinstance(snap.get(key), list):
+            raise ReleaseError(f'Layout-transition {label} snapshot missing list field {key}.')
+    return snap
+
+
+def _trial_layout_transition(
+    *,
+    dexec: Callable[..., subprocess.CompletedProcess],
+    dcp: Callable[[pathlib.Path, str], None],
+    archive_path: pathlib.Path,
+    version: str,
+    commit: str,
+    prev_archive: pathlib.Path,
+    prev_version: str,
+    prev_settings_raw: str | None,
+    image: str,
+    pid1: str,
+    systemd_state: str,
+) -> dict[str, Any]:
+    """Prove the one-way ce-dev -> om refusal without altering the installed tree or services."""
+    dexec(['mkdir', '-p', '/opt/release-trial', '/etc/ce-dev'])
+    if prev_settings_raw is None:
+        dexec(['rm', '-f', '/etc/ce-dev/settings.toml'])
+    else:
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', delete=False) as handle:
+            handle.write(prev_settings_raw)
+            tmp_path = pathlib.Path(handle.name)
+        try:
+            dcp(tmp_path, '/etc/ce-dev/settings.toml')
+            dexec(['chown', 'root:root', '/etc/ce-dev/settings.toml'])
+            dexec(['chmod', '0644', '/etc/ce-dev/settings.toml'])
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    dcp(prev_archive, f'/opt/release-trial/{prev_archive.name}')
+    dexec(['mkdir', '-p', '/opt/release-trial/prev'])
+    dexec(['tar', '-xzf', f'/opt/release-trial/{prev_archive.name}', '-C', '/opt/release-trial/prev'])
+    dexec(['chmod', '-R', 'a+rX', '/opt/release-trial/prev'])
+    dexec(['bash', f'/opt/release-trial/prev/os-{prev_version}/install.sh', 'dev', 'recovery', '--yes'])
+
+    got_prev = dexec(['cat', '/usr/local/lib/ce-dev/VERSION']).stdout.strip()
+    if got_prev != prev_version:
+        raise ReleaseError(f'Previous install VERSION mismatch: expected {prev_version}, got {got_prev}.')
+    integrity_before = dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
+    if 'PASS' not in integrity_before.stdout:
+        raise ReleaseError(
+            f'Pre-refusal omctl host update integrity did not report PASS: {integrity_before.stdout.strip()}'
+        )
+
+    # Stage the candidate archive outside the installed tree for the refusal check.
+    dcp(archive_path, f'/opt/release-trial/{archive_path.name}')
+    expect_settings = prev_settings_raw is not None
+    snap_cmd = ['/usr/bin/python3', '-IB', '-c', _TRANSITION_SNAPSHOT_SCRIPT, '1' if expect_settings else '0']
+    before = _parse_transition_snapshot(
+        dexec(snap_cmd).stdout, label='before', expected_version=prev_version, expect_settings=expect_settings,
+    )
+
+    refusal = dexec(
+        [
+            '/usr/bin/python3', '-IB', '-c', _TRANSITION_REFUSAL_SCRIPT,
+            f'/opt/release-trial/prev/os-{prev_version}',
+            f'/opt/release-trial/{archive_path.name}',
+            version,
+            commit,
+        ],
+        check=False,
+    )
+    if refusal.returncode == 0:
+        raise ReleaseError(
+            'Layout transition refusal FAILED: previous updater accepted an om-layout release '
+            f'(stdout={refusal.stdout!r}, stderr={refusal.stderr!r}).'
+        )
+    refusal_lines = [line.strip() for line in (refusal.stderr or '').splitlines() if line.strip()]
+    if TRANSITION_REFUSAL_SENTENCE not in refusal_lines:
+        raise ReleaseError(
+            'Layout transition refusal did not emit the exact expected sentence '
+            f'(exit {refusal.returncode}): expected {TRANSITION_REFUSAL_SENTENCE!r}, '
+            f'got stderr={refusal.stderr!r}.'
+        )
+
+    integrity_after = dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
+    if 'PASS' not in integrity_after.stdout:
+        raise ReleaseError(
+            f'Post-refusal omctl host update integrity did not report PASS: {integrity_after.stdout.strip()}'
+        )
+    after = _parse_transition_snapshot(
+        dexec(snap_cmd).stdout, label='after', expected_version=prev_version, expect_settings=expect_settings,
+    )
+    if after != before:
+        changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+        raise ReleaseError(
+            f'Layout transition refusal modified the installed host state (changed fields: {", ".join(changed)}).'
+        )
+
+    return {
+        'layout_transition': True,
+        'mode': f'layout-transition-refusal:{prev_version}->{version}',
+        'image': image,
+        'pid1': pid1,
+        'systemd_state': systemd_state,
+        'prev_version': prev_version,
+        'target_version': version,
+        'refusal': {
+            'exit_code': refusal.returncode,
+            'sentence': TRANSITION_REFUSAL_SENTENCE,
+            'same_layout_accepted': True,
+        },
+        'before_after_identical': True,
+        'digests': {
+            'lib_digest': before['lib_digest'],
+            'etc_digest': before['etc_digest'],
+            'settings_sha256': before['settings_sha256'],
+        },
+        'services_unchanged': True,
+        'integrity_before': 'PASS',
+        'integrity_after': 'PASS',
+        'notice': LAYOUT_TRANSITION_NOTICE,
+        'does_not_prove': [
+            'The layout move itself is proved by the practice round with the exact published archive (REHEARSAL.md).',
+        ],
+    }
+
+
 def run_trial(
     archive_path: pathlib.Path,
     *,
@@ -1181,6 +1589,15 @@ def run_trial(
     """Run the throwaway Arch Linux + systemd PID 1 recovery trial and negative control."""
     if not shutil.which('docker'):
         raise ReleaseError('docker is required to run the throwaway Arch container trial.')
+
+    new_layout = _archive_layout(archive_path)
+    if new_layout != 'om':
+        raise ReleaseError(f'Target release archive {archive_path.name} must declare om layout (got {new_layout!r}).')
+    layout_transition = False
+    if prev_archive is not None:
+        if not prev_version:
+            raise ReleaseError('Upgrade trial requires --prev-version alongside --prev-archive.')
+        layout_transition = _is_layout_transition(prev_archive, archive_path)
 
     new_settings, new_settings_raw = _read_archive_settings(archive_path)
     prev_settings, prev_settings_raw = (
@@ -1248,6 +1665,22 @@ def run_trial(
         for user, home in sorted(accounts):
             dexec(['bash', '-c', 'id -u "$1" >/dev/null 2>&1 || useradd -m -d "$2" -s /bin/bash -- "$1"',
                    'trial', user, home])
+
+        if layout_transition:
+            assert prev_archive is not None and prev_version
+            return _trial_layout_transition(
+                dexec=dexec,
+                dcp=dcp,
+                archive_path=archive_path,
+                version=version,
+                commit=commit,
+                prev_archive=prev_archive,
+                prev_version=prev_version,
+                prev_settings_raw=prev_settings_raw,
+                image=image,
+                pid1=pid1,
+                systemd_state=systemd_state,
+            )
 
         dexec(['mkdir', '-p', '/opt/release-trial', '/etc/om'])
 
@@ -1492,6 +1925,7 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
         # 8. Break and repair the command only after testing the original installation.
         _trial_offline_repair(dexec, archive_path, version, commit)
         return {
+            'layout_transition': False,
             'offline_repair': 'saved copy and local archive passed',
             'mode': mode,
             'image': image,
@@ -1631,6 +2065,7 @@ def publish_prerelease(
     tarball_path: pathlib.Path,
     expected_sha256: str,
     notes: str,
+    layout_transition: bool = False,
     api_request: Callable[..., tuple[int, Any]] = _gh_api_request,
 ) -> dict[str, Any]:
     """Confirm absence (HTTP 404), atomically reserve the tag, upload to a draft, verify, then publish.
@@ -1638,6 +2073,8 @@ def publish_prerelease(
     Never treats a transient API error as absence and never lets `gh release create` reuse an
     existing tag pointing at another commit.
     """
+    if layout_transition and LAYOUT_TRANSITION_NOTICE not in notes:
+        notes = f'> **{LAYOUT_TRANSITION_NOTICE}**\n\n{notes}' if notes else f'> **{LAYOUT_TRANSITION_NOTICE}**'
     if parse_tag_number(tag) is None or tag != f'v{version}':
         raise ReleaseError(f'Tag {tag!r} does not match version {version!r}.')
     if not SHA40_RE.fullmatch(sha):
@@ -1979,6 +2416,7 @@ def render_notes(
     prev_tag: str = '',
     headline: str = '',
     release_text: str = '',
+    layout_transition: bool = False,
 ) -> str:
     """Render the release introduction, summary, and full pull request list."""
     num = parse_tag_number(tag)
@@ -2010,7 +2448,10 @@ def render_notes(
         noun = 'pull request' if count == 1 else 'pull requests'
         clean_headline = f'OS {version} bundles {count} merged {noun}.'
 
-    lines = [prev_line, '', clean_headline, '']
+    lines = [prev_line, '']
+    if layout_transition:
+        lines.extend([f'> **{LAYOUT_TRANSITION_NOTICE}**', ''])
+    lines.extend([clean_headline, ''])
     release_text = release_text.strip()
     lines.extend([release_text] if release_text else _automatic_release_sections(ordered_prs))
 
@@ -2269,6 +2710,7 @@ def _cmd_check_publish_gate(args: argparse.Namespace) -> int:
         prev_tag=args.prev_tag,
         installer_files_changed=args.installer_files_changed,
         recovery_install_required=args.recovery_install_required,
+        layout_transition=args.layout_transition,
     )
     print(json.dumps(verdict, sort_keys=True))
     return 0
@@ -2319,6 +2761,26 @@ def _cmd_run_trial(args: argparse.Namespace) -> int:
         prev_version=args.prev_version or None,
         image=args.image,
     )
+    is_transition = bool(result.get('layout_transition'))
+    if args.github_output:
+        _write_github_output(
+            pathlib.Path(args.github_output),
+            {'layout_transition': 'true' if is_transition else 'false'},
+        )
+    if args.summary_out and is_transition:
+        summary_path = pathlib.Path(args.summary_out)
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_block = (
+            '## Layout transition release\n\n'
+            f'> **{LAYOUT_TRANSITION_NOTICE}**\n\n'
+            f"- Previous release `v{result['prev_version']}` refused ordinary update to "
+            f"`v{result['target_version']}` (exit `{result['refusal']['exit_code']}`).\n"
+            '- `/usr/local/lib/ce-dev`, `/etc/ce-dev`, settings, integrity (`PASS`), and container services '
+            'remained identical byte for byte before and after the refused update.\n'
+            '- The move itself is proved by the practice round with this exact published archive (`REHEARSAL.md`).\n'
+        )
+        with summary_path.open('a', encoding='utf-8') as handle:
+            handle.write(summary_block)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
@@ -2328,6 +2790,8 @@ def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
         raise ReleaseError(
             f"Publish requires refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
         )
+    if args.layout_transition not in ('true', 'false', ''):
+        raise ReleaseError(f'Invalid --layout-transition value {args.layout_transition!r}.')
     result = publish_prerelease(
         repo=args.repo,
         tag=args.tag,
@@ -2336,6 +2800,7 @@ def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
         tarball_path=pathlib.Path(args.archive),
         expected_sha256=args.expected_sha256,
         notes=args.notes,
+        layout_transition=(args.layout_transition == 'true'),
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
@@ -2423,6 +2888,12 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
                         prs_by_num[pr['number']] = pr
         prs = [prs_by_num[n] for n in sorted(prs_by_num)]
 
+    layout_transition = bool(args.layout_transition)
+    if not layout_transition and not args.prs_json and args.prev_tag:
+        layout_transition = _is_git_layout_transition(
+            git_dir, f'refs/tags/{args.prev_tag}', f'refs/tags/{args.tag}',
+        )
+
     notes = render_notes(
         repo=args.repo,
         tag=args.tag,
@@ -2431,6 +2902,7 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         prev_tag=args.prev_tag,
         headline=args.headline,
         release_text=release_text,
+        layout_transition=layout_transition,
     )
     if args.out:
         out_path = pathlib.Path(args.out)
@@ -2492,6 +2964,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_trial.add_argument('--prev-archive', default='')
     p_trial.add_argument('--prev-version', default='')
     p_trial.add_argument('--image', default='archlinux:base')
+    p_trial.add_argument('--github-output', default='')
+    p_trial.add_argument('--summary-out', default='')
     p_trial.set_defaults(func=_cmd_run_trial)
 
     p_gate = sub.add_parser('check-publish-gate', help='Verify container trial results before publishing')
@@ -2502,6 +2976,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate.add_argument('--prev-tag', default='')
     p_gate.add_argument('--installer-files-changed', default='')
     p_gate.add_argument('--recovery-install-required', default='')
+    p_gate.add_argument('--layout-transition', default='false')
     p_gate.set_defaults(func=_cmd_check_publish_gate)
 
     p_pub = sub.add_parser('publish-prerelease', help='Reserve tag, upload draft, verify, and publish pre-release')
@@ -2512,6 +2987,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument('--archive', required=True)
     p_pub.add_argument('--expected-sha256', required=True)
     p_pub.add_argument('--notes', required=True)
+    p_pub.add_argument('--layout-transition', default='false')
     p_pub.add_argument('--require-main-ref', action='store_true')
     p_pub.set_defaults(func=_cmd_publish_prerelease)
 
@@ -2549,6 +3025,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_notes.add_argument('--out', default='')
     p_notes.add_argument('--github-output', default='')
     p_notes.add_argument('--site-url', default='')
+    p_notes.add_argument('--layout-transition', action='store_true')
     p_notes.set_defaults(func=_cmd_render_notes)
 
     return ap
