@@ -3279,6 +3279,34 @@ class AtomicSwapTests(unittest.TestCase):
             exch.assert_called_once()
             self.assertEqual((dest / 'VERSION').read_text().strip(), '2.0.0')
 
+    def test_cross_fs_retention_skips_pycache_special_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+            cache_dir = dest / 'lib/__pycache__'
+            cache_dir.mkdir(exist_ok=True)
+            os.mkfifo(cache_dir / 'stall.fifo')
+
+            real_lstat = pathlib.Path.lstat
+
+            def diff_rollback_dev(self_p):
+                st = real_lstat(self_p)
+                if self_p == rollback:
+                    vals = list(st)
+                    vals[stat.ST_DEV] = st.st_dev + 77
+                    return os.stat_result(vals)
+                return st
+
+            with patch.object(pathlib.Path, 'lstat', diff_rollback_dev):
+                self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+            kits = list(rollback.glob('kit-*'))
+            self.assertEqual(len(kits), 1)
+            self.assertFalse((kits[0] / 'lib/__pycache__').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
