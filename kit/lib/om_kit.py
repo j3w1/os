@@ -630,6 +630,39 @@ def release_ref(name):
     return obj['sha']
 
 
+def commit_on_main(commit: str, *, main: str | None = None) -> bool:
+    """True only when `commit` is proven on GitHub's `main` (tip or ancestor). Fails closed on any ambiguity."""
+    if not isinstance(commit, str) or not SHA1.fullmatch(commit):
+        raise ValueError('Expected a full 40-hex commit SHA.')
+    if main is None:
+        main = release_ref('heads/main')
+    elif not isinstance(main, str) or not SHA1.fullmatch(main):
+        raise ValueError('Expected a full 40-hex main commit SHA.')
+    if commit == main:
+        return True
+    data = _release_api(f'compare/{main}...{commit}?per_page=1')
+    if not isinstance(data, dict):
+        raise ValueError('GitHub compare returned a malformed answer.')
+    status = data.get('status')
+    ahead = data.get('ahead_by')
+    behind = data.get('behind_by')
+    base = data.get('base_commit')
+    merge_base = data.get('merge_base_commit')
+    if (status not in ('identical', 'behind', 'ahead', 'diverged')
+            or type(ahead) is not int or ahead < 0
+            or type(behind) is not int or behind < 0
+            or not isinstance(base, dict) or base.get('sha') != main
+            or not isinstance(merge_base, dict)
+            or not isinstance(merge_base.get('sha'), str)
+            or not SHA1.fullmatch(merge_base['sha'])):
+        raise ValueError('GitHub compare returned an incomplete or unexpected answer.')
+    if status == 'identical':
+        return ahead == 0 and behind == 0 and merge_base['sha'] == commit
+    if status == 'behind':
+        return ahead == 0 and behind >= 1 and merge_base['sha'] == commit
+    return False
+
+
 def _release_tag(text):
     if not isinstance(text, str) or not RELEASE_TAG_RE.fullmatch(text):
         raise argparse.ArgumentTypeError('--tag must be a release tag like v0.6.630')

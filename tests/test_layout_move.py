@@ -85,7 +85,7 @@ EXTERNAL = {'ce-edge', 'ce-preview-smoke',
             'ce-browser-profile', 'ce-browser-backup', 'ce-browser-backup-record',
             'ce-dev-analysts', 'ce-dev-managed-question-hook', 'ce-devbox', 'ce_stop'}
 MIGRATION = {'ce-dev', 'ce-editor', 'ce-owner', 'ce-dev-stage-d', 'ce-browser-downloads', 'ce_browser',
-             'ce-browser', 'ce-hermes', 'ce-hermes-build', 'ce-gd', 'ce-secrets', 'ce-om-digest',
+             'ce-browser', 'ce-hermes', 'ce-hermes-build', 'ce-gd', 'ce-om-digest',
              'ce-browser-api', 'ce-dev-', 'ce-dev-phone'}
 PROBES = {'CE-EXAMPLE', 'CE-Browser', 'CE-CSRF', 'CE_STATE_DIR', 'CE-started', 'CE_SETTINGS',
           'ce-edge-1', 'ce-edge-old', 'ce-edge/v2', 'ce-work-board/v9', 'ce-director-tmp'}
@@ -235,7 +235,7 @@ class MoveTests(unittest.TestCase):
         pid = os.getpid()
         started = pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
         points = ['backup', 'access', 'login', 'stop', 'group:old', 'user:old', 'move:' + str(original),
-                  'branch:folder', 'edit:settings', 'files', 'mount', 'install', 'compatibility', 'enable', 'start']
+                  'branch:folder', 'edit:settings', 'files', 'mount', 'install', 'enable', 'start']
         for point in points:
             for phase in ('pending', 'done'):
                 for resume in (True, False):
@@ -248,7 +248,7 @@ class MoveTests(unittest.TestCase):
                                      access=[], home=str(self.root), download_mount=['old', 'new'])
                         actions = {key: Mock() for key in (
                             'backup', 'access', 'quiesce', 'account_move', 'branch', 'edit', 'prepare_files',
-                            'install', 'compatibility', 'control', 'check_access', 'run', 'restore', 'back_preflight')}
+                            'install', 'control', 'check_access', 'run', 'restore', 'back_preflight')}
                         stack.enter_context(patch.multiple(m, **actions))
                         mounts = {'old'}
                         def control(action, units):
@@ -728,7 +728,7 @@ class MoveTests(unittest.TestCase):
         with patch.object(m, 'quiesce', side_effect=lambda _: order.append('stop')), \
                 patch.object(m, 'backup', side_effect=lambda _: order.append('backup')), \
                 patch.object(m, 'om_settings'), patch.object(m, 'prepare_files'), patch.object(m, 'install'), \
-                patch.object(m, 'compatibility'), patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'records', return_value={}), \
                 patch.object(m, 'control'), patch.object(m, 'exists', return_value=False):
             m.forward(state, {})
         self.assertEqual(order, ['stop', 'backup'])
@@ -768,7 +768,7 @@ class MoveTests(unittest.TestCase):
                      access=[], home=str(self.root))
         started_units = []
         with patch.object(m, 'quiesce'), patch.object(m, 'backup'), patch.object(m, 'om_settings'), \
-                patch.object(m, 'prepare_files'), patch.object(m, 'install'), patch.object(m, 'compatibility'), \
+                patch.object(m, 'prepare_files'), patch.object(m, 'install'), \
                 patch.object(m, 'records', return_value={}), \
                 patch.object(m, 'control', side_effect=lambda act, u: started_units.extend(u) if act == 'start' else None), \
                 patch.object(m, 'exists', return_value=False), \
@@ -1201,7 +1201,7 @@ class MoveTests(unittest.TestCase):
         forward_steps = [
             'access', 'login', 'stop', 'backup', 'agents', 'group:old', 'user:old',
             'move:DIR', 'branch:folder', 'edit:settings', 'files', 'mount', 'install',
-            'hermes-config', 'agent-readback', 'compatibility', 'enable', 'start',
+            'hermes-config', 'agent-readback', 'enable', 'start',
         ]
         # 1) Stop just before/during/after every forward step and verify REAL back_preflight + back() complete.
         for step_tpl in forward_steps:
@@ -1269,7 +1269,6 @@ class MoveTests(unittest.TestCase):
                     stack.enter_context(patch.object(m, 'prepare_files', side_effect=fake_prepare))
                     stack.enter_context(patch.object(m, 'install', side_effect=fake_install))
                     stack.enter_context(patch.object(m, 'reconcile_hermes'))
-                    stack.enter_context(patch.object(m, 'compatibility'))
                     stack.enter_context(patch.object(m, 'control', side_effect=fake_control))
                     stack.enter_context(patch.object(m, 'check_access'))
                     stack.enter_context(patch.object(m, 'run', return_value=''))
@@ -1323,7 +1322,7 @@ class MoveTests(unittest.TestCase):
                 cur_branch = ['new']
                 attempted = ['access', 'login', 'stop', 'backup', 'agents', 'group:old', 'user:old',
                              'move:' + str(original), 'branch:folder', 'edit:settings', 'files', 'mount',
-                             'install', 'compatibility', 'enable', 'start']
+                             'install', 'enable', 'start']
                 state = dict(
                     commit='a' * 40, done=list(attempted), attempted=list(attempted),
                     moves=[[str(original), str(target), info.st_dev, info.st_ino]],

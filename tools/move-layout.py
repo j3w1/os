@@ -325,7 +325,6 @@ def preflight(proof):
         check(stat.S_ISDIR(phone_store.lstat().st_mode) and phone_store.resolve() == phone_store,
               f'Unsafe directory: {phone_store}')
         state['phone_store'] = [str(phone_store), '/home/om-phone/store', '/home/om-phone/.os-before-phone-store']
-    check(not exists(Path('/etc/tmpfiles.d/om-neighbour.conf')), 'Neighbour configuration already exists.')
     for kind, names in [('group', GROUPS), ('user', USERS)]:
         for suffix in names:
             old = 'ce-' + suffix
@@ -693,13 +692,6 @@ def prepare_files(state):
     run('systemctl', 'daemon-reload')
 
 
-def compatibility():
-    # The neighbour still consumes /run/ce-secrets after a reboot.
-    config = Path('/etc/tmpfiles.d/om-neighbour.conf')
-    om_manage.atomic(config, 'L /run/ce-secrets - - - - /run/om-secrets\n', 0o644)
-    run('systemd-tmpfiles', '--create', config)
-
-
 def reconcile_hermes():
     import om_hermes
     import om_hermes_paths as hp
@@ -748,7 +740,6 @@ def forward(state, proof):
         once(state, 'hermes-config', reconcile_hermes)
     if state.get('agent_fields'):
         once(state, 'agent-readback', lambda: move_agents.main(state, 'installed'))
-    once(state, 'compatibility', compatibility)
     require(records(state['home'], DATA) == state['records'], 'Saved record count or content changed.')
     units = dict(state['units'])
     once(state, 'enable', lambda: control('enable', [units[u] for u in state['enabled']]))
@@ -1102,11 +1093,6 @@ def back(state):
             control('stop', mount_units)
             require(not os.path.ismount(state['download_mount'][1]), 'New Downloads mount is still busy.')
         once(state, 'back-mount', stop_new_mount)
-    if 'compatibility' in attempted:
-        link = Path('/run/ce-secrets')
-        if link.is_symlink() and os.readlink(link) == '/run/om-secrets':
-            link.unlink()
-        Path('/etc/tmpfiles.d/om-neighbour.conf').unlink(missing_ok=True)
     moved_dirs = tuple(b for _, b, *_ in state['moves'])
     if 'files' in attempted or 'install' in attempted:
         for dest in dict.fromkeys((*state['targets'], '/etc/om/browser-policies/om-browser.json',

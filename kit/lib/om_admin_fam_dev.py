@@ -176,10 +176,22 @@ def _parse_iso_timestamp(value) -> float:
 
 
 def ship_proposal_binding(candidate_sha) -> dict:
-    """Seal the main base or the exact already-merged release from verified Git objects."""
+    """Seal a verified published release (release hosts) or the main base / exact merge (checkout hosts)."""
     import om_kit
     if not isinstance(candidate_sha, str) or not SHA.fullmatch(candidate_sha):
         raise PlanError('ship_candidate', 'A release ship card requires a full 40-hex candidate commit SHA.')
+    if om_kit.release_host():
+        out = release_facts(candidate_sha)
+        plan = out['plan']
+        if out['github_main'] is not True:
+            raise PlanError('not_github_main', plan['commit'][:12] + ' is not on GitHub\'s main ('
+                            + (out['main'][:12] if out['main'] else 'GitHub could not answer')
+                            + '); no ship card was created.')
+        if plan['installed'].get('commit') == plan['commit']:
+            raise PlanError('current', 'OS ' + str(plan['version']) + ' at ' + plan['commit'][:12] + ' is already installed.')
+        rel = plan['release']
+        return {'repo': REPO, 'tag': rel['tag'], 'commit': rel['commit'],
+                'archive_sha256': rel['archive_sha256'], 'manifest_digest': plan['manifest_digest']}
     checkout = om_kit.source_root()
     try:
         base_sha = om_kit.github_main()
@@ -334,6 +346,51 @@ def verify_ship_merge(checkout, merge_sha, ship_binding, *, pr_reader=None) -> d
             'pr': pr['number'], 'merged_at': pr['merged_at']}
 
 
+def verify_ship_release(plan, ship_binding) -> dict:
+    """Verify a published-release ship card binding against the freshly verified release plan."""
+    import om_core as c
+    import om_decisions as decisions
+    import om_kit
+
+    answered_at = ship_binding.get('answered_at') if isinstance(ship_binding, dict) else None
+    answer_date = ship_binding.get('answer_date') if isinstance(ship_binding, dict) else None
+    if not isinstance(ship_binding, dict) or not isinstance(plan, dict) or not isinstance(plan.get('release'), dict):
+        raise PlanError('ship_binding', 'Malformed published-release ship binding or release plan.')
+    keys = set(ship_binding) - {'id'}
+    expected_keys = decisions.SHIP_RELEASE_BINDING_FIELDS | {'answered_at', 'answer_date'}
+    if keys != expected_keys:
+        if {'base', 'candidate'} <= set(ship_binding):
+            raise PlanError('ship_binding', 'This Ship it card uses the old checkout format and does not bind a '
+                            'published release tag, archive checksum and manifest; ask for a new install card.')
+        raise PlanError('ship_binding', 'Malformed published-release ship binding.')
+    if (ship_binding.get('repo') != REPO
+            or not isinstance(ship_binding.get('tag'), str)
+            or not om_kit.RELEASE_TAG_RE.fullmatch(ship_binding['tag'])
+            or not isinstance(ship_binding.get('commit'), str) or not SHA.fullmatch(ship_binding['commit'])
+            or not isinstance(ship_binding.get('archive_sha256'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', ship_binding['archive_sha256'])
+            or not isinstance(ship_binding.get('manifest_digest'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', ship_binding['manifest_digest'])
+            or type(answered_at) not in (int, float) or not math.isfinite(answered_at) or answered_at <= 0
+            or type(answer_date) is not int or answer_date <= 0):
+        raise PlanError('ship_binding', 'Malformed published-release ship binding.')
+    rel = plan['release']
+    if rel.get('tag') != ship_binding['tag']:
+        raise PlanError('tag_mismatch', 'The published release tag does not match this Ship it card.')
+    if plan.get('commit') != ship_binding['commit'] or rel.get('commit') != ship_binding['commit']:
+        raise PlanError('commit_mismatch', 'The published release commit does not match this Ship it card.')
+    if rel.get('archive_sha256') != ship_binding['archive_sha256']:
+        raise PlanError('archive_mismatch', 'The published release archive checksum does not match this Ship it card.')
+    if plan.get('manifest_digest') != ship_binding['manifest_digest']:
+        raise PlanError('manifest_mismatch', 'The published release manifest does not match this Ship it card.')
+    installed_ver = (plan.get('installed') or {}).get('version')
+    inst_key, target_key = c.os_version_key(installed_ver), c.os_version_key(plan.get('version'))
+    if inst_key and (not target_key or target_key < inst_key):
+        raise PlanError('downgrade', 'Refusing to install an older OS release via ship card.')
+    return {'repo': REPO, 'tag': ship_binding['tag'], 'commit': ship_binding['commit'],
+            'archive_sha256': ship_binding['archive_sha256'], 'manifest_digest': ship_binding['manifest_digest']}
+
+
 def _commit_tree(repo, commit) -> str:
     import om_protected_tree as pt
     kind, data = _objects(repo, [commit])[commit]
@@ -455,16 +512,16 @@ def fetch_main(checkout) -> None:
                         + _tail((p.stderr or b'').decode('utf-8', 'replace'))[-160:])
 
 
-def release_facts(sha=None) -> dict:
+def release_facts(sha=None, *, tag=None) -> dict:
     """The data plan of one release install: which commit, over which installed release, path by
-    path, and whether GitHub names it as main. Root-owned code over verified objects; nothing of the
+    path, and whether GitHub names it on main. Root-owned code over verified objects; nothing of the
     candidate runs before it is installed."""
     import om_admin_store as st
     import om_kit
     if om_kit.release_host():
         import om_install
         try:
-            with om_kit.verified_release(commit=sha, admission=True) as record:
+            with om_kit.verified_release(tag, commit=sha, admission=True) as record:
                 paths = om_install.changed_paths(pathlib.Path(record['path']) / 'kit')
                 release = {key: record[key] for key in ('tag', 'version', 'commit', 'archive_name', 'archive_sha256')}
                 plan = dict(commit=record['commit'], version=record['version'], installed=installed_identity(),
@@ -472,9 +529,10 @@ def release_facts(sha=None) -> dict:
                             source_tree=record['source_tree'], diff_error=None,
                             paths=[dict(status=status, path=path) for status, entries in paths.items() for path in entries])
             main = om_kit.release_ref('heads/main')
+            on_main = om_kit.commit_on_main(plan['commit'], main=main)
         except (OSError, ValueError) as exc:
             raise PlanError('github', 'Release not checked: ' + str(exc)[:200]) from None
-        return dict(plan=plan, plan_digest=st.digest(plan), github_main=main == plan['commit'],
+        return dict(plan=plan, plan_digest=st.digest(plan), github_main=on_main,
                     main=main, main_error=None)
     checkout = om_kit.source_root()
     try:
@@ -586,11 +644,18 @@ def plan_release_install(args, ctx) -> dict:
     With a root-sealed `ship_binding`, requires an explicit full merged SHA (no implicit latest or check
     overrides), checked current main, the actual merged release PR, and exact two-parent Git ancestry."""
     ship_binding = (ctx or {}).get('ship_binding')
+    release_tag = None
     if ship_binding is not None:
         if set(args) != {'sha'} or not isinstance(args.get('sha'), str) or not SHA.fullmatch(args['sha']):
             raise PlanError('ship_args', 'A ship release install requires only the exact merged 40-hex commit sha; '
                             'implicit latest main and check overrides are refused.')
-    out = release_facts(args.get('sha'))
+        import om_kit
+        if om_kit.release_host() and isinstance(ship_binding, dict) and {'base', 'candidate'} <= set(ship_binding):
+            raise PlanError('ship_binding', 'This Ship it card uses the old checkout format and does not bind a '
+                            'published release tag, archive checksum and manifest; ask for a new install card.')
+        if isinstance(ship_binding, dict) and isinstance(ship_binding.get('tag'), str):
+            release_tag = ship_binding['tag']
+    out = release_facts(args.get('sha'), tag=release_tag)
     plan = out['plan']
     if args.get('plan_digest') and out['plan_digest'] != args['plan_digest']:
         raise PlanError('plan_changed', 'The plan for ' + plan['commit'][:12] + ' is now ' + out['plan_digest']
@@ -615,15 +680,11 @@ def plan_release_install(args, ctx) -> dict:
                            'consequence).'))
     ship = None
     if ship_binding is not None:
-        import om_kit
-        checkout = om_kit.source_root()
-        try:
-            ship = verify_ship_merge(checkout, plan['commit'], ship_binding)
-        except PlanError as error:
-            # Archive planning needs no Git objects. Only the card's ancestry check does.
-            if 'release' not in plan or error.code != 'commit_unreadable':
-                raise
-            fetch_main(checkout)
+        if 'release' in plan:
+            ship = verify_ship_release(plan, ship_binding)
+        else:
+            import om_kit
+            checkout = om_kit.source_root()
             ship = verify_ship_merge(checkout, plan['commit'], ship_binding)
     return {'commit': plan['commit'], 'version': plan['version'], 'installed': plan['installed'],
             'paths': len(plan['paths']), 'plan_digest': out['plan_digest'],
@@ -710,7 +771,8 @@ def _protected(commit, origin, before_verify=None, *, release=None, maintenance=
             if not maintenance and not isinstance(release, dict):
                 raise ValueError('Missing release proof. Plan the install again.')
             installed = om_kit.installed_release()
-            tag = 'v' + installed['version'] if maintenance and installed.get('version') else None
+            tag = ('v' + installed['version'] if maintenance and installed.get('version')
+                   else release.get('tag') if isinstance(release, dict) else None)
             record = copies.enter_context(om_kit.verified_release(tag, commit=commit, expected=release, persist=True))
             if maintenance and (record['base'] != installed or not om_kit.release_matches(record, installed)):
                 raise ValueError('Maintenance requires the exact installed release.')
@@ -856,9 +918,15 @@ def _release_install(step, copies):
                             release=facts.get('release'), copies=copies)
     else:
         record = _protected(commit, 'planned ' + str(step.get('op')), release=facts.get('release'), copies=copies)
+    ship = facts.get('ship')
     if 'release' in facts and (record.get('manifest_digest') != facts.get('manifest_digest')
                                or record.get('source_tree') != facts.get('source_tree')
-                               or installed_identity() != facts.get('installed')):
+                               or installed_identity() != facts.get('installed')
+                               or (isinstance(ship, dict) and 'tag' in ship and (
+                                   record.get('tag') != ship.get('tag')
+                                   or record.get('commit') != ship.get('commit')
+                                   or record.get('archive_sha256') != ship.get('archive_sha256')
+                                   or record.get('manifest_digest') != ship.get('manifest_digest')))):
         raise StepError('plan_changed', 'Release or installed identity changed. Plan again.')
     rc, tail = _apply_from(record, step, ('INSTALL',), (), _timeout('dev.release.install'))
     now, tx = installed_identity(), _transaction()

@@ -89,12 +89,10 @@ def launcher_binding(op, cap, step):
             or not unit.startswith(adm.unit_prefix(cap)) or step.get('credentials') != credentials):
         return None
     if actor == 'owner-card' and cap.id == 'dev.release.install' and cap.profile == 'root':
-        from om_decisions import SHIP_BINDING_FIELDS, SHIP_RECEIPT_FIELDS
+        from om_decisions import valid_ship_card_keys
 
         ship = op.get('ship_card')
-        required_keys = SHIP_BINDING_FIELDS | SHIP_RECEIPT_FIELDS
-        if (kind is not None or not isinstance(ship, dict)
-                or ship.keys() not in (required_keys, required_keys | {'merge'})):
+        if kind is not None or not valid_ship_card_keys(ship):
             return None
         return st.digest({'schema': 'ce-launcher-ship/v1',
             'operation': {key: op.get(key) for key in (

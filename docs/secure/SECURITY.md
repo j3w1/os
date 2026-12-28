@@ -731,7 +731,11 @@ application error or claiming no change.
     to the configured owner account, the epoch is current and administration runs, the tap is within its
     window (15 minutes for ordinary cards; 24 hours for a ship card), the card is unused and was not
     withdrawn or replaced, and the sealed operation still validates against the current list, including its
-    waiting time. For a ship card, root also verifies the complete paginated PR list (failing closed if
+    waiting time. For a ship card on a published-release host, root binds and rechecks the release tag,
+    commit SHA, archive SHA-256 and manifest digest directly before install, verifies the GitHub build attestation
+    and passing checks on that exact commit, proves via GitHub compare that the commit is on `main` (tip or
+    ancestor, failing closed on any other status or mismatched merge base), and refuses old checkout-format cards.
+    On a legacy checkout host, root also verifies the complete paginated PR list (failing closed if
     incomplete or ambiguous) and that the merged SHA is checked current `main` with exact
     two-parent Git ancestry with the approved base and the exact candidate.
     A pre-merge `Ship it` tap must strictly precede the PR's canonical UTC or strict RFC-3339 `merged_at`.
@@ -1937,7 +1941,13 @@ OS and the exact protected checkout copy on legacy hosts. The `host admin` SSH p
 `main` flow, j3w1's own owner SSH apply is `omctl host update plan` and
 `sudo omctl host update apply --commit FULL_COMMIT`. Hermes cannot start `dev.release.install`.
 
-For the Director's ship confirmation card (`dev.release.install`), root seals the operation,
+For the Director's ship confirmation card (`dev.release.install`) on a host that installs published OS
+releases, root seals the operation, repository (`j3w1/os`), published release tag, commit SHA, archive SHA-256
+and manifest digest before delivery in one sealed question. Post-merge admission verifies that the tag still
+points to that commit, that the commit is on GitHub's `main` (tip or ancestor via GitHub compare, failing closed
+on any other status or ambiguous reply), that build attestation and checks on that exact commit pass, and that
+the archive SHA-256 and manifest digest still match; all four bound values are checked again directly before
+the install, and old checkout-format cards are refused. On a legacy checkout host, root seals the operation,
 repository (`j3w1/os`), full candidate SHA and approved upstream `main` base before
 delivery in one sealed question. Ordinary questions confer no installation authority. A tap has no
 effect until the post-merge request. Post-merge admission requires an explicit full merged SHA matching

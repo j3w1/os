@@ -42,6 +42,7 @@ CONFIRM_TAP_SECONDS = 900      # an Approve tap older than this admits nothing
 SHIP_CAPABILITY = 'dev.release.install'
 SHIP_REPO = 'j3w1/os'
 SHIP_BINDING_FIELDS = frozenset({'repo', 'base', 'candidate'})
+SHIP_RELEASE_BINDING_FIELDS = frozenset({'repo', 'tag', 'commit', 'archive_sha256', 'manifest_digest'})
 SHIP_RECEIPT_FIELDS = frozenset({'id', 'answered_at', 'answer_date'})
 SHIP_OPTIONS = ['Ship it', 'Decline']
 SHIP_TAP_SECONDS = DAY         # Ship it stays eligible across PR review and merge
@@ -55,6 +56,7 @@ REASON = re.compile(r'[\x20-\x7e]{1,200}\Z')           # the agent's one line: p
 _SHA = re.compile(r'[0-9a-f]{40}\Z')
 _HEX64 = re.compile(r'[0-9a-f]{64}\Z')
 _SHA256_REF = re.compile(r'sha256:[0-9a-f]{64}\Z')
+_RELEASE_TAG = re.compile(r'v(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\Z')
 
 
 def _role_options(args):
@@ -269,6 +271,21 @@ def is_ship_confirm(row) -> bool:
             and value.get('capability') == SHIP_CAPABILITY)
 
 
+def is_ship_release_binding(binding) -> bool:
+    """True when `binding` has the exact published-release ship keys (with or without receipt fields)."""
+    return isinstance(binding, dict) and (set(binding) == SHIP_RELEASE_BINDING_FIELDS
+                                          or set(binding) == SHIP_RELEASE_BINDING_FIELDS | SHIP_RECEIPT_FIELDS)
+
+
+def valid_ship_card_keys(ship) -> bool:
+    """True when an operation's `ship_card` has exact keys for a checkout or published-release ship card."""
+    if not isinstance(ship, dict):
+        return False
+    checkout = SHIP_BINDING_FIELDS | SHIP_RECEIPT_FIELDS
+    release = SHIP_RELEASE_BINDING_FIELDS | SHIP_RECEIPT_FIELDS
+    return ship.keys() in (checkout, checkout | {'merge'}, release)
+
+
 def confirm(value):
     """Validate one sealed confirm decision: exactly a listed operation, root's own effect text, a quoted reason."""
     fields = {'type', 'capability', 'args', 'effect', 'reason', 'proposer', 'binding'}
@@ -315,13 +332,23 @@ def confirm(value):
             text(item, 100)
     elif capability == SHIP_CAPABILITY:
         binding = value['binding']
-        keys = SHIP_BINDING_FIELDS | {'merge'} if isinstance(binding, dict) and 'merge' in binding else SHIP_BINDING_FIELDS
-        exact(binding, keys)
-        commits = [binding[key] for key in keys - {'repo'}]
-        if (binding['repo'] != SHIP_REPO or binding['candidate'] != args['sha']
-                or any(not isinstance(sha, str) or _SHA.fullmatch(sha) is None for sha in commits)
-                or len(set(commits)) != len(commits)):
-            raise Refused('Malformed release ship binding.')
+        if isinstance(binding, dict) and 'tag' in binding:
+            exact(binding, SHIP_RELEASE_BINDING_FIELDS)
+            if (binding['repo'] != SHIP_REPO
+                    or not isinstance(binding['tag'], str) or _RELEASE_TAG.fullmatch(binding['tag']) is None
+                    or not isinstance(binding['commit'], str) or _SHA.fullmatch(binding['commit']) is None
+                    or binding['commit'] != args['sha']
+                    or not isinstance(binding['archive_sha256'], str) or _HEX64.fullmatch(binding['archive_sha256']) is None
+                    or not isinstance(binding['manifest_digest'], str) or _HEX64.fullmatch(binding['manifest_digest']) is None):
+                raise Refused('Malformed release ship binding.')
+        else:
+            keys = SHIP_BINDING_FIELDS | {'merge'} if isinstance(binding, dict) and 'merge' in binding else SHIP_BINDING_FIELDS
+            exact(binding, keys)
+            commits = [binding[key] for key in keys - {'repo'}]
+            if (binding['repo'] != SHIP_REPO or binding['candidate'] != args['sha']
+                    or any(not isinstance(sha, str) or _SHA.fullmatch(sha) is None for sha in commits)
+                    or len(set(commits)) != len(commits)):
+                raise Refused('Malformed release ship binding.')
     elif is_drain_operation(capability, args):
         drain = value['binding']
         if not isinstance(drain, dict):
@@ -440,6 +467,18 @@ def confirm_text(value):
     why_label = '\nWhy: ' if is_recover else "\nWhy (the agent's words): "
     if value['capability'] == SHIP_CAPABILITY:
         ship = value['binding']
+        if is_ship_release_binding(ship):
+            version = ship['tag'][1:]
+            effect = (f'Install published OS release {version} ({ship["tag"]}, commit {ship["commit"][:12]}) '
+                      f'once on {c.DEV_HOST} after the release checks pass.')
+            return (proposer_words(value['proposer']) + ' asks: ' + effect
+                    + '\nRepository: ' + ship['repo']
+                    + '\nPublished release: ' + version + ' (' + ship['tag'] + ')'
+                    + '\nCommit: ' + ship['commit'][:12] + ' (' + ship['commit'] + ')'
+                    + '\nArchive SHA-256: ' + ship['archive_sha256']
+                    + '\nManifest SHA-256: ' + ship['manifest_digest']
+                    + '\nOperation: ' + operation_line(value['capability'], value['args'])
+                    + "\nWhy (the agent's words): " + json.dumps(value['reason'], ensure_ascii=True))
         effect = (f'Approve installation only for this merged release, once on {c.DEV_HOST} after the release checks pass.'
                   if 'merge' in ship else value['effect'])
         return (proposer_words(value['proposer']) + ' asks: ' + effect
@@ -642,15 +681,22 @@ def confirm_notice(row):
         head = 'j3w1 approved your ' + card + ', but nothing ran: ' + row['confirm_refused']
     elif is_ship_confirm(row) and row.get('answer') == 'Ship it':
         ship = value['binding']
-        head = 'j3w1 approved your ' + card + ' for candidate ' + ship['candidate'] + ' on main base ' + ship['base']
-        if 'merge' in ship:
-            head += ('. This approval covers installation only. Nothing ran yet. After checking the release gate, '
-                     'request dev.release.install with SHA '
-                     + ship['merge'] + ' and authority {"request": "' + row['id'] + '"}.')
+        if is_ship_release_binding(ship):
+            head = ('j3w1 approved your ' + card + ' for published release ' + ship['tag']
+                    + ' at commit ' + ship['commit']
+                    + '. This approval covers installation only. Nothing ran yet. After checking the release gate, '
+                    + 'request dev.release.install with SHA ' + ship['commit']
+                    + ' and authority {"request": "' + row['id'] + '"}.')
         else:
-            head += ('. Nothing ran yet. Run the release checks, merge the release PR, then request '
-                     'dev.release.install with the exact merged SHA '
-                     'and authority {"request": "' + row['id'] + '"}.')
+            head = 'j3w1 approved your ' + card + ' for candidate ' + ship['candidate'] + ' on main base ' + ship['base']
+            if 'merge' in ship:
+                head += ('. This approval covers installation only. Nothing ran yet. After checking the release gate, '
+                         'request dev.release.install with SHA '
+                         + ship['merge'] + ' and authority {"request": "' + row['id'] + '"}.')
+            else:
+                head += ('. Nothing ran yet. Run the release checks, merge the release PR, then request '
+                         'dev.release.install with the exact merged SHA '
+                         'and authority {"request": "' + row['id'] + '"}.')
     elif row.get('answer') == 'Decline':
         head = 'j3w1 declined your ' + card + '; nothing ran.'
     else:
