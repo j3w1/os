@@ -103,21 +103,21 @@ class YoloCapabilityTests(unittest.TestCase):
                                   'body_editors': True}, CTX)
 
     def test_body_editors_paginate_and_compare_both_owner_login_and_numeric_id(self):
-        step = {'owner': support.c.OWNER, 'owner_id': 77}
+        step = {'owner': support.c.GITHUB_USER, 'owner_id': 77}
         issue = {'node_id': 'fixture-node', 'body': 'scope'}
         def reply(editors, next_page=False, cursor=None, total=3):
             return (200, {}, {'data': {'node': {'body': 'scope', 'userContentEdits': {
                 'nodes': [{'editor': editor, 'editedAt': '2026-10-19T00:00:00Z', 'deletedAt': None} for editor in editors],
                 'totalCount': total, 'pageInfo': {'hasNextPage': next_page, 'endCursor': cursor}}}}})
-        pages = [reply([{'login': support.c.OWNER, 'databaseId': 77}], True, 'page2'),
-                 reply([{'login': support.c.OWNER, 'databaseId': 78}, {'login': 'agent' if support.c.OWNER != 'agent' else 'agent2', 'databaseId': 77}])]
+        pages = [reply([{'login': support.c.GITHUB_USER, 'databaseId': 77}], True, 'page2'),
+                 reply([{'login': support.c.GITHUB_USER, 'databaseId': 78}, {'login': 'agent' if support.c.GITHUB_USER != 'agent' else 'agent2', 'databaseId': 77}])]
         with patch.object(github, 'gh', side_effect=pages) as read:
             rows = github.body_editors(step, 'fixture', issue)
         self.assertEqual([r['owner'] for r in rows], [True, False, False])
         self.assertEqual(read.call_args_list[1].args[3]['variables']['after'], 'page2')
 
     def test_unavailable_incomplete_changed_and_hidden_edit_history_fail_closed(self):
-        step = {'owner': support.c.OWNER, 'owner_id': 77}
+        step = {'owner': support.c.GITHUB_USER, 'owner_id': 77}
         issue = {'node_id': 'fixture-node', 'body': 'scope'}
         base = {'data': {'node': {'body': 'scope', 'userContentEdits': {'nodes': [], 'totalCount': 0,
                 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}
@@ -130,7 +130,7 @@ class YoloCapabilityTests(unittest.TestCase):
                 github.body_editors(step, 'fixture', issue)
         hidden = copy.deepcopy(base)
         edits = hidden['data']['node']['userContentEdits']
-        edits.update(nodes=[{'editor': {'login': support.c.OWNER, 'databaseId': 77},
+        edits.update(nodes=[{'editor': {'login': support.c.GITHUB_USER, 'databaseId': 77},
                              'editedAt': '2026-10-19T00:00:00Z', 'deletedAt': '2026-10-19T01:00:00Z'}], totalCount=1)
         with patch.object(github, 'gh', return_value=(200, {}, hidden)):
             self.assertFalse(github.body_editors(step, 'fixture', issue)[0]['owner'])

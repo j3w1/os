@@ -27,7 +27,7 @@ POD_022 = pathlib.Path(__file__).resolve().parent / 'fixtures/pod-022'
 
 RUN = 'run_00000000beef'
 FAKE_KEY = 'sk-' + 'A' * 40
-OWNER = {'login': adm.c.OWNER, 'github_id': 1000001}
+OWNER = {'login': adm.c.GITHUB_USER, 'github_id': 1000001}
 #: What the relay answers for ingress.get: the owner's latest Telegram message (no text, its digest).
 MESSAGE = {'update_id': 900, 'message_id': 77, 'date': 1790000000, 'text_sha256': 'a' * 64, 'reply_to': None}
 

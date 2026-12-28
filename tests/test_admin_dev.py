@@ -174,7 +174,7 @@ class DevCase(unittest.TestCase):
 
     def step(self, capability, args, facts=None, op='op-0123456789ab'):
         return {'op': op, 'n': 1, 'capability': capability, 'args': args, 'facts': facts, 'plan_digest': 'sha256:x',
-                'owner': c.OWNER}
+                'owner': c.GITHUB_USER}
 
 
 # ---------- what a release changes, from verified objects ----------
