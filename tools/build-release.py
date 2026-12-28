@@ -2883,7 +2883,7 @@ for unit_name in ('om-gov.slice', 'om-gov-credential.socket', 'om-gov-credential
     dest.write_text((templates / unit_name).read_text(encoding='utf-8'), encoding='utf-8')
 subprocess.run(['systemctl', 'daemon-reload'], check=True)
 c.atomic(c.CONFIG, json.dumps({'repos': [], 'writable_profiles': []}) + '\n', mode=0o644)
-c.atomic(om_admin.POLICY, json.dumps({'schema_version': 1, 'owner': {'login': c.OWNER, 'github_id': 1}}) + '\n', mode=0o644)
+c.atomic(om_admin.POLICY, json.dumps({'schema_version': 1, 'owner': {'login': c.GITHUB_USER, 'github_id': 1}}) + '\n', mode=0o644)
 subprocess.run(['/usr/bin/python3', '-I', '/usr/local/lib/om/bin/om-admin-settle', '--init'], check=True)
 store = st.Store()
 
