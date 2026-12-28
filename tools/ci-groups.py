@@ -66,7 +66,7 @@ GROUPS = {
         test_password_manager test_pins test_pm_api test_pm_certs test_pm_cli test_pm_csv test_pm_integration
         test_pm_integration_admin test_pm_preserve test_pm_store test_pm_sync test_policy test_polkit
         test_redact test_request_retirement test_secrets test_secrets_access_289 test_secrets_admission
-        test_secrets_broker test_secrets_setup test_send_guard test_settings test_settings_a_compared test_settings_b1_help_caps test_settings_b2_cards_cli test_settings_b2b_names test_settings_browser_guide test_settings_container_trial test_settings_e2_e3 test_settings_generators test_settings_home_paths test_settings_home_system test_settings_nonrisk_names test_settings_owner_words test_settings_step2a test_settings_texts_1 test_settings_texts_2 test_settings_texts_3 test_settings_texts_4 test_settings_texts_5 test_settings_time_zone_home test_tasks_ask
+        test_secrets_broker test_secrets_setup test_send_guard test_settings test_settings_a_compared test_settings_b1_help_caps test_settings_b2_cards_cli test_settings_b2b_names test_settings_browser_guide test_settings_c1_list test_settings_container_trial test_settings_e2_e3 test_settings_generators test_settings_home_paths test_settings_home_system test_settings_nonrisk_names test_settings_owner_words test_settings_step2a test_settings_texts_1 test_settings_texts_2 test_settings_texts_3 test_settings_texts_4 test_settings_texts_5 test_settings_time_zone_home test_tasks_ask
         test_telegram_relay test_two_messages_1302 test_vault test_vault_cli
     """.split(),
     'Install, Windows & tools': """
@@ -135,6 +135,45 @@ def summary(row, output=None):
             print('<pre>' + html.escape('\n'.join(items)) + '</pre>\n', file=output)
 
 
+def verify_test_coverage(
+    planned_all, started_all, skipped_rows, *, baseline_skipped=None, baseline_planned=None, modules=None
+):
+    """Check planned vs started/skipped test IDs by exact name (and reject missing planned tests or extra skips)."""
+    skipped_ids = [item['id'] for item in skipped_rows]
+    for label, ids in (('planned', planned_all), ('started', started_all), ('skipped', skipped_ids)):
+        if len(ids) != len(set(ids)):
+            raise SystemExit(f'Duplicate {label} test IDs in inventory')
+    whole_skipped = {tid for tid in skipped_ids if '@' not in tid}
+    subtest_skipped = {tid for tid in skipped_ids if '@' in tid}
+    started_set = set(started_all)
+    planned_set = set(planned_all)
+    if baseline_planned is not None:
+        mod_set = set(modules) if modules is not None else None
+        expected_planned = {
+            tid for tid in baseline_planned if mod_set is None or tid.split('.', 1)[0] in mod_set
+        }
+        omitted = sorted(expected_planned - planned_set)
+        if omitted:
+            raise SystemExit(
+                f'Normal-run planned test(s) omitted under second settings ({len(omitted)}): '
+                + ', '.join(omitted[:10])
+            )
+    if started_set | whole_skipped != planned_set:
+        missing = sorted(planned_set - (started_set | whole_skipped))
+        extra = sorted((started_set | whole_skipped) - planned_set)
+        raise SystemExit(
+            f'Planned vs started/skipped test inventory mismatch (missing={missing[:10]}, extra={extra[:10]})'
+        )
+    if not all(tid.partition('@')[0] in started_set for tid in subtest_skipped):
+        raise SystemExit('Skipped subtest parent missing from started tests')
+    if baseline_skipped is not None:
+        extra_skips = sorted(set(skipped_ids) - set(baseline_skipped))
+        if extra_skips:
+            raise SystemExit('Tests skipped only under second settings: ' + ', '.join(extra_skips))
+    ran_ids = sorted(tid for tid in started_all if tid not in whole_skipped)
+    return ran_ids, whole_skipped, skipped_ids
+
+
 def inventory(root, out, expected, attempts=None):
     check_groups(GROUPS, expected)
     out.mkdir(parents=True, exist_ok=True)
@@ -151,18 +190,7 @@ def inventory(root, out, expected, attempts=None):
         skipped_rows.extend(row['skipped_tests'])
     if modules != expected:
         raise SystemExit(f'Test inventory mismatch {sorted(modules ^ expected)}')
-    skipped_ids = [item['id'] for item in skipped_rows]
-    for label, ids in (('planned', planned_all), ('started', started_all), ('skipped', skipped_ids)):
-        if len(ids) != len(set(ids)):
-            raise SystemExit(f'Duplicate {label} test IDs in inventory')
-    whole_skipped = {tid for tid in skipped_ids if '@' not in tid}
-    subtest_skipped = {tid for tid in skipped_ids if '@' in tid}
-    started_set = set(started_all)
-    if started_set | whole_skipped != set(planned_all):
-        raise SystemExit('Planned vs started/skipped test inventory mismatch')
-    if not all(tid.partition('@')[0] in started_set for tid in subtest_skipped):
-        raise SystemExit('Skipped subtest parent missing from started tests')
-    ran_ids = sorted(tid for tid in started_all if tid not in whole_skipped)
+    ran_ids, _whole_skipped, skipped_ids = verify_test_coverage(planned_all, started_all, skipped_rows)
     (out / 'tests-ran.txt').write_text('\n'.join(ran_ids) + '\n')
     (out / 'tests-planned.txt').write_text('\n'.join(sorted(planned_all)) + '\n')
     (out / 'tests-skipped.json').write_text(

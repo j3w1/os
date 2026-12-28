@@ -46,7 +46,7 @@ native and owner-consent acceptance remain separate gates. Use synthetic values 
 
 **Source, relay and readback.**
 
-1. SOURCE BEFORE STATEMENT. Model and effort come from the seat process (--model/--effort in /proc/PID/cmdline) or Orca agentIdentity, never a tab title, brief or memory. Routes come from PROFILES.md, read at that moment. Times in China time. Say "confirmed" only when nothing contradicts it; otherwise say "likely".
+1. SOURCE BEFORE STATEMENT. Model and effort come from the seat process (--model/--effort in /proc/PID/cmdline) or Orca agentIdentity, never a tab title, brief or memory. Routes come from PROFILES.md, read at that moment. Show times in the time zone of the owner (setting `time_zone`). Say "confirmed" only when nothing contradicts it; otherwise say "likely".
 2. RELAY UNCHANGED, EVERY HOP. The owner's words first, verbatim. Add only mechanics that OS enforces or a written rule demands, labelled as yours, with its source, at the earliest point it allows (e.g. "next idle turn", never "end of job"). Any other limit, delay or exception, or a clash with a written rule: ask your lead (lead: a card to the owner). Never choose silently.
 3. A RULE-END RELAY NAMES THE SEATS. When a rule ends, list each live seat it affects (from the process) and its target, and get an ack that repeats the list.
 4. READ BACK. At your next wake after any change to a seat, re-read the primary source and report any difference.
@@ -886,7 +886,7 @@ Reuse or refactor existing work that meets the goal. Plans name what they reuse,
 4. Only a date or an outside event stays a waiting issue, with a typed Wait comment.
 
 **Wait labels and typed Wait comments (issue handling).** A waiting issue has one wait or hold label and a typed Wait comment:
-- `wait:date` — waits for a specific date (China time, named in the Wait comment).
+- `wait:date` — waits for a specific date (local time, named in the Wait comment).
 - `wait:upstream` — waits on Orca, Hermes or another outside tool (names the upstream issue or release).
 - `wait:event` — waits on the next reboot, the next host update, or real use (names the event and the check).
 - `on-hold:owner` — unchanged; only the owner lifts separate owner holds. For stop-created holds applied under [Standing rules](#standing-rules) rule 5, record the stop basis in the issue comment; when the stop ends, the lead verifies from the issue comments that no separate owner hold is active before removing the label (if one is active, keep `on-hold:owner`).
@@ -897,7 +897,7 @@ The small root-owned work overview contains one task line (title, project, state
 programme order and remaining merge/install/restart-or-drain/live-check/closure steps. Leads
 update task lines and requirement-bound decisions; Director updates programmes and capacity.
 Nothing updates a programme on its own, so each programme line says when it was last updated
-(China time); Hermes presents a programme line as of that date, never as current.
+(local time); Hermes presents a programme line as of that date, never as current.
 Each decision records the decision, reason and owner message or requirement. New requirements
 stale old decisions until incorporated. These are judgments, never transcripts or secrets.
 
@@ -1061,7 +1061,7 @@ if clicked during a read. When the monitor found an objective without a Run, lat
 the page visible. The monitor's source time remains available in the time indicator.
 An Open issue without an objective names the lead who plans it or says no lead was recorded. A Working
 objective names the next action and actor from its Pod phase and any work record for the same objective,
-worktree and Run. A collapsed Work row shows its opened and changed dates in short China time, GitHub's
+worktree and Run. A collapsed Work row shows its opened and changed dates in short local time, GitHub's
 explicit Why when available, and any verified holder and route. A work report shows its own time alongside
 the phase record. A Blocked report shows its reason, blocker and next step when recorded. Silent since shows
 when OS first verified the exact open Pod coordinator's pane was idle or had ended. An ended pane needs

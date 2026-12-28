@@ -674,8 +674,9 @@ changes and gaps over 30 minutes, rejecting unknown identity, and never duplicat
 mounts), `om-monitor` computes a per-mount disk-full forecast (`dev/disk-forecast:<path>`, WARN when
 under 7 days after at least 4 fresh observations spanning at least 1 hour) and publishes both the
 forecast and a daily off-peak space scan to `/run/om-admin/om/monitor-storage.json` (mode `0640`,
-owned by `root` and the primary group of the configured Linux user). The daily scan runs once per
-China calendar day (03:00–06:00 China time) in an isolated
+owned by `root` and the primary group of the configured Linux user). Report scan times
+in the time zone of the owner (setting `time_zone`). The monitor runs the scan once per calendar day
+in its fixed 03:00–06:00 window at UTC+8. It uses an isolated
 low-priority (`nice 19`) owner-credential subprocess with a hard 15 s wall-clock timeout and bounded
 output/entry/inode caps, covering each distinct mount among `/`, `/home`, and `/boot` (shared mounts
 deduplicated and labeled). It traverses fixed mount roots via `O_DIRECTORY|O_NOFOLLOW` dirfds and
@@ -721,7 +722,7 @@ jobs are live.
 ## Restart window plan
 
 Record the window name, lead, Director, target versions and checks owed for each issue.
-For each step, record China time, operation ID where applicable, result and evidence location.
+For each step, record local time, operation ID where applicable, result and evidence location.
 Stop on a failed or uncertain check and record what remains open.
 
 1. **Freeze and take the baseline.** Check that no other maintenance is in progress.
@@ -1355,8 +1356,8 @@ return `false` for `restart_ok` and explain why in the `reasons` array of string
 
 ## OS evening release
 
-**Cut release** runs automatically on GitHub every day at 19:05 China time (`11:05` UTC,
-from `main` only) and can still be started by hand from `main` (including with `dry_run: true`).
+GitHub schedules the upstream **Cut release** workflow daily at `11:05 UTC` from `main` only.
+You can still start it by hand from `main` (including with `dry_run: true`).
 Manual and scheduled Cuts share one concurrency group so two Cuts never run at once.
 Nothing depends on an exact start time: if GitHub starts late or skips a day, the next Cut
 bundles everything merged to `main` since the last release tag.

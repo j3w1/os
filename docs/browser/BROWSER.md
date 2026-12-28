@@ -131,7 +131,7 @@ visible memory when a release writes it:
   Round down to whole GiB, with a minimum of 4 and a maximum of 16.
 - `MemoryHigh` is 1 GiB below that. `TasksMax` is 8192.
 
-With 62.8 GiB visible, the main browser gets 8 GiB soft and 9 GiB hard. A second instance gets
+For example, with 62.8 GiB visible, the main browser gets 8 GiB soft and 9 GiB hard. A second instance gets
 6 GiB soft and 7 GiB hard. With 80 GiB visible, the main browser gets 11 GiB soft and 12 GiB hard. The
 limits are ceilings, not reservations. `OOMPolicy=continue` keeps the browser running when the kernel
 kills one renderer for memory: that tab shows as crashed.
@@ -139,7 +139,7 @@ kills one renderer for memory: that tab shows as crashed.
 At the soft limit the kernel cannot free page memory (there is no swap), so it brakes every process in the slice:
 the session bus, the desktop and the controller stall too, and the engine may not connect. To act before that,
 `omctl host check` warns with `browser-memory:browser` from 75% of the soft limit (6 of
-8 GiB on the 62.8 GiB host), counting only memory the kernel cannot free. Watch reports it 20 to 30
+8 GiB on a 62.8 GiB host), counting only memory the kernel cannot free. Watch reports it 20 to 30
 minutes after it is reached, so a browser that fills faster stalls first. Close heavy tabs in the viewer.
 
 ### The sandbox around Chromium
@@ -1222,8 +1222,9 @@ the owner's terminal sessions, and has no state of its own:
   `<name>.part` and given its name only when complete, `name (1).ext` when the name is taken; it never
   replaces a file, and one that ends early is removed.
 - **Workboard** (`/`): the Workboard page, with Work (`/`), Agents (`/agents`), Releases (`/releases`), Steps (`/steps`) and Usage (`/usage`) tabs (old `/work` and `/om` addresses redirect to these top-level paths),
-  copyable owner steps, filters and China-time readings. The page refreshes OS's existing record projection
-  and current steps through the owner read socket. The authenticated document shows the monitor's last observation
+  copyable owner steps and filters. Show readings in the time zone of the owner (setting `time_zone`).
+  The page refreshes OS's existing record projection and current steps through the owner read socket.
+  The authenticated document shows the monitor's last observation
   time and a sample of the observed Work → Now rows. The Now read starts after that paint, while its styles and renderer load.
   The preview stays visible until the interactive view is ready. Other tabs, lanes and details request the full board on demand.
   The browser fetches the other tabs' renderer modules and full styles when needed. Versioned
@@ -1673,17 +1674,18 @@ mv ~/.local/share/om-browser/session ~/.local/share/om-browser/session.after-upg
 cp -a "$copy"/profile ~/.local/share/om-browser/profiles/"$USER"
 cp -a "$copy"/session ~/.local/share/om-browser/session
 mkdir -m 700 ~/.local/share/om-browser/session/cache
-sudo pacman -U /var/cache/pacman/pkg/chromium-"$version"-*.pkg.tar.zst
-sudo omctl host browser start apply
+sudo pacman -U /var/cache/pacman/pkg/chromium-"$version"-*.pkg.tar.zst && sudo omctl host browser start apply
 ```
 
-Without the older package, the launcher refuses the restored profile (exit 14): keep the newer Chromium and
-the damaged profile aside, or restore a backup instead. The copy is on the same disk as the profile: it undoes
-an upgrade, it is not a backup.
+If the package installation fails or you cancel it, leave the browser stopped
+and keep the damaged profile aside. Install the matching package before starting the browser, or
+restore a backup instead. Exit 14 guards only against Chromium older than the restored profile's
+`Last Version`. A newer Chromium can migrate the profile again. The rollback copy is on the same
+disk as the profile and cannot replace a backup.
 
 ### What preservation does not cover
 
-- A profile under `/home`, its rollback copy and a file on the same disk are not backups; only an encrypted
+- A profile under `<home>`, its rollback copy and a file on the same disk are not backups; only an encrypted
   copy off this machine is.
 - Restored sites may still ask you to sign in: servers revoke sessions, rotate tokens, and some cookies are
   bound to the device or its TLS keys.

@@ -7,6 +7,7 @@ from typing import Any
 SETTINGS_PATH = pathlib.Path('/etc/om/settings.toml')
 BROWSER_SETTINGS_PATH = pathlib.Path('/etc/om/browser.json')
 SECRETS_CATALOG_PATH = pathlib.Path('/etc/om/secrets/catalog.json')
+PREVIEW_REG_PATH = pathlib.Path('/var/lib/om-preview-local')
 EXAMPLE_PATH = pathlib.Path(__file__).resolve().parents[2] / 'settings.example.toml'
 MAX_BYTES = 64 * 1024
 
@@ -215,6 +216,56 @@ def _catalog_domains() -> frozenset[str] | None:
     return frozenset(domains) if isinstance(domains, dict) else frozenset()
 
 
+def _open_previews() -> list[str]:
+    """Read local preview hostnames fail-closed from PREVIEW_REG_PATH (no symlinks, bounded reads)."""
+    def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError('duplicate preview record key')
+            out[key] = value
+        return out
+
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f'nonstandard JSON constant: {token}')
+
+    dir_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | getattr(os, 'O_CLOEXEC', 0)
+    try:
+        dir_fd = os.open(PREVIEW_REG_PATH, dir_flags)
+    except FileNotFoundError:
+        return []
+    hosts: list[str] = []
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0)
+    try:
+        for entry in sorted(os.listdir(dir_fd)):
+            if not entry.endswith('.json'):
+                continue
+            fd = os.open(entry, file_flags, dir_fd=dir_fd)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+                    raise ValueError('invalid preview record')
+                chunks = bytearray()
+                while len(chunks) <= MAX_BYTES and (part := os.read(fd, MAX_BYTES + 1 - len(chunks))):
+                    chunks.extend(part)
+                if len(chunks) > MAX_BYTES:
+                    raise ValueError('oversized preview record')
+            finally:
+                os.close(fd)
+            doc = json.loads(
+                chunks.decode('utf-8'),
+                object_pairs_hook=_unique_object,
+                parse_constant=_reject_constant,
+            )
+            host = doc.get('hostname') if isinstance(doc, dict) else None
+            if not isinstance(host, str) or not host or len(host) > 253 or not re.fullmatch(_FQDN, host):
+                raise ValueError('invalid preview hostname')
+            hosts.append(host)
+    finally:
+        os.close(dir_fd)
+    return sorted(set(hosts))
+
+
 def _default_machine() -> dict[str, Any]:
     def user_info(user: str) -> tuple[int, str] | None:
         try:
@@ -236,13 +287,20 @@ def _default_machine() -> dict[str, Any]:
         except OSError:
             return None
 
+    def is_block(path: str) -> bool:
+        try:
+            return stat.S_ISBLK(os.stat(path).st_mode)
+        except OSError:
+            return False
+
     return {
         'user_info': user_info,
         'home_stat': home_stat,
         'is_dir': lambda p: pathlib.Path(p).is_dir(),
-        'is_block': lambda p: os.path.exists(p) and stat.S_ISBLK(os.stat(p).st_mode),
+        'is_block': is_block,
         'active_swaps': active_swaps,
         'catalog_domains': _catalog_domains,
+        'open_previews': _open_previews,
     }
 
 
@@ -311,6 +369,22 @@ def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
             if domains is not None and domains != frozenset(vault_domains(data)):
                 errors.append('Please use the catalog project for secrets.main_project: '
                               'configured domains do not match the secrets catalog.')
+    if read_previews := machine.get('open_previews'):
+        try:
+            previews = read_previews()
+        except (OSError, ValueError, RecursionError):
+            errors.append(
+                'preview.address: open previews are unknown because a local preview record could not be read; '
+                'put the old preview.address back, inspect and close any open previews, then change preview.address'
+            )
+        else:
+            host_re = re.compile(rf'{_LABEL}\.' + re.escape(data['preview']['address']) + r'\Z')
+            mismatched = sorted({h for h in previews if not host_re.fullmatch(h)})
+            if mismatched:
+                errors.append(
+                    f"preview.address: open previews still use another address ({', '.join(mismatched)}); "
+                    'put the old preview.address back, close them, then change preview.address'
+                )
     return errors
 
 
@@ -488,7 +562,8 @@ def load_core() -> dict[str, Any]:
     """Load /etc/om/settings.toml for om_core.py, allowing a missing file only in a checkout.
 
     Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
-    ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
+    ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, preview, and swap checks run
+    via --machine so a shifted block device name after reboot never halts every runtime command and alert.
     """
     global _REAL_SETTINGS_READ
     _REAL_SETTINGS_READ = True

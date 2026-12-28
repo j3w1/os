@@ -711,5 +711,192 @@ class CoreIntegrationTests(unittest.TestCase):
                 self._restore_core(orig_local_reg, absent)
 
 
+class SettingsIssue324Tests(unittest.TestCase):
+    """Red-first regression tests for os#324 (preview.address change guard and missing disk.home_device)."""
+
+    @staticmethod
+    def _root_fstat():
+        real_fstat = os.fstat
+
+        def fake_fstat(fd):
+            st = real_fstat(fd)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, 0,
+                                   st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+
+        return fake_fstat
+
+    @staticmethod
+    def _non_invented_settings(preview_address: str = 'new-previews.north.test') -> dict:
+        data = s.fallback_values()
+        data.update(
+            machine_name='anvil',
+            domain='north.test',
+            web_address='ui.north.test',
+            dev_lan='192.0.2.20',
+            esxi_lan='192.0.2.10',
+            public_ipv4='198.51.100.20',
+            workstations=['desk-a'],
+        )
+        data['preview']['address'] = preview_address
+        data['gateway'].update(enabled=True, host='gate-1', lan='192.0.2.21')
+        data['tailscale']['login'] = 'owner@north.test'
+        data['secrets']['main_project'] = 'vault-north'
+        data['accounts']['doctl_context'] = 'north-ops'
+        return data
+
+    def test_preview_address_change_refused_while_old_previews_open_and_accepted_after_close(self):
+        import json
+        import om_install
+
+        data = self._non_invented_settings('new-previews.north.test')
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            reg = folder / 'previews'
+            reg.mkdir()
+            old_rec = reg / 'demo.json'
+            old_rec.write_text(json.dumps({'id': 'demo', 'hostname': 'demo.old-previews.north.test'}), encoding='utf-8')
+            path = _write_toml(folder, 'settings.toml', data, mode=0o644)
+
+            orig_default_machine = s._default_machine
+
+            def _host_machine():
+                base = orig_default_machine()
+                base.update(
+                    user_info=lambda u: (1000, data['home']) if u == data['linux_user'] else None,
+                    is_dir=lambda p: p == data['home'],
+                    home_stat=lambda p: os.stat_result((0o040700, 0, 0, 1, 1000, 1000, 0, 0, 0, 0))
+                    if p == data['home'] else None,
+                    is_block=lambda _: True,
+                    active_swaps=lambda: [],
+                    catalog_domains=lambda: frozenset(s.vault_domains(data)),
+                )
+                return base
+
+            with patch.object(s, 'PREVIEW_REG_PATH', reg, create=True), \
+                    patch.object(s, 'SETTINGS_PATH', path), \
+                    patch('om_settings.os.fstat', side_effect=self._root_fstat()), \
+                    patch.object(s, '_default_machine', side_effect=_host_machine):
+                # 1. Machine check (install / update / settings check) refuses while old-address preview is open.
+                with self.assertRaises(s.SettingsError) as exc:
+                    s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                msg = str(exc.exception)
+                self.assertIn('preview.address', msg)
+                self.assertIn('demo.old-previews.north.test', msg)
+                self.assertIn('put the old', msg.lower())
+                self.assertIn('close', msg.lower())
+
+                with self.assertRaises(s.SettingsError) as preflight_exc:
+                    om_install.settings_preflight(path)
+                self.assertIn('preview.address', str(preflight_exc.exception))
+                self.assertIn('demo.old-previews.north.test', str(preflight_exc.exception))
+
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    self.assertEqual(s.main(['check', str(path), '--machine']), 1)
+                self.assertIn('preview.address', err.getvalue())
+                self.assertIn('demo.old-previews.north.test', err.getvalue())
+
+                # 2. Read-only runtime load_core() still works so status/inspection can diagnose what is wrong.
+                self.assertEqual(s.load_core()['preview']['address'], 'new-previews.north.test')
+
+                # 3. Unreadable / corrupt / duplicate-key / nonstandard-JSON / symlink preview records count as unknown.
+                old_rec.write_text('{not-json', encoding='utf-8')
+                with self.assertRaises(s.SettingsError) as corrupt_exc:
+                    s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                self.assertIn('preview.address', str(corrupt_exc.exception))
+                self.assertIn('unknown', str(corrupt_exc.exception).lower())
+
+                old_rec.write_text(
+                    '{"hostname":"demo.old-previews.north.test","hostname":"demo.new-previews.north.test"}',
+                    encoding='utf-8',
+                )
+                with self.assertRaises(s.SettingsError) as dup_exc:
+                    s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                self.assertIn('preview.address', str(dup_exc.exception))
+                self.assertIn('unknown', str(dup_exc.exception).lower())
+
+                for bad_const in ('NaN', 'Infinity', '-Infinity'):
+                    old_rec.write_text(
+                        f'{{"hostname":"demo.new-previews.north.test","port":{bad_const}}}',
+                        encoding='utf-8',
+                    )
+                    with self.subTest(bad_const=bad_const), self.assertRaises(s.SettingsError) as const_exc:
+                        s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                    self.assertIn('preview.address', str(const_exc.exception))
+                    self.assertIn('unknown', str(const_exc.exception).lower())
+
+                old_rec.unlink()
+                target = folder / 'outside.json'
+                target.write_text(json.dumps({'id': 'demo', 'hostname': 'demo.new-previews.north.test'}), encoding='utf-8')
+                (reg / 'linked.json').symlink_to(target)
+                with self.assertRaises(s.SettingsError) as link_exc:
+                    s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                self.assertIn('preview.address', str(link_exc.exception))
+                self.assertIn('unknown', str(link_exc.exception).lower())
+                (reg / 'linked.json').unlink()
+
+                # 4. A populated registry whose open preview already matches the configured preview.address is accepted.
+                matching_rec = reg / 'matching.json'
+                matching_rec.write_text(
+                    json.dumps({'id': 'matching', 'hostname': 'matching.new-previews.north.test'}),
+                    encoding='utf-8',
+                )
+                loaded_matching = s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                self.assertEqual(loaded_matching['preview']['address'], 'new-previews.north.test')
+                matching_rec.unlink()
+
+                # 5. After closing the open previews, the preview.address change is accepted.
+                loaded = s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                self.assertEqual(loaded['preview']['address'], 'new-previews.north.test')
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(s.main(['check', str(path), '--machine']), 0)
+
+    def test_missing_home_device_after_hand_edit_refused_by_machine_check_without_halting_runtime_start(self):
+        import om_install
+
+        data = self._non_invented_settings('new-previews.north.test')
+        data['disk']['home_device'] = '/dev/om-missing-test-device'
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            reg = folder / 'previews'
+            reg.mkdir()
+            path = _write_toml(folder, 'settings.toml', data, mode=0o644)
+            machine_missing = {
+                'user_info': lambda u: (1000, data['home']) if u == data['linux_user'] else None,
+                'is_dir': lambda p: p == data['home'],
+                'home_stat': lambda p: os.stat_result((0o040700, 0, 0, 1, 1000, 1000, 0, 0, 0, 0))
+                if p == data['home'] else None,
+                'is_block': lambda _: False,
+                'active_swaps': lambda: [],
+                'catalog_domains': lambda: frozenset(s.vault_domains(data)),
+                'open_previews': lambda: [],
+            }
+            machine_present = dict(machine_missing, is_block=lambda p: p == '/dev/om-missing-test-device')
+            with patch.object(s, 'PREVIEW_REG_PATH', reg), \
+                    patch.object(s, 'SETTINGS_PATH', path), \
+                    patch('om_settings.os.fstat', side_effect=self._root_fstat()):
+                # Taking a hand-edited file into use (check --machine / install / update preflight) refuses
+                # a missing disk.home_device and names the setting.
+                with patch.object(s, '_default_machine', return_value=machine_missing):
+                    err = io.StringIO()
+                    with redirect_stderr(err):
+                        self.assertEqual(s.main(['check', str(path), '--machine']), 1)
+                    self.assertIn('disk.home_device', err.getvalue())
+                    with self.assertRaisesRegex(s.SettingsError, 'disk\\.home_device'):
+                        om_install.settings_preflight(path)
+                    # Runtime program startup (load_core) does not stop when disk.home_device is absent,
+                    # because no runtime program reads it and shifted /dev/sdX names must not halt omctl/Watch/Telegram.
+                    self.assertEqual(s.load_core()['disk']['home_device'], '/dev/om-missing-test-device')
+                # When the configured block device exists, check --machine and settings_preflight accept it.
+                with patch.object(s, '_default_machine', return_value=machine_present):
+                    out = io.StringIO()
+                    with redirect_stdout(out):
+                        self.assertEqual(s.main(['check', str(path), '--machine']), 0)
+                    om_install.settings_preflight(path)
+                # Real is_block probe handles missing paths cleanly without raising OSError.
+                self.assertFalse(s._default_machine()['is_block']('/dev/om-definitely-missing-block-device'))
+
+
 if __name__ == '__main__':
     unittest.main()

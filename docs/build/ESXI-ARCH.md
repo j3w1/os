@@ -7,10 +7,10 @@ service.
 
 ## Resource budget
 
-Reserve 64 GiB for the development VM. Check host capacity and the other guests' allocations
-before increasing it. To grow the VM to 80 GiB, power it off, increase the reservation,
-boot, then run `sudo omctl host limits configure` and, after reviewing it,
-`sudo omctl host limits configure apply`.
+Reserve all guest memory for the development VM. The tested machine had 64 GiB. Check host
+capacity and the other guests' allocations before increasing memory. For example, to grow to
+80 GiB, power off the VM, increase its memory and reservation, boot, then run
+`sudo omctl host limits configure` and, after reviewing it, `sudo omctl host limits configure apply`.
 
 ESXi keeps a swap file for configured memory minus reservation even with guest swap off, and small
 VMX-overhead swap files can exist. Never delete them by hand.
@@ -20,17 +20,20 @@ VMX-overhead swap files can exist. Never delete them by hand.
 Create/Register → new VM → name it using your `machine_name`; compatibility ESXi 8 / vmx-20; Linux / Other 6.x
 or later, 64-bit; datastore `example-ds`.
 
+The following example uses the sizes from a tested machine. To format a new dedicated `/home`
+disk, the installer in [REBUILD.md](REBUILD.md) requires a blank disk of exactly 620 GiB.
+
 | Field | Value |
 |---|---|
-| CPU | 24 vCPU, 12 cores per socket, 2 virtual sockets |
+| CPU | Match `dev_vcpu` (tested with 24 vCPU, 12 cores per socket, 2 virtual sockets) |
 | CPU reservation / limit / shares | None / Unlimited / Normal |
 | CPU affinity, hot add | Unset, Off |
 | Nested virtualization / IOMMU / performance counters | Off |
-| RAM | 64 GiB = 65536 MB; reserve all guest memory |
+| RAM | Reserve all guest memory (tested with 64 GiB = 65536 MB) |
 | RAM limit / shares / hot plug | Unlimited / Normal / Off |
 | SCSI | VMware Paravirtual (PVSCSI); no bus sharing |
-| Disk 1 | 80 GiB thin, Dependent, SCSI 0:0, `example-ds` |
-| Disk 2 | 620 GiB thin, Dependent, SCSI 0:1, `example-ds` |
+| Disk 1 | System disk (tested with 80 GiB), thin, Dependent, SCSI 0:0, `example-ds` |
+| Disk 2 | Dedicated `/home` disk (tested with 620 GiB), thin, Dependent, SCSI 0:1, `example-ds` |
 | NIC | VMXNET3, VM Network, connected and connect at power on, automatic MAC |
 | Firmware | EFI; Secure Boot off |
 | Boot delay | 5000 ms during installation |
@@ -39,8 +42,8 @@ or later, 64-bit; datastore `example-ds`.
 | USB / IDE / SATA | Nothing extra; keep the default controllers |
 | CD/DVD | Verified Arch ISO via SATA; connect at power on during installation |
 
-After saving, reopen the settings and confirm the 2 × 12 topology survived. If the wizard reports
-"invalid configuration for device 5", save without the ISO, attach it afterwards, and read
+After saving, reopen the settings and confirm the selected topology (2 × 12 in the example).
+If the wizard reports "invalid configuration for device 5", save without the ISO, attach it afterwards, and read
 `hostd` if it repeats. Never delete a registered VM's directory to clear a wizard error, and do not
 change `Cpu.AllowWideVsmp`, BIOS or NUMA for it.
 
@@ -83,16 +86,16 @@ If you use TSM-SSH, verify the ESXi host key first and turn it off afterward. Ne
    ```
 
    `VMID` is the number the first command prints; `get.config` and `snapshot.get` take it too.
-   Require 24 vCPU with 12 cores per socket, all configured memory reserved, unlimited CPU and
-   memory limits, Tools running, a green heartbeat, no consolidation needed, and zero ballooned
-   and swapped memory.
+   Require the vCPU count set by `dev_vcpu` and the chosen socket layout, all configured memory
+   reserved, unlimited CPU and memory limits, Tools running, a green heartbeat, no consolidation
+   needed, and zero ballooned and swapped memory.
 
 2. In `esxtop`, press `c` and read `%RDY` (vCPU waiting for a core), `%CSTP` (co-scheduling stops)
    and `%MLMTD` (held back by a limit), per vCPU. Press `m` and read `MCTLSZ` (ballooned) and
    `SWCUR` (host-swapped); both should be zero. Sustained behaviour under real work matters more
    than an idle chart, and high CPU during a benchmark is not an error.
 
-3. On **dev**, with no other heavy jobs, run a bounded baseline:
+3. On **dev**, with no other heavy jobs, run a bounded baseline. This example uses the tested 24 vCPU machine.
 
    ```bash
    B=$HOME/.local/state/om/benchmarks
@@ -128,7 +131,8 @@ ls -lh /vmfs/volumes/example-ds/YOUR_MACHINE_NAME/
 du -h /vmfs/volumes/example-ds/YOUR_MACHINE_NAME/
 ```
 
-Thin disks: `ls` can show 700 GiB while far less is allocated, so trust `du` and the free bytes.
+For example, `ls` can show 700 GiB for the tested machine's two thin disks (80 GiB and 620 GiB)
+while far less is allocated. Trust `du` and the free bytes.
 Divide the byte count by 1,073,741,824 to get GiB. Recheck free space
 before adding VMs, snapshots or large build caches.
 

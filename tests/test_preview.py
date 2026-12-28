@@ -40,11 +40,23 @@ class PreviewUnitTests(unittest.TestCase):
         other = 'alex' if om_core.OWNER != 'alex' else 'bob'
         with patch.object(om_preview, 'OWNER', other):
             alternate = om_preview.unit(preview)
-        account = f'User={om_core.OWNER}\nGroup={om_core.OWNER}\n'
-        replacement = f'User={other}\nGroup={other}\n'
+        account = f'User={om_core.OWNER}\n'
+        replacement = f'User={other}\n'
         self.assertIn(account, default)
         self.assertIn(replacement, alternate)
+        self.assertNotIn('Group=', default)
+        self.assertNotIn('Group=', alternate)
         self.assertEqual(alternate, default.replace(account, replacement))
+
+    def test_unit_omits_group_for_owner_with_different_primary_group(self):
+        import om_preview
+
+        preview = {'id': 'demo', 'root': '/srv/projects/demo', 'writable_paths': ['cache']}
+        with patch.object(om_preview, 'OWNER', 'alex', create=True):
+            text = om_preview.unit(preview)
+        self.assertIn('User=alex\n', text)
+        self.assertNotIn('Group=alex\n', text)
+        self.assertNotIn('Group=', text)
 
 
 class PreviewCleanupTests(unittest.TestCase):
