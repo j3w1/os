@@ -3,6 +3,11 @@
 Pure: no network, no writing, nothing is started. The caller passes the installed release's own
 card list and both SHA256SUMS files, each with the digest its release record names. That file
 covers the whole package, including the workflows. Anything missing or unreadable asks.
+
+Passed deep reviews can stand in for the card, file by file. They must lead from the installed
+content to the new content without a gap: the same final content alone does not show that every
+change on the way was reviewed. The review records are ordinary files of the owner's account, so
+this protects against mistakes and not against an agent that writes a false record.
 """
 from fnmatch import fnmatchcase
 import hashlib
@@ -10,18 +15,19 @@ import pathlib
 import re
 from typing import NamedTuple
 
-CARD_LIST = 'kit/templates/install-card-paths.txt'
-LIST_FILE = pathlib.Path(__file__).resolve().parents[1] / 'templates/install-card-paths.txt'
+CARD_LIST = 'kit/install-card-paths.txt'
+LIST_FILE = pathlib.Path(__file__).resolve().parents[1] / 'install-card-paths.txt'
 
 # A list that does not cover these files is damaged, whatever else it says.
 CORE = frozenset({
     CARD_LIST, 'kit/lib/om_install_decision.py', '.github/workflows/cut-release.yml', 'install.sh',
     'kit/lib/om_install.py', 'kit/lib/om_kit.py', 'kit/lib/om_protected_tree.py', 'kit/lib/om_release.py',
     'kit/lib/om_release_jobs.py', 'kit/lib/om_release_lane.py', 'kit/lib/om_admin.py', 'kit/lib/om_admin_exec.py',
-    'kit/lib/om_secrets.py', 'kit/lib/om_vault.py', 'kit/lib/om_pm_store.py',
+    'kit/lib/om_secrets.py', 'kit/lib/om_vault.py', 'kit/lib/om_pm_store.py', 'tools/build-release.py',
 })
 GROUP = re.compile(r'\[([A-Za-z][A-Za-z ]*)\]')
 PATTERN = re.compile(r'[A-Za-z0-9._@+*-]+(?:/[A-Za-z0-9._@+*-]+)*')
+DIGEST = re.compile(r'[0-9a-f]{64}')
 SUM_LINE = re.compile(r'([0-9a-f]{64})  (\S.*)')
 SHOWN = 3
 
@@ -45,8 +51,30 @@ class Reason(NamedTuple):
         }[self.kind]
 
 
+class Review(NamedTuple):
+    """One review as its record gives it. A step is the SHA-256 before and after; None is no file."""
+    ident: str
+    role: str
+    profile: str
+    verdict: str
+    finished: bool
+    open_required: int
+    steps: dict[str, tuple[str | None, str | None]]
+
+
+class Row(NamedTuple):
+    path: str
+    group: str
+    reviews: tuple[str, ...]
+
+    @property
+    def covered(self) -> bool:
+        return bool(self.reviews)
+
+
 class Decision(NamedTuple):
     reasons: tuple[Reason, ...]
+    rows: tuple[Row, ...] = ()
 
     @property
     def asks(self) -> bool:
@@ -54,6 +82,12 @@ class Decision(NamedTuple):
 
     def __str__(self) -> str:
         return 'ask, because ' + '; '.join(map(str, self.reasons)) if self.reasons else 'install'
+
+    def table(self) -> str:
+        """Every changed file of the card list, for the release check."""
+        rows = [f"| {row.path} | {row.group} | {', '.join(row.reviews) or 'none'} | {'yes' if row.covered else 'no'} |"
+                for row in self.rows]
+        return '\n'.join(['| File | Group | Review | Covered |', '|---|---|---|---|', *rows]) if rows else ''
 
 
 class Files(NamedTuple):
@@ -64,14 +98,75 @@ class Files(NamedTuple):
 
 def read_list(text: str) -> dict[str, tuple[str, ...]]:
     """The patterns by group, or Unreadable."""
-    return {}
+    groups: dict[str, list[str]] = {}
+    current = None
+    for line in text.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        if head := GROUP.fullmatch(line):
+            if head[1] in groups:
+                raise Unreadable('group named twice')
+            current = groups[head[1]] = []
+        elif current is None or not PATTERN.fullmatch(line) or not {'.', '..'}.isdisjoint(line.split('/')):
+            raise Unreadable('invalid line')
+        else:
+            current.append(line)
+    patterns = [pattern for found in groups.values() for pattern in found]
+    if not all(groups.values()) or len(patterns) != len(set(patterns)):
+        raise Unreadable('empty group or repeated pattern')
+    if any(not any(fnmatchcase(path, pattern) for pattern in patterns) for path in CORE):
+        raise Unreadable('the fixed core is not covered')
+    return {name: tuple(found) for name, found in groups.items()}
 
 
 def read_files(files: Files) -> dict[str, str]:
     """Path to digest for one release, only when the bytes are the ones its record names."""
-    return {}
+    if not files.sums or not files.digest or hashlib.sha256(files.sums).hexdigest() != files.digest:
+        raise Unreadable('missing or different SHA256SUMS')
+    found: dict[str, str] = {}
+    for line in files.sums.decode('utf-8').splitlines():
+        entry = SUM_LINE.fullmatch(line)
+        if not entry or entry[2] in found:
+            raise Unreadable('invalid SHA256SUMS line')
+        found[entry[2]] = entry[1]
+    return found
 
 
-def decide(card_list: str | None, installed: Files, new: Files) -> Decision:
-    """Install only when every input is readable and no protected file differs."""
-    return Decision(())
+def _way(path: str, before: str | None, after: str | None, reviews) -> tuple[str, ...]:
+    """The reviews that lead from the installed to the new content, or nothing."""
+    return tuple(review.ident for review in reviews if path in review.steps)
+
+
+def decide(card_list: str | None, installed: Files, new: Files, reviews=None) -> Decision:
+    """Install only when every input is readable and every protected change is covered.
+
+    Without `reviews`, or when their records cannot be read (None), every protected change asks."""
+    reasons, releases = [], {}
+    try:
+        groups = read_list(card_list or '')
+    except ValueError:
+        reasons.append(Reason('list_unreadable', ''))
+    for name, files in (('installed', installed), ('new', new)):
+        try:
+            releases[name] = read_files(files)
+        except ValueError:
+            reasons.append(Reason('files_unreadable', name))
+    if reasons:
+        return Decision(tuple(reasons))
+
+    # A renamed file leaves its pattern without a file, so an old list never passes over it.
+    for name, paths in releases.items():
+        empty = tuple(pattern for patterns in groups.values() for pattern in patterns
+                      if not any(fnmatchcase(path, pattern) for path in paths))
+        if empty:
+            reasons.append(Reason('pattern_without_file', name, empty))
+    old, target = releases['installed'], releases['new']
+    changed = sorted(path for path in old.keys() | target.keys() if old.get(path) != target.get(path))
+    counted = [review for review in reviews or () if isinstance(review, Review) and review.steps]
+    rows = tuple(Row(path, group, _way(path, old.get(path), target.get(path), counted))
+                 for group, patterns in groups.items() for path in changed
+                 if any(fnmatchcase(path, pattern) for pattern in patterns))
+    for group in groups:
+        if missing := tuple(row.path for row in rows if row.group == group and not row.covered):
+            reasons.append(Reason('protected_changed', group, missing))
+    return Decision(tuple(reasons), rows)

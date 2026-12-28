@@ -1,4 +1,4 @@
-# A release that changes one of these files is installed only after the owner's card.
+# A release that changes one of these files needs passed deep reviews of the change, or the owner's card.
 # The installed release reads its own copy of this list, so the old list judges the new release.
 # Whole, case-sensitive paths from the repository root. A * also matches across folders.
 # Every pattern must find a file in the installed and in the new release. Otherwise OS asks.
@@ -22,6 +22,7 @@ kit/templates/om-gov*
 
 [Updater]
 install.sh
+kit/install-card-paths.txt
 kit/lib/om_install.py
 kit/lib/om_install_decision.py
 kit/lib/om_kit.py
@@ -30,7 +31,8 @@ kit/lib/om_protected_tree.py
 kit/lib/om_release.py
 kit/lib/om_release_jobs.py
 kit/lib/om_release_lane.py
-kit/templates/install-card-paths.txt
 
 [Cut workflow]
+# The workflow builds and publishes with this tool, so it is as powerful as the workflow itself.
 .github/workflows/cut-release.yml
+tools/build-release.py

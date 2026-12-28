@@ -6,9 +6,20 @@ import unittest
 import support
 
 import om_install_decision as decision
-from om_install_decision import CARD_LIST, CORE, Files, Reason, Unreadable, decide, read_list
+from om_install_decision import CARD_LIST, CORE, Files, Reason, Review, Unreadable, decide, read_list
 
 CUT = '.github/workflows/cut-release.yml'
+
+
+def digest(text):
+    return None if text is None else hashlib.sha256(text.encode()).hexdigest()
+
+
+def deep(steps, **changes):
+    """A passed deep review; a step is the text before and after."""
+    fields = dict(ident='issue-1/a1', role='review', profile='review-deep', verdict='pass', finished=True, open_required=0,
+                  steps={path: (digest(before), digest(after)) for path, (before, after) in steps.items()})
+    return Review(**(fields | changes))
 
 
 def release(files):
@@ -104,7 +115,7 @@ class InstallDecisionTests(unittest.TestCase):
                 self.assertAsks(self.decide(card_list=text), Reason('list_unreadable', ''))
 
     def test_a_card_list_without_its_fixed_core_asks(self):
-        for path in (CARD_LIST, CUT, 'kit/lib/om_kit.py'):
+        for path in (CARD_LIST, CUT, 'tools/build-release.py', 'kit/lib/om_kit.py'):
             with self.subTest(path=path):
                 self.assertAsks(self.decide(card_list=self.list.replace(path, 'VERSION')), Reason('list_unreadable', ''))
 
@@ -129,6 +140,96 @@ class InstallDecisionTests(unittest.TestCase):
         self.assertAsks(result, Reason('protected_changed', 'Passwords', paths))
         self.assertIn(paths[2] + ' and 2 more', str(result))
         self.assertNotIn(paths[3], str(result))
+
+
+class ReviewCoverTests(unittest.TestCase):
+    """Passed deep reviews of exactly the listed files can stand in for the card."""
+
+    KIT, VAULT = 'kit/lib/om_kit.py', 'kit/lib/om_vault.py'
+
+    def setUp(self):
+        self.list = decision.LIST_FILE.read_text(encoding='utf-8')
+        self.files = {line.replace('*', '_part'): 'old' for line in self.list.splitlines()
+                      if line and line[0] not in '#['} | dict.fromkeys(CORE, 'old') | {'VERSION': '0.6.1'}
+        self.new = self.files | {self.KIT: 'new', self.VAULT: 'new', 'VERSION': '0.6.2'}
+        self.both = {self.KIT: ('old', 'new'), self.VAULT: ('old', 'new')}
+
+    def decide(self, *reviews, **changes):
+        return decide(**(dict(card_list=self.list, installed=release(self.files), new=release(self.new),
+                              reviews=reviews) | changes))
+
+    def assertUncovered(self, result, path=KIT, group='Updater'):
+        self.assertEqual(result.reasons, (Reason('protected_changed', group, (path,)),))
+
+    def test_every_listed_file_reviewed_installs(self):
+        result = self.decide(deep(self.both))
+        self.assertFalse(result.asks)
+        self.assertEqual([(row.path, row.covered) for row in result.rows], [(self.VAULT, True), (self.KIT, True)])
+
+    def test_no_listed_change_installs_without_any_review(self):
+        for reviews in (None, ()):
+            with self.subTest(reviews=reviews):
+                result = self.decide(new=release(self.files | {'VERSION': '0.6.2'}), reviews=reviews)
+                self.assertFalse(result.asks)
+                self.assertEqual((result.rows, result.table()), ((), ''))
+
+    def test_one_uncovered_file_among_covered_ones_asks(self):
+        self.assertUncovered(self.decide(deep({self.VAULT: ('old', 'new')})))
+
+    def test_only_a_finished_passed_deep_review_counts(self):
+        for changes in ({'profile': 'review-fast'}, {'role': 'build'}, {'verdict': 'fail'}, {'verdict': None},
+                        {'finished': False}, {'finished': None}, {'open_required': 1}, {'open_required': None},
+                        {'open_required': False}, {'ident': ''}, {'steps': None}):
+            with self.subTest(changes):
+                other = deep({self.KIT: ('old', 'new')}, **changes)
+                self.assertUncovered(self.decide(deep({self.VAULT: ('old', 'new')}), other))
+
+    def test_a_file_changed_after_its_review_asks(self):
+        self.new[self.KIT] = 'changed after the review'
+        self.assertUncovered(self.decide(deep(self.both)))
+
+    def test_a_change_before_the_review_that_nobody_reviewed_asks(self):
+        # The end is the reviewed content, but the first change was never seen by a deep review.
+        self.assertUncovered(self.decide(deep(self.both | {self.KIT: ('first change', 'new')})))
+
+    def test_reviews_of_each_step_together_cover_the_file(self):
+        result = self.decide(deep({self.KIT: ('middle', 'new')}, ident='issue-2/a1'),
+                             deep(self.both | {self.KIT: ('old', 'middle')}))
+        self.assertFalse(result.asks)
+        self.assertEqual({row.path: row.reviews for row in result.rows}[self.KIT], ('issue-1/a1', 'issue-2/a1'))
+
+    def test_steps_in_a_circle_end_and_cover_nothing(self):
+        back = deep({self.KIT: ('middle', 'old')})
+        self.assertUncovered(self.decide(deep(self.both | {self.KIT: ('old', 'middle')}), back))
+
+    def test_new_and_removed_files_can_be_covered(self):
+        added = 'kit/lib/om_vault_new.py'
+        self.new[added] = 'new'
+        removed = 'kit/lib/om_admin_part'
+        del self.new[removed]
+        steps = self.both | {added: (None, 'new'), removed: ('old', None)}
+        self.assertFalse(self.decide(deep(steps)).asks)
+        self.assertUncovered(self.decide(deep(steps | {added: ('old', 'new')})), added, 'Passwords')
+
+    def test_unreadable_records_ask(self):
+        asks = self.decide(reviews=None).reasons
+        self.assertEqual(asks, (Reason('protected_changed', 'Passwords', (self.VAULT,)),
+                                Reason('protected_changed', 'Updater', (self.KIT,))))
+        for step in (None, (), ('a', 'b'), [digest('old'), digest('new')], (digest('old'),), (digest('old'), 5)):
+            with self.subTest(step=step):
+                self.assertUncovered(self.decide(deep({self.VAULT: ('old', 'new')}), deep({}, steps={self.KIT: step})))
+        self.assertEqual(self.decide(None, {}, 'review').reasons, asks)
+
+    def test_a_review_never_replaces_the_other_reasons(self):
+        self.assertEqual(self.decide(deep(self.both), card_list=None).reasons, (Reason('list_unreadable', ''),))
+        self.new.pop(self.KIT)
+        result = self.decide(deep(self.both | {self.KIT: ('old', None)}))
+        self.assertEqual(result.reasons, (Reason('pattern_without_file', 'new', (self.KIT,)),))
+
+    def test_the_table_names_file_group_review_and_cover(self):
+        self.assertEqual(self.decide(deep({self.VAULT: ('old', 'new')})).table().splitlines(), [
+            '| File | Group | Review | Covered |', '|---|---|---|---|',
+            f'| {self.VAULT} | Passwords | issue-1/a1 | yes |', f'| {self.KIT} | Updater | none | no |'])
 
 
 class CardListTests(unittest.TestCase):
