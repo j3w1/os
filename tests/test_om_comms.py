@@ -5070,6 +5070,7 @@ class LinkLatencyD63Tests(unittest.TestCase):
 
     @staticmethod
     def _sample_status():
+        import om_core as c
         return {
             'BackendState': 'Running',
             'Self': {'HostName': c.DEV_HOST, 'Online': True, 'TailscaleIPs': ['100.64.0.11']},
