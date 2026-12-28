@@ -63,9 +63,12 @@ class TopBarMoreChromiumTests(unittest.TestCase):
         driver = ROOT / 'tests/ui/topbar-more.mjs'
         proof = driver.read_text()
         self.assertEqual(proof.count("'/system/forge'"), 2)
+        self.assertEqual(proof.count("account_label: 'j3w1'"), 1)
+        self.assertEqual(proof.count("csrf, 'j3w1'"), 1)
         proof = proof.replace("'/system/forge'", json.dumps(SYSTEM_ROUTE))
         proof = proof.replace("'/home/j3w1/Downloads/om-browser'", json.dumps(str(om_core.HOME / 'Downloads/om-browser')))
-        proof = proof.replace("'j3w1'", json.dumps(om_core.OWNER))
+        proof = proof.replace("account_label: 'j3w1'", f"account_label: {json.dumps(om_core.GITHUB_USER)}")
+        proof = proof.replace("csrf, 'j3w1'", f"csrf, {json.dumps(om_core.OWNER)}")
         proc = subprocess.run(
             ['node', '--input-type=module', '-'], input=proof,
             cwd=driver.parent, env=env, capture_output=True, text=True, timeout=120,

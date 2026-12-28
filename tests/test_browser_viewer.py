@@ -196,17 +196,24 @@ UNKNOWN = 'Signing outcome unknown. The daily renewal tries again. Check the gat
 
 
 def setUpModule():
-    # Both modules capture the gateway peer list on import. Rebuild it from the test
-    # deployment and restore it after the core patches unwind, including on failure.
-    unittest.addModuleCleanup(importlib.reload, V)
-    unittest.addModuleCleanup(importlib.reload, ui_settings)
+    # Both modules capture the gateway peer list on import. Patch those attributes
+    # reversibly instead of reloading ui_settings, so shared class identities like
+    # ui_settings.Source stay intact for other test modules in the same process.
     gateway = dict(om_core._DEPLOY['gateway'], enabled=True, host=EDGE, lan=om_core.EDGE_LAN or '192.0.2.21')
-    unittest.enterModuleContext(patch.object(om_core, '_DEPLOY', dict(om_core._DEPLOY, gateway=gateway)))
+    deploy = dict(om_core._DEPLOY, gateway=gateway)
+    hosts = dict(om_core.HOSTS, edge=EDGE)
+    kit_machines = tuple(host for role, host in hosts.items() if host)
+    unittest.enterModuleContext(patch.object(om_core, '_DEPLOY', deploy))
     unittest.enterModuleContext(patch.object(om_core, 'EDGE_HOST', EDGE))
     unittest.enterModuleContext(patch.object(om_core, 'EDGE_LAN', gateway['lan']))
-    unittest.enterModuleContext(patch.object(om_core, 'HOSTS', dict(om_core.HOSTS, edge=EDGE)))
-    importlib.reload(ui_settings)
-    importlib.reload(V)
+    unittest.enterModuleContext(patch.object(om_core, 'HOSTS', hosts))
+    unittest.enterModuleContext(patch.object(ui_settings, '_DEPLOY', deploy))
+    unittest.enterModuleContext(patch.object(ui_settings, 'GATEWAY_ENABLED', True))
+    unittest.enterModuleContext(patch.object(ui_settings, 'EDGE_HOST', EDGE))
+    unittest.enterModuleContext(patch.object(ui_settings, 'HOSTS', hosts))
+    unittest.enterModuleContext(patch.object(ui_settings, 'KIT_PEERS', (EDGE,)))
+    unittest.enterModuleContext(patch.object(ui_settings, 'KIT_MACHINES', kit_machines))
+    unittest.enterModuleContext(patch.object(V, 'PEERS', (EDGE,)))
 
 
 def signing_request(csr):
