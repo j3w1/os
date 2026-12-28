@@ -396,18 +396,20 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
             untouched_state = pathlib.Path(tmp) / 'never-created-state'
             for bad_owner in ('', None, 'j3w1 root', '*', 'j3w1\nPermitRootLogin yes', 'root'):
                 with self.subTest(bad_owner=bad_owner):
-                    self.assertIsNotNone(ce_settings._check_value(spec, bad_owner))
+                    expected_err = ce_settings._check_value(spec, bad_owner)
+                    self.assertIsNotNone(expected_err)
+                    self.assertTrue(expected_err.startswith('linux_user: '))
                     with patch.object(c, 'OWNER', bad_owner), \
                             patch.object(access, 'OWNER', bad_owner), \
                             patch.object(access, 'STATE', untouched_state), \
                             patch.object(access, 'require_host'), \
                             patch.object(access, 'atomic', side_effect=AssertionError('file touched')), \
                             patch.object(access, 'confirm', side_effect=AssertionError('confirm reached')):
-                        with self.assertRaises(ValueError):
+                        with self.assertRaisesRegex(ValueError, '^' + re.escape(expected_err) + '$'):
                             access.ssh_text('dev')
-                        with self.assertRaises(ValueError):
+                        with self.assertRaisesRegex(ValueError, '^' + re.escape(expected_err) + '$'):
                             access.main(['dev', 'apply'])
-                        self.assertTrue(policy.sshd_violations(default_ssh))
+                        self.assertEqual(policy.sshd_violations(default_ssh), [expected_err])
                     self.assertFalse(untouched_state.exists())
 
         with tempfile.TemporaryDirectory() as tmp:
