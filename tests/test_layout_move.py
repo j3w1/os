@@ -2444,7 +2444,7 @@ class MoveTests(unittest.TestCase):
         (proj_dir.parent / 'start-ready.lock').write_bytes(b'')
         # Verify ~/.cache/ce-dev -> ~/.cache/om is in the move list and excluded from before.tar.
         self.assertIn((old_cache, new_cache), list(m.paths(str(home))))
-        self.assertIn(str(old_cache).lstrip('/'), m.backup_excludes(str(home)))
+        self.assertIn(str(old_cache), m.backup_excludes(str(home)))
         old_var = sub / 'var/lib/ce-dev'
         new_var = sub / 'var/lib/om'
         (old_var / 'admin').mkdir(parents=True)

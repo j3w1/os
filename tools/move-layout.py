@@ -1040,21 +1040,22 @@ def open_writers(roots):
         if not entry.name.isdigit() or entry.name == me:
             continue
         targets = []
-        for probe in (entry / 'cwd', entry / 'exe'):
+        for kind, probe in (('cwd', entry / 'cwd'), ('exe', entry / 'exe')):
             with contextlib.suppress(OSError):
-                targets.append(os.readlink(probe))
+                targets.append((kind, os.readlink(probe)))
         with contextlib.suppress(OSError):
             for fd in (entry / 'fd').iterdir():
                 with contextlib.suppress(OSError):
-                    targets.append(os.readlink(fd))
-        for tgt in targets:
+                    targets.append(('fd', os.readlink(fd)))
+        for kind, tgt in targets:
             clean = tgt.removesuffix(' (deleted)')
             if any(clean == p or clean.startswith(p + '/') for p in prefixes):
                 try:
                     comm = (entry / 'comm').read_text().strip()
                 except OSError:
                     comm = '?'
-                hits.append(f'pid={entry.name} ({comm}) -> {clean}')
+                tag = f'{comm}, cwd' if kind == 'cwd' else comm
+                hits.append(f'pid={entry.name} ({tag}) -> {clean}')
                 break
     return hits
 
@@ -1214,7 +1215,15 @@ def back(state):
     moved_live = [Path(b) for a, b, *_ in state['moves']
                   if 'move:' + a in attempted and 'back-move:' + a not in state['done'] and exists(Path(b))]
     writers = open_writers(moved_live)
-    require(not writers, 'Unknown writers open below moved paths (stop them and retry --back): ' + '; '.join(writers))
+    has_cwd = any(', cwd) -> ' in w for w in writers)
+    has_other = any(', cwd) -> ' not in w for w in writers)
+    if has_cwd and has_other:
+        hint = 'stop them, change to / and run it again'
+    elif has_cwd:
+        hint = 'change to / and run it again'
+    else:
+        hint = 'stop them and retry --back'
+    require(not writers, f'Unknown writers open below moved paths ({hint}): ' + '; '.join(writers))
     # (6) Snapshot current live records at rest as the sole reference for reversal.
     if need_restore or any(s.startswith('move:') for s in attempted):
         def capture_back_records():
