@@ -169,6 +169,40 @@ class FormerCoordinatorMailTests(unittest.TestCase):
             with self.subTest(failure), patch.object(mon.Monitor, '_watch_pane_inventory', **failure):
                 self.assertEqual(self.sweep({}), ([], []))
 
+    def test_orca_is_not_asked_before_a_folder_holds_two_receipts(self):
+        self.receipt('term_new')
+        self.receipt('term_elsewhere', task='issue-8')
+        self.open_tab('term_new', 'run_job')
+        with patch.object(mon.Monitor, '_watch_pane_inventory', side_effect=AssertionError('no need to ask Orca')):
+            self.assertEqual(self.sweep({}), ([], []))
+
+    def test_no_link_is_followed_and_a_receipt_that_vanishes_costs_no_other(self):
+        self.receipt('term_old')
+        vanishing = self.receipt('term_vanishing')
+        new = self.receipt('term_new')
+        self.open_tab('term_new', 'run_job')
+        real = roles.read_status_entry
+
+        def read(directory, name):
+            record = real(directory, name)
+            if name == vanishing.name:
+                vanishing.unlink()
+            return record
+
+        with patch.object(roles, 'read_status_entry', side_effect=read):
+            self.assertEqual(self.sweep({})[1], ['term_old'])
+        self.assertFalse(vanishing.exists())
+
+        linked = self.receipt('term_linked')
+        linked.rename(self.tmp / 'elsewhere')
+        linked.symlink_to(self.tmp / 'elsewhere')
+        self.assertEqual(self.sweep({})[1], ['term_old'])
+        new.parent.rename(self.tmp / 'moved')
+        new.parent.symlink_to(self.tmp / 'moved')
+        self.receipt('term_a', task='issue-9')
+        self.receipt('term_b', task='issue-9')                  # So Orca is asked at all.
+        self.assertEqual(self.sweep({})[1], [])
+
     def test_the_mailboxes_of_standing_seats_come_first(self):
         self.receipt('term_old')
         self.receipt('term_new')
