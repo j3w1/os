@@ -11,6 +11,12 @@ from unittest.mock import patch
 import support  # noqa: F401  (the suite's guard comes before any kit module)
 import om_kit
 import om_monitor
+import test_monitor
+
+NOW = 1000
+EMPTY = dict(release=None, error=None, failures=0, failing_since=None, next_look=0, skip=0)
+DEEP = '[' * 50000 + ']' * 50000
+HUGE = '9' * 4300
 
 
 def release(number):
@@ -18,11 +24,20 @@ def release(number):
                 archive_name=f'os-0.6.{number}.tar.gz', archive_sha256=f'{number:064x}')
 
 
-def too_deep(*args, loads=json.loads, **more):
-    """json.loads as it answers nesting beyond its limit, which depends on the machine."""
-    if args[0] == b'too deep':
-        raise RecursionError
-    return loads(*args, **more)
+def note(**fields):
+    return dict(EMPTY, **fields)
+
+
+def failed(**fields):
+    return note(**dict(dict(error='x', failures=3, failing_since=5, next_look=NOW), **fields))
+
+
+def nested(depth=5000):
+    """A value json.loads may still accept, but that text or a comparison cannot always follow."""
+    value = 0
+    for _ in range(depth):
+        value = [value]
+    return value
 
 
 class TagLookupTests(unittest.TestCase):
@@ -32,7 +47,7 @@ class TagLookupTests(unittest.TestCase):
 
     def test_only_numbered_release_tags_count_and_the_newest_comes_first(self):
         rows = ('refs/tags/v0.6.99', 'refs/tags/v0.6.100', 'refs/tags/v0.6.100^{}', 'refs/tags/v0.6.101-rc1',
-                'refs/tags/v0.6.0101', 'refs/tags/v0.6.x')
+                'refs/tags/v0.6.0101', 'refs/tags/v0.6.x', 'refs/tags/v0.6.\u00e9', 'refs/tags/v0.6.1/x@y-z_{1}')
         found = self.tags(''.join(f'{n:040x}\t{ref}\n' for n, ref in enumerate(rows)))
         # The second line of an annotated tag names its commit.
         self.assertEqual(list(found.items()), [('v0.6.100', f'{2:040x}'), ('v0.6.99', f'{0:040x}')])
@@ -41,7 +56,11 @@ class TagLookupTests(unittest.TestCase):
         for out, code in (('', 0), ('', 2), ('a' * 40 + '\trefs/tags/v0.6.1\n', 128), ('nonsense\n', 0),
                           ('HEAD\trefs/tags/v0.6.1\n', 0), ('a' * 40 + '\trefs/tags/v0.6.1\textra\n', 0),
                           ('a' * 40 + '\trefs/tags/v0.6.1 \n', 0), ('a' * 40 + ' refs/tags/v0.6.1\n', 0),
-                          ('a' * 40 + '\trefs/heads/v0.6.1\n', 0), ('a' * 40 + '\trefs/tags/v0.6.1\nbroken\n', 0)):
+                          ('a' * 40 + '\trefs/heads/v0.6.1\n', 0), ('a' * 40 + '\trefs/tags/v0.6.1\nbroken\n', 0),
+                          ('A' * 40 + '\trefs/tags/v0.6.1\n', 0), ('a' * 39 + '\trefs/tags/v0.6.1\n', 0),
+                          *(('a' * 40 + f'\trefs/tags/v0.6.1{end}\n', 0) for end in (
+                              '..bad', '.', '/', '//x', '/.x', '.lock', '.lock/x', '@{1}', '~1', '^', '^{', ':x', '?', '*',
+                              '[x', '\\x', '\x01', '\x7f'))):
             with self.subTest(out=out, code=code), self.assertRaises(ValueError):
                 self.tags(out, code)
 
@@ -57,7 +76,8 @@ class ReleaseSearchTests(unittest.TestCase):
     def setUp(self):
         self.installed = dict(state='ok', version='0.6.10')
         self.numbers, self.missing, self.offline, self.asked = [10, 9], set(), False, []
-        self.replies, self.rows = {}, ''
+        self.replies = {}
+        self.path = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'found-release.json'
         self.enterContext(patch.object(om_kit, 'installed_release', side_effect=lambda: dict(self.installed)))
         self.enterContext(patch.object(om_kit, '_reader_root', return_value=False))
         self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=self.github))
@@ -66,7 +86,7 @@ class ReleaseSearchTests(unittest.TestCase):
         if 'ls-remote' in argv:
             self.assertEqual((argv, timeout), (om_kit.github_argv(False, om_kit.RELEASE_TAGS), 90))
             self.asked.append('tags')
-            out = ''.join(f'{n:040x}\trefs/tags/v0.6.{n}\n' for n in self.numbers) + self.rows
+            out = ''.join(f'{n:040x}\trefs/tags/v0.6.{n}\n' for n in self.numbers)
             return subprocess.CompletedProcess(argv, 128 if self.offline else 0, out.encode(), b'')
         number = int(argv[-1].rpartition('.')[2])
         self.assertEqual(argv[-1], f'https://api.github.com/repos/{om_kit.RELEASE_REPO}/releases/tags/v0.6.{number}')
@@ -84,10 +104,16 @@ class ReleaseSearchTests(unittest.TestCase):
             dict(name=found['archive_name'], state='uploaded', digest='sha256:' + found['archive_sha256']), **dict(asset))]),
             **changes)
 
-    def look(self, seen=None, now=1000):
-        # Watch keeps the answer in its JSON state file.
+    def look(self, seen=None, now=NOW):
+        """What Watch does: read the file, look, write the file. `seen` is a note, or the bytes in the file."""
         self.asked.clear()
-        return json.loads(om_monitor.st.canonical(om_kit.find_release(seen, now)))
+        self.path.unlink(missing_ok=True)
+        if seen is not None:
+            self.path.write_bytes(seen if isinstance(seen, bytes) else om_monitor.st.canonical(seen))
+        om_monitor.look_for_release({'installs': {'state': 'on'}}, self.path, now)
+        seen = json.loads(self.path.read_bytes())
+        self.assertEqual(om_kit.read_release_note(self.path, now), seen)       # what one look writes the next one accepts
+        return seen
 
     def test_nothing_newer_costs_one_look_and_offers_nothing(self):
         for numbers in ([10], [9]):
@@ -95,11 +121,14 @@ class ReleaseSearchTests(unittest.TestCase):
             self.assertIsNone(self.look()['release'])
             self.assertEqual(self.asked, ['tags'])
 
-    def test_a_newer_release_is_offered_and_read_only_once(self):
+    def test_a_newer_release_is_offered_and_read_again_each_time(self):
         self.numbers = [10, 12, 11]
         seen = self.look()
         self.assertEqual((seen['release'], self.asked), (release(12), ['tags', 12]))
-        self.assertEqual((self.look(seen, 1300)['release'], self.asked), (release(12), ['tags']))
+        # So a release that was taken back is noticed even when its tag stays.
+        self.assertEqual((self.look(seen, 1300)['release'], self.asked), (release(12), ['tags', 12]))
+        self.missing.add(12)
+        self.assertEqual((self.look(seen, 1300)['release'], self.asked), (release(11), ['tags', 12, 11]))
 
     def test_a_tag_before_its_release_keeps_the_finished_one_on_offer(self):
         self.missing.add(12)
@@ -129,34 +158,56 @@ class ReleaseSearchTests(unittest.TestCase):
             now = seen['next_look']
         self.assertEqual(seen['release'], release(15))
 
-    def test_a_broken_answer_for_one_tag_hides_no_finished_release(self):
+    def test_no_field_of_a_github_release_can_hide_the_finished_one_below(self):
+        """Every field the search reads, each with every kind of wrong value; and fields it does not read."""
         self.numbers = [13, 12, 11, 10]
-        broken = [json.dumps(self.answer(13, **changes)).encode() for changes in (
-            dict(draft=True), dict(tag_name='v0.6.12'), dict(assets=[]), dict(asset={'state': 'new'}),
-            dict(asset={'digest': 'sha256:x'}), dict(asset={'name': 'other'}))]
-        for reply in (*broken, b'too deep', b'null', b'{'):
-            with self.subTest(reply[:60]), patch.object(json, 'loads', too_deep):
-                self.replies[13] = reply
-                seen = self.look(dict(release=release(11)))
+        deep, right = nested(), self.answer(13)
+        kinds = dict(missing=None, number=7, minus=-1, odd=float('nan'), truth=True, text='x', long='x' * 10 ** 6, deep=deep,
+                     list=[], object={}, other_tag='v0.6.12', upper='SHA256:' + 'A' * 64, line='sha256:' + 'a' * 64 + '\n')
+        asset = right['assets'][0]
+        rows = [(field, kind, dict(right, **{field: value})) for field in ('draft', 'tag_name', 'assets')
+                for kind, value in kinds.items()]
+        rows += [(field, kind, dict(right, assets=[dict(asset, **{field: value})])) for field in ('name', 'state', 'digest')
+                 for kind, value in kinds.items()]
+        rows += [(field, 'gone', {key: value for key, value in right.items() if key != field}) for field in right
+                 if field != 'prerelease']
+        rows += [(field, 'gone', dict(right, assets=[{key: value for key, value in asset.items() if key != field}]))
+                 for field in asset]
+        rows += [('assets', 'two', dict(right, assets=[asset, asset])), ('draft', 'true', dict(right, draft=True))]
+        rows += [('answer', kind, value) for kind, value in kinds.items()]
+        replies = [(field, kind, json.dumps(value).encode()) for field, kind, value in rows if kind != 'deep']
+        replies += [(field, kind, value) for field, kind, value in rows if kind == 'deep']      # handed over as parsed
+        replies += [('answer', 'bytes', reply) for reply in (b'', b'{', b'\xff', DEEP.encode(), HUGE.encode() + b'9')]
+        loads = json.loads
+        for field, kind, reply in replies:
+            parsed = reply if kind == 'deep' else None
+            self.replies[13] = b'deep' if kind == 'deep' else reply or b' '
+            with self.subTest(field=field, kind=kind), patch.object(
+                    json, 'loads', lambda data, *a, **k: parsed if data == b'deep' else loads(data, *a, **k)):
+                seen = self.look(note(release=release(11)))
                 self.assertEqual((seen['release'], self.asked), (release(12), ['tags', 13, 12]))
                 self.assertIn('v0.6.13', seen['error'])
+        self.replies[13] = json.dumps(dict(right, body='x' * 10 ** 5, author={'login': [1]}, prerelease='x')).encode()
+        self.assertEqual(self.look()['release'], release(13))
 
-    def test_a_tag_that_is_gone_keeps_the_offer_and_is_an_error(self):
-        # The install asks GitHub again, so an offer that was withdrawn is refused there.
-        self.numbers, self.rows = [], 'a' * 40 + '\trefs/tags/v0.6.11..bad\n'
-        seen = self.look(dict(release=release(11)))
-        self.assertEqual((seen['release'], seen['failures']), (release(11), 1))
-        self.assertIn('v0.6.11', seen['error'])
+    def test_a_withdrawn_release_gives_way_to_the_finished_one_below(self):
+        self.numbers = [11, 10]
+        seen = self.look(note(release=release(12)))
+        self.assertEqual((seen['release'], self.asked), (release(11), ['tags', 11]))
+        self.assertIn('v0.6.12', seen['error'])
+        self.assertEqual(self.look(seen, seen['next_look']), note(release=release(11), next_look=seen['next_look']))
+        self.numbers = [10]
+        self.assertIsNone(self.look(seen, seen['next_look'])['release'])
 
     def test_a_moved_tag_is_read_again(self):
         self.numbers = [11]
-        seen = self.look()
-        seen['release']['commit'] = 'f' * 40
-        self.assertEqual((self.look(seen, 1300)['release'], self.asked), (release(11), ['tags', 11]))
+        moved = dict(release(11), commit='f' * 40)
+        seen = self.look(note(release=moved))
+        self.assertEqual((seen['release'], self.asked), (release(11), ['tags', 11]))
 
     def test_errors_wait_longer_each_time_and_never_more_than_an_hour(self):
         self.offline = True
-        seen, now, waits = None, 1000, []
+        seen, now, waits = None, NOW, []
         for _ in range(8):
             seen = self.look(seen, now)
             waits.append(seen['next_look'] - now)
@@ -176,29 +227,57 @@ class ReleaseSearchTests(unittest.TestCase):
         self.installed['version'] = '0.6.11'
         self.assertIsNone(self.look(seen, 1301)['release'])
 
-    def test_a_clock_set_back_or_a_damaged_note_never_stops_the_search(self):
+    def test_every_field_of_the_note_with_every_kind_of_wrong_value_gives_an_empty_note(self):
+        """The table: a note that is right, one field wrong. Watch must save what it reads, however it was damaged."""
         self.numbers = [11]
-        late = dict(release=None, error='x', failures=3, failing_since=9000, next_look=99000)
-        damaged = ('text', [], {'next_look': 'soon'}, {'release': 'v9'}, {'release': {'version': 7}}, {'failures': -1},
-                   {'failures': True}, {'next_look': float('inf')}, {'skip': 'x'}, {'skip': -1}, {'skip': 10 ** 9},
-                   *({'release': {**release(11), field: value}} for field, value in (
-                       ('commit', 'x'), ('archive_name', 'other'), ('archive_sha256', None), ('tag', 11), ('more', 'x'))),
-                   {'release': {'tag': 'v0.6.11', 'version': '0.6.11'}})
-        for seen in (late, *damaged):
-            with self.subTest(seen=seen):
-                self.assertEqual(self.look(seen)['release'], release(11))
+        right = failed(release=release(11))
+        raw = lambda value: json.dumps(value).encode()     # keeps what the canonical writer refuses, such as NaN
+        shared = [None, True, 'x', [], {}, [1], {'a': 1}, -1, 1.5, float('nan'), float('inf'), -float('inf'), 1e300,
+                  int(HUGE[:400])]
+        good = {'release': [None], 'error': ['x'], 'failures': [], 'failing_since': [1.5], 'next_look': [1.5], 'skip': []}
+        rows = [(field, value) for field in right for value in shared
+                if not any(value is ok or value == ok and type(value) is type(ok) for ok in good[field])]
+        rows += [('error', 'x' * 301), ('error', '\ud800'), ('error', 'a\nb'), ('failures', 1001), ('failures', 0),
+                 ('skip', 10000), ('failing_since', NOW + 1), ('next_look', NOW + 3601)]
+        rows += [('release', dict(release(11), **{field: value})) for field in release(11) for value in shared]
+        rows += [('release', dict(release(11), more='x')), ('release', dict(release(11), version='0.6.12')),
+                 ('release', dict(release(11), commit='A' * 40)), ('release', dict(release(11), tag='v0.6.011'))]
+        rows += [('release', {key: value for key, value in release(11).items() if key != field}) for field in release(11)]
+        notes = [(field, str(value)[:40], raw(dict(right, **{field: value}))) for field, value in rows]
+        notes += [(field, 'gone', raw({key: value for key, value in right.items() if key != field})) for field in right]
+        notes += [(field, kind, raw(dict(right, **{field: '@'})).replace(b'"@"', text.encode())) for field in right
+                  for kind, text in (('deep', DEEP), ('nested', '[' * 900 + ']' * 900), ('huge', HUGE),
+                                     ('numbers', '[' + '1e-9,' * 750000 + '1]'))]
+        notes += [('note', str(value)[:20], raw(value)) for value in shared]
+        notes += [('note', text[:20], text) for text in (b'', b'{', b'\xff\xfe', DEEP.encode(), HUGE.encode())]
+        notes += [('note', 'more', raw(dict(right, more=1))), ('note', 'long', raw(right) + b' ' * 8192),
+                  ('note', 'calm but failing', raw(dict(EMPTY, error='x'))),
+                  ('note', 'calm since', raw(dict(EMPTY, failing_since=1)))]
+        self.path.write_bytes(raw(right))
+        self.assertEqual(om_kit.read_release_note(self.path, NOW), right)
+        for field, value, data in notes:
+            with self.subTest(field=field, value=value):
+                self.path.write_bytes(data)
+                self.assertEqual(om_kit.read_release_note(self.path, NOW),
+                                 note(error='The note of the last look was damaged'))
+        seen = self.look(notes[0][2])
+        self.assertEqual((seen['release'], seen['failures'], seen['next_look']), (release(11), 1, NOW))
+        self.assertIn('damaged', seen['error'])
+        self.assertEqual(self.look(seen), note(release=release(11), next_look=NOW))
 
-    def test_damaged_counters_never_make_a_note_that_cannot_be_saved(self):
-        self.offline = True
-        for failures, since in ((int('9' * 4300), 5), (3, [1]), (3, 'x'), (3, 99999), (10 ** 6, None)):
-            with self.subTest(failures=str(failures)[:9], since=since):
-                seen = self.look(dict(release=None, failures=failures, failing_since=since))
-                self.assertLess(seen['failures'], 10 ** 5)
-                self.assertEqual(seen['failing_since'], 5 if since == 5 and seen['failures'] > 1 else 1000)
+    def test_a_note_that_cannot_be_read_as_a_file_is_replaced_or_left_and_never_raises(self):
+        self.path.mkdir()
+        self.assertIn('damaged', om_kit.read_release_note(self.path, NOW)['error'])
+        om_monitor.look_for_release({'installs': {'state': 'on'}}, self.path, NOW)
+        om_monitor.look_for_release({}, self.path, NOW)
+        self.path.rmdir()
+        self.assertEqual(om_kit.read_release_note(self.path, NOW), EMPTY)
 
-    def test_an_incomplete_release_is_not_offered_while_waiting_either(self):
-        seen = dict(release={'tag': 'v0.6.11', 'version': '0.6.11'}, failures=3, failing_since=1, next_look=1500)
-        self.assertEqual((self.look(seen)['release'], self.asked), (None, []))
+    def test_a_skip_beyond_the_tags_starts_again_at_the_top(self):
+        self.numbers, self.missing = [13, 12, 11, 10], {13, 12}
+        seen = self.look(failed(skip=9999))
+        self.assertEqual((seen['skip'], self.asked), (0, ['tags', 13]))
+        self.assertEqual(self.look(seen, seen['next_look'])['release'], release(11))
 
     def test_an_unknown_installed_version_offers_nothing(self):
         self.numbers = [11]
@@ -210,56 +289,44 @@ class ReleaseSearchTests(unittest.TestCase):
             self.assertEqual(self.asked, [])
 
 
-class WatchTests(unittest.TestCase):
-    def test_watch_looks_only_while_installs_are_on(self):
-        for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'},
-                      {'state': 'on', 'off': True}, {'state': 'on', 'since': []}, {'state': 'on', 'since': True},
-                      {'state': 'on', 'by': {}}, {'state': 'on', 'since': None}, {'state': 'on', 'since': -1},
-                      {'state': 'on', 'since': float('nan')}, {'state': 'on', 'since': float('inf')}):
-            state = {'found_release': {'release': release(9)}}
-            with self.subTest(value=value), patch.object(om_kit, 'find_release') as find:
-                om_monitor.look_for_release({'installs': value}, state, 5)
-                find.assert_not_called()
-                self.assertNotIn('found_release', state)
-        state = {}
-        with patch.object(om_kit, 'find_release', return_value={'release': None}) as find:
-            om_monitor.look_for_release({}, state, 5)
+class WatchTests(test_monitor.MonitorCase):
+    """Whole rounds of Watch, with its real state file."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.tmp / 'monitor/found-release.json'
+        self.switch, read = {'state': 'on'}, self.store.state
+        self.enterContext(patch.object(self.store, 'state', side_effect=lambda: dict(read(), installs=self.switch)))
+
+    def test_a_round_looks_only_while_installs_are_on(self):
+        with patch.object(om_kit, 'find_release', return_value=note(next_look=7)) as find:
+            self.sweep()
+            find.assert_called_once_with(EMPTY, self.clock())
+            self.assertEqual(json.loads(self.path.read_bytes()), note(next_look=7))
+            find.reset_mock()
+            for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'},
+                          {'state': 'on', 'off': True}, {'state': 'on', 'since': []}, {'state': 'on', 'since': True},
+                          {'state': 'on', 'by': {}}, {'state': 'on', 'since': None}, {'state': 'on', 'since': -1},
+                          {'state': 'on', 'since': float('nan')}, {'state': 'on', 'since': float('inf')}):
+                with self.subTest(value=value):
+                    self.path.write_text('{}')
+                    om_monitor.look_for_release({'installs': value}, self.path, 5)
+                    self.assertFalse(self.path.exists())
+            self.path.write_text('{}')
+            self.switch = {'state': 'off'}
+            self.sweep()
+            self.assertFalse(self.path.exists())
             find.assert_not_called()
-            om_monitor.look_for_release({'installs': {'state': 'on', 'since': 1, 'by': 'x'}}, state, 5)
-            find.assert_called_once_with(None, 5)
-        self.assertEqual(state, {'found_release': {'release': None}})
 
-    def test_a_failure_of_the_search_never_stops_the_round(self):
-        state = {'found_release': {'release': None}}
-        with patch.object(om_kit, 'find_release', side_effect=RuntimeError('unexpected')):
-            om_monitor.look_for_release({'installs': {'state': 'on'}}, state, 5)
-        self.assertEqual(state, {'found_release': {'release': None}})
-
-    def test_a_note_that_cannot_be_saved_is_dropped_when_the_state_is_loaded(self):
-        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        monitor = om_monitor.Monitor.__new__(om_monitor.Monitor)
-        monitor.root, monitor.state_path = folder, folder / 'state.json'
-        for note, kept in (('{"error": "\\ud800"}', False), ('{"error": "x"}', True)):
-            with self.subTest(note):
-                monitor.state_path.write_text('{"schema": %s, "history": [1], "found_release": %s}' % (
-                    json.dumps(om_monitor.SCHEMA), note))
-                state = monitor.load()
-                self.assertEqual(('found_release' in state, state['history']), (kept, [1]))
-                monitor.save(state)
-
-    def test_a_state_nested_too_deeply_is_set_aside_like_any_damaged_one(self):
-        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        monitor = om_monitor.Monitor.__new__(om_monitor.Monitor)
-        monitor.root, monitor.state_path, monitor.clock = folder, folder / 'state.json', lambda: 7
-        monitor.state_path.write_text('too deep')
-        with patch.object(json, 'loads', too_deep):
-            self.assertEqual(monitor.load()['history'], [])
-        self.assertTrue((folder / 'state.json.unreadable-7').is_file())
-
-    def test_the_round_itself_makes_the_look(self):
-        source = (support.ROOT / 'kit/lib/om_monitor.py').read_text()
-        body = source[source.index('    def sweep(self) -> dict:'):source.index('\ndef main(')]
-        self.assertEqual(body.count('look_for_release(admin_state, state, now)'), 1)
+    def test_no_note_and_no_failure_of_the_search_stops_the_round_or_costs_its_history(self):
+        self.sweep()
+        self.path.write_text(DEEP)
+        for error in (RuntimeError('unexpected'), RecursionError(), MemoryError()):
+            before = self.state()['counters']['sweeps']
+            with self.subTest(error=error), patch.object(om_kit, 'find_release', side_effect=error):
+                self.sweep()
+            self.assertEqual(self.state()['counters']['sweeps'], before + 1)
+        self.assertEqual(list(self.path.parent.glob('state.json.unreadable-*')), [])
 
 
 if __name__ == '__main__':
