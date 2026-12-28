@@ -4119,11 +4119,13 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
         return root
 
     def _preflight_ctx(self, stack, kit, dest, rollback, record, *, free_by_dev=None, dev_by_path=None):
+        import om_manage
         stack.enter_context(patch.object(rel, 'KIT', kit))
         stack.enter_context(patch.object(inst, 'KIT', kit))
         stack.enter_context(patch.object(inst, 'DEST', dest))
         stack.enter_context(patch.object(inst, 'ROLLBACK', rollback))
         stack.enter_context(patch.object(rel, 'RECORD', record))
+        stack.enter_context(patch.object(om_manage, 'STATE', record.parent / 'managed.json'))
         stack.enter_context(patch.object(rel, 'config_changes', return_value=[]))
         stack.enter_context(patch.object(rel, '_replace_targets', return_value=({}, {})))
         stack.enter_context(patch.object(inst, 'non_symlink_aliases', return_value=[]))
@@ -4269,14 +4271,42 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
                 self.assertFalse(rep['ok'])
                 self.assertTrue(any('orca' in c.lower() for c in rep['conflicts']))
 
-            # Non-root PermissionError from private Orca journal falls back to public_state (no false refusal)
+            # Non-root PermissionError from private Orca journal falls back to public_state (phase vs TERMINAL)
             with contextlib.ExitStack() as stack:
                 self._preflight_ctx(stack, kit, dest, rollback, record)
                 stack.enter_context(patch.object(os, 'geteuid', return_value=os.getuid() or 65534))
                 stack.enter_context(patch('om_orca_update.incomplete', side_effect=PermissionError(13, 'denied')))
-                stack.enter_context(patch('om_orca_update.public_state', return_value={'state': 'accepted'}))
+                stack.enter_context(patch('om_orca_update.public_state', return_value={'phase': 'accepted'}))
                 rep = rel.preflight_apply('dev')
                 self.assertTrue(rep['ok'], rep)
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(os, 'geteuid', return_value=os.getuid() or 65534))
+                stack.enter_context(patch('om_orca_update.incomplete', side_effect=PermissionError(13, 'denied')))
+                stack.enter_context(patch('om_orca_update.public_state', return_value={'phase': 'promoted'}))
+                stack.enter_context(patch.object(rel, 'source_changes', return_value=[
+                    rel.Change(rel.RUNTIME_POLICY, 'lib/om_policy.py', 'rewrite'),
+                ]))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertTrue(any('incomplete' in c.lower() for c in rep['conflicts']))
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(os, 'geteuid', return_value=os.getuid() or 65534))
+                stack.enter_context(patch('om_orca_update.incomplete', side_effect=PermissionError(13, 'denied')))
+                stack.enter_context(patch('om_orca_update.public_state', side_effect=ValueError('damaged receipt')))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertTrue(any('damaged receipt' in c.lower() for c in rep['conflicts']))
+
+            # Seat recovery gap uses one clear sentence even for missing-result text
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch('om_orca_restart.recovery_status',
+                                          return_value='om-orca-restart-report.service has no result for this Orca start'))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertTrue(any('not settled' in c.lower() and 'no result' in c.lower() for c in rep['conflicts']))
 
             # Unreadable seat-recovery store refuses with a plain conflict sentence
             with contextlib.ExitStack() as stack:
@@ -4310,6 +4340,153 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
                 rep = rel.preflight_apply('dev')
                 self.assertFalse(rep['ok'])
                 self.assertTrue(any('permission denied' in c.lower() for c in rep['conflicts']))
+
+    def test_preflight_retired_dropins_unreadable_managed_files_and_ledger_root_vs_nonroot(self):
+        import om_manage
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            kit = self._make_tree(base / 'kit')
+            dest = self._make_tree(base / 'installed')
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            state_dir = base / 'state'
+            state_dir.mkdir()
+            record = state_dir / 'tx.json'
+            ledger_file = state_dir / 'managed.json'
+            ledger_file.write_text('{}\n')
+
+            # Hand-edited retired Orca drop-in is caught
+            retired_drop = base / '20-om-runtime.conf'
+            retired_drop.write_text('[Service]\n# owner edit\n')
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(rel, '_replace_targets',
+                                                 return_value=({}, {str(retired_drop): {'0' * 64}})))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertIn(str(retired_drop), rep['hand_edits'])
+
+            # Retired drop-in unreadable: PermissionError refuses as root, unverified as non-root; EIO refuses for both
+            for uid, expect_ok in ((0, False), (os.getuid() or 65534, True)):
+                with contextlib.ExitStack() as stack:
+                    self._preflight_ctx(stack, kit, dest, rollback, record)
+                    stack.enter_context(patch.object(os, 'geteuid', return_value=uid))
+                    stack.enter_context(patch.object(rel, '_replace_targets',
+                                                     return_value=({}, {str(retired_drop): {'0' * 64}})))
+                    stack.enter_context(patch.object(om_manage, 'read_regular_stable',
+                                                     side_effect=PermissionError(13, 'denied')))
+                    rep = rel.preflight_apply('dev')
+                    self.assertEqual(rep['ok'], expect_ok, rep)
+                    if expect_ok:
+                        self.assertTrue(any(str(retired_drop) in u for u in rep['unverified']))
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(rel, '_replace_targets',
+                                                 return_value=({}, {str(retired_drop): {'0' * 64}})))
+                stack.enter_context(patch.object(om_manage, 'read_regular_stable',
+                                                 side_effect=OSError(errno.EIO, 'retired eio')))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+
+            # EIO reading existing managed file via _replace_targets and config_changes refuses; absent parent dir does not
+            php_ini = base / '60-om.ini'
+            php_ini.write_text('memory_limit = 256M\n')
+            real_read_bytes = pathlib.Path.read_bytes
+
+            def fail_php_eio(self_path, *a, **kw):
+                if self_path == php_ini:
+                    raise OSError(errno.EIO, 'disk read error')
+                return real_read_bytes(self_path, *a, **kw)
+
+            for uid in (0, os.getuid() or 65534):
+                with contextlib.ExitStack() as stack:
+                    self._preflight_ctx(stack, kit, dest, rollback, record)
+                    stack.enter_context(patch.object(os, 'geteuid', return_value=uid))
+                    stack.enter_context(patch.object(rel, '_replace_targets',
+                                                     return_value=({str(php_ini): 'memory_limit = 256M\n'}, {})))
+                    stack.enter_context(patch.object(rel, 'managed_diff', return_value='not_tested'))
+                    stack.enter_context(patch.object(pathlib.Path, 'read_bytes', fail_php_eio))
+                    rep = rel.preflight_apply('dev')
+                    self.assertFalse(rep['ok'], rep)
+                    self.assertTrue(any('disk read error' in r for r in rep['refusals']))
+                with contextlib.ExitStack() as stack:
+                    self._preflight_ctx(stack, kit, dest, rollback, record)
+                    stack.enter_context(patch.object(os, 'geteuid', return_value=uid))
+                    stack.enter_context(patch.object(rel, 'config_changes', return_value=[
+                        rel.Change(rel.GENERATED_CONFIG, str(php_ini), 'not_tested', ''),
+                    ]))
+                    stack.enter_context(patch.object(pathlib.Path, 'read_bytes', fail_php_eio))
+                    rep = rel.preflight_apply('dev')
+                    self.assertFalse(rep['ok'], rep)
+
+            # PermissionError on existing managed file: refuses as root, unverified as non-root
+            def fail_php_perm(self_path, *a, **kw):
+                if self_path == php_ini:
+                    raise PermissionError(13, 'denied')
+                return real_read_bytes(self_path, *a, **kw)
+
+            for uid, expect_ok in ((0, False), (os.getuid() or 65534, True)):
+                with contextlib.ExitStack() as stack:
+                    self._preflight_ctx(stack, kit, dest, rollback, record)
+                    stack.enter_context(patch.object(os, 'geteuid', return_value=uid))
+                    stack.enter_context(patch.object(rel, '_replace_targets',
+                                                     return_value=({str(php_ini): 'memory_limit = 256M\n'}, {})))
+                    stack.enter_context(patch.object(rel, 'managed_diff', return_value='not_tested'))
+                    stack.enter_context(patch.object(pathlib.Path, 'read_bytes', fail_php_perm))
+                    rep = rel.preflight_apply('dev')
+                    self.assertEqual(rep['ok'], expect_ok, rep)
+                    if expect_ok:
+                        self.assertTrue(any(str(php_ini) in u for u in rep['unverified']))
+
+            # Absent parent directory (not_tested) is not a read failure
+            missing_target = base / 'no-such-dir' / '60-om.ini'
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(rel, '_replace_targets',
+                                                 return_value=({str(missing_target): 'x\n'}, {})))
+                stack.enter_context(patch.object(rel, 'managed_diff', return_value='not_tested'))
+                rep = rel.preflight_apply('dev')
+                self.assertTrue(rep['ok'], rep)
+
+            # Malformed (non-dict) ledger refuses cleanly without AttributeError
+            ledger_file.write_text('[]\n')
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertTrue(any('ledger' in r.lower() for r in rep['refusals']))
+
+            # Ledger PermissionError: refuses as root, recorded in unverified as non-root
+            real_read_text = pathlib.Path.read_text
+
+            def fail_ledger_perm(self_path, *a, **kw):
+                if self_path == ledger_file:
+                    raise PermissionError(13, 'denied')
+                return real_read_text(self_path, *a, **kw)
+
+            for uid, expect_ok in ((0, False), (os.getuid() or 65534, True)):
+                with contextlib.ExitStack() as stack:
+                    self._preflight_ctx(stack, kit, dest, rollback, record)
+                    stack.enter_context(patch.object(os, 'geteuid', return_value=uid))
+                    stack.enter_context(patch.object(pathlib.Path, 'read_text', fail_ledger_perm))
+                    rep = rel.preflight_apply('dev')
+                    self.assertEqual(rep['ok'], expect_ok, rep)
+                    if expect_ok:
+                        self.assertIn('Managed file ledger', rep['unverified'])
+
+            def fail_ledger_eio(self_path, *a, **kw):
+                if self_path == ledger_file:
+                    raise OSError(errno.EIO, 'ledger io error')
+                return real_read_text(self_path, *a, **kw)
+
+            for uid in (0, os.getuid() or 65534):
+                with contextlib.ExitStack() as stack:
+                    self._preflight_ctx(stack, kit, dest, rollback, record)
+                    stack.enter_context(patch.object(os, 'geteuid', return_value=uid))
+                    stack.enter_context(patch.object(pathlib.Path, 'read_text', fail_ledger_eio))
+                    rep = rel.preflight_apply('dev')
+                    self.assertFalse(rep['ok'], rep)
+                    self.assertTrue(any('ledger io error' in r for r in rep['refusals']))
 
     def test_hold_set_between_standalone_preflight_and_promotion_still_stops_apply(self):
         with tempfile.TemporaryDirectory() as d, Harness(a_plan([SOURCE_CHANGE])) as h:
