@@ -283,7 +283,8 @@ class MoveTests(unittest.TestCase):
                   'branch:folder', 'edit:settings', 'files', 'mount', 'install', 'enable', 'start']
         for point in points:
             for phase in ('pending', 'done'):
-                for resume in (True, False):
+                resume_modes = (True, False) if point in ('access', 'login') else (False,)
+                for resume in resume_modes:
                     with self.subTest(point=point, phase=phase, resume=resume), ExitStack() as stack:
                         state = dict(commit='a' * 40, original_login=[pid, started], approved=m.today(),
                                      done=[], moves=[[str(original), str(target), info.st_dev, info.st_ino]],
@@ -311,6 +312,7 @@ class MoveTests(unittest.TestCase):
                         stack.enter_context(patch.object(m, 'OLD', self.root / 'unused'))
                         stack.enter_context(patch.object(m, 'exists', side_effect=lambda p:
                             p.is_relative_to(self.root) and p.exists()))
+                        stack.enter_context(patch.object(m, 'check_open_ops', return_value=[]))
 
                         def cycle():
                             if 'login' not in state['done']:
@@ -327,13 +329,18 @@ class MoveTests(unittest.TestCase):
 
                         with patch.object(m, 'save', interrupt), self.assertRaises(InterruptedError):
                             cycle()
-                        state = json.loads(m.JOURNAL.read_bytes())
-                        if resume:
-                            cycle()
-                            self.assertEqual(state['last'], ['forward', 'done'])
-                            self.assertEqual((target / 'proof').read_bytes(), b'keep')
-                            actions['install'].assert_called_once()
-                        m.back(state)
+                        if m.JOURNAL.exists():
+                            state = json.loads(m.JOURNAL.read_bytes())
+                            if resume:
+                                cycle()
+                                self.assertEqual(state['last'], ['forward', 'done'])
+                                self.assertEqual((target / 'proof').read_bytes(), b'keep')
+                                actions['install'].assert_called_once()
+                            else:
+                                if 'stop' in state.get('attempted', ()):
+                                    with self.assertRaisesRegex(ValueError, r'run --back first'):
+                                        m.forward(state, {})
+                            m.back(state)
                         self.assertEqual(mounts, {'old'})
                         self.assertFalse(target.exists())
                         self.assertEqual((original / 'proof').read_bytes(), b'keep')
@@ -2730,14 +2737,7 @@ class MoveTests(unittest.TestCase):
             om_admin_setup.migrate_admin_units(state_store=FakeStore(), unit_dir=unit_dir, systemctl=fake_systemctl)
         self.assertFalse(any('--now' in c for c in calls), f'migrate_admin_units must not pass --now during move: {calls}')
         self.assertTrue(any(c == ('enable', om_admin_setup.MONITOR_TIMER) for c in calls))
-        # Part 2: forward() records-verify runs once and is not repeated on retry after interrupted start.
-        rec_vals = iter([{'watch.json': 'h1'}, {'watch.json': 'h2'}])
-        start_calls = [0]
-        def fake_control(action, units):
-            if action == 'start':
-                start_calls[0] += 1
-                if start_calls[0] == 1:
-                    raise InterruptedError('crash during start')
+        # Part 2: under Rule A, forward() refuses to continue once 'stop' has been attempted.
         state = dict(
             commit='a' * 40, home=str(sub), approved=m.today(),
             done=['access', 'login', 'stop', 'backup', 'files', 'install'],
@@ -2747,16 +2747,8 @@ class MoveTests(unittest.TestCase):
             active=['ce-monitor.timer'], enabled=['ce-monitor.timer'],
             records={'watch.json': 'h1'},
         )
-        proof = {'commit': 'a' * 40}
-        with patch.object(m, 'records', side_effect=lambda *a, **k: next(rec_vals)), \
-                patch.object(m, 'control', side_effect=fake_control), \
-                patch.object(m, 'om_settings'), \
-                patch.object(m, 'exists', return_value=False):
-            with self.assertRaises(InterruptedError):
-                m.forward(state, proof)
-            reloaded = json.loads(m.JOURNAL.read_bytes())
-            self.assertIn('records-verify', reloaded['done'])
-            m.forward(reloaded, proof)
+        with self.assertRaisesRegex(ValueError, r'run --back first'):
+            m.forward(state, {'commit': 'a' * 40})
 
     def test_a5_2_preflight_refuses_when_ce_telegram_store_missing(self):
         m = self.move
@@ -3272,10 +3264,33 @@ class MoveTests(unittest.TestCase):
         pm_dir = sub / 'var/lib/ce-secrets-broker/pm'
         tg_dir = sub / 'var/lib/ce-telegram'
         hermes_home = sub / 'home/ce-hermes'
-        for d in (var / 'admin/orca-resume', var / 'admin/requests', var / 'password-manager',
+        for d in (var / 'admin/orca-resume', var / 'password-manager',
                   var / 'browser', pm_dir, tg_dir, hermes_home / '.hermes/cron',
                   home / '.cache/ce-dev/claude-status/.start-ready/os'):
             d.mkdir(parents=True)
+        # a6.13: create a real recovery card under admin/owner-requests via Requests.create() + decisions.validate().
+        import om_admin_store as ast
+        import om_decisions as dec
+        import om_owner_requests as reqs
+        store = ast.Store(var / 'admin', sub / 'anchor/instance')
+        store.init()
+        rec_decision = {
+            'type': 'confirm', 'capability': 'host.orca.start', 'args': {},
+            'effect': 'Start Orca', 'reason': 'Recovery card test',
+            'proposer': {'role': dec.RECOVER_PROPOSER, 'project': 'os', 'run': 'ce-recover:0123456789abcdef',
+                         'terminal': 'telegram-relay', 'worktree': 'none'},
+            'binding': {}, 'plan_digest': 'a' * 64,
+        }
+        dec.validate(rec_decision)
+        created_req = reqs.Requests(store, clock=lambda: 1790000000).create(
+            thread={'project': 'os', 'route': 'admin', 'task': 'Recovery'},
+            source={'kind': 'relay', 'recover_card': '0123456789abcdef', 'update_id': 1, 'message_id': 1},
+            kind='decision', decision=rec_decision,
+            reference='confirm:recover:orca', revision='0123456789abcdef:1',
+            question='confirm', options=['Approve', 'Decline'],
+            expires_in_s=dec.CONFIRM_TAP_SECONDS, epoch=1,
+        )
+        req_file = store.root / 'owner-requests' / (created_req['id'] + '.json')
         secret_val = 'SUPER_SECRET_PASSWORD_VALUE_DO_NOT_PRINT'
         (pm_dir / 'store.json').write_text(json.dumps({
             'format': 'ce-password-manager-store', 'secret': secret_val,
@@ -3289,6 +3304,7 @@ class MoveTests(unittest.TestCase):
         )
         (var / 'browser/preservation.jsonl').write_text(
             json.dumps({'kind': 'backup', 'branch': 'ce-browser'}) + '\n'
+            + json.dumps({'kind': 'headroom_notice', 'repo': 'j3w1/state', 'cap': 100, 'fits': 1}) + '\n'
             + json.dumps({'kind': 'import', 'result': 'imported'}) + '\n'
             + json.dumps({'kind': 'restore', 'result': 'restored'}) + '\n'
         )
@@ -3310,7 +3326,17 @@ class MoveTests(unittest.TestCase):
         self.assertIn('ce-password-manager-store', out)
         self.assertIn('preservation.jsonl:branch=ce-password-manager', out)
         self.assertIn('preservation.jsonl:branch=ce-browser', out)
+        self.assertIn('preservation.jsonl:kind=headroom_notice', out)
+        self.assertIn('proposer.run=ce-recover', out)
         self.assertNotIn(secret_val, out)
+        # a6.13 negative: invalid recover proposer prefix under owner-requests/decision.proposer.run refuses.
+        orig_req = req_file.read_text()
+        bad_req = json.loads(orig_req)
+        bad_req['decision']['proposer']['run'] = 'om-recover:badprefix'
+        req_file.write_text(json.dumps(bad_req) + '\n')
+        errs = m.check_stored_formats(str(home), **roots)
+        self.assertTrue(any('Unknown recover proposer prefix' in e and req_file.name in e for e in errs), errs)
+        req_file.write_text(orig_req)
         # 1b) Unknown kind or unknown branch in preservation.jsonl refuses naming the file.
         orig_br = (var / 'browser/preservation.jsonl').read_text()
         (var / 'browser/preservation.jsonl').write_text(json.dumps({'kind': 'unknown-op', 'branch': 'ce-browser'}) + '\n')
@@ -3555,7 +3581,7 @@ class MoveTests(unittest.TestCase):
         wal_path.write_bytes(wal_bytes + b'X')
         with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
             m.verify_hermes_backup(good_tar, hermes_home=hermes)
-        # 3) forward() restarts stopped services when backup() fails after quiesce().
+        # 3) Rule A3: forward() runs ordinary back(state) automatically when backup() fails after quiesce().
         calls = []
         state = dict(
             commit='a' * 40, home=str(home), owner='demo',
@@ -3564,16 +3590,21 @@ class MoveTests(unittest.TestCase):
             enabled=['ce-hermes.service'], active=['ce-hermes.service'],
             moves=[], accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
         )
+        m.JOURNAL.write_text(json.dumps(state))
         with patch.object(m, 'quiesce', side_effect=lambda st: calls.append('stop')), \
+                patch.object(m, 'check_open_ops', return_value=[]), \
                 patch.object(m, 'backup', side_effect=ValueError('Hermes backup read-back mismatch')), \
-                patch.object(m, 'control', side_effect=lambda act, units: calls.append((act, list(units)))), \
-                patch.object(m, 'unit_active', return_value='active'), \
-                patch.object(m, 'save'):
+                patch.object(m, 'back_preflight'), \
+                patch.object(m, 'read_sshd_backup', return_value=None), \
+                patch.object(m, 'check_access'), \
+                patch.object(m, 'run', return_value=''), \
+                patch.object(m, 'control', side_effect=lambda act, units: calls.append((act, list(units)))):
             with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
                 m.forward(state, {'commit': 'a' * 40})
         self.assertIn(('enable', ['ce-hermes.service']), calls)
         self.assertIn(('start', ['ce-hermes.service']), calls)
-        self.assertNotIn('stop', state['done'])
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertTrue(list(self.root.glob('returned-*.json')))
 
     def test_settings_allow_file_unreadable_settings_and_partial_backup_restart(self):
         import io
@@ -3645,17 +3676,8 @@ class MoveTests(unittest.TestCase):
         with patch.object(pathlib.Path, 'read_bytes', side_effect=fake_vanished, autospec=True):
             errs = m.check_settings_paths(str(home), etc=etc, base=base)
         self.assertEqual(errs, [])
-        # 3) forward() backup failure where one active service fails to restart:
-        # keeps original error, prints failed service to stderr, and leaves 'stop' in state['done'].
-        started_attempts = []
-        started_units = set()
-        def partial_control(action, units):
-            if action == 'start':
-                for u in units:
-                    started_attempts.append(u)
-                    if u == 'ce-hermes.service':
-                        raise RuntimeError('unit start failed')
-                    started_units.add(u)
+        # 3) Rule A3 double-failure: when backup() fails AND automatic back(state) also fails,
+        # forward() keeps original error, tells operator on stderr that --back stays possible, and leaves move.json.
         state = dict(
             commit='a' * 40, home=str(home), owner='demo',
             done=['access', 'login'], attempted=['access', 'login'],
@@ -3666,16 +3688,15 @@ class MoveTests(unittest.TestCase):
         )
         err_buf = io.StringIO()
         with patch.object(m, 'quiesce'), \
+                patch.object(m, 'check_open_ops', return_value=[]), \
                 patch.object(m, 'backup', side_effect=ValueError('Hermes backup read-back mismatch')), \
-                patch.object(m, 'control', side_effect=partial_control), \
-                patch.object(m, 'unit_active', side_effect=lambda u: 'active' if u in started_units else 'inactive'), \
-                patch.object(m, 'save'), \
+                patch.object(m, 'back', side_effect=RuntimeError('unit start failed')), \
                 patch('sys.stderr', err_buf):
             with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
                 m.forward(state, {'commit': 'a' * 40})
-        self.assertIn('ce-hermes.service', err_buf.getvalue())
-        self.assertIn('ce-monitor.service', started_attempts)
-        self.assertIn('stop', state['done'])
+        self.assertIn('unit start failed', err_buf.getvalue())
+        self.assertIn('--back', err_buf.getvalue())
+        self.assertTrue(m.JOURNAL.exists())
 
     def test_move_agents_reports_error_type_and_safe_valueerror_text(self):
         import json
@@ -3804,16 +3825,20 @@ class MoveTests(unittest.TestCase):
         )
         err_buf = io.StringIO()
         with patch.object(m, 'quiesce'), \
+                patch.object(m, 'check_open_ops', return_value=[]), \
                 patch.object(m, 'backup', side_effect=ValueError('forced backup failure')), \
+                patch.object(m, 'back_preflight'), \
+                patch.object(m, 'read_sshd_backup', return_value=None), \
+                patch.object(m, 'check_access'), \
                 patch.object(m, 'run', side_effect=fake_run), \
-                patch.object(m, 'save'), \
                 patch('sys.stderr', err_buf):
             with self.assertRaisesRegex(ValueError, r'forced backup failure'):
                 m.forward(state, {'commit': 'a' * 40})
         self.assertEqual(start_calls, [active_units])
         self.assertEqual(running, set(active_units))
         self.assertNotIn(inactive_before, running)
-        self.assertNotIn('stop', state['done'])
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertTrue(list(self.root.glob('returned-*.json')))
         self.assertEqual(err_buf.getvalue(), '')
 
     def test_finding_8_open_or_unknown_admin_op_blocks_move_and_finished_op_survives_missing_private_govx(self):
@@ -3871,75 +3896,65 @@ class MoveTests(unittest.TestCase):
             self.assertEqual(store.read(finished_id)['state'], 'succeeded')
 
     def test_hermes_build_network_precheck_head_http_ok_and_connection_error_refuses(self):
-        import io
         import os
-        import ssl
-        import urllib.error
+        import subprocess
         m = self.move
         self.assertEqual(
             m.HERMES_BUILD_HOSTS,
-            ('github.com', 'objects.githubusercontent.com', 'pypi.org',
-             'files.pythonhosted.org', 'registry.npmjs.org'),
+            ('github.com', 'objects.githubusercontent.com', 'raw.githubusercontent.com',
+             'pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org'),
         )
         missing_opt = self.root / 'no-hermes-opt'
-        with patch.object(m.urllib.request, 'urlopen', side_effect=AssertionError('must not probe')):
+        with patch.object(m.subprocess, 'run', side_effect=AssertionError('must not probe')):
             self.assertEqual(m.check_hermes_build_network(hermes_opt=missing_opt), [])
 
         hermes_opt = self.root / 'ce-hermes-opt'
         hermes_opt.mkdir()
         seen = []
 
-        class _OkResp:
-            def __enter__(self):
-                return self
+        def fake_curl_ok(args, **kw):
+            seen.append((list(args), kw.get('timeout')))
+            url = args[-1]
+            code = '403' if 'pypi.org' in url else ('404' if 'registry.npmjs.org' in url else '200')
+            return subprocess.CompletedProcess(args, 0, stdout=code, stderr='')
 
-            def __exit__(self, *a):
-                return False
-
-        def fake_urlopen_ok(req, timeout=None):
-            seen.append((req.full_url, req.get_method(), timeout))
-            if 'pypi.org' in req.full_url:
-                raise urllib.error.HTTPError(req.full_url, 403, 'Forbidden', {}, io.BytesIO(b''))
-            if 'registry.npmjs.org' in req.full_url:
-                raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, io.BytesIO(b''))
-            return _OkResp()
-
-        with patch.object(m.urllib.request, 'urlopen', side_effect=fake_urlopen_ok):
+        with patch.object(m.subprocess, 'run', side_effect=fake_curl_ok):
             self.assertEqual(m.check_hermes_build_network(hermes_opt=hermes_opt), [])
-        self.assertEqual([url for url, _, _ in seen], [f'https://{h}/' for h in m.HERMES_BUILD_HOSTS])
-        self.assertTrue(all(method == 'HEAD' for _, method, _ in seen))
+        self.assertEqual([a[-1] for a, _ in seen], [f'https://{h}/' for h in m.HERMES_BUILD_HOSTS])
+        self.assertTrue(all(a[0] == '/usr/bin/curl' and '-I' in a and '--max-time' in a for a, _ in seen))
 
-        def fake_urlopen_fail(req, timeout=None):
-            if 'files.pythonhosted.org' in req.full_url:
-                raise urllib.error.URLError('Temporary failure in name resolution')
-            if 'github.com' in req.full_url:
-                raise ssl.SSLCertVerificationError('certificate verify failed')
-            return _OkResp()
+        def fake_curl_fail(args, **kw):
+            url = args[-1]
+            if 'files.pythonhosted.org' in url:
+                return subprocess.CompletedProcess(args, 6, stdout='000', stderr='Could not resolve host')
+            if 'raw.githubusercontent.com' in url:
+                raise subprocess.TimeoutExpired(args, kw.get('timeout', 5))
+            return subprocess.CompletedProcess(args, 0, stdout='200', stderr='')
 
-        with patch.object(m.urllib.request, 'urlopen', side_effect=fake_urlopen_fail):
+        with patch.object(m.subprocess, 'run', side_effect=fake_curl_fail):
             errs = m.check_hermes_build_network(hermes_opt=hermes_opt)
         self.assertEqual(len(errs), 2)
-        self.assertTrue(any('github.com' in e for e in errs), errs)
+        self.assertTrue(any('raw.githubusercontent.com' in e for e in errs), errs)
         self.assertTrue(any('files.pythonhosted.org' in e for e in errs), errs)
 
-        # Total wall-clock budget bounds slow hosts: once total_timeout elapses, remaining hosts fail without probing.
+        # Total 15 s wall-clock budget bounds the subprocess calls including DNS.
         clock = [100.0]
         probed = []
 
-        def slow_urlopen(req, timeout=None):
-            probed.append((req.full_url, timeout))
+        def slow_curl(args, **kw):
+            probed.append((args[-1], kw.get('timeout')))
             clock[0] += 10.0
-            raise urllib.error.URLError('slow timeout')
+            raise subprocess.TimeoutExpired(args, kw.get('timeout', 5))
 
         with patch.object(m.time, 'monotonic', side_effect=lambda: clock[0]), \
-                patch.object(m.urllib.request, 'urlopen', side_effect=slow_urlopen):
+                patch.object(m.subprocess, 'run', side_effect=slow_curl):
             budget_errs = m.check_hermes_build_network(hermes_opt=hermes_opt, timeout=5, total_timeout=15.0)
         self.assertEqual(len(budget_errs), len(m.HERMES_BUILD_HOSTS))
         self.assertEqual(len(probed), 2)
         self.assertEqual(probed[0][1], 5)
         self.assertEqual(probed[1][1], 5.0)
 
-        # forward() must call check_hermes_build_network() BEFORE quiesce() when stop is not done.
+        # forward() must call check_hermes_build_network() BEFORE quiesce().
         state = dict(
             commit='a' * 40, home=str(self.root), owner='demo',
             done=['access', 'login'], attempted=['access', 'login'],
@@ -3951,69 +3966,71 @@ class MoveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'pypi\.org'):
                 m.forward(state, {'commit': 'a' * 40})
 
-    def test_backup_failure_waits_bounded_for_activating_units(self):
+    def test_rule_a_no_continue_after_stop_post_quiesce_open_ops_and_post_backup_failure_no_auto_undo(self):
         import io
+        import json
         import os
+        import sys
         m = self.move
-        self.assertLessEqual(m.BACKUP_RESTART_WAIT, 20.0)
-        self.assertGreater(m.BACKUP_RESTART_WAIT, 0.0)
+        commit = 'a' * 40
         orig_login = [os.getpid(), (pathlib.Path('/proc') / str(os.getpid()) / 'stat').read_text().rsplit(')', 1)[1].split()[19]]
 
-        # Case 1: unit reports 'activating' twice, then 'active' within the 20 s bound -> clean recovery.
-        seq = iter(['activating', 'activating', 'active'])
-        clock = [100.0]
-        sleeps = []
+        # 1) Rule A2: once 'stop' is in attempted, both first command and --continue refuse in one sentence.
+        stopped_state = {'commit': commit, 'owner': 'demo', 'approved': m.today(),
+                         'done': ['access', 'login', 'stop'], 'attempted': ['access', 'login', 'stop']}
+        m.JOURNAL.write_text(json.dumps(stopped_state))
+        for argv in (['move-layout.py'], ['move-layout.py', '--continue']):
+            with self.subTest(argv=argv), \
+                    patch.object(sys, 'argv', argv), \
+                    patch.dict(os.environ, {'SUDO_USER': 'demo'}), \
+                    patch.object(m, 'identity', return_value={'commit': commit}), \
+                    patch.object(m, 'hold'):
+                with self.assertRaises(ValueError) as ctx:
+                    m.main()
+            self.assertNotIn('\n', str(ctx.exception))
+            self.assertIn('--back', str(ctx.exception))
 
-        def fake_sleep(dt):
-            sleeps.append(dt)
-            clock[0] += dt
-
-        state1 = dict(
-            commit='a' * 40, home=str(self.root), owner='demo',
+        # 2) a6.5 + Rule A3: open admin op appearing during login pause is caught after quiesce() before backup()
+        # and triggers automatic back(state).
+        m.JOURNAL.unlink(missing_ok=True)
+        state_op = dict(
+            commit=commit, home=str(self.root), owner='demo', approved=m.today(),
             done=['access', 'login'], attempted=['access', 'login'],
-            original_login=orig_login, enabled=['ce-monitor.timer'], active=['ce-monitor.timer'],
-            units=[['ce-monitor.timer', 'om-monitor.timer']],
+            original_login=orig_login, enabled=[], active=[], units=[],
             moves=[], accounts=[], branches=[], edits=[], access=[], targets=[],
         )
-        err1 = io.StringIO()
+        m.JOURNAL.write_text(json.dumps(state_op))
         with patch.object(m, 'quiesce'), \
-                patch.object(m, 'check_hermes_build_network', return_value=[]), \
-                patch.object(m, 'backup', side_effect=ValueError('disk full')), \
-                patch.object(m, 'control'), \
-                patch.object(m, 'unit_active', side_effect=lambda _u: next(seq)), \
-                patch.object(m.time, 'monotonic', side_effect=lambda: clock[0]), \
-                patch.object(m.time, 'sleep', side_effect=fake_sleep), \
-                patch.object(m, 'save'), patch('sys.stderr', err1):
-            with self.assertRaisesRegex(ValueError, r'disk full'):
-                m.forward(state1, {'commit': 'a' * 40})
-        self.assertEqual(len(sleeps), 2)
-        self.assertNotIn('stop', state1['done'])
-        self.assertEqual(err1.getvalue(), '')
+                patch.object(m, 'check_open_ops', return_value=['Open or unknown admin operation blocks move: op-111111111111 (state=running)']), \
+                patch.object(m, 'backup', side_effect=AssertionError('backup must not run when open op found')), \
+                patch.object(m, 'back') as auto_back:
+            with self.assertRaisesRegex(ValueError, r'op-111111111111'):
+                m.forward(state_op, {'commit': commit})
+        auto_back.assert_called_once()
 
-        # Case 2: unit stays 'activating' past the 20 s bound -> bounded wait ends, logs stderr, keeps 'stop'.
-        clock2 = [200.0]
-        sleeps2 = []
-
-        def fake_sleep2(dt):
-            sleeps2.append(dt)
-            clock2[0] += max(dt, 5.0)
-
-        state2 = dict(state1, done=['access', 'login'], attempted=['access', 'login'])
-        err2 = io.StringIO()
+        # 3) Rule A4: failure at or after agents/accounts/moves/install does NOT run automatic back();
+        # stops, names the step and steps.log, and says only --back.
+        m.JOURNAL.unlink(missing_ok=True)
+        state_late = dict(
+            commit=commit, home=str(self.root), owner='demo', approved=m.today(),
+            done=['access', 'login'], attempted=['access', 'login'],
+            original_login=orig_login, enabled=[], active=[], units=[],
+            moves=[], accounts=[['group', 'ce-demo', 'om-demo', 999]],
+            branches=[], edits=[], access=[], targets=[],
+        )
+        err_late = io.StringIO()
         with patch.object(m, 'quiesce'), \
-                patch.object(m, 'check_hermes_build_network', return_value=[]), \
-                patch.object(m, 'backup', side_effect=ValueError('disk full')), \
-                patch.object(m, 'control'), \
-                patch.object(m, 'unit_active', return_value='activating'), \
-                patch.object(m.time, 'monotonic', side_effect=lambda: clock2[0]), \
-                patch.object(m.time, 'sleep', side_effect=fake_sleep2), \
-                patch.object(m, 'save'), patch('sys.stderr', err2):
-            with self.assertRaisesRegex(ValueError, r'disk full'):
-                m.forward(state2, {'commit': 'a' * 40})
-        self.assertGreater(len(sleeps2), 0)
-        self.assertLessEqual(clock2[0] - 200.0, m.BACKUP_RESTART_WAIT + 5.0)
-        self.assertIn('stop', state2['done'])
-        self.assertIn('state=activating', err2.getvalue())
+                patch.object(m, 'check_open_ops', return_value=[]), \
+                patch.object(m, 'backup'), \
+                patch.object(m, 'account_move', side_effect=RuntimeError('groupmod failed')), \
+                patch.object(m, 'back', side_effect=AssertionError('no automatic undo after backup')), \
+                patch('sys.stderr', err_late):
+            with self.assertRaisesRegex(RuntimeError, r'groupmod failed'):
+                m.forward(state_late, {'commit': commit})
+        self.assertIn('group:ce-demo', err_late.getvalue())
+        self.assertIn('steps.log', err_late.getvalue())
+        self.assertIn('--back', err_late.getvalue())
+        self.assertTrue(m.JOURNAL.exists())
 
     def test_back_runs_as_systemd_service_from_tree_refuses_duplicate_and_continues_after_interruption(self):
         import io
@@ -4091,134 +4108,266 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(len(ran_state), 1)
         self.assertIn('back-stop', ran_state[0]['done'])
 
-    def test_back_stops_live_move_service_mid_folder_and_mid_install_or_refuses_on_timeout(self):
+    def test_rule_b_back_refuses_live_move_persists_reversing_before_unlock_and_bounded_service_lock(self):
+        import fcntl
         import json
         import os
         import sys
         m = self.move
         commit = 'c' * 40
-        src = self.root / 'ce-dev'
-        dst = self.root / 'om'
-        src.mkdir()
-        info = src.lstat()
-
-        # Case 1: os-layout-move.service running mid-folder -> --back stops it, waits until ended,
-        # reloads post-stop move.json (where folder was renamed just before stopping), runs back_preflight,
-        # and dispatches os-layout-back.service.
-        m.JOURNAL.write_text(json.dumps({'commit': commit, 'done': ['access'], 'attempted': ['access']}))
-        move_states = iter(['active', 'deactivating', 'inactive'])
-        stopped = []
-        dispatched = []
-
-        def fake_control(action, units):
-            stopped.append((action, list(units)))
-            # Simulate move finishing the rename and updating move.json just before ending.
-            src.rename(dst)
-            m.JOURNAL.write_text(json.dumps({
-                'commit': commit, 'home': str(self.root), 'owner': 'demo',
-                'done': ['access', 'login', 'stop', 'backup'],
-                'attempted': ['access', 'login', 'stop', 'backup', f'move:{src}'],
-                'moves': [[str(src), str(dst), info.st_dev, info.st_ino]],
-                'accounts': [], 'branches': [], 'edits': [], 'access': [], 'targets': [], 'units': [],
-                'active': [], 'enabled': [],
-            }))
-
-        def fake_unit_active(u):
-            if u == 'os-layout-back.service':
-                return 'inactive'
-            if u == 'os-layout-move.service':
-                return next(move_states)
-            return 'inactive'
-
-        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
-                patch.object(m, 'identity', return_value={'commit': commit}), \
-                patch.object(m, 'hold'), \
-                patch.object(m, 'unit_active', side_effect=fake_unit_active), \
-                patch.object(m, 'control', side_effect=fake_control), \
-                patch.object(m.time, 'sleep'), \
-                patch.object(m, 'run', side_effect=lambda *a, **kw: dispatched.append(a) or ''):
-            m.main()
-        self.assertEqual(stopped, [('stop', ['os-layout-move.service'])])
-        self.assertEqual(len(dispatched), 1)
-        self.assertIn('--unit=os-layout-back', dispatched[0])
-
-        # Case 2: os-layout-move.service running mid-install -> stops it, reloads move.json, dispatches back.
-        move_states2 = iter(['active', 'inactive'])
-        stopped2 = []
-        dispatched2 = []
-        fake_tar = self.root / 'before.tar'
-        fake_tar.write_bytes(b'backup')
-        import hashlib
-        tar_sha = hashlib.sha256(b'backup').hexdigest()
-
-        def fake_control2(action, units):
-            stopped2.append((action, list(units)))
-            m.JOURNAL.write_text(json.dumps({
-                'commit': commit, 'home': str(self.root), 'owner': 'demo',
-                'backup': tar_sha,
-                'done': ['access', 'login', 'stop', 'backup', 'files'],
-                'attempted': ['access', 'login', 'stop', 'backup', 'files', 'install'],
-                'moves': [], 'accounts': [], 'branches': [], 'edits': [], 'access': [], 'targets': [], 'units': [],
-                'active': [], 'enabled': [],
-            }))
-
-        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
-                patch.object(m, 'identity', return_value={'commit': commit}), \
-                patch.object(m, 'hold'), \
-                patch.object(m, 'unit_active', side_effect=lambda u: next(move_states2) if u == 'os-layout-move.service' else 'inactive'), \
-                patch.object(m, 'control', side_effect=fake_control2), \
-                patch.object(m, 'checked_dir'), \
-                patch.object(m.time, 'sleep'), \
-                patch.object(m, 'run', side_effect=lambda *a, **kw: dispatched2.append(a) or ''):
-            m.main()
-        self.assertEqual(stopped2, [('stop', ['os-layout-move.service'])])
-        self.assertEqual(len(dispatched2), 1)
-
-        # Case 3: os-layout-move.service does not stop within MOVE_STOP_WAIT -> refuses in one sentence, changing nothing.
-        clock = [500.0]
-
-        def advance_sleep(dt):
-            clock[0] += max(dt, 30.0)
-
-        before_journal = m.JOURNAL.read_text()
-        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
-                patch.object(m, 'identity', return_value={'commit': commit}), \
-                patch.object(m, 'unit_active', side_effect=lambda u: 'deactivating' if u == 'os-layout-move.service' else 'inactive'), \
-                patch.object(m, 'control'), \
-                patch.object(m.time, 'monotonic', side_effect=lambda: clock[0]), \
-                patch.object(m.time, 'sleep', side_effect=advance_sleep), \
-                patch.object(m, 'run', side_effect=AssertionError('must not dispatch back on timeout')):
-            with self.assertRaises(ValueError) as ctx:
-                m.main()
-        self.assertNotIn('\n', str(ctx.exception))
-        self.assertEqual(m.JOURNAL.read_text(), before_journal)
-
-        # Case 4: os-layout-move.service was stopped by --back, then back_preflight refuses ->
-        # refusal message must NOT falsely claim "(nothing changed)"; it must state that the running
-        # rename was stopped and how to continue or retry --back, leaving move.json resumable.
-        m.JOURNAL.write_text(json.dumps({
-            'commit': commit, 'home': str(self.root), 'owner': 'demo',
-            'backup': '0' * 64,  # mismatches before.tar so back_preflight refuses
-            'done': ['access', 'login', 'stop', 'backup', 'files'],
-            'attempted': ['access', 'login', 'stop', 'backup', 'files'],
+        state_doc = {
+            'commit': commit, 'home': str(self.root), 'owner': 'demo', 'approved': m.today(),
+            'done': ['access', 'login'], 'attempted': ['access', 'login'],
             'moves': [], 'accounts': [], 'branches': [], 'edits': [], 'access': [], 'targets': [], 'units': [],
             'active': [], 'enabled': [],
-        }))
-        move_states4 = iter(['active', 'inactive'])
+        }
+        m.JOURNAL.write_text(json.dumps(state_doc))
+
+        # 1) Rule B1: --back NEVER stops a running move; refuses in one sentence naming sudo systemctl stop os-layout-move.service.
+        for busy in ('active', 'activating', 'deactivating'):
+            with self.subTest(busy=busy), \
+                    patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                    patch.object(m, 'identity', return_value={'commit': commit}), \
+                    patch.object(m, 'hold'), \
+                    patch.object(m, 'unit_active', side_effect=lambda u: busy if u == 'os-layout-move.service' else 'inactive'), \
+                    patch.object(m, 'control', side_effect=AssertionError('must never stop move')), \
+                    patch.object(m, 'run', side_effect=AssertionError('must not dispatch back')):
+                with self.assertRaises(ValueError) as ctx:
+                    m.main()
+            msg = str(ctx.exception)
+            self.assertNotIn('\n', msg)
+            self.assertIn('sudo systemctl stop os-layout-move.service', msg)
+            self.assertNotIn('reversing', json.loads(m.JOURNAL.read_bytes()))
+
+        # 2) Rule B2 / a6.6: --back persists 'reversing' under lock BEFORE unlocking and calling systemd-run.
+        #    If systemd-run fails, 'reversing' is already persisted (blocking forward) and error says repeat --back.
+        def fail_dispatch(*a, **kw):
+            # Verify reversing was persisted BEFORE systemd-run was called!
+            saved = json.loads(m.JOURNAL.read_bytes())
+            self.assertIn('reversing', saved)
+            raise RuntimeError('systemd-run boom')
+
         with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
                 patch.object(m, 'identity', return_value={'commit': commit}), \
                 patch.object(m, 'hold'), \
-                patch.object(m, 'unit_active', side_effect=lambda u: next(move_states4) if u == 'os-layout-move.service' else 'inactive'), \
-                patch.object(m, 'control'), \
-                patch.object(m.time, 'sleep'), \
-                patch.object(m, 'run', side_effect=AssertionError('must not dispatch back on preflight refusal')):
-            with self.assertRaises(ValueError) as ctx4:
+                patch.object(m, 'unit_active', return_value='inactive'), \
+                patch.object(m, 'back_preflight'), \
+                patch.object(m, 'run', side_effect=fail_dispatch):
+            with self.assertRaises(ValueError) as ctx2:
                 m.main()
+        self.assertIn('repeat --back', str(ctx2.exception))
+        self.assertIn('reversing', json.loads(m.JOURNAL.read_bytes()))
+        # Forward must now refuse because reversing is reserved.
+        with patch.object(sys, 'argv', ['move-layout.py']), \
+                patch.dict(os.environ, {'SUDO_USER': 'demo'}), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'):
+            with self.assertRaisesRegex(ValueError, r'Finish --back first'):
+                m.main()
+
+        # 3) Rule B2: service mode (--back-run) waits for lock briefly instead of failing immediately on EWOULDBLOCK.
+        flock_calls = [0]
+        real_flock = fcntl.flock
+
+        def flaky_flock(fd, op):
+            if op & fcntl.LOCK_EX:
+                flock_calls[0] += 1
+                if flock_calls[0] <= 2:
+                    raise BlockingIOError(11, 'Resource temporarily unavailable')
+            return real_flock(fd, op)
+
+        with patch.object(sys, 'argv', ['move-layout.py', '--back-run']), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), \
+                patch.object(m.fcntl, 'flock', side_effect=flaky_flock), \
+                patch.object(m.time, 'sleep'), \
+                patch.object(m, 'back') as run_back:
+            m.main()
+        self.assertEqual(flock_calls[0], 3)
+        run_back.assert_called_once()
+
+        # 4) Rule B3 / a6.8: back_preflight refusal states reason + 'repair this, then repeat --back', never 'continue'.
+        bad_state = dict(state_doc, backup='0' * 64, done=['access', 'login', 'stop', 'backup', 'files'],
+                         attempted=['access', 'login', 'stop', 'backup', 'files'])
+        with self.assertRaises(ValueError) as ctx4:
+            m.back_preflight(bad_state, set(bad_state['attempted']))
         msg4 = str(ctx4.exception)
-        self.assertNotIn('(nothing changed)', msg4)
-        self.assertIn('The running rename was stopped', msg4)
-        self.assertIn('repeat --back', msg4)
-        self.assertNotIn('reversing', json.loads(m.JOURNAL.read_bytes()))
+        self.assertIn('repair this, then repeat --back', msg4)
+        self.assertNotIn('continue', msg4.lower())
+
+    def test_a6_3_hermes_build_sets_0755_parents_and_0700_cache_under_umask_077(self):
+        import os
+        import shutil
+        import stat
+        import subprocess
+        import om_hermes_paths as hp
+        import om_hermes_update as upd
+        sub = self.root / 'hermes_umask'
+        opt_root = sub / 'opt/om-hermes'
+        releases = opt_root / 'releases'
+        cache = sub / 'var/cache/om-hermes-build'
+        pin = {
+            'repo': 'NousResearch/hermes-agent', 'version': '0.9.9',
+            'tag': 'v0.9.9', 'commit': 'a' * 40, 'python': '3.12',
+        }
+        old_umask = os.umask(0o077)
+        try:
+            def run_build_once():
+                def fake_run(args, **kw):
+                    rel = releases / hp.release_name(pin)
+                    # Assert parents are already 0755 and cache is 0700 BEFORE the sandbox build runs!
+                    self.assertEqual(stat.S_IMODE(opt_root.lstat().st_mode), 0o755)
+                    self.assertEqual(stat.S_IMODE(releases.lstat().st_mode), 0o755)
+                    self.assertEqual(stat.S_IMODE(rel.lstat().st_mode), 0o755)
+                    self.assertEqual(stat.S_IMODE(cache.lstat().st_mode), 0o700)
+                    return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+                with patch.object(hp, 'ROOT', opt_root), \
+                        patch.object(hp, 'RELEASES', releases), \
+                        patch.object(hp, 'CURRENT', opt_root / 'current'), \
+                        patch.object(hp, 'STAGED', opt_root / 'staged'), \
+                        patch.object(hp, 'BUILD_CACHE', cache), \
+                        patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
+                        patch.object(upd, '_root_owned'), \
+                        patch.object(upd, 'run', side_effect=fake_run), \
+                        patch.object(upd, '_seal'), \
+                        patch.object(upd, 'tui_readable'), \
+                        patch.object(upd, 'validate'), \
+                        patch.object(upd, 'pristine', return_value={'pin': pin}), \
+                        patch.object(upd, 'echo'):
+                    upd.build(pin)
+
+            # Case 1: fresh /opt/om-hermes and releases created under umask 077.
+            run_build_once()
+            # Case 2: pre-existing 0700 parents (as from an earlier failed move) are explicitly repaired to 0755 on retry.
+            rel_dir = releases / hp.release_name(pin)
+            if rel_dir.exists():
+                shutil.rmtree(rel_dir)
+            opt_root.chmod(0o700)
+            releases.chmod(0o700)
+            run_build_once()
+            self.assertEqual(stat.S_IMODE(opt_root.lstat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(releases.lstat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(cache.lstat().st_mode), 0o700)
+        finally:
+            os.umask(old_umask)
+
+    def test_a6_11_claude_policy_lines_exact_bytes_all_eight_combinations(self):
+        import json
+        import os
+        import om_install
+        ma = self.move.move_agents
+        uid = os.getuid()
+        pairs = ma.POLICY_LINES['.local/state/claude/CLAUDE.md']
+        old0, _ = pairs[0]
+        old1, _ = pairs[1]
+        cases = [
+            ('empty', ''),
+            ('none_lf', 'owner note\n'),
+            ('none_nolf', 'owner note'),
+            ('first_lf', f'owner note\n{old0}\n'),
+            ('first_nolf', f'owner note\n{old0}'),
+            ('second_lf', f'owner note\n{old1}\n'),
+            ('second_nolf', f'owner note\n{old1}'),
+            ('both_lf', f'owner note\n{old0}\n{old1}\n'),
+            ('both_nolf', f'owner note\n{old0}\n{old1}'),
+        ]
+        for label, orig_text in cases:
+            with self.subTest(case=label):
+                home = self.root / f'a6_11_{label}'
+                claude_dir = home / '.local/state/claude'
+                claude_dir.mkdir(parents=True)
+                # Also create minimal required claude settings.json for plan/forward/back.
+                s_path = claude_dir / 'settings.json'
+                s_path.write_text(json.dumps({
+                    'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')},
+                    'hooks': {'PreToolUse': [{'matcher': 'AskUserQuestion', 'hooks': [
+                        {'type': 'command', 'command': ma.old_hooks()[0]},
+                        {'type': 'command', 'command': ma.old_hooks()[1]},
+                    ]}]},
+                }) + '\n')
+                c_path = claude_dir / 'CLAUDE.md'
+                c_path.write_bytes(orig_text.encode('utf-8'))
+                st = {'home': str(home), 'uid': uid}
+                ma.main(st, 'plan')
+                ma.main(st, 'forward')
+                # Run the REAL installer claude_policy_import() between forward and back!
+                with patch.object(om_install, 'HOME', home), \
+                        patch.object(om_install, 'uidgid', return_value=(uid, os.getgid())):
+                    om_install.claude_policy_import(home)
+                issues = ma.main(st, 'back')
+                self.assertEqual(issues, [])
+                self.assertEqual(c_path.read_bytes(), orig_text.encode('utf-8'))
+
+    def test_a6_12_maintain_guide_commands_order_and_one_way_border(self):
+        guide = (ROOT / 'docs/run/MAINTAIN.md').read_text(encoding='utf-8')
+        section = guide.split('### Move the installed layout', 1)[1].split('### Install a verified release', 1)[0]
+        self.assertNotIn('ce-devctl', section)
+        self.assertIn('omctl tasks needs-you', section)
+        self.assertIn('sudo omctl host admin ops', section)
+        self.assertIn('sudo systemctl stop os-layout-move.service', section)
+        pos_move = section.index('tools/move-layout.py\n')
+        pos_prove = section.index('--prove-access')
+        pos_hermes = section.index('om_hermes_update')
+        self.assertLess(pos_move, pos_hermes)
+        self.assertLess(pos_prove, pos_hermes)
+
+    def test_a6_14_pre_move_checks_never_silently_skip_unreadable_dirs(self):
+        import os
+        m = self.move
+        sub = self.root / 'a6_14'
+        home = sub / 'home/demo'
+        etc = sub / 'etc'
+        base = sub / 'os-move'
+        for d in (home / '.config/nested/locked', etc, base, sub / 'var/lib/ce-dev/admin/ops'):
+            d.mkdir(parents=True)
+        # 1) check_settings_paths: unreadable subdir inside ~/.config via os.walk onerror refuses naming path.
+        locked = home / '.config/nested/locked'
+        real_walk = os.walk
+
+        def fake_walk(top, *a, **kw):
+            onerror = kw.get('onerror')
+            if pathlib.Path(top) == home / '.config/nested' and onerror is not None:
+                onerror(PermissionError(13, 'Permission denied', str(locked)))
+            return real_walk(top, *a, **kw)
+
+        with patch.object(m.os, 'walk', side_effect=fake_walk):
+            errs = m.check_settings_paths(str(home), etc=etc, base=base)
+        self.assertTrue(any('nested/locked' in e for e in errs), errs)
+
+        # 2) check_backup_space: unreadable dir during os.walk refuses naming path.
+        broot = sub / 'broot'
+        (broot / 'sub').mkdir(parents=True)
+
+        def fake_bwalk(top, *a, **kw):
+            onerror = kw.get('onerror')
+            if pathlib.Path(top) == broot and onerror is not None:
+                onerror(PermissionError(13, 'Permission denied', str(broot / 'sub')))
+            return real_walk(top, *a, **kw)
+
+        with patch.object(m.os, 'walk', side_effect=fake_bwalk):
+            berrs = m.check_backup_space(str(home), base=base, roots=[str(broot)])
+        self.assertTrue(any('broot/sub' in e for e in berrs), berrs)
+
+        # 3) check_open_ops: unreadable ops_dir (PermissionError on lstat) refuses naming path.
+        ops_dir = sub / 'var/lib/ce-dev/admin/ops'
+        real_lstat = pathlib.Path.lstat
+
+        def deny_ops(p):
+            if p == ops_dir:
+                raise PermissionError(13, 'Permission denied', str(p))
+            return real_lstat(p)
+
+        with patch.object(pathlib.Path, 'lstat', side_effect=deny_ops, autospec=True):
+            oerrs = m.check_open_ops(var=sub / 'var/lib/ce-dev')
+        self.assertTrue(any('admin/ops' in e for e in oerrs), oerrs)
+
+    def test_a6_18_ce_gd_moves_and_returns_with_writable_profile(self):
+        m = self.move
+        pairs = list(m.paths('/home/example'))
+        self.assertIn((pathlib.Path('/home/example/.local/state/ce-gd'),
+                       pathlib.Path('/home/example/.local/state/om-gd')), pairs)
+        self.assertEqual(m.WRITABLE_MAP['.local/state/ce-gd'], '.local/state/om-gd')
 
     def test_main_prints_clear_next_step_after_systemd_run(self):
         import io
