@@ -3,7 +3,6 @@ import ast
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import redirect_stdout
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -449,6 +448,7 @@ class ManifestTests(unittest.TestCase):
         sums.write_text(before)
 
         # make-manifest refuses to write if git ls-files reports a duplicate path.
+        import importlib.util
         spec = importlib.util.spec_from_file_location('make_manifest_dup_test', root / 'tools/make-manifest.py')
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
