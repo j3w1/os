@@ -453,6 +453,7 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.net = self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=self.read))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
+        self._real_settings_preflight = inst.settings_preflight
         self.enterContext(patch.object(inst, 'settings_preflight'))
         self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.dict(os.environ))
@@ -1123,6 +1124,7 @@ class OfflineCutTests(ProtectedCase):
         self.enterContext(patch.object(inst, 'as_owner', side_effect=lambda argv: argv))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
+        self._real_settings_preflight = inst.settings_preflight
         self.enterContext(patch.object(inst, 'settings_preflight'))
         self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.object(om_kit, 'source_root', side_effect=AssertionError('no checkout')))
@@ -1220,12 +1222,8 @@ class OfflineCutTests(ProtectedCase):
             st = real_fstat(fd)
             return os.stat_result((*st[:4], 0, *st[5:]))
 
-        # Restore real settings_preflight by calling om_settings directly through a fresh reference.
-        real_preflight = lambda path=None: (
-            s.check_not_invented(s.load(s.SETTINGS_PATH if path is None else path,
-                                        allow_missing=False, owner_uid=0, check_mode=True, check_machine=True))
-        )
-        with patch.object(inst, 'settings_preflight', side_effect=real_preflight), \
+        # Restore the real inst.settings_preflight saved before setUp patched it.
+        with patch.object(inst, 'settings_preflight', side_effect=self._real_settings_preflight), \
                 patch.object(s, 'SETTINGS_PATH', bad), \
                 patch.object(s.os, 'fstat', side_effect=root_fstat), \
                 patch.object(om_release, 'apply') as apply:
@@ -1264,7 +1262,7 @@ class OfflineCutTests(ProtectedCase):
                     lines.append(f'{k} = {json.dumps(v)}')
         good.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         good.chmod(0o644)
-        with patch.object(inst, 'settings_preflight', side_effect=real_preflight), \
+        with patch.object(inst, 'settings_preflight', side_effect=self._real_settings_preflight), \
                 patch.object(s, 'SETTINGS_PATH', good), \
                 patch.object(s.os, 'fstat', side_effect=root_fstat), \
                 patch.object(s, '_default_machine', return_value=good_machine), \
@@ -1288,6 +1286,7 @@ class CheckoutDowngradeGuardTests(ProtectedCase):
         self.enterContext(patch('om_core.as_owner', side_effect=lambda argv: argv))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
+        self._real_settings_preflight = inst.settings_preflight
         self.enterContext(patch.object(inst, 'settings_preflight'))
         self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.object(inst, 'verified_source', return_value=True))

@@ -996,6 +996,10 @@ mode = sys.argv[4]
 orig_bi = builtins.__import__
 orig_im = importlib.import_module
 def _patch_mod(name, mod):
+    if name == 'om_release_lane':
+        def fail_real_accept(*a, **kw):
+            raise AssertionError('real om_release_lane.accept must never run in fresh-process CLI test')
+        mod.accept = fail_real_accept
     if mode == 'accept' and name == 'om_kit':
         def fake_accept(spec, rest, inv):
             print(json.dumps({'handler': 'accept', 'rest': rest, 'role': inv.role}))
