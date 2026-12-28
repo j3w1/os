@@ -6800,7 +6800,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(
                 held_bad.exception.conflict,
-                'pid=231 comm=bad_name_x unit=orca-serve.service field=cwd cause=permission_denied',
+                'pid=231 comm=bad_name_x_more unit=orca-serve.service field=cwd cause=permission_denied',
             )
 
             # Unreadable/missing comm and cgroup fall back to unknown and keep the same refusal
@@ -7075,7 +7075,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             with self.assertRaises(rt.RoleProblem) as held:
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=231 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=231 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
 
         original = (helper / 'cgroup').read_text()
         for scope in ('/user.slice/user-1000.slice/sandbox.scope', '/user.slice/machine-test.scope',
@@ -7136,7 +7137,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             with self.assertRaises(rt.RoleProblem) as held:
                 rt.standing_role_process(self.record, proc=self.proc, user_manager=pin, ssh_sessions=sessions)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, f'pid={pid} field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             rf'^pid={pid} comm=unknown unit=[A-Za-z0-9._-]{{1,20}} field=cwd cause=permission_denied$')
 
         def stat_change(path, index, value):
             words = (path / 'stat').read_text().split()
@@ -7264,7 +7266,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 with self.assertRaises(rt.RoleProblem) as held:
                     rt.standing_role_process(self.record, proc=self.proc, user_manager=identity,
                                              ssh_sessions=sessions)
-                self.assertEqual(held.exception.conflict, 'pid=241 field=cwd cause=permission_denied')
+                self.assertRegex(held.exception.conflict,
+                                 r'^pid=241 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
 
     def test_standing_role_process_honors_bounded_scan_seconds_without_weakening_process_cap(self):
         import om_admin_fam_pod as pod_fam
@@ -7372,7 +7375,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(failures.count(transient / 'environ'), 2)
         self.assertEqual(failures.count(departing / 'environ'), 1)
         self.assertEqual(held.exception.code, 'rebind_process_unverified')
-        self.assertEqual(held.exception.conflict, 'pid=228 field=environ cause=permission_denied')
+        self.assertRegex(held.exception.conflict,
+                         r'^pid=228 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=environ cause=permission_denied$')
 
     def test_standing_callers_recheck_a_dead_leader_with_live_threads(self):
         import om_admin_callers as callers
@@ -7780,7 +7784,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=222 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=222 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
             # 4. Persistent argv unreadable on target role's own PID -> refused fail-closed.
@@ -7879,7 +7884,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                               self.assertRaises(rt.RoleProblem) as held):
                             rt.standing_role_process(self.record, proc=self.proc)
                     self.assertEqual(held.exception.code, 'rebind_process_unverified')
-                    self.assertEqual(held.exception.conflict, f'pid={pid} field=cwd cause=permission_denied')
+                    self.assertRegex(held.exception.conflict,
+                                     rf'^pid={pid} comm=unknown unit=[A-Za-z0-9._-]{{1,20}} field=cwd cause=permission_denied$')
                     self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
                 finally:
                     shutil.rmtree(held_proc, ignore_errors=True)
@@ -8015,7 +8021,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=222 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=222 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
             # 3. Persistent unrelated cwd permission_denied still refuses fail-closed after bounded retries.
@@ -8032,7 +8039,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=270 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=270 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
             # 3b. Restricted root reader (euid != owner) delegates PermissionError immediately with 0 sleeps.
@@ -8044,7 +8052,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=270 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=270 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
             cause = held.exception.__context__
             while cause is not None and not isinstance(cause, PermissionError):
                 cause = cause.__context__

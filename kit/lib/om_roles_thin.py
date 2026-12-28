@@ -177,7 +177,9 @@ class RecordError(ValueError):
 
 
 STANDING_CENSUS_DETAIL = re.compile(
-    r'pid=(?:[1-9][0-9]{0,9}|unknown) field=(?:stat|threads|cwd|exe|argv|fd|environ|inventory) '
+    r'pid=(?:[1-9][0-9]{0,9}|unknown) '
+    r'(?:comm=[A-Za-z0-9._-]{1,15} unit=[A-Za-z0-9._-]{1,20} )?'
+    r'field=(?:stat|threads|cwd|exe|argv|fd|environ|inventory) '
     r'cause=(?:permission_denied|unreadable|malformed|identity_changed|live_threads|timeout|unverified)',
     re.ASCII,
 )
@@ -3936,6 +3938,40 @@ def _provably_foreign_process(path, pid, start_ticks, owner_uid, *, recorded_pid
     return after is not None and after['start_ticks'] == start_ticks and after['parent'] == before['parent']
 
 
+def _sanitize_diag_token(raw: str, limit: int) -> str:
+    cleaned = re.sub(r'[^A-Za-z0-9._-]', '_', raw)[:limit]
+    return cleaned or 'unknown'
+
+
+def _standing_census_diag(proc: pathlib.Path, pid: int, *, budget) -> tuple[str, str]:
+    """Best-effort short process name and cgroup unit for refusal diagnostics only; never alters a decision."""
+    comm, unit = 'unknown', 'unknown'
+    if not isinstance(pid, int) or pid <= 0 or budget.clock() >= budget.deadline:
+        return comm, unit
+    pdir = proc / str(pid)
+    try:
+        raw_comm = budget.call((pdir / 'comm').read_text, encoding='ascii', errors='replace')
+        trimmed = raw_comm[:-1] if raw_comm.endswith('\n') else raw_comm
+        if trimmed:
+            comm = _sanitize_diag_token(trimmed, 15)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    if budget.clock() >= budget.deadline:
+        return comm, unit
+    try:
+        raw_cg = budget.call((pdir / 'cgroup').read_text, encoding='ascii', errors='replace')
+        for cg_line in raw_cg.splitlines():
+            _, _, cg_path = cg_line.partition('::')
+            if cg_path:
+                seg = cg_path.rstrip('/').rsplit('/', 1)[-1]
+                if seg:
+                    unit = _sanitize_diag_token(seg, 20)
+                    break
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return comm, unit
+
+
 def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                           session_identities: set[tuple[int, int]], handle: str | None = None,
                           worktree: str | None = None, recorded_pid: int | None = None,
@@ -3958,7 +3994,11 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
 
     def failure(message, pid, cause):
         error = RecordError(message)
-        error.census = f'pid={pid} field={field} cause={cause}'
+        if isinstance(pid, int) and pid > 0:
+            comm, unit = _standing_census_diag(proc, pid, budget=budget)
+            error.census = f'pid={pid} comm={comm} unit={unit} field={field} cause={cause}'
+        else:
+            error.census = f'pid={pid} field={field} cause={cause}'
         return error
 
     def dead_group(path, pid, raw_stat):
@@ -4973,7 +5013,7 @@ def _standing_path_reference(entry, session, *, budget):
     if (executable.st_dev, executable.st_ino) != entry['exe_id']:
         raise RecordError('A session helper changed executables during verification.')
     session = session.lower()
-    path_component = re.compile(r'(?<=/)' + re.escape(session) + r'(?=/)')
+    path_component = re.compile(r'(?<=/)' + re.escape(session) + r'(?=/|\.jsonl\Z)')
     return all(session not in path_component.sub('', word.lower()) for word in words)
 
 
