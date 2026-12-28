@@ -329,7 +329,14 @@ class Stopped(Refused):
         super().__init__('Preservation stopped at ' + phase_name + ': ' + why + '. ' + LEFT[left])
 
 
+def cleaned(text) -> str:
+    """Words for the person or a record that may carry a file name: nothing credential-shaped stays in them."""
+    from ce_redact import sanitize
+    return sanitize(str(text))[0]
+
+
 def stop(phase_name, left, why):
+    why = cleaned(why)
     with contextlib.suppress(OSError):          # on a full disk the row may not fit either
         record({'result': 'stopped', 'phase': phase_name, 'left': left, 'reason': why[:300]})
     raise Stopped(phase_name, left, why)
@@ -426,7 +433,7 @@ def inventory_as_hermes() -> dict:
     try:
         return json.loads(out.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        raise Refused('The Hermes state inventory failed: ' + (err or out).strip()[-300:])
+        raise Refused('The Hermes state inventory failed: ' + cleaned((err or out).strip()[-300:]))
 
 
 def render_inventory(inv) -> list[str]:
@@ -470,7 +477,7 @@ def preserve_main(do_apply) -> int:
     for line in render_inventory(inv):
         echo(line)
     for e in inv.get('errors', []):
-        echo('  cannot capture: ' + e)
+        echo('  cannot capture: ' + cleaned(e))
     for p in pre['problems']:
         echo('  ✕ ' + p)
     if inv.get('errors'):
@@ -502,7 +509,7 @@ def apply(settings, pre) -> int:
         ref = 'refs/heads/' + branch
         local = git(repo, REPO_DIR, 'rev-parse', '--verify', '-q', ref, check=False).stdout.strip() or None
         if pending:
-            resume(repo, head, pending['commit'], local)
+            resume(repo, head, pending['commit'], local, branch)
         if local and local != head:
             reconcile(repo, branch, local, head, settings['age_recipient'], settings['lfs_cap_bytes'])
             head = remote_head(repo, branch)
@@ -523,7 +530,7 @@ def apply(settings, pre) -> int:
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def resume(repo, head, commit, local):
+def resume(repo, head, commit, local, branch=None):
     """Finish what an earlier preserve apply left between its push and its record: a commit main
     already holds is read back and recorded now; one main does not hold never landed, and the
     reconcile that follows publishes it if it is still local."""
@@ -534,7 +541,8 @@ def resume(repo, head, commit, local):
         with phase('readback', 'unverified', every=True):
             readback(repo, commit)
         with phase('record', 'unverified', every=True):
-            record({'result': 'published', 'commit': commit, 'repo': repo, 'resumed': 'readback'})
+            record(dict({'result': 'published', 'commit': commit, 'repo': repo, 'resumed': 'readback'},
+                        **commit_facts(repo, commit), **({'branch': branch} if branch else {})))
         clear_pending()
     elif commit != local:
         raise Refused('Pending preservation is absent from the branch. Please inspect ' + str(pending_path()) + '.')
@@ -554,6 +562,11 @@ def capture(staging, recipient, previous) -> dict:
         echo('Pausing ce-hermes.service for a consistent capture (Orca is not touched) ...')
         run(['systemctl', 'stop', hp.UNIT], timeout=120)
     try:
+        # A list of every file, made on its own while Hermes is paused: publish checks the capture against it.
+        snapshot = inventory_as_hermes()
+        if snapshot.get('error') or snapshot.get('errors') or not isinstance(snapshot.get('rows'), list):
+            raise Refused('Capture incomplete; nothing was published: '
+                          + cleaned(snapshot.get('error') or snapshot.get('errors'))[:400])
         rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'), 'capture',
                                       str(staging), recipient, str(prev)],
                                      extra=['BindPaths=' + str(staging), 'PrivateNetwork=yes'], timeout=1800,
@@ -565,10 +578,10 @@ def capture(staging, recipient, previous) -> dict:
     try:
         result = json.loads(out.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        raise Refused('The capture failed: ' + (err or out).strip()[-300:])
+        raise Refused('The capture failed: ' + cleaned((err or out).strip()[-300:]))
     if result.get('error') or not result.get('complete'):
-        raise Refused('Capture incomplete; nothing was published: ' + str(result.get('error') or result.get('errors'))[:400])
-    return result
+        raise Refused('Capture incomplete; nothing was published: ' + cleaned(result.get('error') or result.get('errors'))[:400])
+    return dict(result, snapshot=snapshot['rows'])
 
 
 def safe_rel(rel) -> str:
@@ -665,8 +678,7 @@ def verify_stock_earlier(entries, components, taken, proven) -> list:
 
 def verify_flagged(components, taken) -> list:
     """The paths of the files the capture encrypted for their credential-shaped text. The manifest and the
-    record never name them, but the person is told, so a name that itself looks like a credential stops
-    everything, unnamed."""
+    record never name them; the person is told."""
     component = components.get(FLAGGED)
     if component is None:
         return []
@@ -676,10 +688,48 @@ def verify_flagged(components, taken) -> list:
     paths = sorted(safe_rel(rel) for rel in listed)
     if len(set(paths)) != len(paths) or set(paths) & taken:
         raise Refused('The capture sent a file both encrypted and in another part; nothing was published.')
-    if secret_findings({'names': json.dumps([{'path': rel} for rel in paths], indent=2).encode()}):
+    return paths
+
+
+def refuse_names(paths):
+    """A file name that itself looks like a credential stops everything before any message can show it."""
+    if secret_findings({'names': json.dumps([{'path': str(rel)} for rel in paths], indent=2).encode()}):
         raise Refused('A file name in the Hermes home holds credential-shaped text; it is not shown here. Rename the '
                       'file and preserve again. Nothing was published.')
-    return paths
+
+
+def captured_paths(result) -> list:
+    """Every path the capture reports, in whatever part; the settings summary is no file of the home."""
+    try:
+        rows = [row['path'] for key in ('readable', 'reconstructible', 'links') for row in result[key]]
+        return ([rel for rel in rows if rel != 'config.yaml.sanitized']
+                + [rel for component in result['components'].values() for rel in component['paths']])
+    except (KeyError, TypeError, AttributeError):
+        raise Refused('The capture sent a malformed list of files; nothing was published.') from None
+
+
+def verify_complete(result, flagged):
+    """Every file of the separate snapshot is in exactly one part, unchanged since: nothing can be left out,
+    taken for a shipped file after an edit, or listed twice."""
+    want = {row['path']: row for row in result['snapshot'] if row['class'] != 'excluded'}
+    paths = captured_paths(result)
+    if len(paths) != len(set(paths)) or set(paths) != set(want):
+        raise Refused('The capture does not hold exactly the files of the Hermes home (' + str(len(set(want) - set(paths)))
+                      + ' missing, ' + str(len(set(paths) - set(want))) + ' unexpected); nothing was published. '
+                      'Preserve again.')
+    for key, kinds in (('readable', ('readable',)), ('reconstructible', ('reconstructible',)),
+                       ('stock_earlier', ('readable',))):
+        for row in result[key]:
+            seen = want.get(row['path'])
+            if seen is None:
+                continue                 # the settings summary
+            if (seen['class'] not in kinds or seen.get('sha256') != row['sha256']
+                    or key == 'readable' and bool(row.get('executable')) != seen.get('executable')):
+                raise Refused('A file of the Hermes home is not what the capture says it is; nothing was published. '
+                              'Preserve again.')
+    for link in result['links']:
+        if hp.link_target(hp.HERMES_HOME, link) in flagged:
+            raise Refused('A link names a file that has to stay encrypted; nothing was published.')
 
 
 def finished_files() -> dict[str, bytes]:
@@ -698,14 +748,26 @@ def refuse_findings(files):
                       'Nothing was published.')
 
 
-def flagged_lines(paths) -> list[str]:
+def commit_facts(repo, commit) -> dict:
+    """What the record keeps of a commit, also when an interrupted one is finished later: when its state was
+    taken, and how many files it moved out of the readable part."""
+    component = (previous_manifest(repo, commit).get('components') or {}).get(FLAGGED) or {}
+    return {'copied_at': git(repo, REPO_DIR, 'log', '-1', '--format=%cI', commit).stdout.strip(),
+            'flagged_files': component.get('files', 0)}
+
+
+def flagged_lines(paths, summary=False) -> list[str]:
     """What the person is told about files kept out of the readable part: names, never their text."""
-    if not paths:
-        return []
-    return ['  ! ' + str(len(paths)) + ' file(s) hold text shaped like a credential, so they are not in the readable part:',
-            *('      ' + refusal_hint(rel) for rel in paths),
-            '    They are in the encrypted part and a restore brings them back. If one holds a real credential, take it '
-            'out of Hermes.']
+    out = []
+    if paths:
+        out += ['  ! ' + str(len(paths)) + ' file(s) hold text shaped like a credential, or link to such a file:',
+                *('      ' + refusal_hint(rel) for rel in paths),
+                '    They go into the encrypted part, and a restore brings them back. If one holds a real credential, take '
+                'it out of Hermes.']
+    if summary:
+        out.append('  ! The readable summary of the settings (config.yaml.sanitized) holds text shaped like a credential, so '
+                   'it is left out. config.yaml itself is in the encrypted part.')
+    return out
 
 
 def secret_findings(files: dict[str, bytes]) -> list[str]:
@@ -755,6 +817,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
     # Everything the capture sent is checked, and the manifest built, before the repository
     # changes: a refusal leaves it as it was.
     previous = capture_previous(repo, head)
+    refuse_names(captured_paths(result))
     readable, rows = {}, []
     for row in result['readable']:
         rel = safe_rel(row.get('path') if isinstance(row, dict) else None)
@@ -771,8 +834,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
         set(readable) | {e['path'] for e in result['reconstructible_verified']}, previous['proven'])
     flagged = verify_flagged(result['components'], set(readable) | {
         e['path'] for key in ('reconstructible_verified', 'stock_earlier_verified') for e in result[key]})
-    if result.get('summary_flagged'):
-        flagged.append('config.yaml.sanitized')
+    verify_complete(result, flagged)
     refuse_findings(readable)
     old = previous['components']
     recipient_sha256 = hp.recipient_sha256(settings['age_recipient'])
@@ -790,6 +852,9 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             prior = old.get(name)
             if not isinstance(prior, dict) or prior.get('digest') != c['digest'] or prior.get('file') != rel:
                 raise Refused('Component ' + name + ' was marked unchanged but the published copy is missing.')
+            if not name.startswith('db-') and prior.get('files') != len(c['paths']):
+                raise Refused('Component ' + name + ' was marked unchanged but holds another number of files; nothing '
+                              'was published.')
             pointer = _blob(repo, REPO_DIR, head, rel)
             match = POINTER.fullmatch(pointer)
             if not match:
@@ -803,6 +868,9 @@ def publish(repo, branch, head, staging, result, settings) -> int:
     if secret_findings({'manifest.json': manifest_text.encode()}):
         raise Refused('manifest.json would carry credential-shaped text (a link target or a file name); nothing '
                       'was published.')
+    # Said before anything is uploaded, so an interruption cannot lose it.
+    for line in flagged_lines(flagged, result.get('summary_flagged') is True):
+        echo(line)
     commit = None
     try:
         with phase('write', 'unchanged'):
@@ -821,7 +889,11 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             atomic(REPO_DIR / 'manifest.json', manifest_text, 0o644)
             atomic(REPO_DIR / 'RESTORE.md', RESTORE_TEXT, 0o644)
             atomic(REPO_DIR / '.gitattributes', LFS_PATTERN, 0o644)
-            refuse_findings(finished_files())
+            finished = finished_files()
+            refuse_names(finished)
+            refuse_findings(finished)
+            if finished != dict(readable, **{'manifest.json': manifest_text.encode()}):
+                raise Refused('The finished files are not what was checked; nothing was published.')
             git(repo, REPO_DIR, 'add', '-A')
             for rel, pointer in reused.items():
                 if git(repo, REPO_DIR, 'show', ':' + rel).stdout != pointer:
@@ -847,19 +919,16 @@ def publish(repo, branch, head, staging, result, settings) -> int:
         reset_checkout(repo, head)
         raise
     if commit is None:
-        record({'result': 'no-change', 'commit': head, 'repo': repo, 'flagged_files': len(flagged)})
+        record({'result': 'no-change', 'commit': head, 'repo': repo, 'branch': branch,
+                'flagged_files': len(flagged)})
         echo('✓ No change since the last preservation (' + str(head)[:12] + '); nothing was committed or pushed.')
-        for line in flagged_lines(flagged):
-            echo(line)
         return 0
     deliver(repo, branch, commit, head, {'result': 'published', 'commit': commit, 'repo': repo,
                                          'lfs_total_bytes': usage['total'], 'lfs_unreferenced_bytes': usage['unreferenced'],
-                                         'changed_components': sorted(payload), 'flagged_files': len(flagged)})
+                                         'changed_components': sorted(payload)})
     echo('✓ Preserved to ' + repo + ' ' + branch + ' at ' + commit[:12] + '; commit and encrypted objects read back.')
     echo('  LFS storage now about ' + str(usage['total'] // 1024**2) + ' MiB of ' + str(settings['lfs_cap_bytes'] // 1024**2)
          + ' MiB.')
-    for line in flagged_lines(flagged):
-        echo(line)
     return 0
 
 
@@ -878,6 +947,7 @@ def deliver(repo, branch, commit, expected, row):
     """Push one commit, read it back, record it. The marker is written before the push can land and
     removed only once the read-back is recorded, so the next preserve apply finishes a failure in
     between instead of leaving main unverified."""
+    row = dict(row, branch=branch, **commit_facts(repo, commit))
     with phase('push', 'committed'):
         atomic(pending_path(), json.dumps({'repo': repo, 'branch': branch, 'commit': commit}) + '\n', 0o600)
         push(repo, branch, commit, expected)

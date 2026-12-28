@@ -2,6 +2,7 @@
 file://. Encryption is replaced by a stand-in that, like age, never repeats its output and
 carries no plaintext; everything else is the real capture, commit, push and read-back."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -112,6 +113,9 @@ class PreserveRepoCase(unittest.TestCase):
         e(patch.object(st, 'CAPTURE_TMP', base / 'capture-tmp'))
         self.plain = {}
         e(patch.object(st, 'seal', side_effect=self.seal))
+        real_capture = st.capture
+        # pr.capture lists every file on its own before the capture; tests that call the state program directly do too.
+        e(patch.object(st, 'capture', side_effect=lambda *a: dict({'snapshot': st.inventory()['rows']}, **real_capture(*a))))
         self.sources = {'hermes': base / 'release/src/skills', 'ce': base / 'kit/templates/hermes-seed/skills'}
         for root in self.sources.values():
             root.mkdir(parents=True)
@@ -942,10 +946,107 @@ class FlaggedFilesTests(FlaggedCase):
                 self.preserve()
             self.assertEqual((self.remote('rev-parse', 'main').strip(), self.lfs_objects()), (head, objects))
 
+    def test_a_failure_while_sealing_the_flagged_files_publishes_nothing(self):
+        self.put('memories/ACCESS.md', self.TOKEN)
+        head, objects = self.remote('rev-parse', 'main').strip(), self.lfs_objects()
+        sealed = []
+
+        def seal(plain, recipient, out):
+            if out.name.startswith('flagged'):
+                raise subprocess.CalledProcessError(1, ['age'], b'', b'failed')
+            sealed.append(out.name)
+            self.seal(plain, recipient, out)
+        with patch.object(st, 'seal', side_effect=seal), self.assertRaises(subprocess.CalledProcessError):
+            self.preserve()
+        self.assertTrue(sealed, 'other parts were already encrypted')
+        self.assertEqual((self.remote('rev-parse', 'main').strip(), self.lfs_objects()), (head, objects))
+
     def test_a_capture_that_drops_or_hides_a_moved_file_is_refused(self):
         self.put('memories/ACCESS.md', self.TOKEN)
-        self.publish_with(lambda result: result['components']['flagged'].update(paths=['../x']))
-        self.publish_with(lambda result: result['components']['flagged'].update(paths=['SOUL.md']))
+        self.put('memories/SECOND.md', self.TOKEN)
+        for name, edit in (
+                ('unsafe', lambda r: r['components']['flagged'].update(paths=['../x'])),
+                ('twice', lambda r: r['components']['flagged'].update(paths=['SOUL.md'])),
+                ('one member dropped', lambda r: r['components']['flagged']['paths'].pop()),
+                ('the whole part dropped', lambda r: r['components'].pop('flagged')),
+                ('a readable file dropped', lambda r: r['readable'].pop(0)),
+                ('settings dropped', lambda r: r['components']['supporting']['paths'].remove('config.yaml')),
+                ('a file more than the home holds', lambda r: r['components']['flagged']['paths'].append('memories/x.md')),
+        ):
+            with self.subTest(name):
+                self.put('config.yaml', 'model: x\n')
+                self.publish_with(edit)
+
+    def test_an_edited_file_is_never_taken_for_a_shipped_one_even_when_the_capture_says_so(self):
+        # The claim names the release's own digest, so only the separate list of the home can tell.
+        self.ship_bridge('bridge.js', 'shipped\n')
+        path = self.BRIDGE + 'bridge.js'
+
+        def edited(result):
+            self.assertIn(path, [r['path'] for r in result['reconstructible']])
+            for row in result['snapshot']:
+                if row['path'] == path:
+                    row.update({'class': 'readable', 'component': path, 'sha256': sha('edited\n')})
+        self.publish_with(edited)
+
+    def test_a_reused_part_must_hold_as_many_files_as_before(self):
+        self.put('memories/ACCESS.md', self.TOKEN)
+        self.assertEqual(self.preserve(), 0)
+        previous = pr.previous_manifest('r', self.remote('rev-parse', 'main').strip())
+        previous['components']['flagged']['files'] = 2
+        with patch.object(pr, 'previous_manifest', return_value=previous), \
+             self.assertRaisesRegex(pr.Refused, 'another number of files'):
+            self.preserve()
+
+    def test_a_link_to_a_flagged_file_never_shows_its_name(self):
+        self.put('memories/ACCESS.md', self.TOKEN)
+        self.put('scripts/x', 'x\n')
+        (self.home / 'scripts/note.md').symlink_to('../memories/ACCESS.md')
+        (self.home / 'scripts/plain').symlink_to('x')
+        (self.home / 'scripts/again.md').symlink_to('note.md')
+        self.assertEqual(self.preserve(), 0)
+        self.assert_never_published('ACCESS.md', 'note.md', 'ghp_')
+        self.assertEqual(self.manifest()['links'], [{'path': 'scripts/plain', 'target': 'x'}])
+        fresh, _ = self.bring_back()
+        self.assertEqual(os.readlink(fresh / 'scripts/note.md'), '../memories/ACCESS.md')
+        self.assertEqual((fresh / 'scripts/again.md').read_text(), self.TOKEN)
+
+    def test_a_full_path_link_to_a_flagged_file_stops_before_publication(self):
+        self.put('memories/ACCESS.md', self.TOKEN)
+        (self.home / 'memories/link.md').symlink_to(self.home / 'memories/ACCESS.md')
+        result = st.capture(self.base / 'st-link', RECIPIENT, {})
+        self.assertFalse(result['complete'])
+        self.assertIn('memories/link.md', result['errors'][0])
+        self.assertNotIn('ACCESS.md', json.dumps(result['errors']))
+
+    def test_root_refuses_a_link_that_names_a_flagged_file(self):
+        self.put('memories/ACCESS.md', self.TOKEN)
+        (self.home / 'memories/link.md').symlink_to('elsewhere')
+        for target in ('ACCESS.md', '../memories/ACCESS.md', str(hp.HERMES_HOME / 'memories/ACCESS.md')):
+            with self.subTest(target):
+                self.publish_with(lambda result: result['links'][0].update(target=target))
+
+    def test_an_error_never_shows_a_flagged_file_name(self):
+        import ce_hermes_update as upd
+        name = 'memories/ghp_' + 'C' * 36 + '.md'
+        answers = ({'rows': [], 'errors': [name + ': unreadable']}, {'error': "PermissionError: '" + name + "'"})
+        for answer in answers:
+            with self.subTest(sorted(answer)), patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
+                 patch.object(upd, 'running', return_value={'state': 'inactive'}), \
+                 patch.object(upd, 'as_hermes', return_value=(1, json.dumps(answer), '')), \
+                 self.assertRaises(pr.Refused) as caught:
+                pr.capture(self.base / ('st-' + os.urandom(3).hex()), RECIPIENT, {})
+            self.assertIn('incomplete', str(caught.exception))
+            self.assertNotIn('ghp_', str(caught.exception))
+        out = io.StringIO()
+        settings = dict(self.settings)
+        with contextlib.redirect_stdout(out), patch.object(upd, 'account', return_value=(1, 1)), \
+             patch.object(pr, 'preserve_state_settings', return_value=settings), \
+             patch.object(pr, 'preflight', return_value={'problems': [], 'private': True, 'remote_head': None}), \
+             patch.object(pr, 'inventory_as_hermes', return_value=answers[0]):
+            pr.preserve_main(False)
+        self.assertIn('cannot capture', out.getvalue())
+        self.assertNotIn('ghp_', out.getvalue())
 
     def test_a_flagged_settings_summary_is_left_out_and_its_original_stays_encrypted(self):
         self.put('config.yaml', 'model: x\n')
@@ -953,7 +1054,10 @@ class FlaggedFilesTests(FlaggedCase):
             text = self.said()
         self.assertNotIn('readable/config.yaml.sanitized', self.tree())
         self.assertIn('config.yaml.sanitized', text)
-        self.assertIn('supporting', self.manifest()['components'])
+        self.assertIn('left out', text)
+        self.assertEqual(self.records()[-1]['flagged_files'], 0)
+        fresh, _ = self.bring_back()
+        self.assertEqual((fresh / 'config.yaml').read_text(), 'model: x\n')
         self.assert_never_published('ghp_')
 
     def test_the_last_check_runs_on_the_published_bytes_and_names_every_file(self):
@@ -985,6 +1089,20 @@ class FlaggedFilesTests(FlaggedCase):
         self.assertEqual((self.remote('rev-parse', 'main').strip(), self.lfs_objects()), (head, objects))
         self.assertEqual(pr.git('r', pr.REPO_DIR, 'status', '--porcelain').stdout, '')
 
+    def test_the_last_check_reads_the_finished_names_and_allows_no_extra_file(self):
+        head = self.remote('rev-parse', 'main').strip()
+        real = pr.atomic
+        for name, wanted in (('ghp_' + 'C' * 36 + '.md', 'file name'), ('late.md', 'not what was checked')):
+            def late(path, text, mode, name=name):
+                real(path, text, mode)
+                if path.name == 'manifest.json':
+                    (path.parent / 'readable/memories' / name).write_text('harmless\n')
+            with self.subTest(wanted), patch.object(pr, 'atomic', side_effect=late), \
+                 self.assertRaisesRegex(pr.Refused, wanted) as caught:
+                self.preserve()
+            self.assertNotIn('ghp_', str(caught.exception))
+            self.assertEqual(self.remote('rev-parse', 'main').strip(), head)
+
     def test_the_capture_and_the_last_check_use_the_same_rules(self):
         from ce_redact import sanitize
         for text in (self.EXAMPLE, self.TOKEN, 'plain words\n', 'password: hunter2\n', '\x00\xff binary'):
@@ -1012,6 +1130,17 @@ class FlaggedRestoreTests(FlaggedCase):
             self.assertEqual((fresh / rel).read_text(), (self.home / rel).read_text(), rel)
         self.assertEqual(stat.S_IMODE((fresh / 'scripts/run.sh').stat().st_mode), 0o700)
         self.assertEqual(result['rebuild']['exact'], 2)
+
+    def test_a_changed_execute_bit_of_a_shipped_script_comes_back(self):
+        for name, shipped, kept in (('made-runnable.sh', 0o644, 0o700), ('made-plain.sh', 0o755, 0o600)):
+            source = self.sources['hermes-scripts'] / name
+            source.write_text('#!/bin/sh\n')
+            os.chmod(source, shipped)
+            self.put('scripts/' + name, '#!/bin/sh\n', kept)
+        self.assertEqual(self.preserve(), 0)
+        fresh, _ = self.bring_back()
+        for name, kept in (('made-runnable.sh', 0o700), ('made-plain.sh', 0o600)):
+            self.assertEqual(stat.S_IMODE((fresh / 'scripts' / name).stat().st_mode), kept, name)
 
     def test_a_newer_release_supplies_its_own_bridge_and_names_no_skill_for_it(self):
         self.ship_bridge('bridge.js', 'v1\n')
@@ -1042,17 +1171,31 @@ class FlaggedRestoreTests(FlaggedCase):
         self.assertIn(self.BRIDGE + 'bridge.js', out.getvalue())
 
     def test_a_copy_from_before_this_change_still_restores(self):
+        # Written by hand as 0.6.634 published it: scripts readable, no `flagged` part.
         self.ship('hermes', 'a/SKILL.md', 'stock\n')
-        self.put('skills/a/note.md', 'mine\n')
-        self.assertEqual(self.preserve(), 0)
-        payload = self.fetched()
-        manifest = json.loads((payload / 'manifest.json').read_text())
-        self.assertEqual(manifest['schema_version'], 2)
-        self.assertEqual({e['source'] for e in manifest['reconstructible']}, {'hermes'})
-        self.assertNotIn('flagged', manifest['components'])
+        payload = self.base / 'older'
+        files = {'SOUL.md': 'You are OM Hermes.\n', 'scripts/whatsapp-bridge/allowlist.js': 'export const a = 1;\n',
+                 'scripts/run.sh': '#!/bin/sh\n'}
+        for rel, text in files.items():
+            (payload / 'readable' / rel).parent.mkdir(parents=True, exist_ok=True)
+            (payload / 'readable' / rel).write_text(text)
+        (self.base / 'config.yaml').write_text('model: x\n')
+        plain = st.tar_bytes([('config.yaml', self.base / 'config.yaml')])
+        (payload / 'payload').mkdir()
+        self.seal(plain, RECIPIENT, payload / 'payload/supporting.tar.zst.age')
+        rows = [dict({'path': rel, 'sha256': sha(text), 'bytes': len(text)},
+                     **({'executable': True} if rel.endswith('.sh') else {})) for rel, text in sorted(files.items())]
+        (payload / 'manifest.json').write_text(json.dumps({
+            'schema_version': 2, 'layout': 'readable/ + payload/*.tar.zst.age (Git LFS)', 'readable': rows,
+            'reconstructible': [{'path': 'skills/a/SKILL.md', 'sha256': sha('stock\n'), 'source': 'hermes'}],
+            'stock_earlier': [], 'excluded': [], 'links': [], 'missing_media_files': 0,
+            'components': {'supporting': {'file': 'payload/supporting.tar.zst.age', 'files': 1, 'bytes': 73,
+                                          'digest': 'tar:' + hashlib.sha256(plain).hexdigest()}}}))
+        self.assertIsNone(pr.manifest_problem(json.loads((payload / 'manifest.json').read_text())))
         fresh, _ = self.bring_back(payload)
-        self.assertEqual((fresh / 'skills/a/SKILL.md').read_text(), 'stock\n')
-        self.assertEqual((fresh / 'skills/a/note.md').read_text(), 'mine\n')
+        for rel, text in dict(files, **{'skills/a/SKILL.md': 'stock\n', 'config.yaml': 'model: x\n'}).items():
+            self.assertEqual((fresh / rel).read_text(), text, rel)
+        self.assertEqual(stat.S_IMODE((fresh / 'scripts/run.sh').stat().st_mode), 0o700)
 
 
 class ProvenanceRecheckTests(unittest.TestCase):
@@ -1336,6 +1479,29 @@ class DestinationTests(ApplyCase):
         create.assert_not_called()
         inventory.assert_not_called()
         destroy.assert_not_called()
+
+
+class InterruptedFlaggedTests(ApplyCase):
+    """The names of the encrypted files are said before the upload, and the count survives an interruption."""
+
+    def test_an_interrupted_upload_or_read_back_keeps_the_names_and_the_count(self):
+        self.assertEqual(self.apply(), 0)
+        for command, phase in (('push', 'push'), ('clone', 'readback')):
+            with self.subTest(phase):
+                (self.home / 'memories/ACCESS.md').write_text('the token is ghp_' + 'A' * 36 + ' ' + phase + '\n')
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), self.assertRaises(pr.Stopped) as caught, \
+                     self.git_fails(lambda a: a[0] == command, 'No space left on device'):
+                    self.apply()
+                self.assertEqual(caught.exception.phase, phase)
+                self.assertIn('memories/ACCESS.md', out.getvalue())
+                self.assertNotIn('ghp_', out.getvalue())
+                commit = pr.git('r', pr.REPO_DIR, 'rev-parse', 'HEAD').stdout.strip()
+                (self.home / 'memories/ACCESS.md').unlink()
+                self.assertEqual(self.apply(), 0)
+                row = [r for r in self.records() if r.get('commit') == commit and r['result'] == 'published'][0]
+                self.assertEqual((row['flagged_files'], row['branch']), (1, 'main'))
+                self.assertEqual(row['copied_at'], pr.git('r', pr.REPO_DIR, 'log', '-1', '--format=%cI', commit).stdout.strip())
 
 
 class DiskFullTests(ApplyCase):

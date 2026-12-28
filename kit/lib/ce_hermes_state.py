@@ -74,7 +74,8 @@ EXCLUSION_REASONS = {'credential': ('.env', 'user.env', 'auth.json', 'auth.lock'
 READABLE = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
 #: Where an unmodified shipped file comes from, so a preservation can leave it out and a restore can
 #: rebuild it: the running Hermes release's bundled skills (what Hermes's own skills sync copies
-#: into skills/), its scripts (hp.SOURCE_PLACE) and CE's installed seed. These trees are the provenance; nothing else is. Hermes's
+#: into skills/), its scripts (hp.SOURCE_PLACE) and CE's installed seed. These trees are the
+#: provenance; nothing else is. Hermes's
 #: skills/.bundled_manifest and CE's .ce-seed.json stay personal state, so update and deletion
 #: tracking survive a restore.
 SKILL_SOURCES = {'hermes': pathlib.Path('/opt/ce-hermes/current/src/skills'),
@@ -198,10 +199,13 @@ def inventory(root: pathlib.Path | None = None) -> dict:
         if cls == 'readable' and stat.S_ISREG(st.st_mode):
             # An unmodified stock or CE file is not personal state: it is rebuilt from its
             # source at restore. An edited one stays readable, and is scanned like any other.
-            digest = _sha256(p)
+            digest, executable = _sha256(p), bool(st.st_mode & 0o100)
+            row.update(sha256=digest, executable=executable)
             source = provenance(rel, digest)
+            if source in hp.SOURCE_PLACE and bool(source_file(source, rel).stat().st_mode & 0o100) != executable:
+                source = None            # a script made runnable, or not, at home is the owner's
             if source:
-                row.update({'class': 'reconstructible', 'component': source, 'sha256': digest})
+                row.update({'class': 'reconstructible', 'component': source})
         rows.append(row)
     return {'rows': rows, 'errors': errors}
 
@@ -1058,6 +1062,15 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             links.append({'path': rel, 'target': os.readlink(HERMES_HOME / rel)})
             continue
         groups.setdefault(row['component'], []).append(rel)
+    # A link is listed with its target, which must not name an encrypted file: such a link goes with it.
+    # So does a link to that link, until none is left.
+    while found := [row for row in links if hp.link_target(HERMES_HOME, row) in groups.get(FLAGGED, [])]:
+        for link in found:
+            if os.path.isabs(link['target']):
+                return {'complete': False, 'errors': ['a link gives the full path of a file that has to stay encrypted; '
+                                                      'make it a relative link: ' + link['path']]}
+            links.remove(link)
+            groups[FLAGGED].append(link['path'])
     components = {}
     for name, rels in sorted(groups.items()):
         if name.startswith('db-') and len(rels) == 1:
