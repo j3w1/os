@@ -531,7 +531,9 @@ sudo omctl host orca update-recover apply      # only after an interrupted updat
 3. After `DRAINED` it backs up the profile and Orca's data, switches the release, rewrites the
    service settings and waits up to 60 seconds for this run's ready message, the command channel,
    the TCP 6768 listener, the trusted-owner checks and matching version markers.
-4. A failure restores the previous release and profile. A profile path the failed run changed is
+4. A failure restores the previous release and profile. An Orca that does not stop within
+   its 60 seconds, so that systemd ends it by force, counts as a failure too: the previous release starts again
+   and, under `KillMode=process`, agents keep running. A profile path the failed run changed is
    kept, not deleted, under `~/.local/state/ce-dev/orca-update/<transaction>/`; one it left as
    backed up is kept nowhere, since there is nothing to keep. Nothing lands in your home folder. Journal and
    backups are under `/var/lib/ce-dev/orca-update/`, root-only. The release a rolled-back update
