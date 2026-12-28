@@ -51,7 +51,7 @@ class PodAnswerTests(unittest.TestCase):
                               'tests/ui/demo.mjs': 'new\n', 'kit/browser/ui/static/demo.css': 'new\n', 'a.png': 'new\n'})
         self.assertEqual(self.answer(commit), (0, 'review-fast'))
         for path in (PROGRAMFILE, 'kit/lib/ce_new.py', 'docs/images/new.svg', 'unknown', 'tests/new_helper.py',
-                     'docs/agents/NEW.md', 'tests/test_release_new.py', 'docs/ADMIN.md.py'):
+                     'docs/agents/NEW.md', 'tests/test_release_new.py', 'docs/run/new.md.py'):
             with self.subTest(path):
                 self.git('reset', '-q', '--hard', self.base)
                 self.assertEqual(self.answer(self.commit({path: 'new\n', 'README.md': 'x\n'})), (0, 'review-deep'))
