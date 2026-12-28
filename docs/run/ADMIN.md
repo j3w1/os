@@ -274,7 +274,7 @@ the `card` authority, which holds only the agent's one-line reason (plain ASCII,
 
 It admits nothing. The reply is `{"ok":true,"result":{"card":"oq-…","state":"waiting_card","expires_at":…}}`,
 and root records one decision row of type `confirm`, sealed over the capability, its validated arguments,
-root's own effect line and the reason. The relay shows it with `Confirm` and `Decline`:
+root's own effect line and the reason. The relay shows `Confirm` and `Decline` as in this example.
 
 ```text
 OS request · Director: Confirm · Needs you.
@@ -312,7 +312,7 @@ Expires 19:02.
   the connector and the administration epoch are unchanged at that write (under the store lock).
 - **The text is root's.** The effect line comes from the table, the operation line is the capability and its
   arguments as ASCII JSON, and the reason is JSON-quoted, so no agent text can leave its quotes or imitate
-  root's lines. The expiry is in China time.
+  root's lines. The expiry is in the time zone of the owner (setting `time_zone`).
 - **Confirm (ordinary cards).** For ordinary confirmation cards (all classes except `dev.release.install`), the
   relay records the owner's `Approve` tap, then `owner.deliver` admits the operation in root's admission
   unit: initiator `owner-card`, no typed caller, source `{kind: owner-card, id, update_id, message_id, run}`
@@ -614,7 +614,7 @@ everything else after 30.
 
 On dev, from the owner's own SSH session, run `sudo omctl --for-request REQUEST COMMAND [ARGS]` to mail a
 command receipt to the Orca Run recorded on that exact owner request. Use its `oq-…` reference. For example,
-`sudo omctl --for-request REQUEST host admin status` mails the command name, exit status and China time.
+`sudo omctl --for-request REQUEST host admin status` mails the command name, exit status and local time.
 Command output stays on the terminal. OS verifies the recorded asker before starting and before
 mailing. The command keeps its normal options and exit status. If delivery cannot be verified, OS prints
 a separate message on stderr. When the verified receipt matches one open Workboard step's command part, OS
@@ -1560,7 +1560,7 @@ After installing the release and weekly thereafter, the lead can run the read-on
 The drill simulates Codex unavailable, then Codex and the Antigravity Claude pool unavailable. It reads
 Pod preferences, provider quota readings, local launch receipts and Pod dispatch records. Each scenario shows the
 first route in the remaining chain, its eligibility, the eligible landing route, and when the latest launch
-for those routes was confirmed in China time. Pod worker estimates use the normal profile chain and any current
+for those routes was confirmed in local time. Pod worker estimates use the normal profile chain and any current
 Pin. A real dispatch also depends on the task, runtime and worker capacity. The drill runs no launch
 preflight and applies no holds. Its observed Codex quota and credits describe the live reading separately.
 
@@ -2309,7 +2309,7 @@ OS searches the last 14 days of verified card answers and recorded inbound Teleg
 for exact key matches (same `REFERENCE`, issue number such as `#NNN` or `pod#NNN`, store code `S\d{3}`, or
 non-generic option label). On a strong match (same `REFERENCE`, or the same issue number plus at least one
 matching non-generic option label), `omctl tasks ask` creates no card, prints the owner's earlier words verbatim
-with their short China time and source, and exits with status `4`; pass `--new-question` to send the card
+with their short local time and source, and exits with status `4`; pass `--new-question` to send the card
 anyway and record that earlier answers were shown. On an advisory match (issue number or store code alone),
 `omctl tasks ask` shows the owner's earlier words verbatim and still sends the card so a new question on the same
 issue or store is never swallowed. To read an answered ordinary
@@ -3273,7 +3273,7 @@ the owner-request socket and writes diagnostic datasets through `om_work.board.p
 The private Workboard at `/` reads that same conversion directly (`board.read` with fixed `part: page`), with no dataset
 transfer by agents. A step command supplies just the changed id's arguments; the existing locked board store stays
 the same. The seven-call local page shim and pinned D3 are served same-origin under the existing CSP.
-Work rows show short China-time dates, the verified holder and observed route when available, and GitHub's
+Work rows show short local-time dates, the verified holder and observed route when available, and GitHub's
 explicit Why with credential-bearing text omitted. A work report shows its own time beside the recorded phase.
 The snapshot rotates through exact open Pod Runs, using Pod's public objective list and a fresh selected objective
 read (`pod status --objective <id> --local --json`), with the coordinator pane verified in Orca. Silent since appears after ten minutes with the same exact idle
@@ -3348,8 +3348,9 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   settles any attempt already made under the same retry ID. The pending notice stays addressed to
   its original Run. Once the 4,096 retained episode marks are full, Watch reports the limit and
   keeps the marks to prevent duplicate notices.
-- **An agent's own one-shot wake.** `omctl tasks wake --at 2026-11-14T09:00:00+08:00` (an explicit
-  timezone, within seven days) or `omctl tasks wake --ci-run 123456789 [--repo OWNER/REPO]` (a GitHub
+- **An agent's own one-shot wake.** `omctl tasks wake --at 2026-11-14T09:00:00+08:00` (example only)
+  requires an explicit time zone and a time within seven days. Either this command or
+  `omctl tasks wake --ci-run 123456789 [--repo OWNER/REPO]` (a GitHub
   Actions run in the caller's registered repository, or an explicit registered OS project/repository via
   `--repo`) submits `work.wake` over the authenticated native Orca admission socket into `watch.json`. When
   the time has come or the CI run has completed with any conclusion (success, failure, cancelled, or

@@ -1614,7 +1614,7 @@ class StandingOrdersTests(unittest.TestCase):
             'Hermes OM Hermes (`codex/gpt-6.2-sol/low` default; nonempty owner setting wins) is used only when the owner talks to Hermes directly '
             '(plain text, cards, buttons, photos, album photos, owner-reply photos, documents and voice notes route without a model), and has no '
             'backup model; when Codex quota runs out, the relay holds direct '
-            'Hermes chat messages with one plain-words China-time notice until quota resets ([HERMES.md](HERMES.md)).',
+            'Hermes chat messages until quota resets and sends one plain-words notice giving the expected reset time in the time zone of the owner (setting `time_zone`) ([HERMES.md](HERMES.md)).',
             strategy,
         )
         # PoD#4 (#1086) & #1108: ROLES.md, coordinator.md, and MODEL-STRATEGY.md reflect chain-order reviews + Claude last + --words.
@@ -2918,7 +2918,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             'Authenticated fresh top-level ordinary Telegram text',
             'defaults directly to the standing Director',
             'verified retained local Orca Run mailbox',
-            'exact words, original Telegram update and message IDs, and the original China time',
+            'exact words, original Telegram update and message IDs, and the original local time',
             'reacts with `👍` after Orca proves it stored the message',
             'OS checks an uncertain send by native readback only',
             'An older OM Hermes request held for the Director keeps its exact words',
@@ -3730,7 +3730,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         roles_flat = ' '.join(roles.split())
 
         five_rules = (
-            '1. SOURCE BEFORE STATEMENT. Model and effort come from the seat process (--model/--effort in /proc/PID/cmdline) or Orca agentIdentity, never a tab title, brief or memory. Routes come from PROFILES.md, read at that moment. Times in China time. Say "confirmed" only when nothing contradicts it; otherwise say "likely".',
+            '1. SOURCE BEFORE STATEMENT. Model and effort come from the seat process (--model/--effort in /proc/PID/cmdline) or Orca agentIdentity, never a tab title, brief or memory. Routes come from PROFILES.md, read at that moment. Show times in the time zone of the owner (setting `time_zone`). Say "confirmed" only when nothing contradicts it; otherwise say "likely".',
             '2. RELAY UNCHANGED, EVERY HOP. The owner\'s words first, verbatim. Add only mechanics that OS enforces or a written rule demands, labelled as yours, with its source, at the earliest point it allows (e.g. "next idle turn", never "end of job"). Any other limit, delay or exception, or a clash with a written rule: ask your lead (lead: a card to the owner). Never choose silently.',
             '3. A RULE-END RELAY NAMES THE SEATS. When a rule ends, list each live seat it affects (from the process) and its target, and get an ack that repeats the list.',
             '4. READ BACK. At your next wake after any change to a seat, re-read the primary source and report any difference.',

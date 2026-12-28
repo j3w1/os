@@ -166,11 +166,13 @@ The [Workboard](ROLES.md#the-workboard-and-the-owners-steps) opens at
 `/` in the private Browser UI. It refreshes while visible and uses the Browser's normal owner login, session
 and CSRF checks.
 
-The OS digest runs at 09:00 and 21:00 China time in the existing **Daily digest 09:00** job.
+Show digest times in the time zone of the owner (setting `time_zone`). The existing
+**Daily digest 09:00** job targets two fixed broker slots, 09:00 and 21:00 at UTC+8.
+Changing the display setting does not reschedule the job.
 Hermes runs the OS script with `no_agent=True` and keeps its output local. The installed OS
 shim at `/home/om-hermes/.hermes/scripts/om-digest.py` requests the digest from the existing broker.
 The pinned gateway supplies neither message text nor recipient. The broker checks the configured
-job, derives the China slot and sends the generated HTML to the owner through the OS relay. The
+job, determines which slot is due and sends the generated HTML to the owner through the OS relay. The
 relay keeps the first payload and send receipt for a slot across restarts. The broker retries
 once after a confirmed refusal, after checking the same slot is still due. It honours a
 Telegram retry delay up to 12 seconds. The relay resumes from the first unsent part.
@@ -197,8 +199,10 @@ read.
 
 After the release and restart, use `cron list` to identify the retained digest and the job to retire.
 Set `DIGEST_JOB_ID` and `OLD_JOB_ID` to those two distinct IDs. Check the scheduler time zone first.
-The example assumes a fixed UTC offset of minus five hours. For Asia/Shanghai use `0 9,21 * * *`.
-Verify the retained job's schedule and local delivery after the change.
+For example, with the scheduler at UTC-5 and the owner's zone at UTC+8, `0 8,20 * * *` gives 09:00 and
+21:00 local time. If the scheduler itself runs at UTC+8, use `0 9,21 * * *`. The broker accepts only
+these two expressions. After the change, verify the retained job's schedule and local delivery.
+Check that its next run matches a broker slot.
 
 ```bash
 omctl host hermes chat -- cron list
@@ -264,7 +268,7 @@ A reply to a Director chat answer also carries the line
 The relay logs one line per reply routing decision, `reply routing: message N target KIND route ROUTE`, never the text.
 Fresh top-level text that defaults to a parked Director goes straight to the Director's
 verified retained local Orca Run mailbox. The mail carries the exact words, original Telegram
-update and message IDs, and the original China time. The relay reacts with `👍` after Orca
+update and message IDs, and the original local time. The relay reacts with `👍` after Orca
 proves it stored the message. The Director reads it after returning to that Run.
 The handover starts no provider and shows no typing indicator while parked. A failed delivery
 gets `👎`. OS checks an uncertain send by native readback only.
@@ -427,7 +431,7 @@ Also open: Telegram API, disk space on /.
 - At most 8 lines (including blank lines), flat HTML (no `•` bullets).
 - Line 1: status emoji + bold plain problem (`❔ <b>Hermes safety check needs a re-run</b>`), using the monitor's plain-words check-kind table.
 - Body: one line on what it means for the owner ending with `Nothing for you to do.` or the exact step (`<code>…</code>` if a command), then what OS is doing (omitted on a clean recovery with nothing still open), and `Also open: …` naming other open problems instead of counting them.
-- Last line: one italic line with short China time and IDs (`<i>Checked Thu 12:36 · inc-337ff14c · sw-19cb3d20</i>`), with no internal words (`boundary`, `broker`, `probe`, `sweep`, `Unknown is not healthy`); `--post-kind`-style warnings (`network_alert`) log with this anchor without refusing.
+- Last line: one italic line with short local time and IDs (for example, `<i>Checked Thu 12:36 · inc-337ff14c · sw-19cb3d20</i>`), with no internal words (`boundary`, `broker`, `probe`, `sweep`, `Unknown is not healthy`); `--post-kind`-style warnings (`network_alert`) log with this anchor without refusing.
 
 #### Plan so far
 
@@ -457,22 +461,22 @@ the quick lane must send on enqueue or within about five seconds, ahead of unrel
 Use batch sweeps for recovery on those routes. The relay picks up a strict follow-up reply
 (`omctl tasks reply`) on its own two-second reply loop, which never waits for custody work or a
 native read; the 30-second owner-request sweep only recovers what that loop missed.
-Under rule 2, display short China times such as `12:19` and `Sun 12:19`.
+Under rule 2, display short local times such as `12:19` and `Sun 12:19`.
 Name the role and task in generated text, and keep raw identifiers in technical records.
 Give an action line to the owner only when they must act.
 
-| Message type | 1. Quick delivery | 2. Short China time | 3. Readable names | 4. Owner action | 5. Card choices and closure | 6. Friendly format |
+| Message type | 1. Quick delivery | 2. Short local time | 3. Readable names | 4. Owner action | 5. Card choices and closure | 6. Friendly format |
 |---|---|---|---|---|---|---|
 | Decision card | Send when the decision is ready. | Show the expiry or timing that matters. | Name the asking role and task. | Follow the [card wording rules](ROLES.md#card-wording). | Retire an obsolete card after direct Orca resolution or replacement. | Follow the owner-facing format. |
-| Follow-up reply | Pick up on the quick lane after enqueue. | Use short China time when timing matters. | Identify the answering role and task. | Give a next step when the owner needs one. | Reply to the exact Telegram question. | Follow the owner-facing format. |
-| Delivery receipt | React when delivery changes. | Use short China time if a line needs a time. | Use the verified recipient's readable name when shown. | Ask for a resend when delivery is definitively refused. | Acknowledge the original message. | Use 👀, 👍 or 👎. A delivery sends no text; only a refusal or failure adds its reason line. |
-| Watch or operation notice | Send when its relevant state changes. | Show the short China time of the change when useful. | Name the role, task or operation in words. | State the action when the owner must intervene. | Apply the decision-card rules when the notice asks for a choice. | Give the outcome, reason and next actor. |
-| Network card | Send when the owner needs the network status. | Show when the readings were taken in short China time. | Label each service and host by name. | State the recovery step the owner needs to take. | Apply the decision-card rules to any choice. | Give the overall health outcome and group the readings. |
-| Owner-answer acknowledgement | Acknowledge as soon as the answer is recorded. | Use short China time when showing when it was recorded. | Name the asking role and task if needed. | Give a step when recording failed and the owner must act. | A recorded Telegram answer uses the original card. The asker runs `omctl tasks resolve-request REQUEST` to retire an obsolete card after direct Orca resolution or replacement. | Confirm the recorded outcome in one short line. |
-| Board step | Send when the step needs the owner's attention. | Show relevant timing in short China time. | Name the role, task and step. | Show an action for an owner-held step. | Apply the decision-card rules when the step requires a choice. | Give the next outcome and supporting steps. |
-| Update or restart card | Send when approval is requested; edit in place silently after the tap as steps advance. | Show expected return time (`back by 21:40`) in short China time. | Use role-record labels (`Director`, `lead`, `coordinator`, `Analyst`, `worker`, `shell`, `sleeping tab`) and name workers with open tasks; no raw IDs, digests or commands. | `[ DRAINED ]` / `[ Not now ]` (or `[ Approve ]` / `[ Not now ]`); no action needed while running unless the machine misses its return time. | One message only; complete sealed name list in `<blockquote expandable>` or verified Workboard link when over 4,096 UTF-16 units; never `part 1/2` or separate `Approved`. | Follow [Update and restart messages](#update-and-restart-messages). |
-| Update or restart result | Send once from the recovery service as a new message with sound, save its message ID, then delete the progress message; tell the owner at once if Orca stays down. | Show elapsed minutes and short China time if a step needs one. | Count only seats running before the stop (never closed plans); plain words only, no codes or commands. | State only what the owner needs to do, or that the dev lead is repairing missing seats. | One result per Orca start; no duplicate `Delivered` notice on success; failures/unknown still alert the owner. | Follow [Update and restart messages](#update-and-restart-messages). |
-| AFK summary and unreadable notice | Send one summary when the owner ends AFK, and one notice if the saved AFK record is unreadable. | Show start and end in short China time on the summary. | Plain card titles and Delegated choices; no raw IDs or file paths. | Tap another option on an open card to undo a Delegated choice, or send "AFK mode" if the record was unreadable. | One notice per ended AFK window or unreadable record; never resent on restarts. | See [AFK mode](../run/ADMIN.md#afk-mode). |
+| Follow-up reply | Pick up on the quick lane after enqueue. | Use short local time when timing matters. | Identify the answering role and task. | Give a next step when the owner needs one. | Reply to the exact Telegram question. | Follow the owner-facing format. |
+| Delivery receipt | React when delivery changes. | Use short local time if a line needs a time. | Use the verified recipient's readable name when shown. | Ask for a resend when delivery is definitively refused. | Acknowledge the original message. | Use 👀, 👍 or 👎. A delivery sends no text; only a refusal or failure adds its reason line. |
+| Watch or operation notice | Send when its relevant state changes. | Show the short local time of the change when useful. | Name the role, task or operation in words. | State the action when the owner must intervene. | Apply the decision-card rules when the notice asks for a choice. | Give the outcome, reason and next actor. |
+| Network card | Send when the owner needs the network status. | Show when the readings were taken in short local time. | Label each service and host by name. | State the recovery step the owner needs to take. | Apply the decision-card rules to any choice. | Give the overall health outcome and group the readings. |
+| Owner-answer acknowledgement | Acknowledge as soon as the answer is recorded. | Use short local time when showing when it was recorded. | Name the asking role and task if needed. | Give a step when recording failed and the owner must act. | A recorded Telegram answer uses the original card. The asker runs `omctl tasks resolve-request REQUEST` to retire an obsolete card after direct Orca resolution or replacement. | Confirm the recorded outcome in one short line. |
+| Board step | Send when the step needs the owner's attention. | Show relevant timing in short local time. | Name the role, task and step. | Show an action for an owner-held step. | Apply the decision-card rules when the step requires a choice. | Give the next outcome and supporting steps. |
+| Update or restart card | Send when approval is requested; edit in place silently after the tap as steps advance. | Show expected return time (for example, `back by 21:40`) in short local time. | Use role-record labels (`Director`, `lead`, `coordinator`, `Analyst`, `worker`, `shell`, `sleeping tab`) and name workers with open tasks; no raw IDs, digests or commands. | `[ DRAINED ]` / `[ Not now ]` (or `[ Approve ]` / `[ Not now ]`); no action needed while running unless the machine misses its return time. | One message only; complete sealed name list in `<blockquote expandable>` or verified Workboard link when over 4,096 UTF-16 units; never `part 1/2` or separate `Approved`. | Follow [Update and restart messages](#update-and-restart-messages). |
+| Update or restart result | Send once from the recovery service as a new message with sound, save its message ID, then delete the progress message; tell the owner at once if Orca stays down. | Show elapsed minutes and short local time if a step needs one. | Count only seats running before the stop (never closed plans); plain words only, no codes or commands. | State only what the owner needs to do, or that the dev lead is repairing missing seats. | One result per Orca start; no duplicate `Delivered` notice on success; failures/unknown still alert the owner. | Follow [Update and restart messages](#update-and-restart-messages). |
+| AFK summary and unreadable notice | Send one summary when the owner ends AFK, and one notice if the saved AFK record is unreadable. | Show start and end in short local time on the summary. | Plain card titles and Delegated choices; no raw IDs or file paths. | Tap another option on an open card to undo a Delegated choice, or send "AFK mode" if the record was unreadable. | One notice per ended AFK window or unreadable record; never resent on restarts. | See [AFK mode](../run/ADMIN.md#afk-mode). |
 
 **AFK mode.** AFK mode has no time limit (no 09:00 automatic end) and stays on over reboots until
 the owner ends it; the 09:00/21:00 daily digest and the lead's daily look stay unchanged. In Telegram,
@@ -545,8 +549,8 @@ keeps the payload. A changed gateway re-offers it when idle; an idle wait first 
 60 seconds, then after 1, 5, 15 and every 30 minutes. OS never gives up. After two unconfirmed
 re-offers, or ten minutes of unknown store/runtime state, one note names the message, says OS
 keeps trying and explains `/stop`. When Hermes reports that its model quota is exhausted,
-the relay sends one plain-words notice naming the expected China
-reset time, holds the update without re-offering or posting "Messages waiting" or duplicate-id
+the relay sends one plain-words notice giving the expected reset in local time,
+holds the update without re-offering or posting "Messages waiting" or duplicate-id
 warnings until that time, and re-offers it once the window passes (`/stop` still cancels it, and
 model-free cards, buttons, `/os_work` and notices remain unaffected).
 
