@@ -44,7 +44,7 @@ def source_root() -> pathlib.Path:
     install over itself.
     """
     env = os.environ.get('OM_KIT_SOURCE')
-    return pathlib.Path(env).expanduser() if env else pathlib.Path('/home/j3w1/dev/os')
+    return pathlib.Path(env).expanduser() if env else HOME / 'dev' / 'os'
 
 
 # ---------- installed release identity ----------

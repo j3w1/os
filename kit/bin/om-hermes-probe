@@ -13,9 +13,8 @@ import socket
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+from om_core import HOME as OWNER_HOME  # noqa: E402
 from om_polkit import unit_management_denied  # noqa: E402
-
-OWNER_HOME = pathlib.Path('/home/j3w1')
 CREDENTIALS = ('.ssh', '.codex', '.config/gh', '.local/state/claude', '.local/state/codex', '.claude.json',
                '.config/doctl', '.local/share/com.vercel.cli', '.config/com.vercel.cli', '.gitconfig', '.npmrc')
 

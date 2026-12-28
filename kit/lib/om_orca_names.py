@@ -23,6 +23,7 @@ import socket
 import stat
 import struct
 import subprocess
+from om_core import OWNER
 import sys
 import time
 import uuid
@@ -72,7 +73,7 @@ _STATUS_MAP = {
     'completed': 'completed', 'done': 'completed', 'merged': 'completed', 'closed': 'completed',
     'retired': 'completed', 'installed edge': 'completed',
 }
-_BRANCH_PREFIX = re.compile(r'^(?:refs/heads/|om/|orca/|j3w1/|feat/|fix/|chore/|bugfix/|hotfix/)', re.I)
+_BRANCH_PREFIX = re.compile(r'^(?:refs/heads/|om/|orca/|' + re.escape(OWNER) + r'/|feat/|fix/|chore/|bugfix/|hotfix/)', re.I)
 _VERSION = re.compile(r'[0-9]{1,4}(?:\.[0-9]{1,4}){2}(?:[-+][0-9A-Za-z.-]{1,32})?\Z')
 _PROFILE = re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
 _TAB_BRACKET_RE = re.compile(r'\[[^\]]*\]')

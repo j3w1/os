@@ -9,7 +9,7 @@ import argparse
 import pathlib
 import shutil
 
-from om_core import DEV_HOST, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply
+from om_core import DEV_HOST, HOME, OWNER, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply
 from omctl.style import echo
 from om_manage import confirm, managed_write
 from om_policy import slice_text
@@ -46,8 +46,8 @@ def home_finalize(apply: bool = False) -> int:
         raise ValueError('Unexpected rollback path type.')
     if not BOOT_MARKER.exists() or BOOT_MARKER.read_text().strip() == boot_id():
         raise ValueError('Reboot and prove fresh SSH access first; no recorded post-reboot boundary.')
-    before = ROLLBACK / 'j3w1/.ssh/authorized_keys'
-    after = pathlib.Path('/home/j3w1/.ssh/authorized_keys')
+    before = ROLLBACK / OWNER / '.ssh/authorized_keys'
+    after = HOME / '.ssh/authorized_keys'
     if not before.exists() or before.read_bytes() != after.read_bytes():
         raise ValueError('SSH key copies differ; inspect before deleting rollback data.')
     echo('PLAN: remove only /root/home-before-data-disk; keep the mounted /home.')

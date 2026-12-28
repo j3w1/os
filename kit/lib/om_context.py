@@ -58,18 +58,20 @@ def inspect(pid=None, proc_root=pathlib.Path('/proc')):
         try: result['cwd']=os.readlink(p/'cwd')
         except OSError: result['cwd']='unavailable'
         result['mount_namespace']=os.readlink(p/'ns/mnt')
+        from om_core import HOME, OWNER
+        home_str = str(HOME)
         mounts=[]
         for line in (p/'mountinfo').read_text().splitlines():
             f=line.split()
             if len(f)<6: continue
             path=f[4].replace('\\040',' ')
-            if path in ('/','/root','/run/user','/run/dbus','/home','/home/j3w1','/home/j3w1/.ssh','/home/j3w1/.local/bin','/home/om-hermes') or path.startswith(('/home/j3w1/dev/','/home/j3w1/worktrees/','/home/om-hermes/','/home/j3w1/.cache/om/tasks/')):
+            if path in ('/','/root','/run/user','/run/dbus','/home',home_str,home_str+'/.ssh',home_str+'/.local/bin','/home/om-hermes') or path.startswith((home_str+'/dev/',home_str+'/worktrees/','/home/om-hermes/',home_str+'/.cache/om/tasks/')):
                 mounts.append({'path':path,'options':f[5]})
         result['mounts']=mounts
         result['local_privilege_note']=('Privilege escalation disabled by NNP' if nnp==1 else
                                         'Orca trusted-owner execution: owner sudo and real HOME; authorization has NOT been probed'
                                         if result['mode']==ORCA_OWNER else
-                                        'CE ADMIN AGENT: j3w1 NOPASSWD sudo is available in this unit by design'
+                                        f'CE ADMIN AGENT: {OWNER} NOPASSWD sudo is available in this unit by design'
                                         if 'CE ADMIN AGENT' in result['mode'] else
                                         'NNP not set; sudo authorization has NOT been tested')
         result['cloud_note']='Cloud API authority is independent of local sudo; approved coding agents may use configured account keys.'

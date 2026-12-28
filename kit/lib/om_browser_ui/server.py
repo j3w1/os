@@ -72,7 +72,7 @@ from om_browser_ctl.files import upload_visible
 from om_browser_ctl.phone import FOLD
 from om_browser_ctl.phone_view import api_phone
 from om_browser_ctl.phone_stream import ws_phone
-from om_core import SLUG
+from om_core import HOME, SLUG
 
 from . import previews, rfb, web
 from . import settings as ui_settings
@@ -81,7 +81,7 @@ from .settings import HOST, KIT_MACHINES, KIT_PEERS, LOOPBACK, Source, address, 
 log = logging.getLogger('om_browser_ui')
 
 UI_ROOT = pathlib.Path(__file__).resolve().parents[2] / 'browser' / 'ui'
-DOWNLOADS = pathlib.Path('/home/j3w1/Downloads/om-browser')
+DOWNLOADS = HOME / 'Downloads' / 'om-browser'
 #: The only peer uid served: tailscaled. Tests point it at themselves.
 PEER_UID = 0
 PAGES: dict[str, str] = {}

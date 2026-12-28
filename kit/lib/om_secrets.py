@@ -28,7 +28,7 @@ import om_pm_api
 import om_vault_api
 from om_context import inspect
 from om_settings import SECRETS_CATALOG_PATH, fallback_values
-from om_core import DEV_HOST, WORKSTATIONS, require_host
+from om_core import DEV_HOST, HOME, OWNER, WORKSTATIONS, require_host
 
 CONFIG = SECRETS_CATALOG_PATH
 BOOTSTRAP = pathlib.Path('/etc/om/secrets/bootstrap.json')
@@ -41,7 +41,6 @@ UNSAFE_ENV = {'LD_PRELOAD', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'PYTHONHOME', 'BASH
 SERVABLE = {'VAULTABLE_STATIC', 'SYNTHETIC_FIXTURE'}
 
 # Schema 3: audiences, admin capabilities and native placements. Schema 2 is unchanged.
-OWNER = 'j3w1'
 CODING, ADMIN = 'coding', 'admin'
 ADMIN_CONSUMER = 'admin-executor'
 NATIVE = 'native'  # reserved in schema 3: `list native` / `info native ID` show placements
@@ -50,8 +49,8 @@ CAPABILITY = re.compile(r'[a-z][a-z0-9_.-]{0,63}\Z')
 PLACEMENT_ID = re.compile(r'[a-z][a-z0-9-]{0,47}\Z')
 FINGERPRINT = re.compile(r'SHA256:[A-Za-z0-9+/]{43}\Z')
 PATH_PART = re.compile(r'[A-Za-z0-9._-]+\Z')
-PLACEMENT_PATHS = {'gh-hosts': re.compile(r'/home/j3w1/\.config/gh/hosts\.yml\Z'),
-                   'ssh-key': re.compile(r'/home/j3w1/\.ssh/id_[A-Za-z0-9_-]+\Z')}
+PLACEMENT_PATHS = {'gh-hosts': re.compile(re.escape(str(HOME)) + r'/\.config/gh/hosts\.yml\Z'),
+                   'ssh-key': re.compile(re.escape(str(HOME)) + r'/\.ssh/id_[A-Za-z0-9_-]+\Z')}
 PLACEMENT_REQUIRED = {'kind', 'path', 'owner', 'class', 'purpose', 'logical_id', 'consumers'}
 #: Owner contexts: the owner's own login shell, and OM Hermes's owner-level executor (owner.exec).
 OWNER_MODES = ('ORDINARY LOGIN SESSION — PRIVILEGES NOT TESTED', 'CE ADMIN AGENT — FULL OWNER PRIVILEGE')
@@ -60,7 +59,7 @@ PLACEMENT_OPTIONAL = {'fingerprint', 'source_reference', 'source_observed_utc'}
 OM_MANAGED_FILES = {'/etc/om/secrets/bootstrap.json', '/etc/om/hermes/deploy_key',
                     '/etc/om/hermes/telegram.env'}
 OM_MANAGED_TREES = ('/etc/om/secrets', '/etc/om/telegram')
-ORCA_TREE = '/home/j3w1/.orca'
+ORCA_TREE = str(HOME / '.orca')
 AGE_WORD = re.compile(r'(?:^|[._-])age(?:$|[._-])')
 # Schema 4: the Password Manager's project binding. These alias names are reserved in every schema: they
 # resolve accounts in that project (om_password_manager), and no static alias may take them.

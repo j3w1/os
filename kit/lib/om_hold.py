@@ -21,6 +21,7 @@ import os
 import pathlib
 import stat
 
+from om_core import HOME
 from omctl.model import Refused
 
 HOLD_ROOT = pathlib.Path('/')
@@ -28,7 +29,7 @@ HOLD_ANCESTORS = ('var', 'lib', 'om-hold')
 HOLD_NAME = 'hold'
 HOLD_PATH = HOLD_ROOT.joinpath(*HOLD_ANCESTORS, HOLD_NAME)
 CUSTODY_UID = 0
-_CANONICAL_HOME = pathlib.Path('/home/j3w1')
+_CANONICAL_HOME = HOME
 RECORDS_HOME = _CANONICAL_HOME
 
 _DIR_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC

@@ -37,9 +37,9 @@ MOUNTINFO_MAX_BYTES = 256 * 1024
 
 DISK_WARN_PERCENT = 80
 DISK_FAIL_PERCENT = 95
-HOME_BIND_PATH = pathlib.Path('/home/j3w1/dev')
-HOME_OWN_FS_ROOT = '/j3w1/dev'
-HOME_ON_ROOT_ROOT = '/home/j3w1/dev'
+HOME_BIND_PATH = om_core.HOME / 'dev'
+HOME_OWN_FS_ROOT = f'/{om_core.OWNER}/dev'
+HOME_ON_ROOT_ROOT = str(om_core.HOME / 'dev')
 
 MONITOR_FINDINGS_PATH = pathlib.Path('/run/om-admin/om/monitor-findings.json')
 FINDINGS_SCHEMA = 'ce-monitor-findings/v1'

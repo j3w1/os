@@ -27,6 +27,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
 import om_browser_instances as instances  # noqa: E402
+from om_core import HOME  # noqa: E402
 from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE  # noqa: E402
 
 SOCKET = str(instances.MAIN.control_socket)
@@ -164,10 +165,11 @@ def orca_identity(terminal, worktree):
     path = pathlib.PurePosixPath(worktree['path'])
     parts = path.parts
     project = None
-    if len(parts) == 6 and parts[:4] == ('/', 'home', 'j3w1', 'worktrees'):
-        project = identity_label(parts[4], 60)
-    elif len(parts) == 5 and parts[:4] == ('/', 'home', 'j3w1', 'dev'):
-        project = identity_label(parts[4], 60)
+    home_parts = pathlib.PurePosixPath(str(HOME)).parts
+    if len(parts) == len(home_parts) + 3 and parts[:len(home_parts) + 1] == (*home_parts, 'worktrees'):
+        project = identity_label(parts[len(home_parts) + 1], 60)
+    elif len(parts) == len(home_parts) + 2 and parts[:len(home_parts) + 1] == (*home_parts, 'dev'):
+        project = identity_label(parts[len(home_parts) + 1], 60)
     issue = worktree.get('linkedIssue')
     identity = {'role': role, 'task': task, 'project': project,
                 'issue': issue if type(issue) is int and issue > 0 else None,
