@@ -12165,14 +12165,14 @@ class GuideTests(unittest.TestCase):
     def test_the_guides_put_owner_steps_on_the_board_through_these_commands(self):
         owner = ' '.join((support.ROOT / 'docs/agents/ROLES.md').read_text().split())
         for phrase in ('omctl tasks board step add', 'omctl tasks board build --json', '~/.cache/om/board/',
-                       'the Director (in its own tab) and j3w1', 'The live Workboard at the configured viewer'):
+                       'the Director (in its own tab) and the owner', 'The live Workboard at the configured viewer'):
             self.assertIn(phrase, owner)
         director = (support.ROOT / 'kit/templates/roles/director.md').read_bytes()
         self.assertLessEqual(len(director), 12000, 'om_roles.guide reads at most 12000 bytes')
         self.assertIn('tasks board step add', director.decode())
         self.assertIn('After every Workboard update j3w1 asked for, give the configured Workboard URL.',
                       director.decode())
-        self.assertNotIn('Artifact tool', owner.split("### The Workboard and j3w1's steps")[1].split('## Disclosed')[0])
+        self.assertNotIn('Artifact tool', owner.split("### The Workboard and the owner's steps")[1].split('## Disclosed')[0])
         self.assertNotIn('upload', director.decode())
 
 
