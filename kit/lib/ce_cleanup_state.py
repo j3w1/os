@@ -104,8 +104,9 @@ def presentation_records(project, *, store=None):
             records[row['worktree']] = {k: row[k] for k in
                 ('role', 'project', 'worktree', 'terminal', 'state', 'parent') if k in row}
             if row['role'] == 'lead':
-                from ce_roles_thin import lead_parent
-                records[row['worktree']]['parent'] = lead_parent()    # the one Director, not an older record's parent
+                from ce_roles_thin import resolve_lead_parent
+                info = resolve_lead_parent(project)
+                records[row['worktree']]['parent'] = ('path:' + info['path']) if info['path'] else None
     return {'records': list(records.values())}
 
 
