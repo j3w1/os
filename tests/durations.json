@@ -230,6 +230,7 @@
  "test_tasks_ask": 0.7,
  "test_telegram_relay": 91.4,
  "test_toolchain": 2.2,
+ "test_toolchain_pod_pin": 0.3,
  "test_tools": 32.0,
  "test_trusted_orca": 0.6,
  "test_two_messages_1302": 0.7,
