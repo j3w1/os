@@ -1,0 +1,36 @@
+# A release that changes one of these files is installed only after the owner's card.
+# The installed release reads its own copy of this list, so the old list judges the new release.
+# Whole, case-sensitive paths from the repository root. A * also matches across folders.
+# Every pattern must find a file in the installed and in the new release. Otherwise OS asks.
+
+[Passwords]
+kit/lib/om_auth*
+kit/lib/om_password_manager.py
+kit/lib/om_pm_*
+kit/lib/om_secrets*
+kit/lib/om_vault*
+kit/bin/om-secrets*
+kit/templates/om-secrets*
+
+[Administrator rights]
+kit/lib/om_access.py
+kit/lib/om_admin*
+kit/lib/om_polkit.py
+kit/bin/om-admin*
+kit/templates/om-admin*
+kit/templates/om-gov*
+
+[Updater]
+install.sh
+kit/lib/om_install.py
+kit/lib/om_install_decision.py
+kit/lib/om_kit.py
+kit/lib/om_manage.py
+kit/lib/om_protected_tree.py
+kit/lib/om_release.py
+kit/lib/om_release_jobs.py
+kit/lib/om_release_lane.py
+kit/templates/install-card-paths.txt
+
+[Cut workflow]
+.github/workflows/cut-release.yml

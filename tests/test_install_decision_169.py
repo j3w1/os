@@ -1,0 +1,194 @@
+"""Install a release without a card, or ask and say why (#169). Data only; one test for each reason."""
+import ast
+import hashlib
+import unittest
+
+import support
+
+import om_install_decision as decision
+from om_install_decision import CARD_LIST, CORE, Files, Reason, Unreadable, decide, read_list
+
+CUT = '.github/workflows/cut-release.yml'
+
+
+def release(files):
+    raw = ''.join(f'{hashlib.sha256(text.encode()).hexdigest()}  {path}\n' for path, text in sorted(files.items())).encode()
+    return Files(raw, hashlib.sha256(raw).hexdigest())
+
+
+class InstallDecisionTests(unittest.TestCase):
+    def setUp(self):
+        self.list = decision.LIST_FILE.read_text(encoding='utf-8')
+        # One file for each pattern, and files that no pattern names.
+        self.files = {line.replace('*', '_part'): 'old' for line in self.list.splitlines()
+                      if line and line[0] not in '#['}
+        self.files |= dict.fromkeys(CORE, 'old') | {'VERSION': '0.6.1', 'docs/README.md': 'old', 'kit/lib/om_demo.py': 'old'}
+        self.new = dict(self.files, VERSION='0.6.2')
+
+    def decide(self, **changes):
+        inputs = dict(card_list=self.list, installed=release(self.files), new=release(self.new)) | changes
+        return decide(**inputs)
+
+    def assertAsks(self, result, *reasons):
+        self.assertTrue(result.asks)
+        self.assertEqual(result.reasons, reasons)
+        self.assertTrue(str(result).startswith('ask, because '))
+
+    def test_a_release_without_a_protected_change_installs(self):
+        self.new |= {'docs/README.md': 'new', 'kit/lib/om_new.py': 'new'}
+        del self.new['kit/lib/om_demo.py']
+        result = self.decide()
+        self.assertFalse(result.asks)
+        self.assertEqual(str(result), 'install')
+
+    def test_a_change_in_each_protected_group_asks_and_names_the_file(self):
+        for group, path in (('Passwords', 'kit/lib/om_vault.py'), ('Administrator rights', 'kit/lib/om_admin.py'),
+                            ('Updater', 'kit/lib/om_kit.py'), ('Cut workflow', CUT)):
+            with self.subTest(group=group):
+                result = self.decide(new=release(self.new | {path: 'new'}))
+                self.assertAsks(result, Reason('protected_changed', group, (path,)))
+                self.assertEqual(str(result), f'ask, because {group} changed: {path}')
+
+    def test_the_card_list_and_the_decision_protect_themselves(self):
+        for path in (CARD_LIST, 'kit/lib/om_install_decision.py'):
+            with self.subTest(path=path):
+                self.assertAsks(self.decide(new=release(self.new | {path: 'new'})),
+                                Reason('protected_changed', 'Updater', (path,)))
+
+    def test_a_new_file_in_a_protected_area_asks(self):
+        path = 'kit/lib/om_admin_brand_new.py'
+        self.assertAsks(self.decide(new=release(self.new | {path: 'new'})),
+                        Reason('protected_changed', 'Administrator rights', (path,)))
+
+    def test_a_protected_file_that_disappears_asks_while_others_still_match(self):
+        del self.new['kit/lib/om_admin_exec.py']
+        self.assertAsks(self.decide(), Reason('protected_changed', 'Administrator rights', ('kit/lib/om_admin_exec.py',)))
+
+    def test_a_renamed_file_asks_and_names_the_pattern_without_a_file(self):
+        self.new['kit/lib/renamed_kit.py'] = self.new.pop('kit/lib/om_kit.py')
+        self.assertAsks(self.decide(), Reason('pattern_without_file', 'new', ('kit/lib/om_kit.py',)),
+                        Reason('protected_changed', 'Updater', ('kit/lib/om_kit.py',)))
+
+    def test_a_whole_renamed_release_never_passes(self):
+        # The kit of 0.6.635 against the renamed kit, and the other way round.
+        older = {path.replace('om_', 'ce_').replace('om-', 'ce-'): text for path, text in self.files.items()}
+        for installed, new, name in ((self.files, older, 'new'), (older, self.files, 'installed')):
+            with self.subTest(without=name):
+                result = self.decide(installed=release(installed), new=release(new))
+                self.assertIn(('pattern_without_file', name), [reason[:2] for reason in result.reasons])
+
+    def test_a_pattern_without_a_file_in_either_release_asks(self):
+        listed = self.list + 'kit/lib/om_gone.py\n'
+        gone = ('kit/lib/om_gone.py',)
+        self.assertAsks(self.decide(card_list=listed), Reason('pattern_without_file', 'installed', gone),
+                        Reason('pattern_without_file', 'new', gone))
+
+    def test_a_missing_workflow_copy_asks(self):
+        without = {path: text for path, text in self.files.items() if path != CUT}
+        for name, inputs in (('installed', {'installed': release(without)}), ('new', {'new': release(without)})):
+            with self.subTest(without=name):
+                self.assertAsks(self.decide(**inputs), Reason('pattern_without_file', name, (CUT,)),
+                                Reason('protected_changed', 'Cut workflow', (CUT,)))
+
+    def test_an_unreadable_card_list_asks(self):
+        first = next(line for line in self.list.splitlines() if line.startswith('kit/'))
+        bad = {
+            'missing': None, 'empty': '', 'only comments': '# nothing\n', 'pattern before a group': first + '\n' + self.list,
+            'absolute path': self.list + '/etc/passwd\n', 'parent folder': self.list + 'kit/../VERSION\n',
+            'other pattern sign': self.list + 'kit/lib/om_[ab].py\n', 'space at the end': self.list + 'kit/lib/om_demo.py \n',
+            'empty group': self.list + '[Nothing]\n', 'group twice': self.list + '[Passwords]\nkit/lib/om_demo.py\n',
+            'pattern twice': self.list + first + '\n',
+        }
+        for case, text in bad.items():
+            with self.subTest(case):
+                self.assertAsks(self.decide(card_list=text), Reason('list_unreadable', ''))
+
+    def test_a_card_list_without_its_fixed_core_asks(self):
+        for path in (CARD_LIST, CUT, 'kit/lib/om_kit.py'):
+            with self.subTest(path=path):
+                self.assertAsks(self.decide(card_list=self.list.replace(path, 'VERSION')), Reason('list_unreadable', ''))
+
+    def test_an_unreadable_file_list_asks_and_names_the_release(self):
+        good = release(self.files)
+        line = good.sums.splitlines()[0] + b'\n'
+
+        def signed(raw):
+            return Files(raw, hashlib.sha256(raw).hexdigest())
+        bad = {'missing': Files(None, good.digest), 'empty': signed(b''), 'no recorded digest': Files(good.sums, None),
+               'other digest': Files(good.sums, 'a' * 64), 'path twice': signed(good.sums + line),
+               'short digest': signed(good.sums + b'abc  file\n'), 'no path': signed(good.sums + b'a' * 64 + b'\n'),
+               'not text': signed(good.sums + b'a' * 64 + b'  \xff\n')}
+        for case, files in bad.items():
+            for name in ('installed', 'new'):
+                with self.subTest(case, release=name):
+                    self.assertAsks(self.decide(**{name: files}), Reason('files_unreadable', name))
+
+    def test_long_lists_of_names_are_shortened_but_kept_in_the_reason(self):
+        paths = tuple(f'kit/lib/om_vault_{n}.py' for n in range(5))
+        result = self.decide(new=release(self.new | dict.fromkeys(paths, 'new')))
+        self.assertAsks(result, Reason('protected_changed', 'Passwords', paths))
+        self.assertIn(paths[2] + ' and 2 more', str(result))
+        self.assertNotIn(paths[3], str(result))
+
+
+class CardListTests(unittest.TestCase):
+    """The shipped list against the files of this repository."""
+
+    # They only read a value or call a read-only check. A new file here needs a look, not a new line by habit.
+    READERS = {
+        'Passwords': {
+            'kit/browser/engine/test/live/certificate-controller.py', 'kit/lib/om_browser_ctl/auth.py',
+            'kit/lib/om_browser_ctl/broker.py', 'kit/lib/om_browser_ctl/certs.py', 'kit/lib/om_browser_ctl/facade.py',
+            'kit/lib/om_browser_ctl/login.py', 'kit/lib/om_browser_ctl/native.py', 'kit/lib/om_browser_ui/server.py'},
+        'Updater': {
+            'kit/bin/om-pod-verifier', 'kit/lib/om_monitor.py', 'kit/lib/om_orca.py', 'kit/lib/om_orca_update.py',
+            'kit/lib/om_retention.py', 'kit/lib/om_worktree.py'},
+        'Administrator rights': set(),
+    }
+    MODULES = {'Passwords': {'om_pm_api', 'om_pm_store', 'om_vault', 'om_vault_api'},
+               'Updater': {'om_protected_tree', 'om_release_jobs', 'om_release_lane'}}
+
+    def setUp(self):
+        self.groups = read_list(decision.LIST_FILE.read_text(encoding='utf-8'))
+        self.patterns = [pattern for patterns in self.groups.values() for pattern in patterns]
+        raw = (support.ROOT / 'SHA256SUMS').read_bytes()
+        self.paths = decision.read_files(Files(raw, hashlib.sha256(raw).hexdigest()))
+
+    def listed(self, path):
+        return any(decision.fnmatchcase(path, pattern) for pattern in self.patterns)
+
+    def test_every_pattern_finds_a_file_and_the_core_exists(self):
+        self.assertEqual(set(self.groups), {'Passwords', 'Administrator rights', 'Updater', 'Cut workflow'})
+        for pattern in self.patterns:
+            with self.subTest(pattern=pattern):
+                self.assertTrue(any(decision.fnmatchcase(path, pattern) for path in self.paths))
+        self.assertLessEqual(CORE, self.paths.keys())
+
+    def test_a_file_that_touches_a_protected_area_is_on_the_list_or_a_known_reader(self):
+        found = {group: set() for group in self.READERS}
+        for path in self.paths:
+            if not path.startswith(('kit/lib/', 'kit/bin/', 'kit/browser/')) or path.endswith(('.js', '.json', '.css')):
+                continue
+            text = (support.ROOT / path).read_text(encoding='utf-8', errors='replace')
+            if '/etc/sudoers.d' in text or '/etc/polkit-1' in text:
+                found['Administrator rights'].add(path)
+            try:
+                tree = ast.parse(text)
+            except (SyntaxError, ValueError):
+                continue
+            names = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+            names |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+            for group, modules in self.MODULES.items():
+                if names & modules:
+                    found[group].add(path)
+        for group, paths in found.items():
+            with self.subTest(group=group):
+                self.assertEqual({path for path in paths if not self.listed(path)}, self.READERS[group])
+
+    def test_a_damaged_list_is_refused(self):
+        with self.assertRaises(Unreadable):
+            read_list('[Passwords]\nkit/lib/om_vault*\n')
+
+
+if __name__ == '__main__':
+    unittest.main()
