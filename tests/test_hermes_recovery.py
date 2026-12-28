@@ -1243,6 +1243,7 @@ class ReadBackScriptTests(RecoveryRepoCase):
         self.newest = self.remote('rev-parse', 'main').strip()
         self.assertNotEqual(self.newest, self.published())
         self.pwsh, self.units, self.calls, self.break_at = pwsh, [], [], {}
+        self.options, self.sizes, self.interruptions = [], {}, 0
         import ce_hermes_update as upd
         e = self.stack.enter_context
         e(patch.object(hp, 'STATE', self.base / 'state'))
@@ -1260,10 +1261,22 @@ class ReadBackScriptTests(RecoveryRepoCase):
     def server(self, words):
         """One ssh or scp call, answered as the server would: (exit code, output, error)."""
         name, cwd, *args = words
+        options = []
+        while args[:1] == ['-o']:
+            options.append(args[1])
+            args = args[2:]
+        self.options.append((name, options))
         if name == 'scp':
             quiet, source, target = args
             self.assertEqual((quiet, target.split(':')[0]), ('-q', 'dev-server'))
             self.calls.append('scp ' + source)
+            local = pathlib.Path(cwd) / source
+            self.sizes[source] = local.stat().st_size
+            if self.interruptions and source.startswith('payload/'):
+                self.interruptions -= 1
+                with local.open('rb') as f:
+                    pathlib.Path(target.split(':', 1)[1]).write_bytes(f.read(self.sizes[source] // 2))
+                return 255, '', 'connection lost ZZMARK\n'
             shutil.copyfile(pathlib.Path(cwd) / source, target.split(':', 1)[1])
             return 0, '', ''
         self.assertEqual(args[:2], ['-T', 'dev-server'])
@@ -1290,7 +1303,7 @@ class ReadBackScriptTests(RecoveryRepoCase):
         p = subprocess.run(['/bin/sh', '-c', command], capture_output=True, text=True)
         return p.returncode, p.stdout, p.stderr
 
-    def read_back(self, repository='j3w1/private-state'):
+    def read_back(self, repository='j3w1/private-state', server='dev-server', identity=None):
         import socket
         import threading
         settings = [w for w in pr.lfs_config('j3w1/private-state') if w != '-c']
@@ -1306,9 +1319,9 @@ class ReadBackScriptTests(RecoveryRepoCase):
             door.settimeout(0.2)
             self.process = subprocess.Popen(
                 [self.pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
-                 str(ROOT / 'machines/windows/Export-HermesRestore.ps1'), '-ReadBack', '-Server', 'dev-server',
+                 str(ROOT / 'machines/windows/Export-HermesRestore.ps1'), '-ReadBack', '-Server', server,
                  '-Repository', repository, '-Url', 'file://' + str(self.bare),
-                 '-Identity', str(self.base / 'owner.key')],
+                 '-Identity', identity if identity is not None else str(self.base / 'owner.key')],
                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
             waiting = threading.Thread(target=lambda: result.update(out=self.process.communicate(timeout=240)[0]))
             waiting.start()
@@ -1350,6 +1363,53 @@ class ReadBackScriptTests(RecoveryRepoCase):
         self.assertEqual([c for c in self.calls if 'rm -r' in c or ' apply' in c], [])
         self.assertEqual(self.tree(self.home), live)
         self.assert_nothing_left(out)
+
+    def test_pasted_answers_keep_spaces_inside_the_path(self):
+        key = self.base / 'key with spaces'
+        shutil.copyfile(self.base / 'owner.key', key)
+        code, out = self.read_back(identity=f'  "{key}"  ', repository=" 'j3w1/private-state' ", server=' "dev-server" ')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(str(key), out)
+        self.assert_nothing_left(out)
+
+    def test_interrupted_file_restarts_without_repeating_the_other_files(self):
+        self.interruptions = 1
+        code, out = self.read_back()
+        self.assertEqual(code, 0, out)
+        self.assertIn('PASSED:', out)
+        self.assertNotIn('ZZMARK', out)
+        sources = [c[4:] for c in self.calls if c.startswith('scp ')]
+        self.assertEqual(sources, [pr.EXPORT, sources[1], *list(self.sizes)[1:]])
+        self.assertTrue(sources[1].startswith('payload/'))
+        self.assertEqual([line for line in out.splitlines() if line.startswith('Copying ')],
+                         [f'Copying {i} of {len(self.sizes)} ({size} bytes)' for i, size in enumerate(self.sizes.values(), 1)])
+        for name, options in self.options:
+            self.assertEqual(options, ['ServerAliveInterval=15', 'ServerAliveCountMax=4'], name)
+        self.assert_nothing_left(out)
+
+    def test_three_broken_copies_stop_and_clean_up_or_name_the_leftover(self):
+        for disconnected in (False, True):
+            with self.subTest(disconnected=disconnected):
+                self.calls.clear()
+                self.interruptions = 4
+                if disconnected:
+                    self.break_at = {'rm -f ': lambda c: (255, '', 'still down ZZMARK\n')}
+                code, out = self.read_back()
+                folder = pathlib.Path(self.folder())
+                self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+                copies = [c for c in self.calls if c.startswith('scp payload/')]
+                self.assertEqual(len(copies), 3, out)
+                self.assertEqual(len(set(copies)), 1)
+                self.assertFalse(any('--target scratch' in c for c in self.calls))
+                self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: copying to the server'), out)
+                self.assertIn('after 3 attempts', out)
+                self.assertNotIn('PASSED', out)
+                self.assertNotIn('ZZMARK', out)
+                if disconnected:
+                    self.assertTrue((folder / copies[0][4:]).is_file())
+                    self.assertIn('Left on the server, encrypted: ' + str(folder), out)
+                else:
+                    self.assert_nothing_left(out)
 
     def test_a_failure_names_its_step_and_leaves_nothing(self):
         def spoil(command):
