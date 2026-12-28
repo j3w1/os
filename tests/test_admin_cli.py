@@ -842,5 +842,75 @@ class PhraseTests(unittest.TestCase):
         self.assertFalse(set(RETIRED) & set(action.choices))
 
 
+class AdminOwnerScratchAndProbeHomeTests(unittest.TestCase):
+    """os#2: ce_admin_fam_owner.SCRATCH and ce_admin_probe embed validated configured HOME/OWNER."""
+
+    def test_scratch_allows_only_configured_home_cache_and_rejects_invalid_home(self):
+        import ce_admin_fam_owner as fam_owner
+        import ce_core
+
+        # Default preserves exact /home/j3w1/.cache/.
+        self.assertIn('/home/j3w1/.cache/', fam_owner._scratch_prefixes())
+        self.assertFalse(fam_owner._recursive_delete_outside_scratch('rm -rf /home/j3w1/.cache/build'))
+
+        # Non-default configured home: configured .cache is scratch; another account's .cache and home root are not.
+        with patch.object(ce_core, 'HOME', pathlib.Path('/home/alex')):
+            self.assertFalse(fam_owner._recursive_delete_outside_scratch('rm -rf /home/alex/.cache/build'))
+            self.assertTrue(fam_owner._recursive_delete_outside_scratch('rm -rf /home/j3w1/.cache/build'))
+            self.assertTrue(fam_owner._recursive_delete_outside_scratch('rm -rf /home/alex/dev'))
+            self.assertTrue(fam_owner._recursive_delete_outside_scratch('rm -rf /home/alex'))
+
+        # Empty, relative, or invalid home refuses fail-closed instead of widening scratch prefixes.
+        for bad_home in ('', None, 'home/alex', 'relative', '/root', '/home/alex/../other'):
+            with self.subTest(bad_home=bad_home):
+                with self.assertRaisesRegex(ValueError, r'^home: '):
+                    fam_owner._scratch_prefixes(bad_home)
+                with patch.object(ce_core, 'HOME', bad_home):
+                    with self.assertRaisesRegex(ValueError, r'^home: '):
+                        fam_owner._scratch_prefixes()
+                    with self.assertRaisesRegex(ValueError, r'^home: '):
+                        fam_owner._recursive_delete_outside_scratch('rm -rf /tmp/x')
+
+    def test_probe_target_script_embeds_configured_home_from_outside_and_keeps_ce_hermes(self):
+        import os
+        import ce_admin_probe as probe_mod
+        import ce_core
+
+        with tempfile.TemporaryDirectory() as tmp:
+            existing_home = pathlib.Path(tmp) / 'alex'
+            existing_home.mkdir()
+            missing_home = pathlib.Path(tmp) / 'missing-alex'
+
+            script_existing = probe_mod.target_script(existing_home)
+            self.assertIn(f"not os.path.exists({str(existing_home)!r}) and not os.path.exists('/home/ce-hermes')",
+                          script_existing)
+            self.assertNotIn('expanduser', script_existing)
+            self.assertNotIn("os.environ.get('HOME'", script_existing)
+            self.assertNotIn("os.environ['HOME']", script_existing)
+            self.assertNotIn("'/home/j3w1'", script_existing)
+
+            # Evaluate the embedded home_hidden expression directly: existing home -> False, missing home -> True.
+            line_existing = next(l for l in script_existing.splitlines() if "out['home_hidden'] =" in l)
+            ns = {'os': os, 'out': {}}
+            exec(line_existing, ns)
+            self.assertFalse(ns['out']['home_hidden'])
+
+            script_missing = probe_mod.target_script(missing_home)
+            line_missing = next(l for l in script_missing.splitlines() if "out['home_hidden'] =" in l)
+            with patch.object(os.path, 'exists', side_effect=lambda p: False):
+                ns2 = {'os': os, 'out': {}}
+                exec(line_missing, ns2)
+            self.assertTrue(ns2['out']['home_hidden'])
+
+        for bad_home in ('', None, 'relative/home', '/root'):
+            with self.subTest(bad_home=bad_home), self.assertRaisesRegex(ValueError, r'^home: '):
+                probe_mod.target_script(bad_home)
+
+        # Default target_script() matches /home/j3w1.
+        with patch.object(ce_core, 'HOME', pathlib.Path('/home/j3w1')):
+            self.assertIn("not os.path.exists('/home/j3w1') and not os.path.exists('/home/ce-hermes')",
+                          probe_mod.target_script())
+
+
 if __name__ == '__main__':
     unittest.main()
