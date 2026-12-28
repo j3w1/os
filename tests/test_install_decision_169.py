@@ -56,6 +56,7 @@ class InstallDecisionTests(unittest.TestCase):
 
     def test_a_change_in_each_protected_group_asks_and_names_the_file(self):
         for group, path in (('Passwords', 'kit/lib/om_vault.py'), ('Administrator rights', 'kit/lib/om_admin.py'),
+                            ('Approvals', 'kit/lib/om_decisions.py'),
                             ('Updater', 'kit/lib/om_kit.py'), ('Cut workflow', CUT)):
             with self.subTest(group=group):
                 result = self.decide(new=release(self.new | {path: 'new'}))
@@ -113,6 +114,8 @@ class InstallDecisionTests(unittest.TestCase):
             'other pattern sign': self.list + 'kit/lib/om_[ab].py\n', 'space at the end': self.list + 'kit/lib/om_demo.py \n',
             'empty group': self.list + '[Nothing]\n', 'group twice': self.list + '[Passwords]\nkit/lib/om_demo.py\n',
             'pattern twice': self.list + first + '\n',
+            # Damaged bytes that were read with "surrogateescape", in a comment and in a line.
+            'damaged comment': '# \udcff\n' + self.list, 'damaged line': self.list + 'kit/lib/\udcff\n',
         }
         for case, text in bad.items():
             with self.subTest(case):
@@ -149,14 +152,32 @@ class InstallDecisionTests(unittest.TestCase):
                                 Reason('protected_changed', 'Updater', ('kit/lib/om_kit.py',)))
 
     def test_a_path_that_a_package_cannot_have_asks(self):
+        # The rules of the package builder and of the unpacker, each with the names that break it.
+        odd = {
+            'a folder step': ('./kit/a', '/kit/a', 'kit//a', 'kit/../a', '../a', 'kit/.', 'kit/', '/', '.', '..'),
+            'git data': ('.git', '.git/config', 'kit/.git/config'),
+            'a character no name has': ('kit/a\0b', 'kit/a\tb', 'kit/a\x7fb', 'kit\\a', 'kit/a\u2028b', 'kit/a\x85b'),
+            'the manifest itself': ('SHA256SUMS',),
+            'a file that is also a folder': ('VERSION/child', 'VERSION/child/deep', 'SHA256SUMS/child', CARD_LIST + '/x',
+                                             'kit', 'kit/lib', 'docs'),
+            'too deep': ('/'.join(['a'] * 64), '/'.join(['a'] * 200)),
+        }
         good = release(self.files)
-        for path in ('./kit/lib/om_kit.py', '/kit/lib/om_kit.py', 'kit//lib/om_kit.py', 'kit/lib/../lib/om_kit.py',
-                     'kit/lib/', '.git/config', 'kit/lib/om\0kit.py', 'kit/lib/om\tkit.py', 'kit\\lib'):
-            raw = good.sums + b'a' * 64 + b'  ' + path.encode() + b'\n'
-            for name in ('installed', 'new'):
-                with self.subTest(path=path, release=name):
-                    self.assertAsks(self.decide(**{name: Files(raw, hashlib.sha256(raw).hexdigest())}),
-                                    Reason('files_unreadable', name))
+        for rule, paths in odd.items():
+            for path in paths:
+                line = b'a' * 64 + b'  ' + path.encode() + b'\n'
+                for raw in (good.sums + line, line + good.sums):
+                    for name in ('installed', 'new'):
+                        with self.subTest(rule, path=path[:40], release=name, first=raw.startswith(line)):
+                            self.assertAsks(self.decide(**{name: Files(raw, hashlib.sha256(raw).hexdigest())}),
+                                            Reason('files_unreadable', name))
+
+    def test_the_deepest_and_similar_names_are_still_read(self):
+        # Together with the folder around the package, 63 parts are the 64 that the unpacker allows.
+        for path in ('/'.join(['a'] * 63), 'VERSION.txt', 'VERSIONS/child', 'docs/SHA256SUMS', 'kit/lib.py',
+                     'docs/.gitignore'):
+            with self.subTest(path=path[:40]):
+                self.assertFalse(self.decide(new=release(self.new | {path: 'new'})).asks)
 
     def test_a_package_without_its_identity_asks(self):
         for path in ('VERSION', 'RELEASE.json'):
@@ -173,8 +194,10 @@ class InstallDecisionTests(unittest.TestCase):
             return Files(raw, hashlib.sha256(raw).hexdigest())
         bad = {'missing': Files(None, good.digest), 'empty': signed(b''), 'no recorded digest': Files(good.sums, None),
                'other digest': Files(good.sums, 'a' * 64), 'path twice': signed(good.sums + line),
-               'short digest': signed(good.sums + b'abc  file\n'), 'no path': signed(good.sums + b'a' * 64 + b'\n'),
-               'not text': signed(good.sums + b'a' * 64 + b'  \xff\n')}
+               'short digest': signed(good.sums + b'abc  file\n'), 'no space': signed(good.sums + b'a' * 64 + b'\n'),
+               'no path': signed(good.sums + b'a' * 64 + b'  \n'),
+               # Without its damaged byte this name would be a good one.
+               'not text': signed(good.sums + b'a' * 64 + b'  docs/new\xff.md\n')}
         for case, files in bad.items():
             for name in ('installed', 'new'):
                 with self.subTest(case, release=name):
@@ -298,14 +321,31 @@ class CardListTests(unittest.TestCase):
             'kit/browser/extension/lib/offers.js', 'kit/browser/ui/static/om-passwords.js',
             'kit/lib/om_browser_ctl/facade.py', 'kit/lib/om_browser_ctl/fill.py', 'kit/lib/om_browser_ctl/fold_vnc.py',
             'kit/lib/om_browser_ctl/native.py', 'kit/lib/om_browser_native.py', 'kit/lib/om_browser_ui/server.py',
-            'kit/lib/om_telegram_relay.py', 'kit/templates/om-pm-adopt.service'},
+            'kit/lib/om_telegram_relay.py', 'kit/templates/om-pm-adopt.service',
+            # Hide a password that was filled in, and refuse a recording while one is shown.
+            'kit/browser/engine/engine.js', 'kit/browser/engine/lib/engine.js', 'kit/browser/engine/lib/mcp.js',
+            'kit/browser/engine/lib/redact.js', 'kit/lib/om_browser_ctl/peers.py', 'kit/lib/om_browser_ctl/server.py',
+            # The password of the browser's own keyring.
+            'kit/bin/om-browser-launch', 'kit/lib/om_browser.py', 'kit/lib/om_browser_launch.py',
+            'kit/lib/om_browser_preserve.py', 'kit/templates/om-browser-session.service',
+            # The tokens of Telegram and the assistant, and what decrypts a backup or a key.
+            'kit/bin/om-assist-state', 'kit/bin/om-telegram-relay', 'kit/lib/om_hermes.py',
+            'kit/lib/om_hermes_preserve.py', 'kit/lib/om_hermes_state.py', 'kit/templates/om-hermes-env.service',
+            'kit/templates/om-telegram-relay.service', 'tools/workstation-key-recovery.py'},
         'Administrator rights': {
-            'kit/lib/om_agent.py', 'kit/lib/om_decisions.py', 'kit/lib/om_owner_requests.py', 'kit/lib/om_peer.py',
-            'kit/lib/om_policy.py', 'kit/templates/om-owner-requests.socket', 'kit/templates/om-owner-requests@.service'},
+            'kit/lib/om_agent.py', 'kit/lib/om_peer.py', 'kit/lib/om_policy.py',
+            # Build, check or drop the rights a process runs with.
+            'kit/bin/om-hermes-broker', 'kit/bin/om-owner-pts', 'kit/lib/om_context.py', 'kit/lib/om_core.py',
+            'kit/lib/om_hermes_broker.py', 'kit/lib/om_owner_pts.py', 'kit/lib/om_roles_thin.py', 'kit/lib/om_settings.py',
+            'kit/templates/om-hermes-broker@.service'},
+        'Approvals': {
+            'kit/lib/om_decisions.py', 'kit/lib/om_maintenance_inputs.py', 'kit/lib/om_orca_update.py',
+            'kit/lib/om_orca_window.py', 'kit/lib/om_owner_requests.py', 'kit/templates/om-owner-requests.socket',
+            'kit/templates/om-owner-requests@.service'},
         'Updater': {
             'kit/bin/omctl', 'kit/lib/om_machine_update.py', 'kit/lib/omctl/cli.py', 'kit/lib/omctl/handlers.py',
-            'kit/lib/omctl/registry.py'},
-        'Cut workflow': {'.github/workflows/ship-release.yml', 'tools/build-release.py'},
+            'kit/lib/omctl/registry.py', 'tools/make-manifest.py', 'tools/move-layout.py', 'tools/verify-release.py'},
+        'Cut workflow': {'.github/workflows/ship-release.yml', 'tools/build-release.py', 'tools/ci-groups.py'},
     }
     # Not on the list, each with its reason. A new file here needs a look, not a new line by habit.
     READERS = {
@@ -321,10 +361,9 @@ class CardListTests(unittest.TestCase):
             'kit/bin/om-pod-verifier': 'uses the client for local Orca calls',
             'kit/lib/om_monitor.py': 'reads the state of installs and settles their mail',
             'kit/lib/om_orca.py': 'takes the lock that keeps installs apart',
-            'kit/lib/om_orca_update.py': 'takes the same lock; updates Orca, not OS',
             'kit/lib/om_retention.py': 'asks which old releases are still needed',
             'kit/lib/om_worktree.py': 'reads the state of installs before a cleanup'},
-        'Administrator rights': {}, 'Cut workflow': {},
+        'Administrator rights': {}, 'Approvals': {}, 'Cut workflow': {},
     }
     MODULES = {'Passwords': {'om_browser_native', 'om_password_manager', 'om_pm_api', 'om_pm_store', 'om_secrets',
                              'om_secrets_broker', 'om_vault', 'om_vault_api'},
@@ -345,7 +384,7 @@ class CardListTests(unittest.TestCase):
         return any(decision.fnmatchcase(path, pattern) for pattern in self.patterns)
 
     def test_every_pattern_finds_a_file_and_the_core_exists(self):
-        self.assertEqual(set(self.groups), {'Passwords', 'Administrator rights', 'Updater', 'Cut workflow'})
+        self.assertEqual(set(self.groups), {'Passwords', 'Administrator rights', 'Approvals', 'Updater', 'Cut workflow'})
         for pattern in self.patterns:
             with self.subTest(pattern=pattern):
                 self.assertTrue(any(decision.fnmatchcase(path, pattern) for path in self.paths))
