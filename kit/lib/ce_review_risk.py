@@ -1,4 +1,9 @@
-"""Check a committed candidate against the installed review-cap risk paths."""
+"""Check a committed candidate against the installed review-cap risk paths.
+
+With --pod it is the project's review_risk command: it answers which review Pod's gate demands. Pod runs the copy
+of the target base, and both path lists come from there too, so a change never judges itself:
+    python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE:kit/lib/ce_review_risk.py")" --pod
+"""
 
 import argparse
 from fnmatch import fnmatchcase
@@ -10,9 +15,14 @@ import subprocess
 import sys
 
 
-POLICY = Path(__file__).resolve().parents[1] / 'docs/agents/ROLES.md'
 FAST_CHECK_PYTHON = '/usr/bin/python3'
 FAST_CHECKER = '/usr/local/lib/ce-dev/lib/ce_review_risk.py'
+# Read from Git and run with -c, this program has no file of its own.
+POLICY = Path(globals().get('__file__', FAST_CHECKER)).resolve().parents[1] / 'docs/agents/ROLES.md'
+DEEP_PATHS = '.pod/deep-review-paths.txt'
+HEADING = re.compile(r'\[[A-Z][A-Za-z ]*\]')
+PATTERN = re.compile(r'[A-Za-z0-9._@+*-]+(?:/[A-Za-z0-9._@+*-]+)*')
+COMMIT = re.compile(r'[0-9a-f]{40}')
 
 
 def risk_paths(policy):
@@ -24,6 +34,25 @@ def risk_paths(policy):
     if not closing or not patterns:
         raise ValueError('review-risk-paths block is incomplete or empty')
     return patterns
+
+
+def deep_paths(text):
+    """The patterns by heading. A list with one wrong line is no list."""
+    groups = {}
+    current = None
+    for line in text.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        if HEADING.fullmatch(line) and line[1:-1] not in groups:
+            current = groups[line[1:-1]] = []
+        elif current is None or not PATTERN.fullmatch(line) or not {'.', '..'}.isdisjoint(line.split('/')):
+            raise ValueError('invalid line in ' + DEEP_PATHS)
+        else:
+            current.append(line)
+    patterns = [pattern for found in groups.values() for pattern in found]
+    if not groups or not all(groups.values()) or len(patterns) != len(set(patterns)):
+        raise ValueError('empty or repeated part in ' + DEEP_PATHS)
+    return groups
 
 
 def git(*args, cwd=None):
@@ -74,7 +103,24 @@ def first_review_profile(base, candidate, *, issue_tier=None):
     return 'review-deep' if len(paths) >= 10 or matching_paths(paths, patterns) else 'review-fast'
 
 
+def pod_answer(base, candidate):
+    """review-fast only when both lists and the whole change could be read and nothing in it needs more."""
+    try:
+        if not COMMIT.fullmatch(base) or not COMMIT.fullmatch(candidate):
+            raise ValueError('Pod names both commits in full')
+        policy, listed = (git('cat-file', 'blob', f'{base}:{path}').decode('utf-8')
+                          for path in ('docs/agents/ROLES.md', DEEP_PATHS))
+        patterns = risk_paths(policy) + [pattern for found in deep_paths(listed).values() for pattern in found]
+        paths = changed_paths(base, candidate)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 'review-deep'
+    return 'review-deep' if len(paths) >= 10 or matching_paths(paths, patterns) else 'review-fast'
+
+
 def main():
+    if sys.argv[1:] == ['--pod']:
+        print(pod_answer(os.environ.get('POD_BASE', ''), os.environ.get('POD_COMMIT', '')))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', help='target base commit')
     parser.add_argument('candidate', help='candidate commit')

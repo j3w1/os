@@ -1180,6 +1180,11 @@ kit/templates/ce-gov*
 docs/agents/ROLES.md
 ```
 
+Protected files are a second, longer list: `.pod/deep-review-paths.txt`, with its rule and a reason for each name.
+`ce_review_risk.py --pod` answers `review-deep` or `review-fast` for Pod from both lists and the ten-path rule.
+It is read from the target base, so a change never judges itself, and anything it cannot read answers `review-deep`.
+It takes effect when `.pod/config.yaml` names it as `review_risk`.
+
 ## Stop, pause and resume
 
 This is the single written home for the controls' meaning. `/ce_stop` remains the model-free
