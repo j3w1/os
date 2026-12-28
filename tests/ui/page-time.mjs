@@ -4,6 +4,7 @@ const base = new URL('../../kit/browser/ui/static/', import.meta.url);
 const page = content => {
   globalThis.document = {
     body: { textContent: '' },
+    getElementById: () => ({}),
     querySelector: s => s === 'meta[name="om-deployment"]' && content != null ? { content } : null,
     addEventListener() {},
   };
