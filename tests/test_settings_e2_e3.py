@@ -456,7 +456,6 @@ class FixedNameStaticCheckTests(unittest.TestCase):
         ('kit/lib/om_inventory.py', 'j3w1', 1, 'Public upstream github.com/j3w1/pod source address in component inventory.'),
         ('kit/lib/om_pod_reads.py', 'j3w1', 1, "Fixed receipt kind 'j3w1' compared against records written by Pod; changing alone breaks old records."),
         ('kit/lib/om_reviewer_routes.py', 'j3w1', 1, "Fixed exception token 'j3w1' compared against records written by Pod; changing alone breaks old records."),
-        ('kit/lib/om_toolchain.py', 'j3w1', 5, 'Public upstream j3w1/pod repository owner/name used by every deployment.'),
         ('kit/lib/om_work/board.py', 'ce-edge', 3, 'ce-edge gateway product label (5265/7145/8839)'),
         ('kit/lib/omctl/net_probes.py', 'ce-edge', 1, '/etc/ce-edge/client.conf config path'),
         ('kit/lib/omctl/registry.py', 'ce-edge', 1, 'ce-edge gateway product reference'),
@@ -532,7 +531,6 @@ class FixedNameStaticCheckTests(unittest.TestCase):
         pattern, upstream_span = self._fixed_name_matchers()
         expected = Counter({(path, name): count for path, name, count, _ in self.RETAINED})
         for rel, allowed_count in (
-            ('kit/lib/om_toolchain.py', 5),
             ('kit/lib/om_install.py', 1),
             ('docs/run/ADMIN.md', 1),
         ):

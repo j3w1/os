@@ -85,9 +85,18 @@ class PodUpstreamTests(unittest.TestCase):
                      'https://user@github.com/org/pod', 'https://github.com/-org/pod',
                      'https://github.com/org/..', 'https://github.com/org/../pod',
                      'https://github.com/org/pod?ref=main', 'https://github.com/org/pod#main',
-                     'https://github.com/org/pod.git\n', None, 42):
+                     'https://github.com/org/pod.git\n',
+                     'https://github.com/' + 'a' * 40 + '/pod.git',
+                     'https://github.com/org/' + 'b' * 101 + '.git', None, 42):
             with self.subTest(repo=repo), patch.object(tc, 'pins', return_value={'pod': {'repo': repo}}):
                 self.assert_refused(repo)
+
+    def test_owner_and_repo_length_limits_accept_exact_maximums(self):
+        max_owner = 'a' * 39
+        max_repo = 'b' * 100
+        repo = f'https://github.com/{max_owner}/{max_repo}.git'
+        with patch.object(tc, 'pins', return_value={'pod': {'repo': repo}}):
+            self.assert_lookup(repo, f'{max_owner}/{max_repo}')
 
     def test_malformed_commit_is_refused_before_comparison(self):
         pin = tc.pins(ROOT / 'kit')['pod']
