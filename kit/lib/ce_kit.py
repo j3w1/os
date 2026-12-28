@@ -748,6 +748,95 @@ def _archive_identity(tree):
     return data
 
 
+def _checkout_commit(tree: pathlib.Path, record: dict | None = None) -> str | None:
+    if isinstance(record, dict) and SHA1.fullmatch(str(record.get('commit') or '')):
+        return record['commit']
+    protected = protected_identity(tree)
+    if isinstance(protected, dict) and SHA1.fullmatch(str(protected.get('commit') or '')):
+        return protected['commit']
+    if (tree / 'RELEASE.json').is_file() and not (tree / '.git').exists():
+        try:
+            commit = _archive_identity(tree).get('commit')
+            if SHA1.fullmatch(str(commit or '')):
+                return commit
+        except (OSError, ValueError):
+            return None
+    if (tree / '.git').exists():
+        import ce_core as c
+        try:
+            done = subprocess.run(
+                c.as_owner(['git', '-C', str(tree), 'rev-parse', 'HEAD']),
+                capture_output=True, text=True, timeout=15,
+            )
+            head = done.stdout.strip() if done.returncode == 0 else ''
+            if SHA1.fullmatch(head):
+                return head
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    return None
+
+
+def _check_checkout_downgrade(tree: pathlib.Path, role: str, requested_commit: str | None,
+                              *, entry: pathlib.Path, record: dict | None = None) -> None:
+    """Refuse an unnamed install from an older checkout; allow explicit --commit or transaction resume."""
+    import ce_release
+    from ce_core import os_version_key
+    from ce_dev.style import echo
+    installed = installed_release()
+    if installed.get('state') == 'missing':
+        return
+    previous = ce_release.Transaction.load()
+    if previous is not None and previous.role == role and previous.status in ('failed', 'running'):
+        return
+    installed_ver = installed.get('version') if installed.get('state') == 'ok' else None
+    if tree == ce_release.KIT.parent:
+        source_ver = ce_release.checkout_version() or None
+    else:
+        try:
+            source_ver = (tree / 'VERSION').read_text(encoding='utf-8').strip() or None
+        except OSError:
+            source_ver = None
+    installed_key, source_key = os_version_key(installed_ver), os_version_key(source_ver)
+    actual_commit = _checkout_commit(tree, record)
+    cmd = f'sudo {entry} host update apply --no-pull --commit {actual_commit or "FULL_COMMIT"}'
+    if installed_key and source_key:
+        if source_key >= installed_key:
+            return
+        if requested_commit is not None:
+            if actual_commit and requested_commit == actual_commit:
+                echo(f'Going back from {installed_ver} to older release {source_ver} ({actual_commit[:12]}) as requested.')
+                return
+            if actual_commit:
+                raise ValueError(
+                    f'This checkout is at {actual_commit}, not --commit {requested_commit}; '
+                    f'refusing to install older release {source_ver} over installed {installed_ver}.'
+                )
+            raise ValueError(
+                f'Cannot verify this checkout\'s commit against --commit {requested_commit}; '
+                f'refusing to install older release {source_ver} over installed {installed_ver}.'
+            )
+        raise ValueError(
+            f'Refusing to install older release {source_ver} over installed {installed_ver}. '
+            f'To go back to this checkout explicitly, run: {cmd}'
+        )
+    if requested_commit is not None:
+        if actual_commit and requested_commit == actual_commit:
+            echo(
+                f'Cannot compare version numbers (installed {installed_ver or installed.get("state")}, '
+                f'source {source_ver or "unknown"}); continuing to {actual_commit[:12]} as requested.'
+            )
+            return
+        raise ValueError(
+            f'Cannot compare version numbers (installed {installed_ver or installed.get("state")}, '
+            f'source {source_ver or "unknown"}), and --commit {requested_commit} does not match '
+            f'this checkout ({actual_commit or "unknown"}).'
+        )
+    raise ValueError(
+        f'Cannot compare installed version ({installed_ver or installed.get("state")}) with source version '
+        f'({source_ver or "unknown"}); refusing to guess. To install this checkout explicitly, run: {cmd}'
+    )
+
+
 def _require_protected_cut(tree, record):
     # Identity comes from the protected record read before verify_tree updates its status.
     try:
@@ -1330,6 +1419,7 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
             raise ValueError('Source checkout failed release verification; nothing installed.')
         if direct_cut:
             _require_protected_cut(root.parent, record)
+        _check_checkout_downgrade(root.parent, role, a.commit, entry=root / 'bin/omctl', record=record)
     if a.action == 'plan':
         p = ce_release.plan(role, scope=scope)
         if a.json:
