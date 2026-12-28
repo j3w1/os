@@ -300,7 +300,9 @@ def objectives(rc, out) -> list[Row]:
     except (ValueError, RecursionError):
         value = None
     if rc == 127 and value == {'status': 'unavailable', 'blocker': 'pod_executable_missing'}:
-        raise Problem('pod_executable_missing', 'The Pod launcher is not installed for j3w1.')
+        import om_settings
+        raise Problem('pod_executable_missing',
+                      f"The Pod launcher is not installed for {om_settings.core_snapshot()['linux_user']}.")
     if rc == 126:
         raise Problem('pod_launcher_blocked', 'The Pod launcher could not be executed.')
     refused = value.get('refused') if isinstance(value, dict) and set(value) == {'refused'} else None
