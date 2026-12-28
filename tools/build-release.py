@@ -56,9 +56,13 @@ DEFAULT_WAIT_SECONDS = 480
 DEFAULT_POLL_INTERVAL = 15
 PLANNED_CUT_SCHEDULE = '19:05 China time (11:05 UTC daily)'
 URGENT_LINE_PREFIX = 'Urgent: '
-URGENT_MARKER_RE = re.compile(r'^\s*Urgent:', re.IGNORECASE)
 MAX_URGENT_REASON_LEN = 200
 URGENT_ALLOWED_PUNCT = frozenset(".,;:!?'\"()/#+-")
+# Unicode Default_Ignorable_Code_Point letters and blank hieroglyph Lo code points.
+URGENT_IGNORABLE_LETTERS = frozenset('\u115f\u1160\u3164\uffa0\U00013441\U00013442')
+URGENT_HTML_COMMENT_RE = re.compile(r'<!--(?:>|->|.*?-->)', re.DOTALL)
+URGENT_HTML_TAG_RE = re.compile(r'</?[A-Za-z](?:[^>"\']|"[^"]*"|\'[^\']*\')*>', re.DOTALL)
+URGENT_LINK_TARGET_RE = re.compile(r'\]\((?:[^()]*|\([^()]*\))*\)|\]\[[^\]]*\]')
 URGENT_REASON_RULE = (
     f"Urgent reason must be one plain line (up to {MAX_URGENT_REASON_LEN} characters) "
     "using only letters, digits, spaces, and . , ; : ! ? ' \" ( ) / # + -, "
@@ -583,6 +587,8 @@ def _classify_target_runs(
 
 
 def _is_urgent_letter_or_digit(ch: str) -> bool:
+    if ch in URGENT_IGNORABLE_LETTERS:
+        return False
     cat = unicodedata.category(ch)
     return cat[0] == 'L' or cat == 'Nd'
 
@@ -603,15 +609,23 @@ def clean_urgent_reason(raw: str) -> str:
     return cleaned
 
 
-def _intro_lines(body: str) -> list[str]:
+def _intro_state(body: str) -> tuple[list[str], bool]:
     lines: list[str] = []
     fence_char = ''
     fence_len = 0
+    in_comment = False
     for line in re.split(r'\r\n|\r|\n', body):
         if fence_char:
             if re.match(rf'^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$', line):
                 fence_char = ''
                 fence_len = 0
+            continue
+        if in_comment:
+            lines.append(line)
+            if '-->' in line:
+                after = line.split('-->', 1)[1]
+                probe = after if after.lstrip().startswith('<!--') else CODE_SPAN_RE.sub('', after)
+                in_comment = '<!--' in URGENT_HTML_COMMENT_RE.sub('', probe)
             continue
         m = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
         if m:
@@ -623,17 +637,24 @@ def _intro_lines(body: str) -> list[str]:
         if re.match(r'^ {0,3}## ', line):
             break
         lines.append(line)
-    return lines
+        probe = line if line.lstrip().startswith('<!--') else CODE_SPAN_RE.sub('', line)
+        if '<!--' in URGENT_HTML_COMMENT_RE.sub('', probe):
+            in_comment = True
+    return lines, in_comment
 
 
-def _is_urgent_marker_line(line: str) -> bool:
-    if URGENT_MARKER_RE.match(line):
-        return True
-    visible = ''.join(
-        ch for ch in html.unescape(line)
-        if not unicodedata.category(ch).startswith(('C', 'Mn')) and ch not in ('\u2028', '\u2029')
-    )
-    return bool(URGENT_MARKER_RE.match(visible))
+def _urgent_marker_lines(text: str) -> list[str]:
+    cleaned = URGENT_HTML_COMMENT_RE.sub('', text)
+    cleaned = URGENT_HTML_TAG_RE.sub('', cleaned)
+    cleaned = URGENT_LINK_TARGET_RE.sub('', cleaned)
+    cleaned = unicodedata.normalize('NFKC', html.unescape(cleaned))
+    return [
+        line for line in re.split(r'\r\n|\r|\n', cleaned)
+        if ''.join(
+            ch for ch in line
+            if ch == ':' or (ch not in URGENT_IGNORABLE_LETTERS and unicodedata.category(ch)[0] == 'L')
+        ).casefold().startswith('urgent:')
+    ]
 
 
 def extract_urgent_reason(body: Any, *, strict: bool = False) -> str:
@@ -644,13 +665,21 @@ def extract_urgent_reason(body: Any, *, strict: bool = False) -> str:
         return ''
     if not body:
         return ''
-    found = [line for line in _intro_lines(body) if _is_urgent_marker_line(line)]
-    if not found:
+    intro, unclosed_comment = _intro_state(body)
+    if unclosed_comment:
+        if strict:
+            raise ReleaseError('Release notes intro contains an unclosed HTML comment.')
+        return ''
+    cleaned_found = _urgent_marker_lines('\n'.join(intro))
+    raw_found = [line for line in intro if _urgent_marker_lines(line)]
+    if not cleaned_found and not raw_found:
         return ''
     if strict:
-        if len(found) > 1:
+        if len(cleaned_found) > 1 or len(raw_found) > 1:
             raise ReleaseError('Release notes contain multiple "Urgent: " header lines before the first heading.')
-        raw_line = found[0]
+        if len(cleaned_found) != 1 or len(raw_found) != 1:
+            raise ReleaseError('Release notes contain a malformed "Urgent:" header line.')
+        raw_line = raw_found[0]
         if not raw_line.startswith(URGENT_LINE_PREFIX):
             raise ReleaseError('Release notes contain a malformed "Urgent:" header line.')
         tail = raw_line[len(URGENT_LINE_PREFIX):]
@@ -658,7 +687,9 @@ def extract_urgent_reason(body: Any, *, strict: bool = False) -> str:
         if not cleaned or tail != cleaned:
             raise ReleaseError('Release notes contain a malformed "Urgent:" header line.')
         return cleaned
-    for raw_line in found:
+    if not cleaned_found:
+        return ''
+    for raw_line in raw_found:
         if raw_line.startswith(URGENT_LINE_PREFIX):
             reason = ' '.join(raw_line[len(URGENT_LINE_PREFIX):].strip().split())
             if reason:
@@ -3177,7 +3208,7 @@ def render_notes(
         prev_line = f'First public release of OS · Commit `{commit}`'
 
     clean_headline = ' '.join(headline.strip().split())
-    if _is_urgent_marker_line(clean_headline):
+    if _urgent_marker_lines(clean_headline):
         raise ReleaseError('Headline must not start with "Urgent: "; use Cut urgent_reason for urgent releases.')
     if not clean_headline:
         count = len(ordered_prs)
@@ -3185,7 +3216,7 @@ def render_notes(
         clean_headline = f'OS {version} bundles {count} merged {noun}.'
 
     release_text = release_text.strip()
-    if any(_is_urgent_marker_line(line) for line in re.split(r'\r\n|\r|\n', release_text)):
+    if _urgent_marker_lines(release_text):
         raise ReleaseError('Release text must not contain an "Urgent: " header line; use Cut urgent_reason.')
 
     lines = [prev_line, '']
@@ -3813,14 +3844,14 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
     if len(release_text) > 3000:
         raise ReleaseError('Release text must be at most 3000 characters.')
     clean_headline = ' '.join(args.headline.split())
-    if _is_urgent_marker_line(clean_headline):
-        raise ReleaseError('Headline must not start with "Urgent: "; use Cut urgent_reason for urgent releases.')
-    if any(_is_urgent_marker_line(line) for line in re.split(r'\r\n|\r|\n', release_text)):
-        raise ReleaseError('Release text must not contain an "Urgent: " header line; use Cut urgent_reason.')
     for name, text, offset in (('headline', clean_headline, 0),
                                ('release text', release_text, len(re.findall(r'\r\n|\r|\n', skipped)))):
         if found := unclosed_block(text):
             raise ReleaseError(f'The {name} opens {found[0].format(found[1] + offset)}.')
+    if _urgent_marker_lines(clean_headline):
+        raise ReleaseError('Headline must not start with "Urgent: "; use Cut urgent_reason for urgent releases.')
+    if _urgent_marker_lines(release_text):
+        raise ReleaseError('Release text must not contain an "Urgent: " header line; use Cut urgent_reason.')
 
     git_dir = pathlib.Path(args.git_dir)
     if args.prs_json:
