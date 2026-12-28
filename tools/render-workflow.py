@@ -11,9 +11,6 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
-import om_roles_thin as roles
-from om_hermes_paths import SETTINGS_DEFAULT
-from om_orca_names import DEFAULT_ROUTES
 
 README = ROOT / 'README.md'
 PROFILES = ROOT / 'kit/templates/pod-profiles.json'
@@ -28,6 +25,10 @@ def format_route(model: str, effort: str) -> str:
 
 
 def rows() -> list[tuple[str, str, str, str]]:
+    import om_roles_thin as roles
+    from om_hermes_paths import SETTINGS_DEFAULT
+    from om_orca_names import DEFAULT_ROUTES
+
     def standing(route):
         return format_route(route['model'], route['effort'])
 
@@ -121,4 +122,6 @@ def main():
 
 
 if __name__ == '__main__':
+    import om_settings
+    om_settings.pin_public_defaults()
     sys.exit(main())

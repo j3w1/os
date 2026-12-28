@@ -131,4 +131,6 @@ def main():
 
 
 if __name__ == '__main__':
+    import om_settings
+    om_settings.pin_public_defaults()
     sys.exit(main())

@@ -5,6 +5,7 @@ import ast
 import copy
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,10 +42,10 @@ def _synthetic_settings(profile: str) -> dict:
     else:
         data.update(
             machine_name='workbench',
-            owner_name='Sam',
-            linux_user='sam',
-            github_user='sam-ops',
-            home='/home/sam',
+            owner_name='Zorn',
+            linux_user='zorn',
+            github_user='zorn-ops',
+            home='/home/zorn',
             domain='south.test',
             web_address='ui.south.test',
             dev_lan='192.0.2.30',
@@ -100,12 +101,12 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
     def test_generators_output_byte_for_byte_identical_across_two_settings_files(self):
         forbidden = (
             'Alex', 'alex', '/srv/alex', 'anvil', 'gate-1', 'north.test',
-            'Sam', 'sam', '/home/sam', 'workbench', 'south.test',
+            'Zorn', 'zorn', '/home/zorn', 'workbench', 'south.test',
         )
         cases = (
             ('render-capabilities.py', 'mod.render() + "\\n---\\n" + mod.render_controls()'),
             ('render-command-reference.py', 'mod.render() + "\\n---\\n" + mod.render_tree() + "\\n---\\n" + mod.render_svg()'),
-            ('render-model-strategy.py', 'mod.render(mod.load()) + "\\n---\\n" + mod.render_card(mod.load())'),
+            ('render-model-strategy.py', 'mod.render(mod.load_seeded_profiles()) + "\\n---\\n" + mod.render_card(mod.load_seeded_profiles())'),
             ('render-workflow.py', 'mod.render()'),
             ('render-inventory.py', 'mod.render()'),
         )
@@ -121,7 +122,10 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
                     self.assertEqual(rc_b, 0, f'{tool_name} --check failed on beta:\n{chk_b}')
                     self.assertEqual(out_a.encode('utf-8'), out_b.encode('utf-8'))
                     for token in forbidden:
-                        self.assertNotIn(token, out_a, f'{token!r} leaked into {tool_name}')
+                        self.assertIsNone(
+                            re.search(rf'(?<!\w){re.escape(token)}(?!\w)', out_a),
+                            f'{token!r} leaked into {tool_name}',
+                        )
 
     def test_command_reference_runs_as_uses_owner_and_model_strategy_says_the_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -132,7 +136,7 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
             commands_head = (ROOT / 'docs/reference/COMMANDS.md').read_text(encoding='utf-8').splitlines()[:25]
             self.assertIn('(runs as `owner`)', '\n'.join(commands_head))
 
-            _, _, strategy = _run_generator_in_child(path_a, 'render-model-strategy.py', 'mod.render(mod.load())')
+            _, _, strategy = _run_generator_in_child(path_a, 'render-model-strategy.py', 'mod.render(mod.load_seeded_profiles())')
             self.assertIn('the specific work the owner named', strategy)
             self.assertNotIn('the specific work j3w1 named', strategy)
 

@@ -452,6 +452,30 @@ def load_core() -> dict[str, Any]:
     return load(SETTINGS_PATH, allow_missing=not _is_installed(), owner_uid=0, check_mode=True, check_account=True)
 
 
+_PUBLIC_DEFAULTS_PINNED = False
+_REAL_SETTINGS_READ = False
+
+
+def public_example_values() -> dict[str, Any]:
+    """Return public example defaults without reading /etc/om/settings.toml."""
+    return fallback_values()
+
+
+def pin_public_defaults() -> None:
+    """Pin core_snapshot() to public example defaults for checkout-only documentation generators.
+
+    Refuses when running from an installed tree and refuses if settings were already read in this process.
+    """
+    global _PUBLIC_DEFAULTS_PINNED
+    if _is_installed():
+        raise RuntimeError('pin_public_defaults() is forbidden on an installed OS tree.')
+    if _PUBLIC_DEFAULTS_PINNED:
+        return
+    if _REAL_SETTINGS_READ or _snapshot.cache_info().currsize > 0:
+        raise RuntimeError('pin_public_defaults() must be called before settings are read in this process.')
+    _PUBLIC_DEFAULTS_PINNED = True
+
+
 @functools.lru_cache(maxsize=1)
 def _snapshot(loader, path, installed) -> dict[str, Any]:
     # A different loader, settings path or installation context starts a fresh snapshot.
@@ -459,6 +483,12 @@ def _snapshot(loader, path, installed) -> dict[str, Any]:
 
 
 def core_snapshot() -> dict[str, Any]:
+    global _REAL_SETTINGS_READ
+    if _PUBLIC_DEFAULTS_PINNED:
+        if _is_installed():
+            raise RuntimeError('pin_public_defaults() is forbidden on an installed OS tree.')
+        return public_example_values()
+    _REAL_SETTINGS_READ = True
     return _snapshot(load_core, SETTINGS_PATH, _is_installed())
 
 
