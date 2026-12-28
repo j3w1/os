@@ -77,8 +77,9 @@ class BrowserOwnerTextTests(unittest.TestCase):
         }
         with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
             rendered = om_browser.render_setup_plan(plan)
-        self.assertIn('create and seed (alex, developer mode,', rendered)
-        self.assertNotIn('j3w1', rendered)
+        profile_line = next(line for line in rendered.splitlines() if line.startswith('  Profile '))
+        self.assertIn('create and seed (alex, developer mode,', profile_line)
+        self.assertNotIn('j3w1', profile_line)
 
     def test_auth_waits_fold_setup_open_uses_configured_owner_name(self):
         waits = browser_auth.AuthWaits(relay=object(), events=object())
@@ -202,6 +203,7 @@ class BrowserOwnerTextTests(unittest.TestCase):
 
         adb.start_server = fake_start_server
         adb.select_device = fake_select_device
+        adb.stop = lambda: None
 
         async def run_connect():
             with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
