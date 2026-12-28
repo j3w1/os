@@ -240,16 +240,8 @@ def _default_machine() -> dict[str, Any]:
 
 
 def _check_step1_compatibility(data: dict[str, Any]) -> list[str]:
-    """Keep owner identity and gateway availability fixed until step 2b."""
-    built_in = fallback_values()
-    errors: list[str] = []
-    for key in ('owner_name', 'linux_user', 'home', 'github_user'):
-        spec = _BY_SECTION[''][key]
-        if data[key] != built_in[key]:
-            errors.append(f'{spec.full_key} differs from the built-in value; this version cannot use it yet.')
-    if not data['gateway']['enabled']:
-        errors.append('gateway.enabled differs from the built-in value; this version cannot use it yet.')
-    return errors
+    """Throwaway measuring lift of step-1 lock for os#2 c1 container trial (ONE named place)."""
+    return []
 
 
 def _check_account(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:

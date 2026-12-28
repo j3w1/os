@@ -1425,6 +1425,23 @@ def verify_archive(
     }
 
 
+def _read_settings_file(settings_file: pathlib.Path) -> tuple[dict[str, str], str]:
+    """Read and validate an explicit settings.toml supplied to run-trial."""
+    raw = settings_file.read_text(encoding='utf-8')
+    data = tomllib.loads(raw)
+    if hasattr(om_settings, 'check_not_invented'):
+        om_settings.check_not_invented(data)
+    om_settings.validate(data)
+    expected = dict(
+        owner=data['linux_user'],
+        owner_name=data['owner_name'],
+        home=data['home'],
+        dev_host=data['machine_name'],
+        domain=data['domain'],
+    )
+    return expected, raw
+
+
 def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], str | None]:
     """Prepare a container-only copy of the archive's generated example."""
     fixed = om_settings.fallback_values()
@@ -2042,6 +2059,8 @@ def run_trial(
     prev_archive: pathlib.Path | None = None,
     prev_version: str | None = None,
     image: str = 'archlinux:base',
+    settings_file: pathlib.Path | None = None,
+    audit_second_owner: bool = False,
 ) -> dict[str, Any]:
     """Run the throwaway Arch Linux + systemd PID 1 recovery trial and negative control."""
     if not shutil.which('docker'):
@@ -2056,10 +2075,14 @@ def run_trial(
             raise ReleaseError('Upgrade trial requires --prev-version alongside --prev-archive.')
         layout_transition = _is_layout_transition(prev_archive, archive_path)
 
-    new_settings, new_settings_raw = _read_archive_settings(archive_path)
-    prev_settings, prev_settings_raw = (
-        _read_archive_settings(prev_archive) if prev_archive is not None else (new_settings, None)
-    )
+    if settings_file is not None:
+        new_settings, new_settings_raw = _read_settings_file(settings_file)
+        prev_settings, prev_settings_raw = new_settings, new_settings_raw
+    else:
+        new_settings, new_settings_raw = _read_archive_settings(archive_path)
+        prev_settings, prev_settings_raw = (
+            _read_archive_settings(prev_archive) if prev_archive is not None else (new_settings, None)
+        )
     if prev_archive is not None and prev_settings['dev_host'] != new_settings['dev_host']:
         raise ReleaseError(
             f"Upgrade trial dev hostname mismatch: previous={prev_settings['dev_host']!r}, "
@@ -2199,6 +2222,11 @@ def run_trial(
             if got_prev != prev_version:
                 raise ReleaseError(f'Previous install VERSION mismatch: expected {prev_version}, got {got_prev}.')
             dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
+            pre_upgrade_settings_sha = dexec(
+                ['sha256sum', '/etc/om/settings.toml'], check=False
+            ).stdout.strip().split()[0] if prev_settings_raw is not None else ''
+        else:
+            pre_upgrade_settings_sha = ''
 
         # 4. Install / upgrade to the new release archive.
         # On upgrade, keep the previous release's /etc/om/settings.toml untouched and run the
@@ -2355,6 +2383,102 @@ print(json.dumps({
         if 'PASS' not in integrity.stdout:
             raise ReleaseError(f'omctl host update integrity did not report PASS: {integrity.stdout.strip()}')
 
+        post_upgrade_settings_sha = dexec(
+            ['sha256sum', '/etc/om/settings.toml'], check=False
+        ).stdout.strip().split()[0] if expect_settings_toml else ''
+        if upgrading and pre_upgrade_settings_sha and post_upgrade_settings_sha != pre_upgrade_settings_sha:
+            raise ReleaseError(
+                f'Upgrade modified /etc/om/settings.toml: before={pre_upgrade_settings_sha}, '
+                f'after={post_upgrade_settings_sha}.'
+            )
+
+        second_owner_audit = None
+        if audit_second_owner:
+            audit_script = r'''
+import glob, json, os, pathlib, pwd, re, sys
+sys.path.insert(0, '/usr/local/lib/om/lib')
+import om_core, om_settings
+
+owner = sys.argv[1]
+owner_name = sys.argv[2]
+home = sys.argv[3]
+host = sys.argv[4]
+old_tokens = ('j3w1', 'dev-0', 'ce-edge')
+lasting_ok = re.compile(
+    r'(?:j3w1/(?:os|pod)|j3w1 Theme|j3w1 theme|skins/j3w1\.yaml|AcZdVeyAGUPwQCNfQQa2dX|ce-edge gateway|optional ce-edge)'
+)
+
+def scan_file(path: pathlib.Path):
+    try:
+        text = path.read_text(encoding='utf-8', errors='replace')
+    except OSError as exc:
+        return {'path': str(path), 'error': str(exc)}
+    hits = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for tok in old_tokens:
+            if tok in line and not lasting_ok.search(line):
+                hits.append({'line': lineno, 'token': tok, 'text': line.strip()[:160]})
+    return {'path': str(path), 'has_owner': owner in text or owner_name in text, 'has_host': host in text, 'hits': hits}
+
+report = {
+    'folders': {
+        'home_exists': pathlib.Path(home).is_dir(),
+        'home_owner': pwd.getpwuid(os.stat(home).st_uid).pw_name if pathlib.Path(home).exists() else None,
+        'old_home_absent': not pathlib.Path('/home/j3w1').exists(),
+        'etc_om': pathlib.Path('/etc/om').is_dir(),
+        'installed': pathlib.Path('/usr/local/lib/om').is_dir(),
+    },
+    'units': [],
+    'sudoers': [],
+    'ssh': [],
+    'agents': [],
+    'pages': {},
+}
+for p in sorted(pathlib.Path('/etc/systemd/system').glob('om-*')):
+    if p.is_file() and not p.is_symlink():
+        report['units'].append(scan_file(p))
+for p in sorted(pathlib.Path('/etc/sudoers.d').glob('*')) if pathlib.Path('/etc/sudoers.d').is_dir() else []:
+    if p.is_file():
+        report['sudoers'].append(scan_file(p))
+for p in sorted(pathlib.Path('/etc/ssh/sshd_config.d').glob('*')) if pathlib.Path('/etc/ssh/sshd_config.d').is_dir() else []:
+    if p.is_file():
+        report['ssh'].append(scan_file(p))
+for cand in [pathlib.Path('/etc/om/AGENTS.md'), pathlib.Path(home) / 'AGENTS.md']:
+    if cand.is_file():
+        report['agents'].append(scan_file(cand))
+try:
+    from om_browser_ui import server as ui_server
+    rendered = {}
+    for route in ('/', '/system', f'/system/{host}', '/browser'):
+        try:
+            page = ui_server.page_bytes(route) if hasattr(ui_server, 'page_bytes') else None
+            if page is None:
+                html_path = pathlib.Path('/usr/local/lib/om/browser/ui/pages/renovation/system.html')
+                rendered[route] = {'exists': html_path.is_file()}
+            else:
+                text = page.decode('utf-8', errors='replace')
+                rendered[route] = {'len': len(text), 'has_old': any(t in text for t in ('j3w1', 'dev-0'))}
+        except Exception as exc:
+            rendered[route] = {'error': f'{type(exc).__name__}: {exc}'}
+    report['pages'] = {'import_ok': True, 'dev_host': om_core.DEV_HOST, 'owner': om_core.OWNER, 'routes': rendered}
+except Exception as exc:
+    report['pages'] = {'import_ok': False, 'error': f'{type(exc).__name__}: {exc}'}
+
+print(json.dumps(report, indent=2, sort_keys=True))
+'''
+            audit_proc = dexec([
+                '/usr/bin/python3', '-I', '-c', audit_script,
+                active_settings['owner'],
+                active_settings.get('owner_name', active_settings['owner']),
+                active_settings['home'],
+                active_settings['dev_host'],
+            ], check=False)
+            print('=== SECOND-OWNER AUDIT ===\n' + audit_proc.stdout + audit_proc.stderr)
+            try:
+                second_owner_audit = json.loads(audit_proc.stdout)
+            except ValueError:
+                second_owner_audit = {'raw_stdout': audit_proc.stdout, 'raw_stderr': audit_proc.stderr}
+
         # 6. Negative control: prove a failed install stops on manifest failure for VERSION
         #    and leaves the installed tree intact.
         dexec(['rm', '-rf', '/opt/release-trial/tampered'])
@@ -2469,6 +2593,11 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
             'pid1': pid1,
             'systemd_state': systemd_state,
             'readback': readback,
+            'settings_untouched': (
+                pre_upgrade_settings_sha == post_upgrade_settings_sha
+                if upgrading and pre_upgrade_settings_sha else None
+            ),
+            'second_owner_audit': second_owner_audit,
             'negative_control': {
                 'tampered_exit_code': bad.returncode,
                 'installed_tree_intact': True,
@@ -3531,6 +3660,8 @@ def _cmd_run_trial(args: argparse.Namespace) -> int:
         prev_archive=pathlib.Path(args.prev_archive) if args.prev_archive else None,
         prev_version=args.prev_version or None,
         image=args.image,
+        settings_file=pathlib.Path(args.settings_file) if args.settings_file else None,
+        audit_second_owner=bool(args.audit_second_owner),
     )
     is_transition = bool(result.get('layout_transition'))
     if args.github_output:
@@ -3799,6 +3930,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_trial.add_argument('--prev-archive', default='')
     p_trial.add_argument('--prev-version', default='')
     p_trial.add_argument('--image', default='archlinux:base')
+    p_trial.add_argument('--settings-file', default='')
+    p_trial.add_argument('--audit-second-owner', action='store_true')
     p_trial.add_argument('--github-output', default='')
     p_trial.add_argument('--summary-out', default='')
     p_trial.set_defaults(func=_cmd_run_trial)

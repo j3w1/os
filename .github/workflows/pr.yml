@@ -94,6 +94,45 @@ jobs:
           python3 tools/build-release.py build-archive --commit "$GITHUB_SHA" --version "$version" --out "$archive"
           python3 tools/build-release.py run-trial --commit "$GITHUB_SHA" --version "$version" --archive "$archive"
 
+  second_owner_measure:
+    name: Second-owner container trial (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [no-gateway, with-gateway]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *python
+      - name: Require a swap-free runner for recovery
+        run: |
+          set -euo pipefail
+          sudo swapoff -a || { echo "::error::Could not disable runner swap"; exit 1; }
+          if ! awk '{print} NR == 1 && $1 == "Filename" {header=1} END {exit !(header && NR == 1)}' /proc/swaps; then
+            echo "::error::Recovery requires a readable /proc/swaps with only the header"
+            exit 1
+          fi
+      - name: Measure first install + update + audit under second settings (${{ matrix.variant }})
+        run: |
+          set -euo pipefail
+          v1=0.6.630
+          v2=0.6.631
+          a1="$RUNNER_TEMP/os-$v1.tar.gz"
+          a2="$RUNNER_TEMP/os-$v2.tar.gz"
+          python3 tools/build-release.py build-archive --commit "$GITHUB_SHA" --version "$v1" --out "$a1"
+          python3 tools/build-release.py build-archive --commit "$GITHUB_SHA" --version "$v2" --out "$a2"
+          python3 tools/build-release.py run-trial \
+            --commit "$GITHUB_SHA" \
+            --version "$v2" \
+            --archive "$a2" \
+            --prev-version "$v1" \
+            --prev-archive "$a1" \
+            --settings-file "tools/trial-settings-${{ matrix.variant }}.toml" \
+            --audit-second-owner
+
   orca_stop:
     name: Orca stop with real systemd
     needs: plan
