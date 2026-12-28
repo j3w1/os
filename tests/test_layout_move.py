@@ -661,6 +661,7 @@ class MoveTests(unittest.TestCase):
             active=[], enabled=[], records={}, commit='a' * 40,
         )
         with patch.object(m, 'DATA', data), patch.object(m, 'SSH', sshd), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m, 'check_access'), patch.object(m, 'run'):
             m.prepare_files(state)
         self.assertFalse((etc_new / 'browser-policies/ce-browser.json').exists())

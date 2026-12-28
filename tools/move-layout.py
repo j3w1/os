@@ -133,7 +133,7 @@ def save(state, step, outcome):
     state['last'] = [step, outcome]
     om_manage.atomic(JOURNAL, json.dumps(state, sort_keys=True) + '\n', 0o600)
     with (BASE / 'steps.log').open('a') as log:
-        print(time.time_ns(), state['commit'], step, outcome, file=log, flush=True)
+        print(time.time_ns(), state.get('commit', '-'), step, outcome, file=log, flush=True)
         os.fsync(log.fileno())
     om_manage._sync_parent(JOURNAL)
 
