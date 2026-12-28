@@ -421,7 +421,8 @@ class BrokerProcess(unittest.TestCase):
 
 class Units(unittest.TestCase):
     def unit(self, name):
-        return (ROOT / 'kit/templates' / name).read_text()
+        import om_settings
+        return om_settings.render_unit_template((ROOT / 'kit/templates' / name).read_text())
 
     SANDBOX = ('User=root', 'CapabilityBoundingSet=', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=yes',
                'PrivateTmp=yes', 'PrivateDevices=yes', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
