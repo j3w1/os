@@ -316,12 +316,8 @@ SHA1 = re.compile(r'[0-9a-f]{40}\Z')
 TREE_NAME = re.compile(r'([0-9a-f]{12})-([0-9]+)\Z')
 RELEASE_REPO = 'j3w1/os'
 RELEASE_WORKFLOW = RELEASE_REPO + '/.github/workflows/cut-release.yml'
-RELEASE_TAGS = 'refs/tags/v0.6.*'
 RELEASE_TAG_RE = re.compile(r'v(0\.6\.(?:0|[1-9][0-9]{0,3}))\Z')
 ASSET_DIGEST_RE = re.compile(r'sha256:([0-9a-f]{64})\Z')
-#: A tag line of `git ls-remote`. Names that Git itself forbids do not match.
-TAG_ROW = re.compile(r'([0-9a-f]{40})\trefs/tags/(?!.*(?:\.\.|@\{|//|/\.|\.lock(?:/|\Z)|[./]\Z))'
-                     r'([^\x00-\x20\x7f~^:?*\\\[]+)(?:\^\{\})?\Z')
 
 
 def _reader_root() -> bool:
@@ -354,8 +350,8 @@ def commit_subject(data: bytes) -> str:
     return ''.join(ch for ch in message if ch.isprintable())[:100]
 
 
-def github_argv(as_root: bool, ref: str = UPSTREAM_REF) -> list[str]:
-    """`git ls-remote` of one GitHub ref (main unless named) with nothing a worker can write in the way: no system
+def github_argv(as_root: bool) -> list[str]:
+    """`git ls-remote` of GitHub's main with nothing a worker can write in the way: no system
     or global git configuration, no repository, https only, no redirects, and the owner's
     gh login as the only credential. As root it runs as the owner in a confined unit: no new
     privileges, nothing writable, no route to local networks. The answer comes over TLS
@@ -365,7 +361,7 @@ def github_argv(as_root: bool, ref: str = UPSTREAM_REF) -> list[str]:
            'PATH=/usr/bin', 'LC_ALL=C']
     git = ['/usr/bin/git', '-c', 'credential.helper=', '-c', 'credential.helper=!/usr/bin/gh auth git-credential',
            '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'http.followRedirects=false',
-           'ls-remote', '--exit-code', UPSTREAM, ref]
+           'ls-remote', '--exit-code', UPSTREAM, UPSTREAM_REF]
     if not as_root:
         return ['/usr/bin/env', '-i', *env, *git]
     props = ['NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=read-only', 'PrivateTmp=yes',
@@ -437,18 +433,14 @@ def fetch_argv(checkout, *, as_root=None) -> list[str]:
                           writable=(pathlib.Path(checkout) / '.git',), as_root=as_root)
 
 
-def _ask_github(ref, run, as_root):
-    as_root = _reader_root() if as_root is None else as_root
-    try:
-        p = (run or _run_bytes)(github_argv(as_root, ref), b'', 90)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise ValueError('GitHub could not be asked (' + type(e).__name__ + ')')
-    return p, [line for line in p.stdout.decode('ascii', 'replace').splitlines() if line.strip()]
-
-
 def github_main(*, run=None, as_root=None) -> str:
     """GitHub's own answer for main (40 hex), or ValueError naming why there is none."""
-    p, lines = _ask_github(UPSTREAM_REF, run, as_root)
+    as_root = _reader_root() if as_root is None else as_root
+    try:
+        p = (run or _run_bytes)(github_argv(as_root), b'', 90)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError('GitHub could not be asked (' + type(e).__name__ + ')')
+    lines = [line for line in p.stdout.decode('ascii', 'replace').splitlines() if line.strip()]
     if p.returncode != 0 or len(lines) != 1:
         from om_redact import sanitize
         err = (p.stderr or b'').decode('utf-8', 'replace').strip().splitlines()
@@ -695,13 +687,7 @@ def release_catalog():
     raise ValueError('Incomplete GitHub release list.')
 
 
-def _release(tag, commit, sha256):
-    if not (RELEASE_TAG_RE.fullmatch(tag) and SHA1.fullmatch(commit) and ASSET_DIGEST_RE.fullmatch('sha256:' + sha256)):
-        raise ValueError('Invalid release record for ' + tag)
-    return dict(tag=tag, version=tag[1:], commit=commit, archive_name=f'os-{tag[1:]}.tar.gz', archive_sha256=sha256)
-
-
-def _select_github_release(tag=None, commit=None):
+def _select_github_release(tag=None):
     if tag is None:
         releases = release_catalog()
         if not releases:
@@ -719,92 +705,23 @@ def _select_github_release(tag=None, commit=None):
     if (not isinstance(assets, list) or len(assets) != 1 or not isinstance(assets[0], dict)
             or assets[0].get('name') != name or assets[0].get('state') != 'uploaded'):
         raise ValueError('Expected exactly one uploaded archive named ' + name)
-    digest = assets[0].get('digest')
-    if not isinstance(digest, str) or not ASSET_DIGEST_RE.fullmatch(digest):
+    digest = ASSET_DIGEST_RE.fullmatch(str(assets[0].get('digest')))
+    if not digest:
         raise ValueError('Missing or invalid release SHA-256 for ' + name)
-    return _release(tag, commit or release_ref('tags/' + tag), digest.removeprefix('sha256:'))
+    return dict(tag=tag, version=tag[1:], commit=release_ref('tags/' + tag), archive_name=name,
+                archive_sha256=digest[1])
 
 
-def release_tags(*, run=None, as_root=None) -> dict[str, str]:
-    """Release tags on GitHub and their commits, newest first. Only a hint: a tag can be there before its release."""
+def find_release():
+    """Offer the newest published release if newer. Installation must verify it again."""
     from om_core import os_version_key
-    p, lines = _ask_github(RELEASE_TAGS, run, as_root)
-    if p.returncode != 0 or not lines:
-        raise ValueError('GitHub gave no release tags (exit ' + str(p.returncode) + ')')
-    tags = {}
-    for line in lines:
-        row = TAG_ROW.match(line)
-        if not row:
-            raise ValueError("GitHub's answer for the release tags is malformed")
-        if RELEASE_TAG_RE.fullmatch(row[2]):
-            tags[row[2]] = row[1]      # the ^{} line of an annotated tag comes second and names its commit
-    return dict(sorted(tags.items(), key=lambda item: os_version_key(item[0]), reverse=True))
 
-
-#: Releases read in one look at most, and the longest wait after repeated errors.
-LOOK_TAGS = 3
-LOOK_WAIT_S = 3600
-#: What the search remembers, in a file of its own. A file with anything else in it counts as damaged.
-NOTE = dict(release=None, error=None, failures=0, failing_since=None, next_look=0, skip=0)
-
-
-def read_release_note(path, now) -> dict:
-    """The note of the last look. A damaged one is an empty note with an error, whatever is in it."""
-    try:
-        with open(path, 'rb') as file:
-            data = file.read(8193)
-        note = json.loads(data) if len(data) <= 8192 else {}
-        release, error, failures, since, due, skip = (note[key] for key in NOTE)
-        if (len(note) == len(NOTE) and type(failures) is type(skip) is int and 0 <= failures <= 1000 and 0 <= skip < 10000
-                and all(type(value) in (int, float) and 0 <= value <= most
-                        for value, most in ((due, now + LOOK_WAIT_S), (since if failures else 0, now)))
-                and (len(error) <= 300 and error.isprintable() if failures else error is since is None)
-                and (release is None or release == _release(*(release[key] for key in ('tag', 'commit', 'archive_sha256'))))):
-            return note
-    except FileNotFoundError:
-        return dict(NOTE)
-    except Exception:       # nothing in the file may stop the round
-        pass
-    return dict(NOTE, error='The note of the last look was damaged')
-
-
-def find_release(note, now) -> dict:
-    """One look for a finished release above the installed one. `note` is what read_release_note gave.
-
-    What it offers is a hint: verified_release checks tag, archive and proof again before any use."""
-    from om_core import os_version_key
     installed = installed_release()
-    have = os_version_key(installed.get('version')) if installed.get('state') == 'ok' else ()
-    kept, failures, skip = note['release'], note['failures'], note['skip']
-    if not have or kept and os_version_key(kept['version']) <= have:
-        kept = None
-    if note['next_look'] > now:
-        return dict(note, release=kept)
-    error = None if failures else note['error']
-    try:
-        if not have:
-            raise ValueError('Cannot identify the installed release')
-        tags = release_tags()
-        if kept and tags.get(kept['tag']) != kept['commit']:
-            kept, error = None, error or kept['tag'] + ' was withdrawn or moved'
-        above = [tag for tag in tags if os_version_key(tag) > have]
-        # The newest tag is read in every look. Behind it the look goes on where the last one stopped.
-        for tag in above[:1] + above[1 + skip:][:LOOK_TAGS - 1]:
-            try:
-                kept, skip = _select_github_release(tag, tags[tag]), 0
-                break
-            except (ValueError, RecursionError) as exc:
-                error = error or f'{tag}: {exc}'
-                kept = None if kept and kept['tag'] == tag else kept
-        else:
-            skip = skip + LOOK_TAGS - 1 if skip + LOOK_TAGS < len(above) else 0
-    except Exception as exc:       # nothing may cost the wait
-        error = str(exc) or type(exc).__name__
-    if error is None:
-        return dict(NOTE, release=kept, next_look=now)
-    error = ''.join(char if char.isprintable() else ' ' for char in error[:300])
-    return dict(release=kept, error=error, failures=min(failures + 1, 1000), failing_since=note['failing_since'] or now,
-                next_look=now + (min(LOOK_WAIT_S, 300 * 2 ** min(failures, 10)) if failures else 0), skip=skip)
+    version = os_version_key(installed.get('version')) if installed.get('state') == 'ok' else ()
+    if not version:
+        raise ValueError('Cannot identify the installed release')
+    release = _select_github_release()
+    return release if os_version_key(release['version']) > version else None
 
 
 def _verify_provenance(archive, release):
