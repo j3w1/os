@@ -194,7 +194,7 @@ class C1SecondSettingsListTests(unittest.TestCase):
             (tmp / 'sitecustomize.py').write_text(C1._SITECUSTOMIZE, encoding='utf-8')
             settings_path = tmp / 'settings.toml'
             settings_path.write_text(C1.render_settings('no-gateway'), encoding='utf-8')
-            os.chmod(settings_path, 0o600)
+            os.chmod(settings_path, 0o644)
 
             env = dict(os.environ)
             env['OM_C1_SETTINGS_FILE'] = str(settings_path)
