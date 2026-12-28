@@ -12282,7 +12282,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             str(self.global_dir): self.global_dir_row,
             str(self.acme_lead): self.acme_lead_row,
         }
-        dead_dir = self.home / 'worktrees/ce-dev/director'
+        dead_dir = self.home / 'worktrees/old-dir/director'
         dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
 
         # Real Orca selector_not_found envelope preserves _meta.runtimeId and error.data.selector
@@ -12361,7 +12361,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             str(self.global_dir): self.global_dir_row,
             str(self.acme_lead): self.acme_lead_row,
         }
-        dead_dir = self.home / 'worktrees/ce-dev/director'
+        dead_dir = self.home / 'worktrees/old-dir/director'
         dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
 
         with self._cfg_patch()[0], self._cfg_patch()[1]:
@@ -12414,7 +12414,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             str(self.global_dir): self.global_dir_row,
             str(self.acme_lead): self.acme_lead_row,
         }
-        dead_dir = self.home / 'worktrees/ce-dev/director'
+        dead_dir = self.home / 'worktrees/old-dir/director'
         dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
         raced_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/raced'),
                      'instanceId': 'inst-raced', 'path': str(self.home / 'worktrees/acme/raced'),
