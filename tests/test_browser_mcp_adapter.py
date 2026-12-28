@@ -1,6 +1,5 @@
 """kit/bin/om-browser-mcp, the stdio MCP adapter agents start, mocked: a fake controller on a socket in a
 temporary folder, pipes for the agent's stdin and stdout.
-import om_core
 
 What must hold: after the hello the adapter relays MCP lines unchanged both ways, and its hints are labels
 taken from its own environment; when the controller cannot be reached (no socket, refused, gone) it still
@@ -24,6 +23,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
+import om_core
 
 ADAPTER_PATH = ROOT / 'kit/bin/om-browser-mcp'
 

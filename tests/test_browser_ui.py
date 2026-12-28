@@ -12,8 +12,6 @@ import asyncio
 import base64
 import contextlib
 import gzip
-import importlib.util
-import hashlib
 import hashlib
 import json
 import logging
@@ -35,6 +33,7 @@ from unittest.mock import Mock, patch
 
 import support  # noqa: F401  (kit/lib on the path)
 from support import ROOT
+import importlib.util
 import om_core
 import om_ws
 import om_browser_ui

@@ -2,7 +2,6 @@
 import contextlib
 import errno
 import hashlib
-import http.client
 import io
 import json
 import os
@@ -17,6 +16,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import support
+import http.client
 import om_core
 
 
