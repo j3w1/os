@@ -318,6 +318,11 @@ class WatchTests(test_monitor.MonitorCase):
                     self.path.write_text('{}')
                     om_monitor.look_for_release(dict(ON, installs=value), self.path, 5)
                     self.assertFalse(self.path.exists())
+            for mode in ('stopped', None, True, 'Normal', [], {}):      # Stop holds back installs too, and keeps the switch
+                with self.subTest(mode=mode):
+                    self.path.write_text('{}')
+                    om_monitor.look_for_release(dict(ON, mode=mode), self.path, 5)
+                    self.assertFalse(self.path.exists())
             self.path.write_text('{}')
             self.switch = {'state': 'off'}
             self.sweep()
