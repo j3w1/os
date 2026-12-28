@@ -621,8 +621,10 @@ standing duty and generic delivered WorkRecords handover requests; each needs j3
 tap on an ordinary [confirmation card](#concierge-intake-and-direct-routing) the Director asks for (or
 j3w1's own SSH command).
 `dev.release.install` is also on the confirmation list and refused under standing duty and generic delivered handover
-requests, and follows its own ship card rule: the Director proposes a root-sealed `Ship it` / `Decline` card (`oq-…`)
-for the exact candidate SHA. After the PR merges, the Director requests the one
+requests, and follows its own ship card rule: on published-release hosts the Director proposes a root-sealed
+`Ship it` / `Decline` card (`oq-…`) bound to the published release tag, commit SHA (verified on `main`, even if
+newer commits landed afterward), archive SHA-256 and manifest digest; on legacy checkout hosts the card seals the
+exact candidate SHA and approved `main` base. After approval (and PR merge on checkout hosts), the Director requests the one
 post-merge dev install with the exact merged SHA and `"authority":{"request":"oq-…"}` through `ce-govr`.
 Distinguish that governed typed enforcement from the operating rule: plain agent questions and working sudo in
 a Director Orca tab grant no direct post-merge install under the Standing Orders, even though raw
