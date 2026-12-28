@@ -3280,11 +3280,16 @@ class MoveTests(unittest.TestCase):
             'format': 'ce-password-manager-store', 'secret': secret_val,
         }) + '\n')
         (pm_dir / 'backup.json').write_text(json.dumps({'branch': 'ce-password-manager'}) + '\n')
-        (var / 'password-manager/records.jsonl').write_text(
-            json.dumps({'kind': 'ce-password-manager-backup-record', 'branch': 'ce-password-manager'}) + '\n'
+        (var / 'password-manager/preservation.jsonl').write_text(
+            json.dumps({'kind': 'commit', 'branch': 'ce-password-manager'}) + '\n'
+            + json.dumps({'kind': 'backup', 'branch': 'ce-password-manager'}) + '\n'
+            + json.dumps({'kind': 'import', 'result': 'verified'}) + '\n'
+            + json.dumps({'kind': 'restore', 'result': 'restored'}) + '\n'
         )
-        (var / 'browser/records.jsonl').write_text(
+        (var / 'browser/preservation.jsonl').write_text(
             json.dumps({'kind': 'backup', 'branch': 'ce-browser'}) + '\n'
+            + json.dumps({'kind': 'import', 'result': 'imported'}) + '\n'
+            + json.dumps({'kind': 'restore', 'result': 'restored'}) + '\n'
         )
         (hermes_home / '.hermes/cron/jobs.json').write_text('{"jobs":[]}\n')
         (hermes_home / '.hermes/cron/.ce-jobs-reviewed').write_text('ok\n')
@@ -3302,11 +3307,25 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(errors, [])
         out = buf.getvalue()
         self.assertIn('ce-password-manager-store', out)
+        self.assertIn('preservation.jsonl:branch=ce-password-manager', out)
+        self.assertIn('preservation.jsonl:branch=ce-browser', out)
         self.assertNotIn(secret_val, out)
-        # 2) Unknown format name refuses naming the exact file.
-        (pm_dir / 'store.json').write_text(json.dumps({'format': 'unknown-store-v9'}) + '\n')
+        # 1b) Unknown kind or unknown branch in preservation.jsonl refuses naming the file.
+        orig_br = (var / 'browser/preservation.jsonl').read_text()
+        (var / 'browser/preservation.jsonl').write_text(json.dumps({'kind': 'unknown-op', 'branch': 'ce-browser'}) + '\n')
         errs = m.check_stored_formats(str(home), **roots)
+        self.assertTrue(any('preservation.jsonl' in e and 'unknown-op' in e for e in errs), errs)
+        (var / 'browser/preservation.jsonl').write_text(json.dumps({'kind': 'backup', 'branch': 'om-browser'}) + '\n')
+        errs = m.check_stored_formats(str(home), **roots)
+        self.assertTrue(any('preservation.jsonl' in e and 'om-browser' in e for e in errs), errs)
+        (var / 'browser/preservation.jsonl').write_text(orig_br)
+        # 2) Unknown format name refuses naming the exact file and is NOT printed as verified.
+        (pm_dir / 'store.json').write_text(json.dumps({'format': 'unknown-store-v9'}) + '\n')
+        bad_buf = io.StringIO()
+        with patch('sys.stdout', bad_buf):
+            errs = m.check_stored_formats(str(home), **roots)
         self.assertTrue(any('store.json' in e and 'unknown-store-v9' in e for e in errs), errs)
+        self.assertNotIn('unknown-store-v9', bad_buf.getvalue())
         # 3) Missing format key refuses naming the exact file.
         (pm_dir / 'store.json').write_text(json.dumps({'schema': 1}) + '\n')
         errs = m.check_stored_formats(str(home), **roots)
@@ -3547,6 +3566,7 @@ class MoveTests(unittest.TestCase):
         with patch.object(m, 'quiesce', side_effect=lambda st: calls.append('stop')), \
                 patch.object(m, 'backup', side_effect=ValueError('Hermes backup read-back mismatch')), \
                 patch.object(m, 'control', side_effect=lambda act, units: calls.append((act, list(units)))), \
+                patch.object(m, 'unit_active', return_value='active'), \
                 patch.object(m, 'save'):
             with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
                 m.forward(state, {'commit': 'a' * 40})
@@ -3627,12 +3647,14 @@ class MoveTests(unittest.TestCase):
         # 3) forward() backup failure where one active service fails to restart:
         # keeps original error, prints failed service to stderr, and leaves 'stop' in state['done'].
         started_attempts = []
+        started_units = set()
         def partial_control(action, units):
             if action == 'start':
                 for u in units:
                     started_attempts.append(u)
                     if u == 'ce-hermes.service':
                         raise RuntimeError('unit start failed')
+                    started_units.add(u)
         state = dict(
             commit='a' * 40, home=str(home), owner='demo',
             done=['access', 'login'], attempted=['access', 'login'],
@@ -3645,6 +3667,7 @@ class MoveTests(unittest.TestCase):
         with patch.object(m, 'quiesce'), \
                 patch.object(m, 'backup', side_effect=ValueError('Hermes backup read-back mismatch')), \
                 patch.object(m, 'control', side_effect=partial_control), \
+                patch.object(m, 'unit_active', side_effect=lambda u: 'active' if u in started_units else 'inactive'), \
                 patch.object(m, 'save'), \
                 patch('sys.stderr', err_buf):
             with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
@@ -3652,6 +3675,145 @@ class MoveTests(unittest.TestCase):
         self.assertIn('ce-hermes.service', err_buf.getvalue())
         self.assertIn('ce-monitor.service', started_attempts)
         self.assertIn('stop', state['done'])
+
+    def test_move_agents_reports_error_type_and_safe_valueerror_text(self):
+        import json
+        import os
+        ma = self.move.move_agents
+        uid = os.getuid()
+        home = self.root / 'agent_err_detail'
+        s_file = home / '.local/state/claude/settings.json'
+        s_file.parent.mkdir(parents=True, exist_ok=True)
+        secret_tok = 'SECRET_AGENT_VALUE_MUST_NOT_LEAK'
+        s_file.write_text(json.dumps({
+            'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude'), 'TOKEN': secret_tok},
+            'hooks': {'PreToolUse': list(ma.old_hooks()[:2])},
+        }) + '\n')
+        s_file.chmod(0o600)
+        # 1) Own ValueError includes ValueError text and never leaks any file value.
+        pod_file = home / '.config/pod/config.yaml'
+        pod_file.parent.mkdir(parents=True, exist_ok=True)
+        pod_file.write_text(f'token: {secret_tok}\nverifier: /usr/local/lib/ce-dev/bin/ce-pod-verifier\n')
+        pod_file.chmod(0o644)
+        with self.assertRaises(ValueError) as ctx:
+            ma.main({'home': str(home), 'uid': uid}, 'plan')
+        self.assertIn('.config/pod/config.yaml', str(ctx.exception))
+        self.assertIn('ValueError: pod/config.yaml mode must be 0600', str(ctx.exception))
+        self.assertNotIn(secret_tok, str(ctx.exception))
+        pod_file.chmod(0o600)
+        # 2) Foreign TOML parser error prints error type + line number only, never leaking values.
+        bad_toml = home / '.local/state/codex/config.toml'
+        bad_toml.parent.mkdir(parents=True, exist_ok=True)
+        bad_toml.write_text(f'ok = "{secret_tok}"\n{{ "secret": "{secret_tok}" }}\n')
+        bad_toml.chmod(0o600)
+        with self.assertRaises(ValueError) as ctx2:
+            ma.main({'home': str(home), 'uid': uid}, 'plan')
+        self.assertIn('.local/state/codex/config.toml', str(ctx2.exception))
+        self.assertIn('TOMLDecodeError line 2', str(ctx2.exception))
+        self.assertNotIn(secret_tok, str(ctx2.exception))
+        bad_toml.unlink()
+        # 3) Foreign JSON parser error prints error type + line number only, never leaking values.
+        bad_json = home / '.gemini/config/mcp_config.json'
+        bad_json.parent.mkdir(parents=True, exist_ok=True)
+        bad_json.write_text(f'{{\n  "secret": "{secret_tok}"\n  "broken": 1\n}}\n')
+        bad_json.chmod(0o600)
+        with self.assertRaises(ValueError) as ctx3:
+            ma.main({'home': str(home), 'uid': uid}, 'plan')
+        self.assertIn('.gemini/config/mcp_config.json', str(ctx3.exception))
+        self.assertIn('JSONDecodeError line 3', str(ctx3.exception))
+        self.assertNotIn(secret_tok, str(ctx3.exception))
+
+    def test_backup_failure_restarts_dependent_units_in_single_batch_and_checks_active(self):
+        import io
+        import os
+        import re
+        m = self.move
+        # Dynamically read every Requisite=/BindsTo=/PartOf=/Requires= dependency from kit/templates/
+        # so any new unit with a dependency line is covered automatically.
+        pair_map = {new: old for old, new in m.unit_pairs(str(self.root))}
+        dep_re = re.compile(r'^(Requisite|BindsTo|PartOf|Requires)=(.+)$')
+        # Map old_unit -> set of prerequisite old_units (for managed units).
+        deps = {}
+        for tpl in sorted((ROOT / 'kit/templates').glob('om-*')):
+            if tpl.suffix not in ('.service', '.timer', '.path', '.socket', '.slice'):
+                continue
+            new_u = tpl.name
+            old_u = pair_map.get(new_u)
+            if not old_u:
+                continue
+            for line in tpl.read_text(encoding='utf-8').splitlines():
+                hit = dep_re.match(line.strip())
+                if not hit:
+                    continue
+                kind = hit.group(1)
+                for target in hit.group(2).split():
+                    t_new = target.replace('@I_PREFIX@', 'om-browser')
+                    t_old = pair_map.get(t_new)
+                    if t_old and kind in ('Requisite', 'BindsTo', 'Requires'):
+                        deps.setdefault(old_u, set()).add(t_old)
+        self.assertIn('ce-om-comms.service', deps)
+        self.assertIn('ce-monitor.timer', deps['ce-om-comms.service'])
+
+        # Order active units with dependents BEFORE prerequisites (worst-case alphabetical order)
+        # and include an inactive unit in state['units'] that is NOT in state['active'].
+        prereqs = sorted({p for ps in deps.values() for p in ps})
+        dependents = sorted(u for u in deps if u not in prereqs)
+        active_units = dependents + prereqs
+        inactive_before = 'ce-hermes.service'
+        self.assertNotIn(inactive_before, active_units)
+
+        running = set()
+        start_calls = []
+
+        def fake_run(*args, read=False, check=True):
+            if args[:2] == ('systemctl', 'show') and '--value' in args:
+                return ('active\n' if args[-1] in running else 'inactive\n')
+            if args[:2] == ('systemctl', 'enable'):
+                return ''
+            if args[:2] == ('systemctl', 'start'):
+                units = list(args[2:])
+                start_calls.append(units)
+                # Real systemd orders all units passed in one `systemctl start` call:
+                # prerequisites present in the same batch start before dependents (even transitively);
+                # starting a dependent alone while its prerequisite is inactive fails.
+                pending = list(units)
+                changed = True
+                while changed:
+                    changed = False
+                    for u in list(pending):
+                        if not (deps.get(u, set()) - running):
+                            running.add(u)
+                            pending.remove(u)
+                            changed = True
+                if pending:
+                    u = pending[0]
+                    missing = sorted(deps.get(u, set()) - running)
+                    raise RuntimeError(f'Dependency failed for {u}: missing {missing}')
+                return ''
+            return ''
+
+        state = dict(
+            commit='a' * 40, home=str(self.root), owner='demo',
+            done=['access', 'login'], attempted=['access', 'login'],
+            original_login=[os.getpid(), (pathlib.Path('/proc') / str(os.getpid()) / 'stat').read_text().rsplit(')', 1)[1].split()[19]],
+            enabled=list(active_units),
+            active=list(active_units),
+            units=[[u, next(n for o, n in m.unit_pairs(str(self.root)) if o == u)] for u in [*active_units, inactive_before]],
+            moves=[], accounts=[], branches=[], edits=[], access=[], targets=[],
+        )
+        err_buf = io.StringIO()
+        with patch.object(m, 'quiesce'), \
+                patch.object(m, 'backup', side_effect=ValueError('forced backup failure')), \
+                patch.object(m, 'run', side_effect=fake_run), \
+                patch.object(m, 'save'), \
+                patch('sys.stderr', err_buf):
+            with self.assertRaisesRegex(ValueError, r'forced backup failure'):
+                m.forward(state, {'commit': 'a' * 40})
+        self.assertEqual(start_calls, [active_units])
+        self.assertEqual(running, set(active_units))
+        self.assertNotIn(inactive_before, running)
+        self.assertNotIn('stop', state['done'])
+        self.assertEqual(err_buf.getvalue(), '')
 
 
 if __name__ == '__main__':
