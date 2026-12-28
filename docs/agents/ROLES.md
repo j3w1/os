@@ -804,8 +804,8 @@ this is a cooperative boundary.
 
 - [ ] **Outcome.** Pod is closed, all required work is accounted for and the result is handed off. A delivery proves its recorded candidate on the declared target by ancestry or a clean merge that leaves the target tree unchanged (including a squash or a bundle whose constituent pull request closed unmerged); a closed pull request, closed issue, empty opening diff or matching branch name alone proves nothing. In a repository with a release train, use its declared target and any required installed release receipt. Never delete the train, default, target or a role branch.
 - [ ] **Other endings.** A reasoned `pod drop` ends the attempt; record delivery separately if proved (as for an externally merged bundle). An abandoned change gets no success claim, automatic issue closure or disposal of unique work. A no-delivery job ends on accepted results with no open criterion. A direct job outside Pod needs its own explicit completion evidence (absence of a log is not proof). A review checkout ends on acceptance and worker settlement, independently of the parent merge, only if disposable.
-- [ ] **Waits.** A required install, live proof, unsettled worker or unknown merge keeps the job open until resolved. An independent follow-up may outlive the checkout when recorded on the issue with an owner, date and evidence source and no dependency on that checkout. Never silently turn a required criterion into a follow-up. Keep the issue open while obligations remain.
-- [ ] **Last use, per resource.** Check every objective's primary and coordinator folders, branch as source or target, issue consumers, workers, release reservations, active sessions and explicit keeps. Open a successor before ending its predecessor. A continuing coordinator keeps its own tab and seat even if another task folder may go. After final handoff and confirmed exit, only the exact retired tab is eligible; never close a live or shared pane.
+- [ ] **Waits.** A required install, live proof, unsettled worker or unknown merge keeps the job open until resolved (including in release batches). A wait for an event lives on the issue (owner, what it waits on, how to check, date), never in a folder; the job ends when only such an independent wait is left and it is written on the issue with no dependency on that checkout. Never silently turn a required criterion into a follow-up. Keep the issue open while obligations remain.
+- [ ] **Last use, per resource.** Check every objective's primary and coordinator folders, branch as source or target, issue consumers, workers, release reservations, active sessions and explicit keeps. A part that has joined a common line gives its folder back at once; its branch and pull request stay on GitHub as long as another one is stacked on them. Open a successor before ending its predecessor. A continuing coordinator keeps its own tab and seat even if another task folder may go. After final handoff and confirmed exit, only the exact retired tab is eligible; never close a live or shared pane.
 - [ ] **Safe disposal.** Recheck repository, worktree instance, branch, expected tip, cleanliness, ignored user files, other checkouts, open pull requests and content immediately before removing anything. Dirty, unique, shared, reserved, foreign-locked or unknown stays in place with a reason. Only Pod releases its own lock. Verify what actually disappeared.
 
 Cleanup is a routine consequence of delivery: the lead's own step, never an owner cleanup question,
@@ -829,12 +829,14 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   be released by hand. While a job is open, end that job instead. If Pod never had a job there, Orca keeps the folder or
   its branch until these three steps (NAME is the branch, TARGET where its work landed): `git config branch.NAME.base
   refs/remotes/origin/TARGET`; `git branch --unset-upstream NAME` if its upstream is that same target; and, only for a
-  lock you know is stale, never one that says `Pod job open`, `git worktree unlock FOLDER`.
+  verified stale lock owned by the acting party—never a foreign, unknown or `Pod job open` lock—`git worktree unlock
+  FOLDER` (leave foreign or unknown locks for their owner).
 - Start a new task from the reviewed base on main.
 - A lead removes the worktrees, branches, scratch and evidence of its repository's completed work without backups or
   confirmation; this never covers live or open work. The keep list is in
   [Owner defaults](#owner-defaults), item 2. In the turn the job is done, the lead does what Pod has not done:
-  - closes the issue as completed when nothing in it is still to happen, for `os` with “Shipped in OS X.Y.Z”;
+  - closes the issue as completed only with proved successful completion when nothing in it is still to happen, and for
+    `os` adds “Shipped in OS X.Y.Z” only with proof of that installed release (never for an abandoned or dropped attempt);
   - closes the coordinator's retired tab (`orca terminal close`) only after final handoff and confirmed exit, never a
     live or shared pane; unique unpublished work stays in place — a saved push is a separate publication, never a way
     to make deletion allowed;
@@ -851,7 +853,8 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
 - An open plan's evidence folder is live Analyst state: never delete an analysts/ folder before its plan is Closed, and grep open issues and plans for any evidence path first.
 - Ordinary protections only. Dirty, active or shared work and unique unpublished work (unmerged
   commits, uncommitted changes) are left in place and kept visible in the overview with the reason.
-  A branch whose content is already in the target is not unique work (the tree from
+  A branch whose content is already in its verified declared target is not unique work (compare against that target's
+  tree—for example, when `main` is the declared target, the tree from
   `git merge-tree --write-tree origin/main BRANCH` equals `origin/main^{tree}`). The lead never removes uncommitted changes
   in a live worktree. A blocked Pod closure retains its worktrees.
 - Role worktrees remain reserved, including while parked; only explicit owner retirement lifts

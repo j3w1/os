@@ -706,6 +706,26 @@ class PolicyHomeTests(unittest.TestCase):
         self.assertIn("Orca removes merged folders itself (ignored files are kept, locked folders are left alone); "
                       "its separate rule for bot workspaces ignores unpushed commits and ignored files, "
                       "so a bot created in Orca must not hold unique work there.", cleanup_flat)
+        for checklist_phrase in (
+            '**Outcome.** Pod is closed, all required work is accounted for and the result is handed off.',
+            '**Other endings.** A reasoned `pod drop` ends the attempt',
+            'A review checkout ends on acceptance and worker settlement',
+            '**Waits.** A required install, live proof, unsettled worker or unknown merge keeps the job open until resolved (including in release batches).',
+            'A wait for an event lives on the issue (owner, what it waits on, how to check, date), never in a folder;',
+            '**Last use, per resource.**',
+            'A part that has joined a common line gives its folder back at once; its branch and pull request stay on GitHub as long as another one is stacked on them.',
+            '**Safe disposal.**',
+            'Dirty, unique, shared, reserved, foreign-locked or unknown stays in place with a reason.',
+            'verified stale lock owned by the acting party',
+            'never for an abandoned or dropped attempt',
+            'already in its verified declared target is not unique work',
+        ):
+            self.assertIn(checklist_phrase, cleanup_flat)
+        maintain_flat = ' '.join((ROOT / 'docs/run/MAINTAIN.md').read_text().split())
+        self.assertIn('Whether the Pod job stays open for required live proof or ends with an independent follow-up '
+                      'on the issue follows the Waits rule in '
+                      '[Completion and evidence-led cleanup](../agents/ROLES.md#completion-and-evidence-led-cleanup).',
+                      maintain_flat)
         self.assertIn('never removes uncommitted changes in a live worktree', cleanup_flat)
         self.assertIn('A blocked Pod closure retains its worktrees', cleanup)
         removal = ("A lead removes the worktrees, branches, scratch and evidence of its repository's completed work "
