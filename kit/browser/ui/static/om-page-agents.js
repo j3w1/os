@@ -262,7 +262,7 @@ export function validateState(raw, { lab = false } = {}) {
   const key = plainText(raw, 40).toLowerCase();
   if (!key || key === 'unknown') return { st: 'unknown', words: '' };
   if (lab && key === 'quiet') return { st: 'unknown', words: '' };
-  if (key === `waiting-on-${ownerName().toLowerCase()}`) return { st: 'you', words: '' };
+  if (key === `waiting-on-${ownerName().toLowerCase()}` || /^waiting-on-[a-z0-9][a-z0-9._-]{0,31}$/.test(key)) return { st: 'you', words: '' };
   if (Object.hasOwn(STATE_MAP, key)) return { st: STATE_MAP[key], words: '' };
   return { st: 'unknown', words: 'state not recognised' };
 }
