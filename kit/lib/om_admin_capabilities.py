@@ -84,6 +84,26 @@ def _repo_pattern(github_user: str) -> re.Pattern[str]:
     return re.compile(re.escape(github_user) + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z')
 
 
+def _active_github_user(*, public_defaults: bool = False) -> str:
+    import om_core
+    import om_settings
+    if public_defaults:
+        return om_settings.fallback_values()['github_user']
+    if GITHUB_USER != om_core._DEPLOY['github_user']:
+        return GITHUB_USER
+    if om_core.GITHUB_USER != om_core._DEPLOY['github_user']:
+        return om_core.GITHUB_USER
+    return om_settings.core_snapshot()['github_user']
+
+
+@lru_cache(maxsize=4)
+def _work_reference_pattern(github_user: str) -> re.Pattern[str]:
+    return re.compile(
+        r'(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}|T[1-9][0-9]*(?:\.[1-9][0-9]*)?'
+        r'|https://github\.com/' + re.escape(github_user) + r'/[A-Za-z0-9._-]+/(?:issues|pull)/[1-9][0-9]*)\Z'
+    )
+
+
 REPO_FULL = _repo_pattern(GITHUB_USER)
 PROJECT = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
 SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
@@ -135,13 +155,15 @@ class Field:
     max: int = 0                      # characters for text, value for int, items for list
     min: int = 0
     choices: tuple = ()
-    pattern: re.Pattern | None = None
+    pattern: object = None
     help: str = ''
 
     def __getattribute__(self, name: str):
         value = object.__getattribute__(self, name)
         if name == 'help' and isinstance(value, str) and '{' in value:
             return render_help_text(value)
+        if name == 'pattern' and callable(value):
+            return value()
         return value
 
 
@@ -384,8 +406,9 @@ class Capability:
 
     def describe(self, *, public_defaults: bool = False) -> dict:
         # Ephemeral inputs are listed with the inputs (that is what Hermes reads), marked as such.
-        inputs = {k: _field_doc(v) for k, v in self.inputs.items()}
-        inputs.update({k: dict(_field_doc(v), ephemeral=True) for k, v in (self.ephemeral_in or {}).items()})
+        inputs = {k: _field_doc(v, public_defaults=public_defaults) for k, v in self.inputs.items()}
+        inputs.update({k: dict(_field_doc(v, public_defaults=public_defaults), ephemeral=True)
+                       for k, v in (self.ephemeral_in or {}).items()})
         raw = lambda field: object.__getattribute__(self, field)
         return render_help_value(
             {'id': self.id, 'family': self.family, 'summary': raw('summary'), 'class': self.cls,
@@ -400,7 +423,7 @@ class Capability:
         )
 
 
-def _field_doc(spec: Field) -> dict:
+def _field_doc(spec: Field, *, public_defaults: bool = False) -> dict:
     doc = {'kind': spec.kind, 'required': spec.required}
     if spec.max:
         doc['max'] = spec.max
@@ -408,8 +431,10 @@ def _field_doc(spec: Field) -> dict:
         doc['min'] = spec.min
     if spec.choices:
         doc['choices'] = list(spec.choices)
-    if spec.pattern is not None:
-        doc['pattern'] = spec.pattern.pattern
+    raw_pattern = object.__getattribute__(spec, 'pattern')
+    if raw_pattern is not None:
+        pat = raw_pattern(public_defaults=public_defaults) if callable(raw_pattern) else raw_pattern
+        doc['pattern'] = pat.pattern
     help_text = object.__getattribute__(spec, 'help')
     if help_text:
         doc['help'] = help_text
@@ -1483,8 +1508,9 @@ def _work_capabilities():
         'owner_words': Field('text', required=False, max=16000),
         'kind': Field('choice', required=False, choices=('new-task', 'change', 'question', 'maintenance', 'project-less')),
         'references': Field('list', required=False, min=0, max=8,
-            pattern=re.compile(r'(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}|T[1-9][0-9]*(?:\.[1-9][0-9]*)?'
-                               r'|https://github\.com/' + re.escape(GITHUB_USER) + r'/[A-Za-z0-9._-]+/(?:issues|pull)/[1-9][0-9]*)\Z')),
+            pattern=lambda *, public_defaults=False: _work_reference_pattern(
+                _active_github_user(public_defaults=public_defaults)
+            )),
         'condition': Field('line', required=False, max=700),
         'urgency': Field('choice', required=False, choices=('normal', 'urgent')),
     }
