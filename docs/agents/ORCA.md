@@ -6,7 +6,7 @@ provider accounts. Registered workstations and the phone connect as clients: thi
 Orca's **remote server mode**, not a second Orca on your workstation reaching dev over SSH. Never add `ce-edge`
 as an Orca SSH host; its relay needs Node and build tools, which do not belong on edge.
 
-The kit pins Orca **v1.4.321** and its AppImage byte count and SHA-256 in
+The kit pins Orca **v1.4.324** and its AppImage byte count and SHA-256 in
 `kit/templates/toolchain.json`. Fresh installs try the GitHub release first, then the
 [vendor download](https://downloads.orca.dev/latest/orca-linux.AppImage) when GitHub is unavailable.
 The AppImage must match all three pinned values.
@@ -549,7 +549,7 @@ sudo omctl host orca update-recover apply      # only after an interrupted updat
    any maintenance, waits for the recovery. Through OM Hermes, "update Orca" recovers the
    interrupted update first: a stopped Orca has nothing busy in it, so nothing is waited for.
 7. After an Orca update is accepted, the lead goes through
-   #670 (Upstream Orca adoption checklist) and
+   #171 (Orca: what OS waits for, and what to check at every release) and
    starts every item the installed version covers.
 
 Reconnecting every registered workstation and phone is not tested by the command; check it yourself. The kit's pin moves only
