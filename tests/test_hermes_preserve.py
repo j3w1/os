@@ -1017,7 +1017,8 @@ class SmallBackupTests(CopyCase):
         blob = subprocess.run(['git', '-C', str(note), 'hash-object', '-w', '--stdin'], input=first, text=True, check=True,
                               env=env, capture_output=True).stdout.strip()
         for args in (['update-index', '--cacheinfo', '100644,' + blob + ',payload/personal.tar.zst.age'],
-                     ['-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-qm', 'an older part'], ['push', '-q', 'origin', 'main']):
+                     ['-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-qm', 'an older part'],
+                     ['push', '-q', '--no-verify', 'origin', 'main']):        # the LFS hook wants objects this clone lacks
             subprocess.run(['git', '-C', str(note), *args], check=True, env=env)
         self.assertEqual(self.remote('show', 'main:payload/personal.tar.zst.age'), first)
         self.change()
