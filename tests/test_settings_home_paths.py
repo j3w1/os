@@ -1,0 +1,135 @@
+"""Tests that owner home folder paths come from settings at call time, never /home/<user> (os#2)."""
+from __future__ import annotations
+
+import copy
+import pathlib
+import re
+import unittest
+from unittest.mock import patch
+
+import support  # noqa: F401
+import om_browser_download_cap as dl_cap
+import om_browser_ui.system_view as system_view
+import om_settings
+import om_system
+import om_work.status as work_status
+
+
+def _second_owner() -> dict:
+    snap = copy.deepcopy(om_settings.fallback_values())
+    snap.update(
+        machine_name='anvil',
+        owner_name='Alex',
+        linux_user='alex',
+        github_user='alex-dev',
+        home='/srv/alex',
+    )
+    snap['gateway']['enabled'] = True
+    snap['gateway']['host'] = 'gate-1'
+    return snap
+
+
+def _card_row(question: str) -> dict:
+    return {
+        'question': question,
+        'card': {'nonce': 'nonce-1', 'owner': 999999999},
+        'delivery': {'retry_id': 'retry-1'},
+        'source': {'observed': {}},
+    }
+
+
+#: Constructed /home/<name> patterns in kit/lib that indicate hardcoded owner-home assumptions.
+_HOME_JOIN_RE = re.compile(
+    r'''(?:pathlib\.)?Path\(\s*['"]/home['"]\s*\)\s*/'''
+    r'''|['"]/home/['"]\s*\+'''
+    r'''|f['"]/home/\{'''
+)
+
+#: Short allowlist for remaining /home/<name> sites tracked for follow-up PRs in the settings line.
+_HOME_JOIN_ALLOWLIST: dict[str, str] = {
+    'kit/lib/om_monitor.py': 'Pending om_monitor.py line coordination with active monitor PRs.',
+    'kit/lib/om_start_ready.py': 'Deferred until os#255 (PR #270) merges into the settings line.',
+}
+
+
+class HomeFolderFromSettingsTests(unittest.TestCase):
+    def test_download_cap_mount_unit_uses_configured_home_at_call_time(self):
+        with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
+            unit_text = dl_cap.mount_unit_text()
+            shallow_text = dl_cap.mount_unit_text(mountpoint='/staging')
+        self.assertIn('Where=/srv/alex/Downloads/om-browser\n', unit_text)
+        self.assertIn('AssertPathIsSymbolicLink=!/srv/alex\n', unit_text)
+        self.assertIn('AssertPathIsSymbolicLink=!/srv/alex/Downloads\n', unit_text)
+        self.assertIn('AssertPathIsSymbolicLink=!/srv/alex\n', shallow_text)
+        self.assertNotIn('/home/alex', unit_text)
+        self.assertNotIn('/home/alex', shallow_text)
+
+    def test_om_system_rollback_keys_reads_configured_home_at_call_time(self):
+        with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
+            with self.assertRaises(ValueError) as ctx:
+                om_system._rollback_authorized_keys()
+        self.assertIn('Configured home /srv/alex is not under /home', str(ctx.exception))
+
+    def test_system_view_classify_home_bind_reads_configured_home_at_call_time(self):
+        mountinfo = (
+            '20 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n'
+            '21 20 8:1 /srv/alex/dev /srv/alex/dev rw,relatime - ext4 /dev/sda1 rw\n'
+        )
+        with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
+            kind = system_view.classify_home_bind(mountinfo)
+        self.assertEqual(kind, 'part_of_root')
+
+    def test_work_status_private_card_text_catches_configured_home_at_call_time(self):
+        question = 'Check /srv/alex/worktrees/os/demo before merging?'
+        row = _card_row(question)
+        with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
+            with self.assertRaises(ValueError):
+                work_status._owner_card_title(row, {'type': 'ask'})
+            with self.assertRaises(ValueError):
+                work_status._owner_answer_text(row, 'Look in /srv/alex/dev/os please')
+
+    def test_default_machine_outputs_stay_byte_for_byte_identical(self):
+        default_snap = om_settings.fallback_values()
+        default_home = pathlib.Path(default_snap['home'])
+        rel = default_home.relative_to('/home')
+        with patch.object(om_settings, 'core_snapshot', return_value=default_snap):
+            unit_text = dl_cap.mount_unit_text()
+            before, after = om_system._rollback_authorized_keys()
+            own_mountinfo = (
+                '20 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n'
+                f'21 20 8:16 /{rel}/dev {default_home}/dev rw,relatime - ext4 /dev/sdb rw\n'
+            )
+            kind = system_view.classify_home_bind(own_mountinfo)
+            with self.assertRaises(ValueError):
+                work_status._owner_card_title(
+                    _card_row(f'Check {default_home}/worktrees/os/demo?'),
+                    {'type': 'ask'},
+                )
+        self.assertIn(f'Where={default_home}/Downloads/om-browser\n', unit_text)
+        self.assertIn(f'AssertPathIsSymbolicLink=!{default_home}\n', unit_text)
+        self.assertEqual(
+            (before, after),
+            (om_system.ROLLBACK / rel / '.ssh/authorized_keys', default_home / '.ssh/authorized_keys'),
+        )
+        self.assertEqual(kind, 'own_fs')
+
+    def test_static_guard_rejects_new_hardcoded_home_joins_in_kit_lib(self):
+        root = support.ROOT
+        lib_dir = root / 'kit' / 'lib'
+        unexpected: dict[str, list[str]] = {}
+        matched_files: set[str] = set()
+        for path in sorted(lib_dir.rglob('*.py')):
+            rel = path.relative_to(root).as_posix()
+            hits = []
+            for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                if line.lstrip().startswith('#'):
+                    continue
+                if _HOME_JOIN_RE.search(line):
+                    hits.append(f'{rel}:{lineno}: {line.strip()}')
+            if hits:
+                matched_files.add(rel)
+                if rel not in _HOME_JOIN_ALLOWLIST:
+                    unexpected[rel] = hits
+        stale = sorted(set(_HOME_JOIN_ALLOWLIST) - matched_files)
+        self.assertEqual(unexpected, {}, f'Unexpected /home/<name> construction in kit/lib: {unexpected}')
+        self.assertEqual(stale, [], f'Remove stale entries from _HOME_JOIN_ALLOWLIST: {stale}')
