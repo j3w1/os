@@ -41,6 +41,7 @@ def real_status(roles, role, project=None, *, route=None):
                             effective_route=dict(route or support.role_route(role)), observed_at=time.time())
 
 OWNER = int(test_admin.OWNER_TG)
+OWNER_NAME = test_admin.OWNER_NAME
 RELAY = {'kind': 'relay', 'peer': 'relay', 'unit': 'om-telegram-relay.service'}
 REASON = 'Kernel 6.18.61 is installed; 6.18.60 runs.'
 PROJECT_ADD = {'argv': ['omctl', 'projects', 'add', 'new-repo', 'apply'], 'as': 'root'}
@@ -163,7 +164,7 @@ class CardCase(test_admin.AdminCase):
     def cards(self):
         return [row for row in self.requests.rows() if row['kind'] == 'decision']
 
-    def unknown(self, repo='j3w1/os'):
+    def unknown(self, repo=test_admin.OS_REPO):
         """An operation whose outcome no machine reading proves: its executor unit ended without a result."""
         self.issue = getattr(self, 'issue', 61) + 1
         op = self.ask({'v': 3, 'capability': 'github.issue.comment', 'source': {'kind': 'telegram'},
@@ -204,7 +205,7 @@ class MailFollowupTests(CardCase):
 class ProposalTests(CardCase):
     def test_label_delete_card_lists_the_full_batch_for_one_repo_without_a_lead(self):
         self.admin.registered.append('no-lead')
-        args = {'repo': 'j3w1/no-lead', 'names': [f'area:legacy-{i:02d}' for i in range(94)],
+        args = {'repo': f'{adm.c.GITHUB_USER}/no-lead', 'names': [f'area:legacy-{i:02d}' for i in range(94)],
                 'reason': '#991'}
         row = self.requests.get(self.propose('github.labels.delete', args)['card'])
         self.assertEqual(row['decision']['args'], args)
@@ -215,15 +216,15 @@ class ProposalTests(CardCase):
 
     def test_label_delete_card_refuses_a_repo_with_a_lead_or_protected_names(self):
         self.admin.registered.append('no-lead')
-        args = {'repo': 'j3w1/pod', 'names': ['area:legacy'], 'reason': '#991'}
+        args = {'repo': test_admin.POD_REPO, 'names': ['area:legacy'], 'reason': '#991'}
         with self.assertRaisesRegex(adm.Refusal, 'assigned lead'):
             self.propose('github.labels.delete', args)
         with self.assertRaisesRegex(adm.Refusal, 'protected'):
-            self.propose('github.labels.delete', dict(args, repo='j3w1/no-lead', names=['priority:next']))
+            self.propose('github.labels.delete', dict(args, repo=f'{adm.c.GITHUB_USER}/no-lead', names=['priority:next']))
         with self.assertRaisesRegex(adm.Refusal, 'exact registered repository'):
-            self.propose('github.labels.delete', dict(args, repo='j3w1/No-Lead'))
+            self.propose('github.labels.delete', dict(args, repo=f'{adm.c.GITHUB_USER}/No-Lead'))
         with self.assertRaisesRegex(adm.Refusal, 'card_scope'):
-            self.propose('github.labels.delete', dict(args, repo='j3w1/no-lead'), role='lead', project='pod')
+            self.propose('github.labels.delete', dict(args, repo=f'{adm.c.GITHUB_USER}/no-lead'), role='lead', project='pod')
         self.assertEqual(self.cards(), [])
 
     def test_lead_switch_rejects_other_providers_before_proposing_a_card(self):
@@ -325,7 +326,7 @@ class ProposalTests(CardCase):
         self.assertEqual(len(self.cards()), before)
 
     def test_only_the_director_and_a_lead_for_its_own_settlement_may_propose(self):
-        mine, foreign = self.unknown('j3w1/pod'), self.unknown('j3w1/os')
+        mine, foreign = self.unknown(test_admin.POD_REPO), self.unknown(test_admin.OS_REPO)
         before = len(self.cards())
         settle = lambda op: {'op': op, 'outcome': 'failed', 'evidence': 'Checked on GitHub: absent.'}
         for name, refusal, request in (
@@ -342,7 +343,7 @@ class ProposalTests(CardCase):
                 self.propose(**request)
         self.native.terminals['term_worker'] = dict(self.native.terminals['term_director'], handle='term_worker',
                                                     incarnationId='inc-worker', leafId='term_worker',
-                                                    worktreePath='/home/j3w1/worktrees/pod/worker')
+                                                    worktreePath=f'{adm.c.HOME}/worktrees/pod/worker')
         with self.assertRaisesRegex(adm.Refusal, 'Caller is not a verified current role terminal'):
             self.propose('dev.reboot', sender={'handle': 'term_worker', 'pane': 'tab:term_worker'})
         self.assertEqual(len(self.cards()), before)
@@ -388,7 +389,7 @@ class ProposalTests(CardCase):
         cards = [self.propose('dev.roles.retire', args, client_ref='retire-' + str(i))['card']
                  for i, args in enumerate(roles)]
         self.assertEqual(len(set(cards)), 3)
-        with self.assertRaisesRegex(adm.Refusal, 'card_limit: three confirmation cards already wait for j3w1'):
+        with self.assertRaisesRegex(adm.Refusal, f'card_limit: three confirmation cards already wait for {re.escape(OWNER_NAME)}'):
             self.propose('dev.reboot', client_ref='fourth')
         self.assertEqual(self.propose('dev.roles.retire', roles[0], client_ref='retire-0')['card'], cards[0])
         again = self.propose('dev.roles.retire', roles[0], client_ref='retire-0b')['card']     # replaces its own card
@@ -432,9 +433,9 @@ class ProposalTests(CardCase):
 
     def test_only_an_ordinary_unknown_outcome_is_settled_by_a_card(self):
         done = self.ask({'v': 3, 'capability': 'github.issue.comment', 'source': {'kind': 'telegram'},
-                         'args': {'repo': 'j3w1/example.com', 'number': 7, 'body': 'Status: done.'}})['op']['id']
+                         'args': {'repo': f'{adm.c.GITHUB_USER}/example.com', 'number': 7, 'body': 'Status: done.'}})['op']['id']
         with self.assertRaisesRegex(adm.Refusal, r'card_settlement: the preview does not select a settlement eligible for a card\. '
-                                                 r'Check the result with j3w1\'s SSH command \(settlement_state_not_unknown\)'):
+                                                 rf'Check the result with {re.escape(OWNER_NAME)}\'s SSH command \(settlement_state_not_unknown\)'):
             self.propose('admin.resolve', {'op': done, 'outcome': 'failed', 'evidence': 'x'})
         op = self.unknown()
         restoring = self.admin.preview_resolution(op, 'failed')
@@ -449,7 +450,7 @@ class ProposalTests(CardCase):
 class AdmissionTests(CardCase):
     def test_label_delete_card_approval_admits_only_the_sealed_scope_once(self):
         self.admin.registered.append('no-lead')
-        args = {'repo': 'j3w1/no-lead', 'names': ['area:legacy', 'case/Sensitive'], 'reason': '#991'}
+        args = {'repo': f'{adm.c.GITHUB_USER}/no-lead', 'names': ['area:legacy', 'case/Sensitive'], 'reason': '#991'}
         row = self.approved('github.labels.delete', args)
         with patch.object(self.admin, 'launch_step',
                           side_effect=lambda op, cap, **kwargs: {'op': self.admin.view(op)}) as launch:
@@ -469,7 +470,7 @@ class AdmissionTests(CardCase):
 
     def test_label_delete_card_refuses_when_a_lead_is_assigned_before_delivery(self):
         self.admin.registered.append('no-lead')
-        args = {'repo': 'j3w1/no-lead', 'names': ['area:legacy'], 'reason': '#991'}
+        args = {'repo': f'{adm.c.GITHUB_USER}/no-lead', 'names': ['area:legacy'], 'reason': '#991'}
         row = self.approved('github.labels.delete', args)
         self._role('lead', 'no-lead')
         done = self.deliver(row['id'])
@@ -526,7 +527,7 @@ class AdmissionTests(CardCase):
         self.assertEqual((done['state'], done['confirm_operation']), ('delivered', op['id']))
         self.assertEqual([handle for handle, _ in self.native.sent], ['run:run_director'])
         notice = self.native.sent[0][1]
-        self.assertIn('j3w1 approved your confirmation card ' + row['id'] + ' (dev.reboot). OS admitted it as '
+        self.assertIn(f'{OWNER_NAME} approved your confirmation card ' + row['id'] + ' (dev.reboot). OS admitted it as '
                       + op['id'] + '; read its state and result with: omctl tasks operation show ' + op['id']
                       + ' --json', notice)
         self.assertIn('This notice authorizes nothing.', notice)
@@ -587,7 +588,7 @@ class AdmissionTests(CardCase):
         self.assertEqual((done['answer'], done['state']), ('Decline', 'delivered'))
         self.assertNotIn('confirm_operation', done)
         self.assertEqual((self.changing(), self.launches()), ([], []))
-        self.assertIn('j3w1 declined your confirmation card ' + row['id'] + ' (dev.reboot); nothing ran.',
+        self.assertIn(f'{OWNER_NAME} declined your confirmation card ' + row['id'] + ' (dev.reboot); nothing ran.',
                       self.native.sent[0][1])
         with self.assertRaisesRegex(adm.Refusal, 'card_changed'):
             self.admin.admit_card(row['id'])
@@ -610,18 +611,18 @@ class AdmissionTests(CardCase):
         done = self.deliver(row['id'])
         self.assertEqual(done['confirm_refused'], 'card_stale: the approval is older than 15 minutes; nothing ran. Ask again.')
         self.assertEqual((self.changing(), self.launches()), ([], []))
-        fresh = self.approved('dev.reboot', client_ref='card-2')     # exactly 15 minutes is still j3w1's approval
+        fresh = self.approved('dev.reboot', client_ref='card-2')     # exactly 15 minutes is still the owner's approval
         self.now += decisions.CONFIRM_TAP_SECONDS
         self.assertIn('confirm_operation', self.deliver(fresh['id']))
 
     def test_a_stop_between_the_tap_and_the_delivery_retires_the_card(self):
         row = self.approved('dev.reboot')
-        self.admin.stop('fixture', 'j3w1 said stop')                         # a stop starts a new epoch
+        self.admin.stop('fixture', f'{OWNER_NAME} said stop')                         # a stop starts a new epoch
         with self.assertRaisesRegex(adm.Refusal, 'card_changed'):
             self.admin.admit_card(row['id'])                                  # even called directly: stopped
         done = self.deliver(row['id'])
         self.assertEqual((done['state'], done['delivery']['final']), ('superseded', True))
-        self.admin.resume('fixture', 'j3w1 said resume')
+        self.admin.resume('fixture', f'{OWNER_NAME} said resume')
         self.assertEqual(self.deliver(row['id'])['state'], 'superseded')
         with self.assertRaisesRegex(adm.Refusal, 'card_changed'):
             self.admin.admit_card(row['id'])
@@ -629,7 +630,7 @@ class AdmissionTests(CardCase):
 
     def test_a_tap_is_refused_while_administration_is_stopped(self):
         row = self.shown(self.propose('dev.reboot')['card'])
-        self.admin.stop('fixture', 'j3w1 said stop')
+        self.admin.stop('fixture', f'{OWNER_NAME} said stop')
         with self.assertRaisesRegex(adm.Refusal, 'Administration is stopped'):
             self.tap(row)
         self.assertEqual(self.requests.get(row['id'])['answer'], None)
@@ -1827,7 +1828,7 @@ class AdmissionRaceTests(CardCase):
         self.assertEqual(self.native.sent, [])
 
     def test_expired_switch_recovery_reports_stop_seen_at_the_locked_check(self):
-        with self.expired_switch_recovery(lambda _: self.admin.stop('fixture', 'j3w1 said stop')) as (card, operation):
+        with self.expired_switch_recovery(lambda _: self.admin.stop('fixture', f'{OWNER_NAME} said stop')) as (card, operation):
             done = self.deliver(card)
         settled = self.store.read(operation['id'])
         self.assertEqual((settled['state'], settled['steps'], self.launches()), ('failed', [], []))
@@ -1842,7 +1843,7 @@ class AdmissionRaceTests(CardCase):
         validate = decisions.validate
 
         def validate_after_stop(value):
-            self.admin.stop('fixture', 'j3w1 said stop')
+            self.admin.stop('fixture', f'{OWNER_NAME} said stop')
             return validate(value)
 
         with self.expired_switch_recovery(lambda _: None) as (card, operation):
@@ -1881,8 +1882,8 @@ class AdmissionRaceTests(CardCase):
         epoch = self.store.state()['epoch']
 
         def stop_resume():
-            self.admin.stop('fixture', 'j3w1 said stop')
-            self.admin.resume('fixture', 'j3w1 said resume')
+            self.admin.stop('fixture', f'{OWNER_NAME} said stop')
+            self.admin.resume('fixture', f'{OWNER_NAME} said resume')
         with self.planning(stop_resume):
             self.deliver(row['id'])
         self.assertGreater(self.store.state()['epoch'], epoch)
@@ -2030,8 +2031,8 @@ class ProposalRaceTests(CardCase):
 
     def test_a_stop_and_resume_while_the_dry_plan_runs_records_no_card(self):
         def stop_resume():
-            self.admin.stop('fixture', 'j3w1 said stop')
-            self.admin.resume('fixture', 'j3w1 said resume')
+            self.admin.stop('fixture', f'{OWNER_NAME} said stop')
+            self.admin.resume('fixture', f'{OWNER_NAME} said resume')
         with self.planning(stop_resume), self.assertRaises(adm.Refusal):
             self.propose('dev.reboot')
         self.assertEqual(self.cards(), [])
@@ -2039,8 +2040,8 @@ class ProposalRaceTests(CardCase):
     def test_a_proposal_that_spans_stop_and_resume_never_retires_a_card_of_the_new_epoch(self):
         # Correction review: the refused proposal still holds the OLD epoch; it must not sweep requests with it.
         def stop_resume_then_a_new_card():
-            self.admin.stop('fixture', 'j3w1 said stop')
-            self.admin.resume('fixture', 'j3w1 said resume')
+            self.admin.stop('fixture', f'{OWNER_NAME} said stop')
+            self.admin.resume('fixture', f'{OWNER_NAME} said resume')
             self.fresh = self.propose('dev.reboot', client_ref='card-after-resume')['card']
         with self.planning(stop_resume_then_a_new_card), self.assertRaises(adm.Refusal):
             self.propose('dev.reboot')
@@ -2154,11 +2155,11 @@ class SettlementTests(CardCase):
 
     def test_a_settlement_that_changed_since_the_card_records_nothing(self):
         for repo, name, change in (                # an unknown outcome keeps its repository's lock: one repository each
-                ('j3w1/os', 'it was settled meanwhile',
+                (test_admin.OS_REPO, 'it was settled meanwhile',
                  lambda op: self.admin.resolve(op, 'succeeded', {'kind': 'owner', 'session': '7'})),
-                ('j3w1/pod', 'it is another operation under the same id', lambda op: self.store.update(
+                (test_admin.POD_REPO, 'it is another operation under the same id', lambda op: self.store.update(
                     op, lambda o: o.update(created_at='2026-01-01T00:00:00+00:00'))),
-                ('j3w1/example.com', 'it now restores a role', None)):
+                (f'{adm.c.GITHUB_USER}/example.com', 'it now restores a role', None)):
             with self.subTest(name):
                 op = self.unknown(repo)
                 row = self.approved('admin.resolve', self.settle(op), client_ref='settle-' + name.replace(' ', '-')[:20])
@@ -2174,7 +2175,7 @@ class SettlementTests(CardCase):
                 self.assertNotEqual((self.store.read(op).get('resolved') or {}).get('by'), 'owner-card')
 
     def test_a_lead_settles_only_its_own_repositorys_operation_at_admission_too(self):
-        op = self.unknown('j3w1/pod')
+        op = self.unknown(test_admin.POD_REPO)
         row = self.approved('admin.resolve', self.settle(op), role='lead', project='pod')
         with patch.object(adm, 'operation_project', return_value='os'):
             done = self.deliver(row['id'])
@@ -2307,10 +2308,10 @@ class _FakeOrcaDrain:
     def __init__(self, *, runtime='rt-drain-1'):
         self.runtime = runtime
         self.terminals = [
-            {'handle': 'term_director', 'title': 'Director', 'worktreePath': '/home/j3w1/worktrees/os/director',
+            {'handle': 'term_director', 'title': 'Director', 'worktreePath': f'{adm.c.HOME}/worktrees/os/director',
              'agentIdentity': 'claude', 'incarnationId': 'inc-dir-1', 'executionHostId': 'local',
              'worktreeId': 'wt-1', 'ptyId': 'pty-1', 'tabId': 'tab-1', 'leafId': 'leaf-1', 'connected': True, 'orphaned': False},
-            {'handle': 'term_pod-lead', 'title': 'pod lead', 'worktreePath': '/home/j3w1/worktrees/pod/lead',
+            {'handle': 'term_pod-lead', 'title': 'pod lead', 'worktreePath': f'{adm.c.HOME}/worktrees/pod/lead',
              'agentIdentity': 'claude', 'incarnationId': 'inc-pod-1', 'executionHostId': 'local',
              'worktreeId': 'wt-2', 'ptyId': 'pty-2', 'tabId': 'tab-2', 'leafId': 'leaf-2', 'connected': True, 'orphaned': False},
         ]
@@ -2964,7 +2965,7 @@ class DrainCardTests(CardCase):
 
     def test_drain_card_goes_out_when_every_provider_is_already_held(self):
         for agent in ('codex', 'claude', 'antigravity'):
-            self.pod_paused[agent] = {'owner': 'director', 'reason': 'j3w1 pause'}
+            self.pod_paused[agent] = {'owner': 'director', 'reason': f'{OWNER_NAME} pause'}
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='pod-all-held')
         self.assertEqual(self.shown(prop['card'])['card']['status'], 'sent')
         self.assertFalse([words for words in self.pod_commands if '--drain' in words])
@@ -2976,7 +2977,7 @@ class DrainCardTests(CardCase):
         import om_orca_maintenance as om
 
         base = om.drain_census(self.orca, store=self.store, include_snapshot=True)
-        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': '/home/j3w1/worktrees/os/desk',
+        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': f'{adm.c.HOME}/worktrees/os/desk',
                 'agentIdentity': 'claude', 'incarnationId': None, 'ptyId': None, 'executionHostId': 'local',
                 'tabId': 'tab-3', 'leafId': 'leaf-3', 'connected': False, 'writable': False, 'verdict': 'exited',
                 'orphaned': False}
@@ -3023,7 +3024,7 @@ class DrainCardTests(CardCase):
     def test_drain_census_with_sleeping_tab_accepts_null_diagnostic_pane_keys(self):
         import om_orca_maintenance as om
 
-        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': '/home/j3w1/worktrees/os/desk',
+        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': f'{adm.c.HOME}/worktrees/os/desk',
                 'agentIdentity': 'claude', 'incarnationId': None, 'ptyId': None, 'executionHostId': 'local',
                 'tabId': 'tab-3', 'leafId': 'leaf-3', 'connected': False, 'writable': False, 'verdict': 'exited',
                 'orphaned': False}
@@ -3237,11 +3238,11 @@ class DrainCardTests(CardCase):
         import om_orca_window as ow
         from test_orca_maintenance import stat_line
 
-        program = '/home/j3w1/.local/share/claude/versions/2.1.357'
+        program = f'{adm.c.HOME}/.local/share/claude/versions/2.1.357'
         stats = {4242: (stat_line(4242, 'orca', 4242, 0, -1), None, None)}
         for pid, comm, first, tty in ((4301, '2.1.357', 'ugrep', 0), (4302, '2.1.357', 'bfs', 0), (4303, 'claude', 'rg', 0),
                                       (4304, '2.1.357', 'ugrep', 4),  # searches: nothing to list
-                                      (4311, '2.1.357', '/home/j3w1/.local/bin/claude', 0),  # a second real Claude
+                                      (4311, '2.1.357', f'{adm.c.HOME}/.local/bin/claude', 0),  # a second real Claude
                                       (4312, 'claude', 'claude', 4), (4313, '2.1.357', 'renamed', 0),
                                       (4314, 'claude', None, 0)):  # its command line cannot be read
             stats[pid] = (stat_line(pid, comm, pid, tty, 4300 if tty else -1, session=4300 if tty else pid), program, first)
@@ -3788,7 +3789,7 @@ class DrainCardTests(CardCase):
         self.assertNotIn('4244', msg)
 
         # 5. Sleeping tab with empty diagnostic pty_roots: still refuses, and never lists attributed awake tabs.
-        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': '/home/j3w1/worktrees/os/desk',
+        desk = {'handle': 'term_desk', 'title': 'Sample job', 'worktreePath': f'{adm.c.HOME}/worktrees/os/desk',
                 'agentIdentity': 'claude', 'incarnationId': None, 'ptyId': None, 'executionHostId': 'local',
                 'tabId': 'tab-3', 'leafId': 'leaf-3', 'connected': False, 'writable': False, 'verdict': 'exited',
                 'orphaned': False}
@@ -4346,8 +4347,8 @@ class DrainCardTests(CardCase):
         import om_telegram_relay as telegram
 
         cases = [
-            (23, '23-rows', [f'Claude in worktree-tab-{i:03d} (issue-{1150 + i} complete-list drain row with long path /home/j3w1/worktrees/os/t{i:03d})' for i in range(1, 24)]),
-            (85, '85-rows', [f'Claude in worktree-tab-{i:03d} (issue-{2000 + i} drain row /home/j3w1/worktrees/os/task-{i:03d})' for i in range(1, 86)]),
+            (23, '23-rows', [f'Claude in worktree-tab-{i:03d} (issue-{1150 + i} complete-list drain row with long path {adm.c.HOME}/worktrees/os/t{i:03d})' for i in range(1, 24)]),
+            (85, '85-rows', [f'Claude in worktree-tab-{i:03d} (issue-{2000 + i} drain row {adm.c.HOME}/worktrees/os/task-{i:03d})' for i in range(1, 86)]),
         ]
         for count, tag, names in cases:
             with self.subTest(count=count):
@@ -4432,7 +4433,7 @@ class DrainCardTests(CardCase):
         import om_orca_maintenance as om
         import om_telegram_relay as telegram
 
-        names = [f'Claude in worktree-tab-{i:03d} (issue-{3000 + i} drain row /home/j3w1/worktrees/os/task-{i:03d})' for i in range(1, 86)]
+        names = [f'Claude in worktree-tab-{i:03d} (issue-{3000 + i} drain row {adm.c.HOME}/worktrees/os/task-{i:03d})' for i in range(1, 86)]
         census = self._census_for_names(names, runtime='rt-partial-1')
         args = {'action': 'restart', 'drain': True}
 
@@ -4477,7 +4478,7 @@ class ReplaceCardTests(CardCase):
         self.etc_dir = self.root_fs / 'etc'
         self.sudoers_dir = self.etc_dir / 'sudoers.d'
         self.profile_dir = self.etc_dir / 'profile.d'
-        self.home_dir = self.root_fs / 'home/j3w1'
+        self.home_dir = self.root_fs / adm.c.HOME.relative_to('/')
         self.rollback_dir = self.root_fs / 'rollback'
         self.state_file = self.root_fs / 'install-files.json'
         for d in (self.sudoers_dir, self.profile_dir, self.home_dir, self.rollback_dir):
@@ -4489,11 +4490,11 @@ class ReplaceCardTests(CardCase):
 
         self.target_profile = '# kit profile\nexport OM_MODE=clean\n'
         self.target_zshrc = '# kit zshrc\nexport ZSH_THEME=ce\n'
-        self.target_sudoers = 'j3w1 ALL=(ALL) NOPASSWD: ALL\n'
+        self.target_sudoers = f'{adm.c.OWNER} ALL=(ALL) NOPASSWD: ALL\n'
 
         self.edited_profile = '# hand-edited profile\nexport OM_MODE=custom\n'
         self.edited_zshrc = '# hand-edited zshrc\nexport MY_ALIAS=1\n'
-        self.edited_sudoers = '# hand-edited sudoers\nj3w1 ALL=(ALL) ALL\n'
+        self.edited_sudoers = f'# hand-edited sudoers\n{adm.c.OWNER} ALL=(ALL) ALL\n'
         self.edited_retired = '# hand-edited retired config\nlegacy=true\n'
 
         self.profile_path.write_text(self.edited_profile)
@@ -5495,12 +5496,12 @@ class RecoverCardTests(CardCase):
 
         census_a = {
             'down': False, 'runtime': 'rt-drain-1', 'count': 2,
-            'names': ['the Pod coordinator dev', 'shell /home/j3w1'],
+            'names': ['the Pod coordinator dev', f'shell {adm.c.HOME}'],
             'digest': 'sha256:' + '1' * 64,
         }
         census_b = {
             'down': False, 'runtime': 'rt-drain-1', 'count': 3,
-            'names': ['the Pod coordinator dev', 'shell /home/j3w1', 'new worker'],
+            'names': ['the Pod coordinator dev', f'shell {adm.c.HOME}', 'new worker'],
             'digest': 'sha256:' + '2' * 64,
         }
         pod_state = {'paused': {}, 'drained': {}}
@@ -5543,7 +5544,7 @@ class RecoverCardTests(CardCase):
             row = self.requests.get(prop['card'])
             self.assertTrue(decisions.is_drain_confirm(row))
             self.assertTrue(decisions.is_recover_confirm(row))
-            self.assertIn('Live sessions ending (2): the Pod coordinator dev, shell /home/j3w1', row['question'])
+            self.assertIn(f'Live sessions ending (2): the Pod coordinator dev, shell {adm.c.HOME}', row['question'])
             self.assertIn('Session plan digest: ' + census_a['digest'], row['question'])
 
             # If live sessions change before Approve delivery, admission refuses with card_changed.
@@ -5886,12 +5887,12 @@ class RecoverCardTests(CardCase):
         import om_orca_maintenance as om
         import om_telegram_relay as telegram
 
-        names = [f'Claude in recover-tab-{i:03d} (issue-{4000 + i} /home/j3w1/worktrees/os/rec-{i:03d})' for i in range(1, 86)]
+        names = [f'Claude in recover-tab-{i:03d} (issue-{4000 + i} {adm.c.HOME}/worktrees/os/rec-{i:03d})' for i in range(1, 86)]
         census_a = {
             'down': False, 'runtime': 'rt-rec-85', 'count': len(names), 'names': names,
             'digest': st.digest({'down': False, 'runtime': 'rt-rec-85', 'invocation': 'inv-rec-85', 'sessions': names}),
         }
-        drifted_names = names + ['shell /home/j3w1/extra']
+        drifted_names = names + [f'shell {adm.c.HOME}/extra']
         census_b = {
             'down': False, 'runtime': 'rt-rec-85', 'count': len(drifted_names), 'names': drifted_names,
             'digest': st.digest({'down': False, 'runtime': 'rt-rec-85', 'invocation': 'inv-rec-85', 'sessions': drifted_names}),

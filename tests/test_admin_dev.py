@@ -590,9 +590,9 @@ class InstallAdmissionTests(AdminCase, DevCase):
                 reads.append(request.full_url)
                 return FakeResponse(200, OWNER if len(reads) == 1 else {'visibility': 'private'}, {})
             self.assertEqual(reads, ['https://api.github.com/user',
-                                     'https://api.github.com/repos/j3w1/os'])
+                                     f'https://api.github.com/repos/{c.GITHUB_USER}/os'])
             self.assertEqual(request.get_method(), 'POST')
-            self.assertEqual(request.full_url, 'https://api.github.com/repos/j3w1/os/issues/2/comments')
+            self.assertEqual(request.full_url, f'https://api.github.com/repos/{c.GITHUB_USER}/os/issues/2/comments')
             self.assertIn('<!-- om-op:' + ident + ' -->', json.loads(request.data)['body'])
             return FakeResponse(201, {'id': 77}, {})
 
@@ -1007,7 +1007,7 @@ class FetchOverrideTests(unittest.TestCase):
                        'protocol.allow=never', 'protocol.https.allow=always', 'http.followRedirects=false',
                        'core.hooksPath=/dev/null', 'core.fsmonitor=false'):
             self.assertIn(pinned, o)
-        script = om_kit.fetch_argv('/home/j3w1/dev/os', as_root=False)[-3]
+        script = om_kit.fetch_argv(f'{c.HOME}/dev/os', as_root=False)[-3]
         self.assertIn(om_kit.UPSTREAM + ' +refs/heads/main:refs/heads/main', script)
         for setting in o:                                 # every override reaches the fetch itself
             self.assertIn(setting.split('=')[0], script)

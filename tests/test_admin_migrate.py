@@ -24,9 +24,9 @@ import om_telegram_relay as relay
 from test_secrets_admission import v3
 
 KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(32))).decode()
-EDGE = {'address': '198.51.100.50', 'host_key': KEY, 'user': 'j3w1'}
+EDGE = {'address': '198.51.100.50', 'host_key': KEY, 'user': adm.c.OWNER}
 ret = {'checkout': 'project.example.com', 'commit': 'a' * 40}
-OWNER = {'login': 'j3w1', 'github_id': 4242}
+OWNER = {'login': adm.c.OWNER, 'github_id': 4242}
 REGISTERED = ['project.example.com', 'os', 'pod']
 BOOTSTRAP = {'clientId': 'synthetic', 'clientSecret': 'synthetic'}
 #: /etc/om/admin.json as 3.2.1 wrote it.
@@ -35,7 +35,7 @@ POLICY_321 = {'schema_version': 1, 'repos': 'registered', 'extra_repos': [], 'ro
               'edge': EDGE, 'ret': ret}
 ACTIVATION = {'at': '2026-09-20T10:00:00+00:00', 'by': 'owner-ssh session 7', 'journal': 'a1b2c3d4e5f6',
               'release': {'version': '3.2.1', 'source_commit': 'b' * 40},
-              'gate_review': {'path': '/home/j3w1/evidence/os/issue-62/REVIEW.md', 'sha256': 'c' * 64}}
+              'gate_review': {'path': f'{adm.c.HOME}/evidence/os/issue-62/REVIEW.md', 'sha256': 'c' * 64}}
 
 
 def catalog_321():
@@ -140,7 +140,7 @@ class MigrateTests(Migration):
         records = rt.RoleRecords(self.store)
         records.root.mkdir(parents=True)
         for role, project, old in (('director', None, {'advisor_enabled': False}),
-                                   ('lead', 'project.example.com', {'advisor_enabled': False, 'advisor_choice': 'j3w1'}),
+                                   ('lead', 'project.example.com', {'advisor_enabled': False, 'advisor_choice': adm.c.OWNER}),
                                    ('lead', 'os', {'advisor_enabled': True}), ('lead', 'pod', {})):
             records.change(role, project, lambda r: None, create=dict(
                 rt.placement(role, project), schema=rt.SCHEMA, state='parked', **old))
@@ -223,7 +223,7 @@ class MigrateTests(Migration):
 
     def test_an_accepted_owner_is_never_replaced(self):
         self.install_321()
-        accepted = dict(POLICY_321, owner={'login': 'j3w1', 'github_id': 1111})
+        accepted = dict(POLICY_321, owner={'login': adm.c.OWNER, 'github_id': 1111})
         self.policy.write_text(json.dumps(accepted))
         self.migrate()
         self.assertEqual(json.loads(self.policy.read_text())['owner'], accepted['owner'])
@@ -347,8 +347,8 @@ class StoreChangeReportTests(Migration):
         cases = (
             ({'activation': ACTIVATION}, ['store setup', 'store activation key removed']),
             ({'activation': None}, ['store activation key removed']),
-            ({'activation': {}, 'setup': {'by': 'j3w1'}}, ['store activation key removed']),
-            ({'activation': ACTIVATION, 'setup': {'by': 'j3w1'}}, ['store activation key removed']),
+            ({'activation': {}, 'setup': {'by': adm.c.OWNER}}, ['store activation key removed']),
+            ({'activation': ACTIVATION, 'setup': {'by': adm.c.OWNER}}, ['store activation key removed']),
             ({'mode': 'observe-only'}, ['store mode']),
             ({'history': [{'number': n} for n in range(201)]}, ['store rewritten']),
         )
@@ -408,7 +408,7 @@ class MigrationFileContractTests(unittest.TestCase):
                 (root / unit).write_text('[Unit]\n')
             store = st.Store(root / 'store', root / 'instance')
             store.init()
-            store.update_state(lambda state: state.update(setup={'by': 'j3w1'}))
+            store.update_state(lambda state: state.update(setup={'by': adm.c.OWNER}))
             store.owner = 0  # root_owned below reports uid 0, so the state reader's owner check expects it too.
 
             def protected(path, **kwargs):

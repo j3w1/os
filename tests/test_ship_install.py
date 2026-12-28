@@ -160,7 +160,7 @@ class ShipCardProposalAndVerifierTests(ShipInstallCase):
         self.assertEqual(row['thread'], {'project': 'os', 'task': 'Director', 'route': 'standalone'})
         self.assertEqual(row['decision']['binding'], {'repo': 'j3w1/os', 'candidate': cand, 'base': self.base_sha})
         self.assertEqual(row['decision_seal'], st.digest(row['decision']))
-        for piece in ('j3w1/os', cand, self.base_sha, 'normal release gate', 'forge'):
+        for piece in ('j3w1/os', cand, self.base_sha, 'normal release gate', adm.c.DEV_HOST):
             self.assertIn(piece, row['question'])
         # Telegram rendering: two buttons only (Ship it / Decline), no follow-up buttons, card text includes bindings.
         shown = self.shown(row['id'])
@@ -690,7 +690,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         unspent_id = self.ship_propose(self.make_candidate({'VERSION': '5.0.4\n'}, branch='orca/rb-unspent'),
                                        client_ref='ship-rb-unspent')['card']
         self.tap(self.shown(unspent_id), option=0)
-        self.admin.stop('fixture', 'j3w1 stopped while Ship it mail pending')
+        self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped while Ship it mail pending')
         self.requests.retire(card2_id, 'closed')
         retired2 = self.requests.get(card2_id)
         self.assertEqual((retired2['state'], retired2['delivery'].get('invalidated')), ('unknown', 'closed'))
@@ -703,7 +703,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         with self.assertRaises(adm.Refusal) as stopped_err:
             self.ship_install(unspent_id, merge2, client_ref='unspent-during-stop')
         self.assertEqual(stopped_err.exception.code, 'stopped')
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
         # Readback also succeeds after Resume and after 24h expiry!
         self.now += decisions.SHIP_TAP_SECONDS + 120
         self.requests.update(card2_id, lambda r: r.update(state='expired'))
@@ -765,14 +765,14 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
                     if trigger == 'expire':
                         self.now += decisions.SHIP_TAP_SECONDS + 10
                     elif trigger == 'stop':
-                        self.admin.stop('fixture', 'j3w1 stopped after Caller 1 spend')
+                        self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped after Caller 1 spend')
                     else:
                         self.requests.update(approved['id'], lambda r: (
                             r.update(state='superseded'), r['delivery'].update(invalidated='superseded', final=True)))
                     c1_spent.set()
                     t2.join(10)
                 if trigger == 'stop':
-                    self.admin.resume('fixture', 'j3w1 resumed')
+                    self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
                 self.assertEqual(c2_errors, [])
                 self.assertEqual(len(c2_result), 1)
                 self.assertEqual((c2_result[0]['duplicate'], c2_result[0]['op']['id']), (True, first['op']['id']))
@@ -966,7 +966,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
 
         def stop_during_plan(*args, **kwargs):
             res = orig_verify(*args, **kwargs)
-            self.admin.stop('fixture', 'j3w1 stopped during plan')
+            self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped during plan')
             return res
 
         with patch.object(dev, 'verify_ship_merge', side_effect=stop_during_plan), \
@@ -975,7 +975,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual(raised.exception.code, 'stopped')
         self.assertEqual(self.card_ops(), [])
         self.assertNotIn('confirm_operation', self.requests.get(approved1['id']))
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
         with self.assertRaisesRegex(adm.Refusal, 'card_changed'):
             self.ship_install(approved1['id'], merge_sha, client_ref='after-resume')
 
@@ -986,7 +986,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         orig_start = self.admin._start
 
         def stop_before_start(op, cap, *args, **kwargs):
-            self.admin.stop('fixture', 'j3w1 stopped before start')
+            self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped before start')
             return orig_start(op, cap, *args, **kwargs)
 
         with patch.object(self.admin, '_start', side_effect=stop_before_start), \
@@ -996,7 +996,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual(self.launches(), [])
         op2 = self.store.read(self.requests.get(approved2['id'])['confirm_operation'])
         self.assertEqual(op2['state'], 'interrupted')
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
         retry2 = self.ship_install(approved2['id'], merge_sha, client_ref='stop-start-retry')
         self.assertEqual((retry2['duplicate'], retry2['op']['id'], retry2['op']['state']), (True, op2['id'], 'interrupted'))
 
@@ -1005,7 +1005,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         approved3 = self.ship_approve(cand, client_ref='ship-stop-cred')
         self.main_sha = merge_sha
         op3 = self.store.read(self.ship_install(approved3['id'], merge_sha, client_ref='stop-cred')['op']['id'])
-        self.admin.stop('fixture', 'j3w1 stopped before unit ran')
+        self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped before unit ran')
         with self.assertRaises(cred.Refused):
             cred.deliver(op3['steps'][0]['unit'], 'step', self.store)
         state_root = self.tmp / 'govr-state'
@@ -1015,12 +1015,12 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
                                                          'verdict': 'credential refused'}))
         settled3 = self.admin.settle(op3['id'], 1, service_result='exit-code', exit_status='1', state_root=state_root)
         self.assertEqual(settled3['state'], 'safely-stopped')
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
 
         # 4. Late Stop AFTER real credential delivery, BEFORE om_admin_exec.main entry:
         #    root entry refuses binding (not-dispatched), no candidate code runs, settles safely-stopped!
         _, _, op4, instr4 = prepare_delivered('ship-stop-entry', 805)
-        self.admin.stop('fixture', 'j3w1 stopped after credential delivery')
+        self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped after credential delivery')
         folder4 = state_root / (op4['id'][3:] + '-1')
         folder4.mkdir(parents=True)
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr4), \
@@ -1040,7 +1040,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual((res4['code'], res4['outcome']), ('binding', 'not-dispatched'))
         settled4 = self.admin.settle(op4['id'], 1, service_result='exit-code', exit_status='1', state_root=state_root)
         self.assertEqual(settled4['state'], 'safely-stopped')
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
 
         # 5. Late Stop DURING materialize_release, BEFORE om_kit.verify_tree (first candidate execution!):
         #    locked pre-verify check refuses binding, verify_tree & updater never run, settles safely-stopped!
@@ -1051,7 +1051,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         tree5.mkdir(parents=True)
 
         def mat_then_stop(*_args, **_kwargs):
-            self.admin.stop('fixture', 'j3w1 stopped before verify_tree')
+            self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped before verify_tree')
             return {'path': str(tree5), 'commit': merge_sha, 'source_tree': '0' * 40}
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr5), \
@@ -1072,7 +1072,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual((res5['code'], res5['outcome']), ('binding', 'not-dispatched'))
         settled5 = self.admin.settle(op5['id'], 1, service_result='exit-code', exit_status='1', state_root=state_root)
         self.assertEqual(settled5['state'], 'safely-stopped')
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
 
         # 6. Stop DURING real _protected candidate verification (om_kit.verify_tree):
         #    Before verify_tree launches, verification-start claim `step['verifying']` is recorded atomically under
@@ -1095,7 +1095,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
             self.assertTrue(step6.get('verifying'))
             self.assertFalse((folder6 / 'dispatch.json').exists())
             self.assertNotIn('dispatching', step6)
-            self.admin.stop('fixture', 'j3w1 stopped during candidate verification')
+            self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped during candidate verification')
             # Verification start alone MUST NOT convey finish policy (no too_late on cancel).
             self.assertNotIn('too_late', self.store.read(op6['id']).get('cancel') or {})
             return True, 'PASS'
@@ -1120,7 +1120,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual((res6['code'], res6['outcome']), ('binding', 'not-dispatched'))
         settled6 = self.admin.settle(op6['id'], 1, service_result='exit-code', exit_status='1', state_root=state_root)
         self.assertEqual(settled6['state'], 'safely-stopped')
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
 
         # 6b. Stop AFTER verify_tree succeeds and BEFORE _apply_from claims updater dispatch:
         #     `step['verifying']` is recorded, Stop occurs before updater claim -> updater refused, safely-stopped!
@@ -1133,7 +1133,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         def identity_then_stop(_path):
             self.assertTrue(self.store.read(op6b['id'])['steps'][0].get('verifying'))
             self.assertNotIn('dispatching', self.store.read(op6b['id'])['steps'][0])
-            self.admin.stop('fixture', 'j3w1 stopped after verify_tree before updater claim')
+            self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped after verify_tree before updater claim')
             self.assertNotIn('too_late', self.store.read(op6b['id']).get('cancel') or {})
             return None
 
@@ -1156,7 +1156,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertEqual((res6b['code'], res6b['outcome']), ('binding', 'not-dispatched'))
         settled6b = self.admin.settle(op6b['id'], 1, service_result='exit-code', exit_status='1', state_root=state_root)
         self.assertEqual(settled6b['state'], 'safely-stopped')
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
 
         # 7. Stop AFTER the actual post-verification/pre-updater locked dispatch claim (during updater _run):
         #    Both real _protected and real _apply_from execute; step['verifying'] and step['dispatching'] are
@@ -1185,7 +1185,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
             step7 = self.store.read(op7['id'])['steps'][0]
             self.assertTrue(step7.get('verifying'))
             self.assertTrue(step7.get('dispatching'))
-            self.admin.stop('fixture', 'j3w1 stopped after updater dispatch claim')
+            self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped after updater dispatch claim')
             return SimpleNamespace(returncode=0)
 
         with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr7), \
@@ -1205,7 +1205,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
         self.assertIn('too_late', self.store.read(op7['id']).get('cancel') or {})
         settled7 = self.admin.settle(op7['id'], 1, service_result='success', exit_status='0', state_root=state_root)
         self.assertEqual(settled7['state'], 'completed-after-cancel')
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
 
         # 7b. Direct updater dispatch claim without prior verification-start claim refuses!
         _, _, op7b, instr7b = prepare_delivered('ship-no-verify-before-dispatch', 8081)
@@ -1807,7 +1807,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
                 if reason_kind == 'stale':
                     self.now += decisions.SHIP_TAP_SECONDS + 1
                 else:
-                    self.admin.stop('fixture', 'j3w1 stopped before entry')
+                    self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped before entry')
                 folder = state_root / (op['id'][3:] + '-1')
                 folder.mkdir(parents=True)
                 with patch.object(executor, 'trusted_path'), patch.object(executor, 'credential', return_value=instr), \
@@ -1825,7 +1825,7 @@ class ShipSpendConcurrencyRetryAndStopTests(ShipInstallCase):
                 settled = self.admin.settle(op['id'], 1, service_result='exit-code', exit_status='1', state_root=state_root)
                 self.assertIn(expected_fragment, settled['verdict'].lower())
                 if reason_kind == 'stop':
-                    self.admin.resume('fixture', 'j3w1 resumed')
+                    self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
 
         # Advisory 2: Expired delivered/unspent ship card displays truthfully both before and after expire(),
         # emits on owner.cards so Telegram re-edits the card, and still refuses post-merge install with card_stale.
@@ -3759,12 +3759,12 @@ class PublishedReleaseShipInstallTests(ShipInstallCase):
 
         # Stop refuses admission and spends nothing.
         proposer = copy.deepcopy(self.requests.get(approved['id'])['decision']['proposer'])
-        self.admin.stop('fixture', 'j3w1 stopped before install')
+        self.admin.stop('fixture', f'{card_fixtures.OWNER_NAME} stopped before install')
         with self.assertRaises(adm.Refusal) as stop_err:
             self.ship_install(approved['id'], self.squash_sha, client_ref='refuse-stop')
         self.assertEqual(stop_err.exception.code, 'stopped')
         self.assertNotIn('confirm_operation', self.requests.get(approved['id']))
-        self.admin.resume('fixture', 'j3w1 resumed')
+        self.admin.resume('fixture', f'{card_fixtures.OWNER_NAME} resumed')
 
         # Old checkout-format card created before update is refused clearly on a release host.
         old_decision = {
