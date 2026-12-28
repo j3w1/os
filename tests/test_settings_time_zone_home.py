@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -230,6 +231,61 @@ class DisplayTimeTests(unittest.TestCase):
                          'If the card has been answered, closed or replaced since then, no action is needed. '
                          'Otherwise, check whether j3w1 received it. If it did not arrive and is still needed, use a new revision.')
 
+    def test_parked_mailbox_recovers_legacy_and_saved_clock_without_resending(self):
+        from om_admin_fam_pod import SERVICE_SENDER, request_id
+
+        words = 'Please check the queue'
+        stamp = int(dt.datetime(2026, 1, 15, 18, 2, tzinfo=dt.timezone.utc).timestamp())
+        msg = dict(kind='message', update_id=10, message_id=11, forwarded=False, via_bot=False,
+                   owner_words=words, text_sha256=hashlib.sha256(words.encode()).hexdigest(), date=stamp)
+        req = dict(action='prefix', update_id=10, message_id=11, identity='ok', default_director=True,
+                   ingress=dict(ok=True, message=msg))
+        run = 'run_123456789abc'
+        rid = request_id('tg:10:11', 'prefix-handover', SERVICE_SENDER)
+        runtime = dict(runtimeId='fixture')
+        with (tempfile.TemporaryDirectory() as tmp, configured('Europe/Berlin'),
+              patch('om_admin_fam_pod.Native') as native,
+              patch.object(results, '_target_role_run', return_value=(None, 'os')),
+              patch.object(results, '_parked_director_mailbox', return_value=({'run': run}, 'fixture')),
+              patch.object(results.st, 'admission_lock'), patch.object(roles, 'RoleRecords') as records):
+            admin = SimpleNamespace(store=SimpleNamespace(root=Path(tmp)), registered=[])
+            records.return_value.get_locked.return_value = {'run': run}
+            orca = native.return_value.orca
+            orca.side_effect = TimeoutError('reply lost')
+            self.assertFalse(results.relay_work(admin, req, {'kind': 'relay'})['ok'])
+            orca.assert_called_once()
+            self.assertEqual(orca.call_args.args[:2], ('orchestration', 'send'))
+            self.assertIn(rid, orca.call_args.args)
+            body = next(arg.removeprefix('--body=') for arg in orca.call_args.args if arg.startswith('--body='))
+            self.assertTrue(body.endswith('\nTelegram sent Jan 15, 19:02.'))
+            base = body.rsplit('\n', 1)[0]
+            legacy = base + '\nTelegram sent Jan 16, 02:02 China time.'
+            orca.reset_mock(side_effect=True)
+            saved = dict(id='msg_123456789abc', from_handle=SERVICE_SENDER, to_handle='run:' + run, run_id=run,
+                         subject='CE owner handover (tg:10)', body=body)
+            receipt = dict(requestId=rid, method='orchestration.send', state='completed', receipt=dict(message=saved))
+
+            def retry(*, meta=runtime, request=rid, **changes):
+                orca.return_value = dict(ok=True, _meta=meta, result=dict(
+                    receipt, requestId=request, receipt=dict(message=dict(saved, **changes))))
+                return results.relay_work(admin, dict(req, prior_attempt=True), {'kind': 'relay'})
+
+            with configured('America/New_York'):
+                self.assertTrue(retry()['mailbox_only'])
+                self.assertFalse(retry(body=legacy)['ok'])
+                self.assertFalse(retry(to_handle='run:run_aaaaaaaaaaaa', run_id='run_aaaaaaaaaaaa')['ok'])
+            # No render record exists for attempts made by the previous release.
+            admin.store.root = Path(tmp) / 'old'
+            saved['body'] = legacy
+            self.assertTrue(retry()['mailbox_only'])
+            for bad in (dict(body=legacy + ' '), dict(body=legacy.replace('02:02', '02:03')),
+                        dict(request='wrong'), dict(meta={}), dict(run_id='run_aaaaaaaaaaaa'),
+                        dict(subject='wrong'), dict(from_handle='wrong')):
+                self.assertFalse(retry(**bad)['ok'])
+            for call in orca.call_args_list:
+                self.assertEqual(call.args, ('orchestration', 'request-show', '--request', rid, '--environment', 'local'))
+                self.assertFalse(call.kwargs.get('write'))
+
     def test_policy_templates_keep_default_bytes_and_name_other_zones(self):
         for path, text in (('AGENTS.md', 'short China times'), ('roles/director.md', '09:00 and 21:00 China')):
             raw = (support.ROOT / 'kit/templates' / path).read_bytes()
@@ -248,7 +304,220 @@ class DisplayTimeTests(unittest.TestCase):
             self.assertEqual(fmt.display_tz().key, 'Asia/Shanghai')
 
 
+class CalendarHistoryTests(unittest.TestCase):
+    def poll(self, root, at, *providers):
+        limits = {name: dict(status='ok', updatedAt=int(at * 1000),
+                             weekly=dict(usedPercent=20, windowMinutes=10080,
+                                         resetsAt=int((at + 86400) * 1000))) for name in providers}
+        with patch.object(quota, '_read_clock', return_value=lambda: at):
+            result = quota.read_quota(now=at, state_dir=root, force_refresh=True,
+                                      runner=lambda: dict(ok=True, result=dict(rateLimits=limits)))
+        self.assertTrue(result['ok'])
+
+    def test_legacy_quota_history_survives_append_and_zone_change(self):
+        old = dt.datetime(2026, 1, 15, 1, 5, tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp()
+        point = dict(used_percent=10, updated_at=old, resets_at=old + 86400)
+        row = dict(hour='2026-01-15T01', day='2026-01-15', sampled_at=old,
+                   pools={'codex': point}, fable_weekly=None)
+        with tempfile.TemporaryDirectory() as tmp, configured('Europe/Berlin'):
+            path = Path(tmp) / quota.HISTORY_NAME
+            path.write_text(json.dumps(dict(schema='ce-orca-quota-history/v1', samples=[row])))
+            daily = quota.read_daily_usage(now=old, state_dir=tmp)
+            self.assertEqual(daily['days'][0]['first_hour'], '2026-01-14T18')
+            self.poll(tmp, old + 3600, 'codex')
+            self.assertEqual(quota.read_daily_usage(now=old + 3600, state_dir=tmp)['sample_count'], 2)
+            with configured('America/New_York'):
+                self.poll(tmp, old + 7200, 'codex')
+                rows, error = quota._load_history(path)
+                self.assertIsNone(error)
+                self.assertEqual([r['sampled_at'] for r in rows], [old, old + 3600, old + 7200])
+                self.assertEqual(rows[0]['hour'], '2026-01-14T12')
+
+    def test_quota_partial_polls_keep_both_repeated_hours(self):
+        first = dt.datetime(2026, 10, 25, 2, 5, tzinfo=ZoneInfo('Europe/Berlin'))
+        second = first.replace(minute=30, fold=1)
+        with tempfile.TemporaryDirectory() as tmp, configured('Europe/Berlin'):
+            self.poll(tmp, first.timestamp(), 'claude', 'codex')
+            self.poll(tmp, second.timestamp(), 'codex')
+            rows, error = quota._load_history(Path(tmp) / quota.HISTORY_NAME)
+            self.assertIsNone(error)
+            self.assertEqual([r['sampled_at'] for r in rows], [first.timestamp(), second.timestamp()])
+            self.assertNotIn('claude-max', rows[1]['pools'])
+            daily = quota.read_daily_usage(now=second.timestamp(), state_dir=tmp)
+            self.assertEqual(daily['sample_count'], 2)
+            self.assertEqual(daily['days'][0]['pools']['codex']['samples'], 2)
+            self.assertTrue(daily['days'][0]['pools']['claude-max']['partial_coverage'])
+
+    def test_local_token_days_and_costs_survive_both_clock_changes_and_aging(self):
+        for month, day, hour in ((3, 30, 0), (10, 25, 23)):
+            with self.subTest(month=month), configured('Europe/Berlin'), tempfile.TemporaryDirectory() as tmp:
+                event = dt.datetime(2026, month, day, hour, 30, tzinfo=fmt.display_tz())
+                home = Path(tmp)
+                folder = home / '.config/orca/codex-runtime-home/home/sessions' / event.strftime('%Y/%m/%d')
+                folder.mkdir(parents=True)
+                thread = '00000000-0000-0000-0000-000000000001'
+                path = folder / f'rollout-{event:%Y-%m-%dT%H-%M-%S}-{thread}.jsonl'
+                payload = dict(thread_id=thread, response_id='resp_new', model='gpt-6.2-sol',
+                               usage=dict(input_tokens=10000, output_tokens=2000, total_tokens=12000))
+                record = dict(type='token_usage_record', timestamp=event.isoformat(), payload=payload)
+                path.write_text(json.dumps(record) + '\n')
+                path.chmod(0o600)
+                os.utime(path, (event.timestamp(), event.timestamp()))
+                db = sqlite3.connect(':memory:')
+                self.addCleanup(db.close)
+                for age in (0, 7, 8):
+                    now = (event + dt.timedelta(days=age, minutes=1)).timestamp()
+                    if age == 7:
+                        # A second response finalized after the day aged out of the current week.
+                        with path.open('a') as stream:
+                            stream.write(json.dumps(dict(record, payload=dict(payload, response_id='late'))) + '\n')
+                        os.utime(path, (event.timestamp(), event.timestamp()))
+                    with patch.object(token_usage, 'time', SimpleNamespace(time=lambda: now, monotonic=lambda: 0)):
+                        usage, _ = token_usage.collect(db, home=home, owner=os.getuid(), now=now)
+                    days = [(d['date'], d['providers']['codex']) for d in usage['daily']
+                            if d['providers']['codex']['tokens']]
+                    self.assertEqual([day for day, _ in days], [event.date().isoformat()])
+                    if not age:
+                        total = usage['api_value']['total_usd']
+                        self.assertGreater(total, 0)
+                        self.assertEqual(next(p for p in usage['api_value']['providers']
+                                              if p['provider'] == 'codex')['tokens'], 12000)
+                    else:
+                        self.assertIsNone(usage['api_value']['total_usd'])
+                        self.assertFalse(days[0][1]['partial'])
+                    count = 2 if age else 1
+                    self.assertEqual((days[0][1]['tokens'], days[0][1]['usd']), (12000 * count, total * count))
+
+    def test_observations_install_receipts_and_digest_follow_fold_order(self):
+        edge = dict(address='example.test', user='example', host_key='fixture')
+        facts = dict(edge=edge, api_version=core.EDGE_API, capability='edge.health', hostname=None)
+        for minute in (50, 10):
+            with self.subTest(minute=minute), configured('Europe/Berlin'):
+                first = dt.datetime(2026, 10, 25, 2, minute, tzinfo=fmt.display_tz())
+                second = first.replace(minute=10, fold=1)
+                reads, installs = [], []
+                for i, at in enumerate((first, second), 1):
+                    ident, version, commit = f'op-{i:012d}', f'1.0.{i}', str(i) * 40
+                    state = 'succeeded' if i == 1 else 'failed'
+                    reads.append(dict(id=ident, capability='edge.health', state=state, plan=dict(facts=facts),
+                                      updated_at=at.isoformat(),
+                                      steps=[dict(state=state, native=dict(version=version, checks={}))]))
+                    release_info = dict(version=version, commit=commit)
+                    tx = dict(status='complete', source_sha=commit, to_version=version)
+                    installs.append(dict(id=ident, capability='dev.release.install', state='succeeded',
+                                         plan=dict(facts=release_info), history=[dict(state='succeeded', at=at.isoformat())],
+                                         steps=[dict(state='succeeded', native=dict(release=release_info, transaction=tx))],
+                                         **{'class': 'D'}))
+                dev = dict(state='ok', version='1.0.2', source_commit='2' * 40, manifest_digest='b' * 64)
+                for order in (reads, reads[::-1]):
+                    at, version, ident = status.gateway_reading(order, edge)
+                    self.assertEqual((at.timestamp(), version, ident), (second.timestamp(), None, None))
+                for order in (installs, installs[::-1]):
+                    current = status._release_history(dev, order)['current']['dev']
+                    self.assertEqual(current['record'], installs[1]['id'])
+                    prior = status._release_history(None, order)['history']['dev']
+                    self.assertEqual([row['version'] for row in prior], ['1.0.2', '1.0.1'])
+                slot = first.replace(hour=9, minute=0)
+                now = slot.timestamp()
+                data = dict(operations=installs[::-1], dev={})
+                with (patch.object(board, '_cached', return_value=({'work': []}, now)),
+                      patch.object(board, '_view_owner_cards', return_value={}),
+                      patch.object(board, 'Board') as steps,
+                      patch.object(status, 'Sources', return_value=data.get),
+                      patch.object(status, '_digest_host_items', return_value=[]),
+                      patch.object(status, '_digest_plans', return_value=[]),
+                      patch.object(status, '_digest_weekly_delivery', return_value=None),
+                      patch.object(status, 'scheduled_html') as render):
+                    steps.return_value.read.return_value = {'steps': []}
+                    status.scheduled_digest(SimpleNamespace(store=None), slot, now)
+                self.assertEqual([op['id'] for op in render.call_args.args[5]], [op['id'] for op in installs])
+                self.assertEqual([item['version'] for item in render.call_args.args[6]], ['1.0.1', '1.0.2'])
+
+    def test_quota_gaps_measure_elapsed_hours_across_both_clock_changes(self):
+        with configured('Europe/Berlin'):
+            for month, day, hours in ((3, 29, 2), (10, 25, 4)):
+                first = dt.datetime(2026, month, day, 1, 30, tzinfo=fmt.display_tz())
+                last = first.replace(hour=4)
+                rows = [dict(updated_at=t.timestamp(), resets_at=last.timestamp() + 86400, used_percent=10)
+                        for t in (first, last)]
+                series = quota._accumulate_series(rows, lambda row: row)
+                key = first.date().isoformat()
+                daily = dict(available=True, days=[dict(day=key, pools={'codex': series[key]})])
+                usage = projection.workboard_usage({}, daily, last.timestamp(), paused_agents=[], soft_drained_agents=[])
+                self.assertIn(f'no codex readings Sun 01:30 - Sun 04:30 ({hours} h)', ' '.join(usage['gaps']))
+
+    def test_closures_include_all_seven_local_dates_in_long_week(self):
+        with configured('Europe/Berlin'):
+            now = dt.datetime(2026, 10, 25, 23, 30, tzinfo=fmt.display_tz()).timestamp()
+            closed = dt.datetime(2026, 10, 19, 0, 10, tzinfo=fmt.display_tz()).astimezone(dt.timezone.utc)
+            repo = f'{core.GITHUB_USER}/os'
+            issue = dict(number=559, title='fixture', url=f'https://github.com/{repo}/issues/559',
+                         repository=dict(nameWithOwner=repo), closedAt=closed.isoformat())
+            with patch('om_admin_fam_pod.Native'):
+                source = status.Sources(SimpleNamespace(), now=now)
+            with patch.object(source, 'command', return_value={'total': 1, 'rows': [issue]}) as command:
+                data = dict(closed=source('closed'), dev={}, orca={})
+            self.assertIn(f'q=user:{core.GITHUB_USER} type:issue state:closed closed:>=2026-10-18',
+                          command.call_args.args[0])
+            snapshot = status.generate(lambda name: data.get(name, []), now=now)['board']
+            self.assertEqual(snapshot['closed_7d']['by_project'], {'os': 1})
+            page = dict(build=[{}], work=board._page_work(snapshot['work'], {}), steps=[], agents=[])
+            self.assertEqual(board.now_page(page, now)['build'][0]['now_only']['counts']['closed7'], 1)
+
+
 class ConfiguredHomeTests(unittest.TestCase):
+    def test_separate_home_device_is_scanned_once_and_fenced_on_remount(self):
+        home = Path('/srv/users/alex')
+        now = dt.datetime(2026, 1, 15, 4, tzinfo=ZoneInfo('Europe/Berlin')).timestamp()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, 'HOME', home), configured('Europe/Berlin'):
+            info = Path(tmp) / 'mountinfo'
+            roots = {'/': Path(tmp) / 'root', '/boot': Path(tmp) / 'boot', '/srv': Path(tmp) / 'srv'}
+            for root in roots.values():
+                root.mkdir()
+            dev = roots['/srv'].stat().st_dev
+            root_dev, boot_dev = dev + 1, dev + 2
+            devices = {'/': root_dev, '/home': root_dev, '/boot': boot_dev, '/srv': dev, str(home): dev}
+            work = roots['/srv'] / 'users/alex/dev'
+            work.mkdir(parents=True)
+            (work / 'file').write_bytes(b'x' * 8192)
+
+            def disks(mount_id):
+                info.write_text(f'1 0 {os.major(root_dev)}:{os.minor(root_dev)} / / rw - ext4 root rw\n'
+                                f'2 1 {os.major(boot_dev)}:{os.minor(boot_dev)} / /boot rw - ext4 boot rw\n'
+                                f'{mount_id} 1 {os.major(dev)}:{os.minor(dev)} / /srv rw - ext4 data rw\n')
+                return monitor.collect_disk_usage(
+                    boot_id='boot', mountinfo_path=info, stat=lambda p: SimpleNamespace(st_dev=devices[str(p)]),
+                    statvfs=lambda p: SimpleNamespace(f_blocks=100, f_bavail=80, f_frsize=4096))
+
+            def run(*, mount_specs, aliases, **kwargs):
+                specs = [dict(sp, path=str(roots[sp['mount']])) for sp in mount_specs]
+                return monitor.collect_space_scan(mount_specs=specs, aliases=aliases, now=now)
+
+            runner = Mock(side_effect=run)
+            service = monitor.Monitor(space_scan_runner=runner)
+            state = {}
+            scan = service._resolve_space_scan(state, disks(3), now)
+            self.assertEqual(scan['mount'], '/srv')
+            self.assertEqual([row['path'] for row in scan['files']], ['~/dev/file'])
+            specs = runner.call_args.kwargs['mount_specs']
+            self.assertEqual([sp['mount'] for sp in specs], ['/', '/boot', '/srv'])
+            self.assertEqual([sp['owner_home_rel'] for sp in specs], [None, None, 'users/alex'])
+            self.assertTrue(service._resolve_space_scan(state, disks(3), now + 1)['available'])
+            self.assertEqual(service._resolve_space_scan(state, disks(4), now + 2)['reason'], 'filesystem_changed')
+            devices[str(home)] = boot_dev
+            self.assertEqual(service._resolve_space_scan(state, disks(4), now + 3)['reason'], 'unknown_identity')
+            runner.assert_called_once()
+
+    def test_home_on_root_keeps_personal_dev_and_var_directories(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, 'HOME', Path(tmp) / 'srv/users/alex'):
+            for folder in ('dev', 'var/lib/containers', '.local/share/containers'):
+                path = core.HOME / folder
+                path.mkdir(parents=True)
+                (path / 'file').write_bytes(b'x' * 8192)
+            scan = monitor.collect_space_scan()
+            self.assertEqual(scan['mount'], '/')
+            self.assertEqual({row['path'] for row in scan['files']}, {'~/dev/file', '~/var/lib/containers/file'})
+
     def test_mount_selection_and_owner_summary(self):
         for home, aliases, mount, rel in (
             ('/home/j3w1', {}, '/home', 'j3w1'),

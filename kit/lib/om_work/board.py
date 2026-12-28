@@ -151,6 +151,13 @@ def _recent_settlement(now, when):
     return when is not None and 0 <= now - when <= DONE_DAYS * 86400
 
 
+def closure_cutoff(now):
+    """Cover both the rolling done lane and the seven local dates counted by Now."""
+    tz = display_tz()
+    first = dt.datetime.fromtimestamp(now, tz).date() - dt.timedelta(days=DONE_DAYS - 1)
+    return min(now - DONE_DAYS * 86400, dt.datetime.combine(first, dt.time.min, tz).timestamp())
+
+
 def _closed_operation(row):
     return row.get('lane') == 'done' and st.OP_ID.fullmatch(str(row.get('id'))) is not None
 
@@ -2067,11 +2074,12 @@ def _project(read, data, edge, now, gaps, previous, silent_proofs):
     closed_incomplete = len(closed) >= status.CLOSED_ISSUE_LIMIT or 'GitHub closed issues: unknown' in gaps
     open_issues = {ident.casefold(): ident for ident in github_issues}
     tz = display_tz()
+    cutoff = closure_cutoff(now)
     for item in closed:
         when = _seconds(item.get('closedAt')) if isinstance(item, dict) else None
         if when is None or when > now or not owned_issue(item):
             closed_incomplete = True
-        elif now - when <= DONE_DAYS * 86400:
+        elif when >= cutoff:
             repo = _repo(item['repository']['nameWithOwner'])
             overlap = open_issues.get((repo + '#' + str(item.get('number'))).casefold())
             if overlap is not None:

@@ -952,18 +952,21 @@ def workboard_usage(quota_snapshot: dict | None, daily_usage: dict | None, now: 
         usage['gaps'].append('Daily quota chart: overnight cross-midnight steps are omitted rather than guessed')
     if any(d.get('negative_step') for d in per_day):
         usage['gaps'].append('Daily quota chart: same-window utilization drops are omitted as ambiguous intervals')
-    runs: dict[tuple[str, str], list[str]] = {}
+    runs: dict[tuple[dt.datetime, dt.datetime, int], list[str]] = {}
     for d in per_day:
         for key, spans in (d.get('gap_spans') or {}).items():
             label = next(pool for k, pool in _DAILY_SERIES if k == key)
             for start, end in spans:
-                if label not in runs.setdefault((start[:16], end[:16]), []):
-                    runs[(start[:16], end[:16])].append(label)
-    for (start, end), labels in sorted(runs.items())[-3:]:
-        first, last = dt.datetime.fromisoformat(start), dt.datetime.fromisoformat(end)
+                # Group providers reporting in the same minute, retaining both UTC offsets.
+                first, last = dt.datetime.fromisoformat(start), dt.datetime.fromisoformat(end)
+                hours = round((last - first).total_seconds() / 3600)
+                labels = runs.setdefault((first.replace(second=0), last.replace(second=0), hours), [])
+                if label not in labels:
+                    labels.append(label)
+    for (first, last, hours), labels in sorted(runs.items())[-3:]:
         usage['gaps'].append(
             f'Daily quota chart: no {" and ".join(labels)} readings {first:%a %H:%M} - {last:%a %H:%M}{zone_suffix()} '
-            f'({round((last - first).total_seconds() / 3600)} h); shown as a gap, never as zero or one long interval')
+            f'({hours} h); shown as a gap, never as zero or one long interval')
     if any(d.get('reset_ambiguity') for d in per_day):
         usage['gaps'].append('Daily quota chart: shifted reset timestamps before expiry are omitted as ambiguous intervals')
     return usage

@@ -1254,7 +1254,7 @@ def _update_daily_history(db, week_keys, today_key, week_daily, measured_provide
 
 
 _DAILY_EVENT_SELECT = '''
-    SELECT CAST((at - ?) / 86400 AS INTEGER) AS day_idx, provider,
+    SELECT provider,
            sum(tokens),
            sum(CASE WHEN nano_usd IS NOT NULL THEN tokens ELSE 0 END),
            sum(COALESCE(nano_usd, 0)),
@@ -1266,8 +1266,8 @@ _DAILY_EVENT_SELECT = '''
            sum(CASE WHEN fresh_tokens IS NOT NULL AND output_tokens IS NOT NULL
                          AND cache_read_tokens IS NOT NULL AND cache_write_tokens IS NOT NULL
                     THEN 1 ELSE 0 END)
-    FROM events WHERE {where}
-    GROUP BY day_idx, provider
+    FROM events WHERE at >= ? AND at < ? AND at <= ?
+    GROUP BY provider
 '''
 
 
@@ -1299,7 +1299,6 @@ def collect(db, *, home, owner, now, registered=(), budget=MAX_BYTES, worktrees=
     today_midnight = _china_midnight(now)
     today_date = today_midnight.date()
     week_floor = (today_midnight - timedelta(days=WEEK_DAYS - 1)).timestamp()
-    daily_floor = (today_midnight - timedelta(days=DAILY_DAYS - 1)).timestamp()
     week_keys = [(today_date - timedelta(days=offset)).isoformat() for offset in range(WEEK_DAYS - 1, -1, -1)]
     week_floor_date = week_keys[0]
     today_key = week_keys[-1]
@@ -1376,34 +1375,30 @@ def collect(db, *, home, owner, now, registered=(), budget=MAX_BYTES, worktrees=
             GROUP BY provider, project, worktree, model, nano_usd IS NULL, events.file
         ''', (week_floor, now)).fetchall()
         week_daily = {}
-        for row in db.execute(
-            _DAILY_EVENT_SELECT.format(where='at BETWEEN ? AND ?'),
-            (week_floor, week_floor, now),
-        ):
-            day_idx, provider = row[0], row[1]
-            if provider in PROVIDERS and 0 <= day_idx < WEEK_DAYS:
-                week_daily[(week_keys[int(day_idx)], provider)] = row[2:]
-        # Persist any retained codex/agy events before week_floor (including late finalized events
-        # on an already-complete local day) so counts advance idempotently and survive pruning.
-        for row in db.execute(
-            _DAILY_EVENT_SELECT.format(where='at >= ? AND at < ?'),
-            (daily_floor, daily_floor, week_floor),
-        ):
-            day_idx, provider = row[0], row[1]
-            if provider in PROVIDERS and 0 <= day_idx < DAILY_DAYS - WEEK_DAYS:
-                day_key = (today_date - timedelta(days=DAILY_DAYS - 1 - int(day_idx))).isoformat()
-                day_start = daily_floor + int(day_idx) * 86400
+        # Indexed, disjoint local days. Consecutive midnights can be 23 or 25 hours apart.
+        for offset in range(DAILY_DAYS - 1, -1, -1):
+            midnight = today_midnight - timedelta(days=offset)
+            day_key = midnight.date().isoformat()
+            day_start = midnight.timestamp()
+            day_end = (midnight + timedelta(days=1)).timestamp()
+            for provider, *stats in db.execute(_DAILY_EVENT_SELECT, (day_start, day_end, now)):
+                if provider not in PROVIDERS:
+                    continue
+                if offset < WEEK_DAYS:
+                    week_daily[(day_key, provider)] = stats
+                    continue
+                # Preserve late finalized codex/agy events as they age out of the current week.
                 prev = db.execute(
                     'SELECT tokens, priced_tokens, partial FROM daily_history WHERE day = ? AND provider = ?',
                     (day_key, provider),
                 ).fetchone()
                 if (prev is None
-                        or row[2] > prev[0]
-                        or (row[2] == prev[0] and (prev[2] == 1 or (prev[1] == 0 and row[3] > 0)))):
-                    row_partial = int(provider in scan.partial or row[9] > 0 or retention_floors[provider] > day_start)
+                        or stats[0] > prev[0]
+                        or (stats[0] == prev[0] and (prev[2] == 1 or (prev[1] == 0 and stats[1] > 0)))):
+                    row_partial = int(provider in scan.partial or stats[7] > 0 or retention_floors[provider] > day_start)
                     db.execute(
                         'INSERT OR REPLACE INTO daily_history VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        (day_key, provider, *row[2:], row_partial),
+                        (day_key, provider, *stats, row_partial),
                     )
         observed_week = {row[0] for row in rows if row[4]}
         history_providers = {
