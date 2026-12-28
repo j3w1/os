@@ -172,13 +172,14 @@ def status_model() -> dict:
     ops = operations(store)
     setup = state.get('setup') or {}
     initialised = store.meta_path.exists()
+    foreign = store.foreign() if initialised else False
     unknown = [row(op) for op in ops if op.get('state') == 'unknown']
     return {'source': 'store', 'readable': True, 'initialised': initialised,
-            'foreign': store.foreign() if initialised else False, 'ready': bool(setup),
+            'foreign': foreign, 'ready': bool(setup),
             'setup': {k: setup.get(k) for k in ('release', 'at', 'by') if k in setup} or None,
             'mode': state.get('mode'), 'epoch': state.get('epoch'),
             'monitoring': (state.get('monitoring') or {}).get('state'),
-            'installs': st.installs_display(state), 'operations': counts(ops),
+            'installs': 'off' if foreign else st.installs_display(state), 'operations': counts(ops),
             'unknown': unknown, 'history': [h for h in state.get('history', []) if h.get('field') == 'mode'][-5:]}
 
 
@@ -373,6 +374,8 @@ def installs(target, do_apply) -> int:
     need_root('installs')
     store = _store()
     state = store.state()
+    if target == 'on' and store.foreign():
+        raise Refused('Store is foreign (restored or copied); installs cannot be turned on.')
     if target == 'on' and state.get('mode') != 'normal':
         raise Refused('Administration is stopped; resume before turning installs on.')
     if not do_apply:

@@ -595,6 +595,7 @@ class Store:
         diagnostic = self.root / ('control-epoch.json.broken.' + secrets.token_hex(12))
         write_atomic(diagnostic, raw_witness)
         result['diagnostic'] = diagnostic
+        state = {k: v for k, v in state.items() if k != 'installs'}
         state = dict(state, mode='stopped', epoch=epoch,
                      history=(state.get('history') or []) + [{'at': c.iso_now().isoformat(), 'field': 'mode', 'by': by,
                               'epoch': epoch, 'from': 'repaired', 'to': 'stopped',
@@ -765,13 +766,16 @@ class Store:
         """Turn automatic OS installs on or off. Turning on requires normal mode; turning off always works."""
         if value not in ('on', 'off'):
             raise StoreError('Unknown installs setting: ' + str(value))
-        if not isinstance(by, str) or not by:
+        allowed_by = ('owner-ssh',) if value == 'on' else ('root', 'owner-ssh')
+        if not isinstance(by, str) or by not in allowed_by:
             raise StoreError('Installs setting requires a fixed proof word.')
         when = time.time() if now is None else now
         if type(when) not in (int, float) or not (0 <= when < float('inf')):
             raise StoreError('Installs timestamp must be a finite non-negative number.')
 
         def mutate(state):
+            if value == 'on' and self.foreign():
+                raise StoreError('Store is foreign (restored or copied); installs cannot be turned on.')
             if value == 'on' and state['mode'] != 'normal':
                 raise StoreError('Administration is stopped; resume before turning installs on.')
             before = 'on' if installs_on(dict(state, mode='normal')) else 'off'
@@ -1132,7 +1136,7 @@ class Store:
         view = {'schema': SCHEMA, 'mode': state.get('mode'), 'epoch': state.get('epoch'),
                 'ready': bool(setup), 'setup_at': setup.get('at'),
                 'monitoring': (state.get('monitoring') or {}).get('state'),
-                'installs': installs_display(state), 'operations': counts,
+                'installs': 'off' if self.foreign() else installs_display(state), 'operations': counts,
                 'updated_at': c.iso_now().isoformat()}
         try:
             self.pub.mkdir(mode=0o755, parents=True, exist_ok=True)
