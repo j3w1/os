@@ -1208,6 +1208,184 @@ class ParserTests(unittest.TestCase):
             self.parse('restore', '--import', '/x', '--target', 'elsewhere')
 
 
+#: ssh and scp as the script calls them: each hands its words to the test, which answers as the server.
+CALL = """#!/usr/bin/python3 -I
+import json, os, pathlib, socket, sys
+with socket.socket(socket.AF_UNIX) as s:
+    s.connect(str(pathlib.Path(sys.argv[0]).with_name('answer')))
+    s.sendall(json.dumps([pathlib.Path(sys.argv[0]).name, os.getcwd(), *sys.argv[1:]]).encode() + b'\\n')
+    reply = json.loads(s.makefile().readline())
+sys.stdout.write(reply['out'])
+sys.stderr.write(reply['err'])
+sys.exit(reply['rc'])
+"""
+
+
+@unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the read-back tests')
+class ReadBackScriptTests(RecoveryRepoCase):
+    """Export-HermesRestore.ps1 -ReadBack in real PowerShell, with real git, LFS and age, an invented key and an
+    invented copy. Only ssh and scp are stand-ins, answered by the server's own code. This does not show Windows
+    itself, its ssh client, the owner's key or the size of a real copy."""
+
+    prepare_unit, tree, run_import = ImportTests.unit, ImportTests.tree, ImportTests.run_import
+
+    def setUp(self):
+        pwsh = os.environ.get('CE_PWSH') or shutil.which('pwsh')
+        if not pwsh:
+            self.skipTest('pwsh unavailable; the read-back script was not run (set CE_PWSH)')
+        super().setUp()
+        self.pwsh, self.units, self.calls, self.break_at = pwsh, [], [], {}
+        import ce_hermes_update as upd
+        e = self.stack.enter_context
+        e(patch.object(hp, 'STATE', self.base / 'state'))
+        e(patch.object(hp, 'DEPLOY_KEY', self.base / 'owner.key'))
+        e(patch.object(hp, 'read_settings', side_effect=lambda: self.settings))
+        e(patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())))
+        e(patch.object(upd, 'as_hermes', side_effect=self.prepare_unit))
+        self.tools, self.pc = self.base / 'tools', self.base / 'pc'
+        self.tools.mkdir()
+        self.pc.mkdir()
+        for name in ('ssh', 'scp'):
+            (self.tools / name).write_text(CALL)
+            (self.tools / name).chmod(0o700)
+
+    def server(self, words):
+        """One ssh or scp call, answered as the server would: (exit code, output, error)."""
+        name, cwd, *args = words
+        if name == 'scp':
+            quiet, source, target = args
+            self.assertEqual((quiet, target.split(':')[0]), ('-q', 'dev-server'))
+            self.calls.append('scp ' + source)
+            shutil.copyfile(pathlib.Path(cwd) / source, target.split(':', 1)[1])
+            return 0, '', ''
+        self.assertEqual(args[:2], ['-T', 'dev-server'])
+        self.assertEqual(len(args), 3)
+        command = args[2]
+        self.assertTrue(command.isascii() and '"' not in command and '\r' not in command and '\n' not in command, command)
+        self.calls.append(command)
+        for text, action in self.break_at.items():
+            if text in command:
+                changed = action(command)
+                if changed is not None:
+                    return changed
+        if command == 'sudo -n omctl host hermes restore --import-prepare':
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                return pr.import_prepare(), out.getvalue(), ''
+        if command.startswith('sudo '):
+            before, folder, *after = command.partition('--import ')[0], *command.partition('--import ')[2].split()
+            self.assertEqual((before, after), ('sudo -n omctl host hermes restore ', ['--target', 'scratch']), 'a preview only')
+            try:
+                code, out = self.run_import(folder, apply=False)
+                return code, out, ''
+            except pr.Refused as error:
+                return 1, '', str(error) + '\n'
+        p = subprocess.run(['/bin/sh', '-c', command], capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+    def read_back(self):
+        import socket
+        import threading
+        settings = [w for w in pr.lfs_config('j3w1/private-state') if w != '-c']
+        env = {**os.environ, 'PATH': str(self.tools) + ':' + os.environ['PATH'], 'TMPDIR': str(self.pc), 'HOME': str(self.pc),
+               'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_COUNT': str(len(settings)),
+               'POWERSHELL_TELEMETRY_OPTOUT': '1'}
+        for n, word in enumerate(settings):
+            env['GIT_CONFIG_KEY_' + str(n)], env['GIT_CONFIG_VALUE_' + str(n)] = word.split('=', 1)
+        result = {}
+        with socket.socket(socket.AF_UNIX) as door:
+            door.bind(str(self.tools / 'answer'))
+            door.listen()
+            door.settimeout(0.2)
+            self.process = subprocess.Popen(
+                [self.pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+                 str(ROOT / 'machines/windows/Export-HermesRestore.ps1'), '-ReadBack', '-Server', 'dev-server',
+                 '-Repository', 'j3w1/private-state', '-Url', 'file://' + str(self.bare),
+                 '-Identity', str(self.base / 'owner.key')],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+            waiting = threading.Thread(target=lambda: result.update(out=self.process.communicate(timeout=240)[0]))
+            waiting.start()
+            while waiting.is_alive():
+                try:
+                    line, _ = door.accept()
+                except TimeoutError:
+                    continue
+                with line:
+                    rc, out, err = self.server(json.loads(line.makefile().readline()))
+                    with contextlib.suppress(OSError):
+                        line.sendall(json.dumps({'rc': rc, 'out': out, 'err': err}).encode() + b'\n')
+        (self.tools / 'answer').unlink()
+        return self.process.returncode, result.get('out', '')
+
+    def folder(self):
+        return next(c for c in self.calls if c.startswith('mkdir ')).split()[1].rpartition('/')[0]
+
+    def assert_nothing_left(self, out):
+        self.assertFalse(os.path.lexists(self.folder()), out)
+        self.assertEqual([p.name for p in self.pc.iterdir() if 'hermes' in p.name], [], out)
+        self.assertFalse(st.RESTORE_TMP.exists())
+        self.assertFalse(pr.scratch_root().exists())
+
+    def test_one_command_reads_the_newest_backup_back(self):
+        live = self.tree(self.home)
+        code, out = self.read_back()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out.rstrip().splitlines()[-1], r'^PASSED: [1-9][0-9,]* files read back and compared$')
+        self.assertIn('ends by itself within 24 hours', out)
+        self.assertNotIn('AGE-SECRET-KEY', out)
+        for name in ('SOUL.md', 'state.db', 'sessions/saved'):
+            self.assertNotIn(name, out)
+        self.assertEqual([c for c in self.calls if 'rm -r' in c or ' apply' in c], [])
+        self.assertEqual(self.tree(self.home), live)
+        self.assert_nothing_left(out)
+
+    def test_a_failure_names_its_step_and_leaves_nothing(self):
+        def spoil(command):
+            part = pathlib.Path(command.split('--import ')[1].split()[0]) / 'payload/personal.tar.zst.age'
+            part.write_bytes(part.read_bytes()[:-1] + b'x')
+
+        def other_print(command):
+            return 0, 'Export SHA-256       ' + 'a' * 64 + '\n  Read back            3 files, 0 links and 1 databases, exactly as backed up\n', ''
+        for text, action, step in (('--target scratch', spoil, 'reading back on the server'),
+                                   ('--target scratch', other_print, 'reading back on the server'),
+                                   ('--import-prepare', lambda c: (1, '', 'sudo: a password is required\n'),
+                                    'asking the server for a one-time key'),
+                                   ('mktemp', lambda c: (0, '/home/x\n', ''), 'copying to the server')):
+            with self.subTest(step=step, action=getattr(action, '__name__', '')):
+                self.calls.clear()
+                self.break_at = {text: action}
+                code, out = self.read_back()
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.rstrip().splitlines()[-1], 'FAILED at: ' + step)
+                self.assertNotIn('PASSED', out)
+                self.assertNotIn('/home/x', ' '.join(self.calls), 'a folder this run did not make is never touched')
+                if any(c.startswith('mkdir ') for c in self.calls):
+                    self.assert_nothing_left(out)
+                self.assertEqual([p.name for p in self.pc.iterdir() if 'hermes' in p.name], [], out)
+
+    def test_a_file_that_is_not_ours_keeps_the_folder(self):
+        def lay(command):
+            (pathlib.Path(command.split('--import ')[1].split()[0]) / 'theirs').write_text('x')
+        self.break_at = {'--target scratch': lay}
+        code, out = self.read_back()
+        folder = pathlib.Path(self.folder())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([p.name for p in folder.iterdir()], ['theirs'], out)
+        self.assertIn(str(folder), out)
+
+    def test_an_abort_leaves_nothing(self):
+        import signal
+
+        def abort(command):
+            os.killpg(self.process.pid, signal.SIGINT)
+            return 130, '', ''
+        self.break_at = {'--target scratch': abort}
+        code, out = self.read_back()
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('PASSED', out)
+        self.assert_nothing_left(out)
+
+
 class ExportScriptTests(unittest.TestCase):
     """machines/windows/Export-HermesRestore.ps1 cannot run here (no pwsh); its contract with dev is checked
     from the text: what it writes is what read_export accepts, and the plaintext never reaches disk."""
