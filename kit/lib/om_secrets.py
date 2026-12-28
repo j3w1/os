@@ -404,7 +404,7 @@ def checked_placement_path(kind, path):
         raise Refusal('OS-managed credentials are never native placements.')
     if path == ORCA_TREE or path.startswith(ORCA_TREE + '/'):
         raise Refusal('Orca state is never a native placement.')
-    if not path.startswith('/home/' + OWNER + '/'):
+    if not path.startswith(str(_HOME) + '/'):
         raise Refusal('A native placement lives in the owner home.')
     if not PLACEMENT_PATHS[kind].fullmatch(path):
         raise Refusal('Path is not a reviewed location for this placement kind.')

@@ -873,6 +873,20 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         self.assertIsNotNone(om_secrets.PLACEMENT_PATHS['ssh-key'].fullmatch(f'{expected_home}/.ssh/id_ed25519'))
         self.assertIsNone(om_secrets.PLACEMENT_PATHS['gh-hosts'].fullmatch('/home/other/.config/gh/hosts.yml'))
         self.assertIsNone(om_secrets.PLACEMENT_PATHS['ssh-key'].fullmatch('/home/other/.ssh/id_ed25519'))
+        om_secrets.checked_placement_path('gh-hosts', f'{expected_home}/.config/gh/hosts.yml')
+        srv_home = Path('/srv/alex')
+        srv_re = re.escape(str(srv_home))
+        srv_paths = {
+            'gh-hosts': re.compile(srv_re + r'/\.config/gh/hosts\.yml\Z'),
+            'ssh-key': re.compile(srv_re + r'/\.ssh/id_[A-Za-z0-9_-]+\Z'),
+        }
+        with patch.object(om_secrets, '_HOME', srv_home), \
+                patch.object(om_secrets, 'ORCA_TREE', str(srv_home / '.orca')), \
+                patch.object(om_secrets, 'PLACEMENT_PATHS', srv_paths):
+            om_secrets.checked_placement_path('gh-hosts', '/srv/alex/.config/gh/hosts.yml')
+            om_secrets.checked_placement_path('ssh-key', '/srv/alex/.ssh/id_ed25519')
+            with self.assertRaises(om_secrets.Refusal):
+                om_secrets.checked_placement_path('gh-hosts', f'/home/{om_secrets.OWNER}/.config/gh/hosts.yml')
 
         fake_pw = SimpleNamespace(pw_name='j3w1')
         fake_ctx = {'euid': os.geteuid(), 'no_new_privileges': 0, 'mode': om_secrets.OWNER_MODES[0]}
