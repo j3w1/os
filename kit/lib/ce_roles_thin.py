@@ -343,6 +343,17 @@ def _is_selector_not_found(reply) -> bool:
     return code == 'selector_not_found'
 
 
+def _complete_local_worktree_for_path(wt, expected_path: str) -> bool:
+    """Return True only when an Orca `worktree show` row is a complete local record for `expected_path`."""
+    return (isinstance(wt, dict)
+            and wt.get('path') == expected_path
+            and wt.get('hostId') == 'local'
+            and isinstance(wt.get('id'), str) and bool(wt['id'])
+            and isinstance(wt.get('instanceId'), str) and bool(wt['instanceId'])
+            and isinstance(wt.get('isMainWorktree'), bool)
+            and (wt.get('isArchived') is None or isinstance(wt.get('isArchived'), bool)))
+
+
 def lead_parent(project: str | None = None, *, home=None, trees=None, repos=None) -> str:
     info = resolve_lead_parent(project, home=home, trees=trees, repos=repos)
     if info['problem']:
@@ -1574,10 +1585,10 @@ class Native:
         if row.get('role') != 'lead' or row.get('worktree') != placement('lead', project)['worktree']:
             raise ValueError('Only a lead in its reserved worktree is parented.')
         proj_dir = str(c.HOME / 'worktrees' / project / 'director') if project and project != 'os' else None
-        if trees is None and allow_director_move and proj_dir and not os.path.lexists(proj_dir):
+        if trees is None and proj_dir and not os.path.lexists(proj_dir):
             probe = self.orca('worktree', 'show', '--worktree', 'path:' + proj_dir)
             wt = (probe.get('result') or {}).get('worktree') if isinstance(probe, dict) and probe.get('ok') is True else None
-            if isinstance(wt, dict):
+            if _complete_local_worktree_for_path(wt, proj_dir):
                 trees = [wt]
             elif _is_selector_not_found(probe):
                 trees = []
@@ -1616,7 +1627,9 @@ class Native:
                                                  'parentWorktreeInstanceId'))
             keyed = (str(ws.get('childWorkspaceKey') or '').removeprefix('worktree:'), ws.get('childInstanceId'),
                      str(ws.get('parentWorkspaceKey') or '').removeprefix('worktree:'), ws.get('parentInstanceId'))
-            return native if native == keyed and wt.get('parentWorktreeId') == native[2] else None
+            return (native if native == keyed
+                    and wt.get('parentWorktreeId') == native[2]
+                    and wt.get('parentWorktreeInstanceId') in (None, native[3]) else None)
 
         parent = shown('path:' + parent_path, parent_path)
         child = shown('path:' + child_path, child_path)
@@ -1635,12 +1648,11 @@ class Native:
                 for old_path in replaceable_parent_paths:
                     old_reply = self.orca('worktree', 'show', '--worktree', 'path:' + old_path)
                     old_wt = (old_reply.get('result') or {}).get('worktree') if isinstance(old_reply, dict) and old_reply.get('ok') is True else None
-                    if isinstance(old_wt, dict):
-                        if (old_wt.get('hostId') == 'local' and old_wt.get('isMainWorktree') is False
-                                and old_wt.get('isArchived') is not True and old_wt.get('path') == old_path
-                                and cur_lineage[2:] == (old_wt.get('id'), old_wt.get('instanceId'))):
-                            allowed = True
-                            break
+                    if (_complete_local_worktree_for_path(old_wt, old_path)
+                            and old_wt['isMainWorktree'] is False and old_wt.get('isArchived') is not True
+                            and cur_lineage[2:] == (old_wt['id'], old_wt['instanceId'])):
+                        allowed = True
+                        break
                     elif (_is_selector_not_found(old_reply)
                             and old_path != global_dir and not os.path.lexists(old_path)
                             and isinstance(cur_lineage[2], str) and cur_lineage[2].endswith('::' + old_path)

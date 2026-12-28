@@ -4755,7 +4755,8 @@ class LeadParentTests(unittest.TestCase):
         self.assertEqual(self.parent_sets(native), [
             ('worktree', 'set', '--worktree', 'id:' + self.lead_row['id'], '--parent-worktree', 'id:' + self.dir_row['id'])])
         self.assertEqual([w[-1] for w, _ in native.calls if w[:2] == ('worktree', 'show')],
-                         [rt.lead_parent(), 'path:' + self.lead, 'id:' + self.lead_row['id']])   # readback last
+                         ['path:' + os.path.join(os.path.dirname(self.lead), 'director'),
+                          rt.lead_parent(), 'path:' + self.lead, 'id:' + self.lead_row['id']])   # readback last
         self.assertIn(('worktree', 'set', '--worktree', self.lead, '--display-name', '◆ Lead · pod', '--comment', '',
                        '--workspace-status', 'in-progress'), [w for w, _ in native.calls])   # item 4: name re-applied
 
@@ -12160,7 +12161,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             trees = [self.global_dir_row, self.acme_dir_row, self.acme_lead_row, acme_task, self.beta_lead_row]
             self.assertEqual(list(contract.sidebar_placement(trees, self.repos, home=self.home)), [])
 
-    def test_reconcile_moves_lead_both_ways_between_directors_only_and_keeps_other_parents(self):
+    def test_start_refuses_to_parent_lead_when_stale_project_director_row_remains(self):
         self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
         rows = {
             str(self.global_dir): self.global_dir_row,
@@ -12168,7 +12169,33 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             str(self.acme_lead): self.acme_lead_row,
         }
         with self._cfg_patch()[0], self._cfg_patch()[1]:
-            # Start acme lead while no project Director exists -> parented under os/director
+            native = self._native('acme', rows)
+            with patch('sys.stderr', new_callable=io.StringIO) as err1:
+                res1 = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                                    agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res1['code'], 'started')
+            self.assertIn('missing or not a plain directory', err1.getvalue())
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertEqual([w for w, _ in native.calls if w[:2] == ('worktree', 'set') and '--parent-worktree' in w], [])
+
+            # Already-running start recheck also warns and makes zero parent writes
+            native.calls.clear()
+            with patch('sys.stderr', new_callable=io.StringIO) as err2:
+                res2 = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                                    agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res2['code'], 'already_running')
+            self.assertIn('missing or not a plain directory', err2.getvalue())
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertEqual([w for w, _ in native.calls if w[:2] == ('worktree', 'set') and '--parent-worktree' in w], [])
+
+    def test_reconcile_moves_lead_both_ways_between_directors_only_and_keeps_other_parents(self):
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            # Start acme lead while project Director is truly absent (selector_not_found) -> parented under os/director
             native = self._native('acme', rows)
             res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
                                agent='claude', model='claude-sonnet-5-6', effort='medium')
@@ -12177,6 +12204,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
 
             # Now create acme's protected Director -> reconcile moves lead from os/director to acme/director
             self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+            rows[str(self.acme_dir)] = self.acme_dir_row
             rec1 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
             self.assertEqual(rec1['sidebar_parent'], 'set to acme Director')
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
@@ -12199,6 +12227,21 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                     {'role': 'lead', 'project': 'acme', 'worktree': str(self.acme_lead)},
                     allow_director_move=True, trees=[])
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+
+            # Incomplete successful worktree show reply (e.g. worktree={}) also fails closed (a3.2)
+            orig_orca = native.orca
+
+            def partial_orca(*words, write=False, timeout=30):
+                if words[:2] == ('worktree', 'show') and words[-1] == 'path:' + str(self.acme_dir):
+                    return {'ok': True, 'result': {'worktree': {}}}
+                return orig_orca(*words, write=write, timeout=timeout)
+
+            with patch.object(native, 'orca', side_effect=partial_orca), \
+                 patch('sys.stderr', new_callable=io.StringIO) as err_partial:
+                rec_partial = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_partial)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+            self.assertIn('did not prove whether acme Director exists', err_partial.getvalue())
 
             # Typed selector_not_found proves clean removal -> reconcile moves lead back to os/director
             rec2 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
@@ -12326,6 +12369,12 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     wt.default_parent('acme', standing_lead=True,
                                       native=lambda *a, **_k: {'worktree': dict(self.acme_dir_row)})
+                with self.assertRaises(ValueError):
+                    wt.default_parent('acme', standing_lead=True,
+                                      native=lambda *a, **_k: {'worktree': {}})
+                with self.assertRaises(ValueError):
+                    wt.default_parent('acme', standing_lead=True,
+                                      native=lambda *a, **_k: {'worktree': {**self.acme_dir_row, 'path': '/other'}})
                 sel_ok, _ = wt.default_parent(
                     'acme', standing_lead=True,
                     native=lambda *a, **_k: (_ for _ in ()).throw(names.MetadataError('absent', 'selector_not_found')))

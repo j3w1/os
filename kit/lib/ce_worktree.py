@@ -895,7 +895,7 @@ def default_parent(project, *, standing_lead=False, native=None) -> tuple:
             if role not in ('owner shell', 'director'):
                 raise ValueError('The caller cannot prepare a standing lead worktree.')
             import ce_core as core
-            from ce_roles_thin import lead_parent
+            from ce_roles_thin import _complete_local_worktree_for_path, lead_parent
             trees = None
             proj_dir = core.HOME / 'worktrees' / project / 'director'
             if project != 'os' and not os.path.lexists(proj_dir):
@@ -907,8 +907,8 @@ def default_parent(project, *, standing_lead=False, native=None) -> tuple:
                     trees = []
                 else:
                     wt = shown.get('worktree') if isinstance(shown, dict) else None
-                    if not isinstance(wt, dict):
-                        raise ValueError('Orca did not return a valid worktree row.')
+                    if not _complete_local_worktree_for_path(wt, str(proj_dir)):
+                        raise ValueError('Orca did not return a complete local worktree row.')
                     trees = [wt]
             where = lead_parent(project, trees=trees).removeprefix('path:')
         else:
