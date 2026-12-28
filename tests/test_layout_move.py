@@ -2205,25 +2205,30 @@ class MoveTests(unittest.TestCase):
         def fake_paths(_h):
             yield hold_old, hold_new
         def run_pf():
+            from contextlib import ExitStack
             captured = []
-            with patch.object(m, 'hold'), patch.object(m, 'checked_dir'), patch.object(m, 'OLD', etc_old), \
-                    patch.object(m, 'SSH', sshd), patch.object(m, 'UNITS', units_dir), \
-                    patch.object(m, 'paths', side_effect=fake_paths), \
-                    patch.object(m, 'fresh_login', return_value=[1, '1']), \
-                    patch.object(m, 'plan_files', side_effect=lambda st, chk: captured.append(st)), \
-                    patch.object(m, 'role_plan'), \
-                    patch.object(m, 'unit_pairs', return_value=[]), \
-                    patch.object(m, 'ACCESS', (str(acc_ssh), str(acc_sudo))), \
-                    patch.object(m, 'USERS', ()), patch.object(m, 'GROUPS', ()), \
-                    patch.object(m, 'run', return_value='inactive\n'), \
-                    patch.object(m, 'report_backup_exclusions'), \
-                    patch.object(m.om_settings, 'load', return_value={'home': str(home), 'linux_user': 'root'}), \
-                    patch.object(m.om_settings, 'check_not_invented'), \
-                    patch.object(m.om_kit, '_owned', return_value=True), \
-                    patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.634', 'source_commit': 'b' * 40}), \
-                    patch.object(m, 'BIN', bin_link), \
-                    patch.object(m, 'LINK', fs / 'usr/local/bin/ce-dev'), \
-                    patch.object(m.pwd, 'getpwnam', return_value=type('P', (), {'pw_uid': uid})()):
+            with ExitStack() as stack:
+                for p in (
+                    patch.object(m, 'hold'), patch.object(m, 'checked_dir'), patch.object(m, 'OLD', etc_old),
+                    patch.object(m, 'SSH', sshd), patch.object(m, 'UNITS', units_dir),
+                    patch.object(m, 'paths', side_effect=fake_paths),
+                    patch.object(m, 'fresh_login', return_value=[1, '1']),
+                    patch.object(m, 'plan_files', side_effect=lambda st, chk: captured.append(st)),
+                    patch.object(m, 'role_plan'),
+                    patch.object(m, 'unit_pairs', return_value=[]),
+                    patch.object(m, 'ACCESS', (str(acc_ssh), str(acc_sudo))),
+                    patch.object(m, 'USERS', ()), patch.object(m, 'GROUPS', ()),
+                    patch.object(m, 'run', return_value='inactive\n'),
+                    patch.object(m, 'report_backup_exclusions'),
+                    patch.object(m.om_settings, 'load', return_value={'home': str(home), 'linux_user': 'root'}),
+                    patch.object(m.om_settings, 'check_not_invented'),
+                    patch.object(m.om_kit, '_owned', return_value=True),
+                    patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.634', 'source_commit': 'b' * 40}),
+                    patch.object(m, 'BIN', bin_link),
+                    patch.object(m, 'LINK', fs / 'usr/local/bin/ce-dev'),
+                    patch.object(m.pwd, 'getpwnam', return_value=type('P', (), {'pw_uid': uid})()),
+                ):
+                    stack.enter_context(p)
                 try:
                     return m.preflight({'commit': 'a' * 40}), None
                 except ValueError as exc:
