@@ -693,6 +693,11 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                     pointers[c['file']] and (pointers[c['file']][1], int(pointers[c['file']][2])) == (c['sha256'], c['bytes'])
                     for c in parts.values()):
                 raise Refused('What Git would commit is not what was checked; nothing was published.')
+            new = git(repo, REPO_DIR, 'diff', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z').stdout
+            loose = {*new.split('\0')} - {'', *texts, *keep}
+            if loose:
+                raise Refused(str(len(loose)) + ' file(s) in ' + str(REPO_DIR) + ' are not part of the backup; nothing was '
+                              'published. Please inspect it.')
             if git(repo, REPO_DIR, 'diff', '--cached', '--quiet', check=False).returncode != 0:
                 staged_sizes = {c['sha256']: c['bytes'] for c in parts.values() if c['file'] in payload}
                 usage = require_lfs_headroom(repo, settings['lfs_cap_bytes'], staged_sizes)
