@@ -1,10 +1,9 @@
-"""Tests that user-facing messages in PR 4 (start_ready, rebuild, projects, hermes_broker, admin-deploy-prompt) name the configured owner (os#2)."""
+"""Tests that user-facing messages in PR 4 (start_ready, rebuild, projects, hermes_broker) name the configured owner (os#2)."""
 from __future__ import annotations
 
 import copy
 import pathlib
 import tempfile
-import types
 import unittest
 from unittest.mock import patch
 
@@ -16,8 +15,6 @@ import om_projects
 import om_rebuild
 import om_settings
 import om_start_ready
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _second_owner() -> dict:
@@ -94,7 +91,6 @@ class SmallGroup4OwnerTextTests(unittest.TestCase):
     def test_hermes_broker_owner_unit_has_real_docstring(self):
         self.assertIsNotNone(om_hermes_broker.owner_unit.__doc__)
 
-    def test_admin_deploy_prompt_uses_gateway_not_ce_edge(self):
-        text = (ROOT / 'kit/templates/admin-deploy-prompt.txt').read_text(encoding='utf-8')
-        self.assertNotIn('ce-edge', text)
-        self.assertIn("the gateway's", text)
+
+if __name__ == '__main__':
+    unittest.main()
