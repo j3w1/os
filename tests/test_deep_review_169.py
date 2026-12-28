@@ -60,7 +60,8 @@ class PodAnswerTests(unittest.TestCase):
                  'renamed onto': lambda: (self.git('mv', 'README.md', added), self.commit({}))[1],
                  'renamed away from ROLES.md': lambda: (self.git('mv', PROGRAM, 'kit/lib/other.py'), self.commit({}))[1],
                  'renamed onto the longer list':
-                     lambda: (self.git('mv', 'README.md', 'kit/templates/ce-pm-new.service'), self.commit({}))[1],
+                     lambda: ((self.repo / 'kit/templates').mkdir(),
+                              self.git('mv', 'README.md', 'kit/templates/ce-pm-new.service'), self.commit({}))[-1],
                  'risk path of ROLES.md only': lambda: self.commit({'kit/lib/ce_firewall.py': 'new\n'}),
                  'changed, then something else':
                      lambda: (self.commit({LISTED: 'new\n'}), self.commit({'README.md': 'x\n'}))[1]}
