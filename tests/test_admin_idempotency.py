@@ -16,7 +16,7 @@ import threading
 from unittest.mock import patch
 
 import support  # noqa: F401
-from test_admin import AdminCase, FakeResponse
+from test_admin import AdminCase, FakeResponse, OS_REPO
 import om_admin as adm
 import om_admin_exec as ex
 import om_admin_fam_github as github
@@ -26,7 +26,7 @@ import om_admin_store as st
 class DurableRequestTests(AdminCase):
     def request(self, ref='stable-comment', source=None):
         req = {'v': 3, 'capability': 'github.issue.comment', 'source': source or {'kind': 'telegram'},
-               'args': {'repo': 'j3w1/os', 'number': 62, 'body': 'Synthetic single comment'}}
+               'args': {'repo': OS_REPO, 'number': 62, 'body': 'Synthetic single comment'}}
         if ref is not None:
             req['client_ref'] = ref
         return req
@@ -42,10 +42,10 @@ class DurableRequestTests(AdminCase):
 
         def api(req, timeout=None):
             if req.get_method() == 'GET':
-                return FakeResponse(200, {'login': 'j3w1', 'visibility': 'private'})
+                return FakeResponse(200, {'login': adm.c.OWNER, 'visibility': 'private'})
             posts.append(json.loads(req.data)['body'])
             return FakeResponse(201, {'id': len(posts), 'html_url': 'https://github.com/synthetic/comment/' + str(len(posts))})
-        step = {'op': ident, 'n': 1, 'capability': request['capability'], 'owner': 'j3w1', 'args': request['args']}
+        step = {'op': ident, 'n': 1, 'capability': request['capability'], 'owner': adm.c.OWNER, 'args': request['args']}
         folder = self.tmp / 'unit-state' / (ident[3:] + '-1')
         folder.mkdir(parents=True)
         with patch.object(ex, 'trusted_path'), patch.object(ex, 'credential', return_value=json.dumps(step).encode()), \

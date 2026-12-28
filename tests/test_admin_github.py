@@ -21,21 +21,25 @@ import om_admin_credential as cred
 import om_admin_exec as ex
 import om_admin_fam_github as fam
 import om_admin_families as families
+import om_core as c
 from celive import requires_live
 from om_admin_store import digest
-from test_admin import AdminCase, FAMILY_OWNER as OWNER, FakeResponse, ready
+from test_admin import AdminCase, FAMILY_OWNER as OWNER, FakeResponse, WRONG_LOGIN, ready
 
 
 OP = 'op-0123456789ab'
 FAKE_GH = 'gho_' + 'T' * 36
 API = 'https://api.github.com'
-REPO = 'j3w1/os'
-R = '/repos/j3w1/os'
+REPO = f'{c.GITHUB_USER}/os'
+R = '/repos/' + REPO
+LOOKALIKE = c.OWNER[:-1] + ('l' if c.OWNER[-1] != 'l' else '1')
+FORK_REPO = 'mallory/os' if c.GITHUB_USER != 'mallory' else 'another/os'
+FOREIGN_REPO = 'someone/else' if c.GITHUB_USER != 'someone' else 'another/else'
 HEAD, MERGED, PUSHED = 'b' * 40, 'c' * 40, 'd' * 40
 ROWS = ('github.issue.create', 'github.issue.edit', 'github.pr.create', 'github.pr.merge', 'github.actions.rerun_failed')
-CTX = {'repos': {'j3w1/os', 'j3w1/example.com', 'j3w1/pod'}, 'projects': {'os', 'example.com', 'pod'}}
-ISSUES = R + '/issues?state=all&creator=j3w1&sort=created&direction=desc&per_page=100'
-PULLS_FROM = R + '/pulls?state=all&head=j3w1%3Ahermes%2Fx&per_page=100'
+CTX = {'repos': {REPO, f'{c.GITHUB_USER}/example.com', f'{c.GITHUB_USER}/pod'}, 'projects': {'os', 'example.com', 'pod'}}
+ISSUES = R + f'/issues?state=all&creator={c.OWNER}&sort=created&direction=desc&per_page=100'
+PULLS_FROM = R + f'/pulls?state=all&head={c.GITHUB_USER}%3Ahermes%2Fx&per_page=100'
 CHECKS = R + '/commits/' + HEAD + '/check-runs?per_page=100&page=1'
 STATUS = R + '/commits/' + HEAD + '/status'
 PULL, RUN = R + '/pulls/1', R + '/actions/runs/5'
@@ -51,7 +55,7 @@ def marked(text, op=OP):
     return text + '\n\n<!-- om-op:' + op + ' -->'
 
 
-def an_issue(number=63, title='Test', body=None, login='j3w1', created='2026-10-03T12:05:00Z', **extra):
+def an_issue(number=63, title='Test', body=None, login=c.OWNER, created='2026-10-03T12:05:00Z', **extra):
     item = {'number': number, 'title': title, 'body': marked('Body.') if body is None else body, 'state': 'open',
             'user': {'login': login}, 'created_at': created, 'updated_at': created,
             'html_url': 'https://github.com/' + REPO + '/issues/' + str(number)}
@@ -60,18 +64,18 @@ def an_issue(number=63, title='Test', body=None, login='j3w1', created='2026-10-
 
 
 def a_pull(number=1, sha=HEAD, head='hermes/x', base='main', head_repo=REPO, state='open', merged=False,
-           mergeable=True, mergeable_state='clean', title='t', body='b', login='j3w1', **extra):
+           mergeable=True, mergeable_state='clean', title='t', body='b', login=c.OWNER, **extra):
     item = {'number': number, 'state': state, 'draft': False, 'merged': merged, 'mergeable': mergeable,
             'mergeable_state': mergeable_state, 'title': title, 'body': body, 'user': {'login': login},
             'created_at': '2026-10-03T12:05:00Z', 'html_url': 'https://github.com/' + REPO + '/pull/' + str(number),
             'head': {'ref': head, 'sha': sha, 'repo': {'full_name': head_repo} if head_repo else None},
             'base': {'ref': base, 'repo': {'full_name': REPO}},
-            'merge_commit_sha': MERGED if merged else 'e' * 40, 'merged_by': {'login': 'j3w1'} if merged else None}
+            'merge_commit_sha': MERGED if merged else 'e' * 40, 'merged_by': {'login': c.OWNER} if merged else None}
     item.update(extra)
     return item
 
 
-def a_run(attempt=1, status='completed', conclusion='failure', started='2026-10-03T11:00:00Z', actor='j3w1', repo=REPO):
+def a_run(attempt=1, status='completed', conclusion='failure', started='2026-10-03T11:00:00Z', actor=c.OWNER, repo=REPO):
     return {'id': 5, 'run_attempt': attempt, 'status': status, 'conclusion': conclusion, 'run_started_at': started,
             'triggering_actor': {'login': actor}, 'repository': {'full_name': repo},
             'html_url': 'https://github.com/' + repo + '/actions/runs/5'}
@@ -89,7 +93,7 @@ class GitHub:
     """api.github.com as the executor sees it. An answer is (status, body[, headers]), an exception
     to raise, or a list of those served in turn (the last one repeats). An unrouted request fails."""
 
-    def __init__(self, routes=None, login='j3w1'):
+    def __init__(self, routes=None, login=c.OWNER):
         self.routes = {('GET', '/user'): (200, {'login': login}, {'X-OAuth-Scopes': 'repo, workflow'})}
         self.routes[('GET', R)] = (200, {'visibility': 'private'})
         self.routes.update(routes or {})
@@ -146,7 +150,7 @@ def world(cap_id, over=None):
 def run(cap_id, args, github, facts='plan', op=OP, owner_id=OWNER_ID):
     if facts == 'plan':
         facts = fam.plan_pr_merge(args, CTX) if cap_id == 'github.pr.merge' else None
-    step = {'op': op, 'n': 1, 'capability': cap_id, 'args': args, 'facts': facts, 'plan_digest': 'sha256:x', 'owner': 'j3w1',
+    step = {'op': op, 'n': 1, 'capability': cap_id, 'args': args, 'facts': facts, 'plan_digest': 'sha256:x', 'owner': c.OWNER,
             'owner_id': owner_id}
     return ex.run_step(step, lambda name: FAKE_GH.encode(), github)
 
@@ -163,7 +167,7 @@ class RepositoryLabelDeletionTests(unittest.TestCase):
         self.keep = self.label('bug', 2, default=True)
         self.neighbor = self.label(self.name.upper(), 3)
         self.args = {'repo': REPO, 'names': [self.name, 'absent'], 'reason': '#991'}
-        self.step = {'op': OP, 'args': self.args, 'owner': 'j3w1'}
+        self.step = {'op': OP, 'args': self.args, 'owner': c.OWNER}
         self.retained = {row['name']: row for row in (self.keep, self.neighbor)}
         self.before = {self.name: self.target, **self.retained}
         self.proof = {'path': '~/archive/os/github-labels-' + OP + '.json',
@@ -218,8 +222,8 @@ class RepositoryLabelDeletionTests(unittest.TestCase):
 
     def test_wait_and_on_hold_prefix_labels_are_protected_from_delete(self):
         for name in ('wait:date', 'wait:upstream', 'wait:event', 'Wait:Custom', 'on-hold:other'):
-            with self.subTest(repo='j3w1/os', name=name):
-                args = dict(self.args, repo='j3w1/os', names=[self.name, name])
+            with self.subTest(repo=REPO, name=name):
+                args = dict(self.args, repo=REPO, names=[self.name, name])
                 github = GitHub()
                 with self.assertRaisesRegex(caps.Invalid, 'protected'):
                     caps.get(fam.LABEL_DELETE).validate(args)
@@ -227,8 +231,8 @@ class RepositoryLabelDeletionTests(unittest.TestCase):
                     fam.github_labels_delete(dict(self.step, args=args), self.token, open_=github)
                 self.assertEqual(github.calls(), [])
         for name in ('wait:event', 'on-hold:release'):
-            with self.subTest(repo='j3w1/pod', name=name):
-                args = dict(self.args, repo='j3w1/pod', names=[self.name, name])
+            with self.subTest(repo=f'{c.GITHUB_USER}/pod', name=name):
+                args = dict(self.args, repo=f'{c.GITHUB_USER}/pod', names=[self.name, name])
                 caps.get(fam.LABEL_DELETE).validate(args)
 
     def test_missing_archive_and_replaced_or_case_changed_label_refuse_before_delete(self):
@@ -272,7 +276,7 @@ class RepositoryLabelDeletionTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     fam._publish_label_archive(REPO, OP, {'labels': {}})
                 self.assertEqual(json.loads(archive.read_bytes()), {'labels': self.before})
-                repo = 'j3w1/replacement'
+                repo = f'{c.GITHUB_USER}/replacement'
                 (home / 'archive' / 'replacement').symlink_to(folder)
                 with self.assertRaises(OSError):
                     fam._publish_label_archive(repo, OP, {'labels': {}})
@@ -469,11 +473,11 @@ class RowTests(Case):
                 out = run(cap_id, positive(cap_id), github)
                 key, value = expect[cap_id]
                 self.assertEqual(out['native'][key], value)
-                self.assertEqual(out['native']['login'], 'j3w1')
+                self.assertEqual(out['native']['login'], c.OWNER)
                 self.assertClean(out, github)
 
     def test_the_executor_refuses_the_negative_shapes_again_before_any_request(self):
-        cases = (('github.issue.create', dict(positive('github.issue.create'), assignees=['j3w1']), 'metadata_field'),
+        cases = (('github.issue.create', dict(positive('github.issue.create'), assignees=[c.GITHUB_USER]), 'metadata_field'),
                  ('github.pr.create', dict(positive('github.pr.create'), head='main'), 'head'),
                  ('github.pr.create', dict(positive('github.pr.create'), head='feature/x'), 'head'),
                  ('github.pr.merge', dict(positive('github.pr.merge'), force=True), 'unknown_key'))
@@ -487,7 +491,7 @@ class RowTests(Case):
 class IdentityTests(Case):
     def test_every_write_proves_it_acts_as_the_owner_before_any_other_request(self):
         for cap_id in ROWS:
-            for login, status in (('mallory', 200), ('j3w1', 401)):
+            for login, status in ((WRONG_LOGIN, 200), (c.OWNER, 401)):
                 with self.subTest(cap_id, login=login, status=status):
                     github = GitHub(world(cap_id), login=login)
                     github.routes[('GET', '/user')] = (status, {'login': login})
@@ -571,7 +575,7 @@ class IssueTests(Case):
         self.assertEqual(github.writes(), [])
 
     def test_marked_pull_requests_and_items_of_other_accounts_are_not_this_operations_issue(self):
-        planted = [an_issue(70, pull_request={'url': 'x'}), an_issue(71, login='mallory')]
+        planted = [an_issue(70, pull_request={'url': 'x'}), an_issue(71, login=WRONG_LOGIN)]
         github = GitHub(world('github.issue.create', {('GET', ISSUES): (200, planted)}))
         out = run('github.issue.create', positive('github.issue.create'), github)
         self.assertEqual(len(github.writes()), 1)
@@ -686,7 +690,7 @@ class MergeTests(Case):
     def test_ineligible_pull_requests_are_refused_by_name_before_the_put(self):
         cases = (('closed', a_pull(state='closed')), ('draft', a_pull(draft=True)),
                  ('head_moved', a_pull(sha='f' * 40)), ('base_mismatch', a_pull(base='develop')),
-                 ('fork_head', a_pull(head_repo='mallory/os')), ('fork_head', a_pull(head_repo=None)),
+                 ('fork_head', a_pull(head_repo=FORK_REPO)), ('fork_head', a_pull(head_repo=None)),
                  ('conflicts', a_pull(mergeable=False, mergeable_state='dirty')),
                  ('conflicts', a_pull(mergeable=False, mergeable_state='clean')),
                  ('behind', a_pull(mergeable_state='behind')), ('blocked', a_pull(mergeable_state='blocked')),
@@ -759,7 +763,7 @@ class MergeTests(Case):
         with tempfile.TemporaryDirectory() as creds, tempfile.TemporaryDirectory() as state:
             pathlib.Path(creds, 'step').write_text(json.dumps({'op': OP, 'n': 1, 'capability': 'github.pr.merge', 'args': args,
                                                                'facts': fam.plan_pr_merge(args, CTX), 'plan_digest': 'sha256:x',
-                                                               'owner': 'j3w1'}))
+                                                               'owner': c.OWNER}))
             pathlib.Path(creds, 'github-native').write_text(FAKE_GH)
             with patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': creds, 'STATE_DIRECTORY': state}), \
                     patch.object(ex, 'trusted_path'), patch.object(ex, 'opener', return_value=SimpleNamespace(open=github)), \
@@ -775,7 +779,7 @@ class MergeTests(Case):
         with patch.object(ex, 'gh', side_effect=AssertionError('network')), patch.object(fam, 'gh', side_effect=AssertionError('network')):
             ce = fam.plan_pr_merge(self.args(), CTX)
             self.assertEqual(ce, fam.plan_pr_merge(self.args(), CTX))
-            other = fam.plan_pr_merge(self.args(repo='j3w1/example.com'), CTX)
+            other = fam.plan_pr_merge(self.args(repo=f'{c.GITHUB_USER}/example.com'), CTX)
             overridden = fam.plan_pr_merge(self.args(override_failed_checks=True, consequence=CONSEQUENCE), CTX)
         self.assertEqual(ce, {'head_sha': HEAD, 'base': 'main', 'override_failed_checks': False})
         self.assertEqual(other, ce, 'every repository merges the same way: no class from the repository')
@@ -835,7 +839,7 @@ class MergeTests(Case):
         none = {('GET', CHECKS): (200, {'total_count': 0, 'check_runs': []})}
         facts = fam.plan_pr_merge(self.args(), CTX)
         self.assertNotIn('local_gate', facts)
-        self.assertNotIn('local_gate', fam.plan_pr_merge(self.args(repo='j3w1/pod'), CTX))
+        self.assertNotIn('local_gate', fam.plan_pr_merge(self.args(repo=f'{c.GITHUB_USER}/pod'), CTX))
         for code, runs, status in (('checks_failing', ({'name': 'x', 'status': 'completed', 'conclusion': 'failure'},), NO_STATUS),
                                    ('checks_pending', ({'name': 'x', 'status': 'in_progress', 'conclusion': None},), NO_STATUS)):
             with self.subTest(code):
@@ -879,7 +883,7 @@ class MergeAdmissionTests(AdminCase):
         self.assertEqual([c['op'] for c in self.relay.calls if c['op'] != 'ingress.get'], [], 'nothing to tell the owner')
         payload = json.loads(cred.deliver('om-govx-' + op['id'][3:] + '-1.service', 'step', self.store))
         self.assertEqual((payload['facts'], payload['owner'], payload['owner_id']),
-                         (op['plan']['facts'], 'j3w1', OWNER_ID))
+                         (op['plan']['facts'], c.OWNER, OWNER_ID))
         self.admin.effect_binding(op, caps.get('github.pr.merge'), replan=True)
 
     def test_merging_past_failed_checks_needs_a_consequence_the_owner_is_told_before_it_starts(self):
@@ -911,7 +915,7 @@ class MergeAdmissionTests(AdminCase):
 
 # ---------- who wrote it: github.attribution and github.read ----------
 
-def a_comment(ident=5, login='j3w1', user_id=OWNER_ID, body='Please merge #1.', updated='2026-10-05T08:00:00Z'):
+def a_comment(ident=5, login=c.OWNER, user_id=OWNER_ID, body='Please merge #1.', updated='2026-10-05T08:00:00Z'):
     return {'id': ident, 'user': {'login': login, 'id': user_id, 'type': 'User'}, 'body': body,
             'created_at': '2026-10-05T07:59:00Z', 'updated_at': updated,
             'html_url': 'https://github.com/' + REPO + '/issues/62#issuecomment-' + str(ident)}
@@ -931,7 +935,7 @@ class AttributionTests(Case):
     def test_the_owner_is_known_by_numeric_id_and_login_and_reported_with_the_content_digest(self):
         native = self.attribution(a_comment())
         self.assertEqual({k: native[k] for k in ('author_login', 'author_id', 'owner', 'receipt', 'updated_at')},
-                         {'author_login': 'j3w1', 'author_id': OWNER_ID, 'owner': True, 'receipt': False,
+                         {'author_login': c.OWNER, 'author_id': OWNER_ID, 'owner': True, 'receipt': False,
                           'updated_at': '2026-10-05T08:00:00Z'})
         self.assertEqual(native['content_sha256'], hashlib.sha256(b'Please merge #1.').hexdigest())
         self.assertNotIn('body_sha256', native)
@@ -948,7 +952,7 @@ class AttributionTests(Case):
     def test_a_comment_on_an_issue_moves_its_updated_at_but_never_its_content_digest_and_an_edit_does(self):
         # Regression: a comment (or a label) added to the owner's issue moves the issue's updated_at; the
         # instruction it carries is unchanged and stays valid. Editing its body or title changes it.
-        read = an_issue(62, title='Ship 4.0', body='Merge #1.', user={'login': 'j3w1', 'id': OWNER_ID},
+        read = an_issue(62, title='Ship 4.0', body='Merge #1.', user={'login': c.OWNER, 'id': OWNER_ID},
                         updated_at='2026-10-05T09:00:00Z')
         commented = dict(read, updated_at='2026-10-05T09:45:00Z', comments=3)
         cite = dict(obj='issue', route=R + '/issues/62', number=62)
@@ -965,7 +969,9 @@ class AttributionTests(Case):
         self.assertFalse(self.attribution(a_comment(body='Mention om-op without the marker'))['receipt'])
 
     def test_a_lookalike_login_or_another_account_is_not_the_owner(self):
-        for login, user_id in (('j3w1', 4242), ('j3wl', 4242), ('J3W1', 4242), ('mallory', 777), ('j3wl', OWNER_ID)):
+        upper = c.OWNER.upper() if c.OWNER.upper() != c.OWNER else WRONG_LOGIN
+        for login, user_id in ((c.OWNER, 4242), (LOOKALIKE, 4242), (upper, 4242),
+                               (WRONG_LOGIN, 777), (LOOKALIKE, OWNER_ID)):
             with self.subTest(login=login, user_id=user_id):
                 native = self.attribution(a_comment(login=login, user_id=user_id))
                 self.assertFalse(native['owner'])
@@ -981,12 +987,12 @@ class AttributionTests(Case):
             'issue': '/repos/{repo}/issues/{number}', 'pull': '/repos/{repo}/pulls/{number}',
             'issue_comment': '/repos/{repo}/issues/comments/{id}', 'review': '/repos/{repo}/pulls/{number}/reviews/{id}',
             'review_comment': '/repos/{repo}/pulls/comments/{id}'})
-        issue = an_issue(62, user={'login': 'j3w1', 'id': OWNER_ID}, updated_at='2026-10-05T09:00:00Z')
+        issue = an_issue(62, user={'login': c.OWNER, 'id': OWNER_ID}, updated_at='2026-10-05T09:00:00Z')
         native = self.attribution(issue, obj='issue', route=R + '/issues/62', number=62)
         self.assertEqual((native['owner'], native['number']), (True, 62))
-        pull = a_pull(user={'login': 'j3w1', 'id': OWNER_ID})
+        pull = a_pull(user={'login': c.OWNER, 'id': OWNER_ID})
         self.assertTrue(self.attribution(pull, obj='pull', route=PULL, number=1)['owner'])
-        review = {'id': 9, 'user': {'login': 'j3w1', 'id': OWNER_ID}, 'body': 'LGTM, merge it.',
+        review = {'id': 9, 'user': {'login': c.OWNER, 'id': OWNER_ID}, 'body': 'LGTM, merge it.',
                   'submitted_at': '2026-10-05T09:30:00Z'}
         native = self.attribution(review, obj='review', route=PULL + '/reviews/9', id=9, number=1)
         self.assertEqual((native['owner'], native['updated_at']), (True, '2026-10-05T09:30:00Z'))
@@ -1003,7 +1009,7 @@ class AttributionTests(Case):
         self.refused('owner_unbound', 'github.attribution', {'repo': REPO, 'object': 'issue_comment', 'id': 5}, github,
                      owner_id=None)
         self.assertEqual(github.seen, [])
-        github = GitHub({('GET', R + '/issues/comments/5'): (200, a_comment())}, login='mallory')
+        github = GitHub({('GET', R + '/issues/comments/5'): (200, a_comment())}, login=WRONG_LOGIN)
         self.refused('identity', 'github.attribution', {'repo': REPO, 'object': 'issue_comment', 'id': 5}, github)
         self.assertEqual(github.calls(), [('GET', '/user')])
         self.refused('github', 'github.attribution', {'repo': REPO, 'object': 'issue_comment', 'id': 5},
@@ -1022,7 +1028,7 @@ class AttributionTests(Case):
                   ({'repo': REPO, 'object': 'review', 'number': 1}, 'shape'),
                   ({'repo': REPO, 'object': 'issue_comment', 'number': 62}, 'shape'),
                   ({'repo': REPO, 'object': 'issue_comment', 'id': 5, 'number': 62}, 'shape'),
-                  ({'repo': 'someone/else', 'object': 'issue', 'number': 1}, 'repo'),
+                  ({'repo': FOREIGN_REPO, 'object': 'issue', 'number': 1}, 'repo'),
                   ({'repo': REPO, 'object': 'issue', 'number': 0}, 'range'))
         for args, code in cap.negative + shapes:
             with self.subTest(args=args), self.assertRaises(caps.Invalid) as e:
@@ -1032,7 +1038,7 @@ class AttributionTests(Case):
 
 class ReviewReadTests(Case):
     def test_reviews_and_review_comments_are_read_page_by_page_with_who_wrote_them(self):
-        reviews = [dict(a_comment(11), state='APPROVED'), dict(a_comment(12, login='mallory', user_id=777), state='COMMENTED')]
+        reviews = [dict(a_comment(11), state='APPROVED'), dict(a_comment(12, login=WRONG_LOGIN, user_id=777), state='COMMENTED')]
         github = GitHub({('GET', R + '/pulls/3/reviews?per_page=100&page=2'): (200, reviews)})
         out = run('github.read', {'repo': REPO, 'kind': 'reviews', 'number': 3, 'page': 2}, github)
         self.assertEqual([(a['id'], a['owner']) for a in out['native']['attribution']], [(11, True), (12, False)])
@@ -1061,7 +1067,7 @@ class ReadTests(Case):
                 self.refused('github', 'github.main', {'repo': REPO}, GitHub({('GET', route): (200, bad)}))
 
     def test_a_read_says_who_wrote_each_issue_pull_request_or_comment(self):
-        comments = [a_comment(5), a_comment(6, login='mallory', user_id=777), a_comment(7, body=marked('Done.'))]
+        comments = [a_comment(5), a_comment(6, login=WRONG_LOGIN, user_id=777), a_comment(7, body=marked('Done.'))]
         github = GitHub({('GET', R + '/issues/62/comments?per_page=100&page=1'): (200, comments)})
         out = run('github.read', {'repo': REPO, 'kind': 'comments', 'number': 62}, github)
         self.assertEqual([(a['id'], a['owner'], a['receipt']) for a in out['native']['attribution']],
@@ -1071,11 +1077,11 @@ class ReadTests(Case):
                          [fam.content_digest(c) for c in comments])
         self.assertFalse(any('body_sha256' in a for a in out['native']['attribution']))
         self.assertEqual(out['data'], comments)
-        self.assertEqual(out['native']['login'], 'j3w1')
-        issue = an_issue(62, user={'login': 'j3wl', 'id': 4242})
+        self.assertEqual(out['native']['login'], c.OWNER)
+        issue = an_issue(62, user={'login': LOOKALIKE, 'id': 4242})
         out = run('github.read', {'repo': REPO, 'kind': 'issue', 'number': 62}, GitHub({('GET', R + '/issues/62'): (200, issue)}))
         (only,) = out['native']['attribution']
-        self.assertEqual((only['number'], only['author_login'], only['owner']), (62, 'j3wl', False))
+        self.assertEqual((only['number'], only['author_login'], only['owner']), (62, LOOKALIKE, False))
         self.assertEqual(only['content_sha256'], fam.content_digest(issue), 'an issue: its title and body')
         out = run('github.read', {'repo': REPO, 'kind': 'repo'}, GitHub({('GET', R): (200, {'default_branch': 'main'})}))
         self.assertEqual(out['native']['attribution'], [], 'a repository has no author')
@@ -1159,7 +1165,7 @@ class SourceTests(AdminCase):
         # Regression: a comment on the owner's issue moves its updated_at; the instruction is the same
         # text, so it still admits (updated_at is accepted, never compared). An edit of its body or title
         # is a different instruction: read it again.
-        read = an_issue(62, title='Ship 4.0', body='Merge #1 once green.', user={'login': 'j3w1', 'id': OWNER_ID},
+        read = an_issue(62, title='Ship 4.0', body='Merge #1 once green.', user={'login': c.OWNER, 'id': OWNER_ID},
                         updated_at='2026-10-05T09:00:00Z')
         source = {'kind': 'github', 'repo': REPO, 'object': 'issue', 'number': 62,
                   'content_sha256': fam.content_digest(read), 'updated_at': read['updated_at']}
@@ -1188,7 +1194,7 @@ class SourceTests(AdminCase):
         self.assertEqual((self.github.seen, self.merges()), ([], []))
 
     def test_a_comment_by_anyone_else_is_evidence_and_starts_nothing(self):
-        for ident, (login, user_id) in enumerate((('j3w1', 4242), ('mallory', 777)), start=11):
+        for ident, (login, user_id) in enumerate(((c.OWNER, 4242), (WRONG_LOGIN, 777)), start=11):
             self.comment_says(a_comment(ident, login=login, user_id=user_id), ident)
             with self.subTest(login=login, user_id=user_id), self.assertRaises(adm.Refusal) as e:
                 self.merge(ident)
@@ -1230,7 +1236,7 @@ class RerunTests(Case):
     def test_a_run_that_is_running_succeeded_or_belongs_elsewhere_is_not_re_run(self):
         for code, answer in (('run_not_completed', a_run(status='in_progress', conclusion=None)),
                              ('nothing_failed', a_run(conclusion='success')), ('nothing_failed', a_run(conclusion='skipped')),
-                             ('not_found', a_run(repo='j3w1/pod'))):
+                             ('not_found', a_run(repo=f'{c.GITHUB_USER}/pod'))):
             with self.subTest(code, answer=answer['conclusion']):
                 github = GitHub(world('github.actions.rerun_failed', {('GET', RUN): (200, answer)}))
                 self.refused(code, 'github.actions.rerun_failed', positive('github.actions.rerun_failed'), github)
@@ -1290,7 +1296,7 @@ class ReadbackTests(Case):
 
     def test_another_login_or_any_github_error_is_unknown_never_a_guess(self):
         args = positive('github.pr.merge')
-        github = GitHub({('GET', PULL): (200, a_pull(merged=True))}, login='mallory')
+        github = GitHub({('GET', PULL): (200, a_pull(merged=True))}, login=WRONG_LOGIN)
         self.assertIsNone(fam.READBACK['github.pr.merge'](op_record('github.pr.merge', args), token=b'x', open_=github))
         self.assertEqual(github.calls(), [('GET', '/user')])
         for answer in ((500, {}), (404, {'message': 'Not Found'}), URLError('down'), (200, ['not', 'a', 'pull'])):
@@ -1310,7 +1316,7 @@ class ReadbackTests(Case):
     def test_a_comment_is_found_by_its_marker_since_the_operation_began(self):
         args = {'repo': REPO, 'number': 62, 'body': 'Status: done.'}
         route = ('GET', R + '/issues/62/comments?since=2026-10-03T11%3A55%3A00Z&per_page=100')
-        comment = {'id': 7, 'user': {'login': 'j3w1'}, 'body': marked('Status: done.'), 'created_at': '2026-10-03T12:02:00Z'}
+        comment = {'id': 7, 'user': {'login': c.OWNER}, 'body': marked('Status: done.'), 'created_at': '2026-10-03T12:02:00Z'}
         self.assertEqual(self.read('github.issue.comment', args, {route: (200, [comment])}), 'succeeded')
         self.assertEqual(self.read('github.issue.comment', args, {route: (200, [dict(comment, body='other')])}), 'failed')
         self.assertIsNone(self.read('github.issue.comment', args, {route: (200, [dict(comment, body='x')] * 100)}))
@@ -1344,7 +1350,7 @@ class ReadbackTests(Case):
         for want, answer in (('succeeded', a_run(2, 'queued', None, started='2026-10-03T12:01:05Z')),
                              ('failed', a_run(1, started='2026-10-03T11:00:00Z')),
                              (None, a_run(2, started='2026-10-03T12:00:00Z')),        # inside the clock tolerance
-                             (None, a_run(2, started='2026-10-03T12:01:05Z', actor='someone-else'))):
+                             (None, a_run(2, started='2026-10-03T12:01:05Z', actor='someone-else' if c.OWNER != 'someone-else' else 'someone'))):
             with self.subTest(want=want, started=answer['run_started_at']):
                 self.assertEqual(self.read('github.actions.rerun_failed', args, {('GET', RUN): (200, answer)}), want)
 
@@ -1353,12 +1359,12 @@ class ReadbackTests(Case):
 class WrittenAtTests(unittest.TestCase):
     def test_an_issue_is_as_old_as_its_creation_and_a_comment_as_its_last_edit(self):
         import om_admin_fam_github as gh
-        issue = {'number': 4, 'title': 't', 'body': 'b', 'user': {'login': 'j3w1', 'id': 1},
+        issue = {'number': 4, 'title': 't', 'body': 'b', 'user': {'login': c.OWNER, 'id': 1},
                  'created_at': '2026-01-01T00:00:00Z', 'updated_at': '2026-10-06T00:00:00Z'}
-        comment = {'id': 9, 'body': 'b', 'user': {'login': 'j3w1', 'id': 1},
+        comment = {'id': 9, 'body': 'b', 'user': {'login': c.OWNER, 'id': 1},
                    'created_at': '2026-01-01T00:00:00Z', 'updated_at': '2026-10-05T00:00:00Z'}
-        self.assertEqual(gh.attribution_of(issue, 1, 'j3w1')['written_at'], '2026-01-01T00:00:00Z')
-        self.assertEqual(gh.attribution_of(comment, 1, 'j3w1')['written_at'], '2026-10-05T00:00:00Z')
+        self.assertEqual(gh.attribution_of(issue, 1, c.OWNER)['written_at'], '2026-01-01T00:00:00Z')
+        self.assertEqual(gh.attribution_of(comment, 1, c.OWNER)['written_at'], '2026-10-05T00:00:00Z')
 
 
 if __name__ == '__main__':

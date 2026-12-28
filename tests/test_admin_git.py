@@ -33,7 +33,7 @@ MESSAGE = ta.MESSAGE
 ready = ta.ready
 CONSEQUENCE = 'This pushes a workflow change; it runs on push, on the self-hosted runner too.'
 URL = fam.remote_url(PROJECT)
-API_REF = '/repos/j3w1/' + PROJECT + '/git/ref/heads/'
+API_REF = f'/repos/{adm.c.GITHUB_USER}/' + PROJECT + '/git/ref/heads/'
 
 
 def rev(repo, what) -> str:
@@ -109,7 +109,7 @@ class World:
                            capture_output=True, text=True)
         return p.stdout.strip() if p.returncode == 0 else None
 
-    def github(self, login='j3w1', stale_after_push=None, visibility='private'):
+    def github(self, login=adm.c.OWNER, stale_after_push=None, visibility='private'):
         """GitHub's REST answers, read from the local bare repository."""
         seen = []
 
@@ -118,7 +118,7 @@ class World:
             seen.append((req.get_method(), path, dict(req.header_items())))
             if path == '/user':
                 return ta.FakeResponse(200, {'login': login}, {'X-OAuth-Scopes': 'repo'})
-            if path == '/repos/j3w1/' + PROJECT:
+            if path == f'/repos/{adm.c.GITHUB_USER}/' + PROJECT:
                 return ta.FakeResponse(200, {'default_branch': 'main', 'visibility': visibility})
             if path.startswith(API_REF):
                 branch = path[len(API_REF):]
@@ -143,7 +143,7 @@ class ValidationTests(unittest.TestCase):
                 args = {'project': PROJECT, 'branch': branch, 'sha': 'a' * 40}
                 with self.assertRaises(caps.Invalid):
                     cap.validate(args, CTX)
-                step = {'capability': 'git.push', 'owner': 'j3w1', 'args': args}
+                step = {'capability': 'git.push', 'owner': adm.c.OWNER, 'args': args}
                 with self.assertRaises(ex.StepError) as error:
                     fam.git_push(step, FAKE_GH.encode())
                 self.assertEqual(error.exception.code, 'branch')
@@ -167,7 +167,7 @@ class ValidationTests(unittest.TestCase):
         open_ = lambda req, timeout=None: (_ for _ in ()).throw(AssertionError('no GitHub call before the check'))
         for branch in ('main', 'feature/x', 'hermes/../main'):
             with self.subTest(branch=branch):
-                step = {'capability': 'git.push', 'owner': 'j3w1', 'facts': {'tree': 'a' * 40, 'parents': []},
+                step = {'capability': 'git.push', 'owner': adm.c.OWNER, 'facts': {'tree': 'a' * 40, 'parents': []},
                         'args': {'project': PROJECT, 'branch': branch, 'sha': 'a' * 40}}
                 with self.assertRaises(ex.StepError) as e:
                     fam.git_push(step, FAKE_GH.encode(), open_=open_)
@@ -223,7 +223,7 @@ class PlannerTests(World, unittest.TestCase):
     def test_any_registered_project_pushes_to_its_own_repository_and_nothing_else_does(self):
         """No policy list of repositories: a registered project is its j3w1/<name> repository."""
         self.assertEqual(fam.plan_push(self.args(), {'projects': {PROJECT}, 'policy': {}}), fam.plan_push(self.args(), CTX))
-        self.assertEqual((fam.repo_of(PROJECT), URL), ('j3w1/' + PROJECT, 'https://github.com/j3w1/' + PROJECT + '.git'))
+        self.assertEqual((fam.repo_of(PROJECT), URL), (f'{adm.c.GITHUB_USER}/' + PROJECT, f'https://github.com/{adm.c.GITHUB_USER}/' + PROJECT + '.git'))
         with self.assertRaises(caps.Invalid) as e:
             caps.get('git.push').validate(self.args(), {'projects': {'pod'}, 'policy': {}})
         self.assertEqual(e.exception.code, 'project')
@@ -302,10 +302,10 @@ class BundleTests(World, unittest.TestCase):
         for want in ('NoNewPrivileges=yes', 'PrivateNetwork=yes', 'ProtectSystem=strict', 'ProtectHome=read-only',
                      'PrivateTmp=yes', 'CapabilityBoundingSet=', 'RestrictSUIDSGID=yes'):
             self.assertIn(want, props)
-        self.assertTrue(any(p.startswith('InaccessiblePaths=') and '/home/j3w1/.ssh' in p for p in props))
+        self.assertTrue(any(p.startswith('InaccessiblePaths=') and f'{adm.c.HOME}/.ssh' in p for p in props))
         for want in ('GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null', 'GIT_NO_REPLACE_OBJECTS=1', 'HOME=/nonexistent'):
             self.assertIn(want, env)
-        for want in ('--uid=j3w1', '--gid=j3w1', '--wait', '--pipe', '--expand-environment=no'):
+        for want in (f'--uid={adm.c.OWNER}', f'--gid={adm.c.OWNER}', '--wait', '--pipe', '--expand-environment=no'):
             self.assertIn(want, argv)
         script = argv[argv.index('-c') + 1]
         for want in ('core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.useReplaceRefs=false', 'protocol.allow=never',
@@ -323,7 +323,7 @@ class ProbeStepTests(World, unittest.TestCase):
         self.make_world()
 
     def probe(self, **kw):
-        step = {'op': 'op-0123456789ab', 'n': 1, 'capability': 'git.push', 'kind': 'base', 'owner': 'j3w1',
+        step = {'op': 'op-0123456789ab', 'n': 1, 'capability': 'git.push', 'kind': 'base', 'owner': adm.c.OWNER,
                 'args': self.args(), 'facts': fam.plan_push(self.args(), CTX)}
         open_, seen = self.github(**kw)
         return fam.git_push_base(step, FAKE_GH.encode(), open_=open_), seen
@@ -347,12 +347,12 @@ class ProbeStepTests(World, unittest.TestCase):
             with self.subTest(body=body):
                 open_ = lambda req, timeout=None, body=body: ta.FakeResponse(200, body)
                 with self.assertRaises(ex.StepError) as e:
-                    fam.remote_ref(FAKE_GH.encode(), 'j3w1/' + PROJECT, BRANCH, open_=open_)
+                    fam.remote_ref(FAKE_GH.encode(), f'{adm.c.GITHUB_USER}/' + PROJECT, BRANCH, open_=open_)
                 self.assertEqual(e.exception.code, 'github')
 
     def test_another_account_reads_nothing(self):
         with self.assertRaises(ex.StepError) as e:
-            self.probe(login='mallory')
+            self.probe(login=ta.WRONG_LOGIN)
         self.assertEqual(e.exception.code, 'identity')
 
 
@@ -364,7 +364,7 @@ class PushStepTests(World, unittest.TestCase):
 
     def push(self, step=None, bundle=None, runner=None, **github):
         (self.creds / 'bundle').write_bytes(bundle if bundle is not None else self.bundle())
-        step = step or {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': 'j3w1', 'args': self.args(),
+        step = step or {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': adm.c.OWNER, 'args': self.args(),
                         'facts': fam.plan_push(self.args(), CTX), 'plan_digest': 'sha256:x'}
         self.runner = runner or LocalGitHub(self.remote)
         open_, self.seen = self.github(**github)
@@ -406,7 +406,7 @@ class PushStepTests(World, unittest.TestCase):
     def test_protected_push_accepts_an_om_branch(self):
         branch = 'om/fix-footer'
         args = caps.get('git.push').validate(self.args(branch=branch), CTX)
-        step = {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': 'j3w1',
+        step = {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': adm.c.OWNER,
                 'args': args, 'facts': fam.plan_push(args, CTX), 'plan_digest': 'sha256:x'}
         self.push(step=step)
         self.assertEqual(self.remote_tip(branch), self.sha)
@@ -418,7 +418,7 @@ class PushStepTests(World, unittest.TestCase):
         self.assertIn('consequence', str(error))
         self.assertIsNone(self.remote_tip())
         self.assertNotIn('push', self.runner.verbs())
-        step = {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': 'j3w1',
+        step = {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': adm.c.OWNER,
                 'args': self.args(consequence=CONSEQUENCE), 'facts': fam.plan_push(self.args(), CTX), 'plan_digest': 'sha256:x'}
         out = self.push(step=step)
         self.assertEqual((self.remote_tip(), out['native']['status']), (self.sha, 'created'))
@@ -449,13 +449,13 @@ class PushStepTests(World, unittest.TestCase):
         facts = fam.plan_push(self.args(), CTX)
         for wrong in ({'tree': 'a' * 40}, {'parents': []}, {'parents': facts['parents'] + [self.main]}):
             with self.subTest(wrong=wrong):
-                step = {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': 'j3w1', 'args': self.args(),
+                step = {'op': 'op-0123456789ab', 'n': 2, 'capability': 'git.push', 'owner': adm.c.OWNER, 'args': self.args(),
                         'facts': dict(facts, **wrong)}
                 self.refused('plan_mismatch', step=step)
                 self.assertNotIn('push', self.runner.verbs())
         for facts in (None, {'tree': 'x'}, {'tree': 'a' * 40, 'parents': 'b' * 40}):
             with self.subTest(facts=facts):
-                step = {'capability': 'git.push', 'owner': 'j3w1', 'args': self.args(), 'facts': facts}
+                step = {'capability': 'git.push', 'owner': adm.c.OWNER, 'args': self.args(), 'facts': facts}
                 self.refused('plan', step=step)
         self.assertIsNone(self.remote_tip())
 
@@ -478,11 +478,11 @@ class PushStepTests(World, unittest.TestCase):
             self.assertEqual(env['CREDENTIALS_DIRECTORY'], str(self.creds))
         self.assertNotIn(FAKE_GH, json.dumps(out))
         # The token reaches git only through the helper, from the delivered file, for github.com only.
-        argv = [fam.GIT, *fam.GIT_SAFE, *fam.executor_config('j3w1'), 'credential', 'fill']
+        argv = [fam.GIT, *fam.GIT_SAFE, *fam.executor_config(adm.c.OWNER), 'credential', 'fill']
         env = dict(fam.GIT_ENV, CREDENTIALS_DIRECTORY=str(self.creds))
-        p = subprocess.run(argv, input='protocol=https\nhost=github.com\npath=j3w1/x.git\n\n', env=env,
+        p = subprocess.run(argv, input=f'protocol=https\nhost=github.com\npath={adm.c.GITHUB_USER}/x.git\n\n', env=env,
                            capture_output=True, text=True, timeout=30)
-        self.assertIn('username=j3w1\npassword=' + FAKE_GH + '\n', p.stdout)
+        self.assertIn(f'username={adm.c.OWNER}\npassword=' + FAKE_GH + '\n', p.stdout)
         p = subprocess.run(argv, input='protocol=https\nhost=evil.example\n\n', env=env, capture_output=True, text=True,
                            timeout=30)
         self.assertNotEqual(p.returncode, 0)
@@ -507,7 +507,7 @@ class PushStepTests(World, unittest.TestCase):
                           or a.startswith(('--force', '+'))])
 
     def test_identity_comes_first_and_another_account_runs_no_git(self):
-        self.refused('identity', login='mallory')
+        self.refused('identity', login=ta.WRONG_LOGIN)
         self.assertEqual(self.runner.calls, [])
 
     def test_a_rejected_push_is_reported_by_its_reason(self):
@@ -528,7 +528,7 @@ class PushStepTests(World, unittest.TestCase):
     def test_the_executor_dispatches_both_steps_through_its_table(self):
         self.assertIs(ex.steps()['git.push'][0], fam.git_push)
         with self.assertRaises(ex.StepError) as e:          # no bundle delivered: nothing runs
-            ex.run_step({'capability': 'git.push', 'owner': 'j3w1', 'args': self.args(),
+            ex.run_step({'capability': 'git.push', 'owner': adm.c.OWNER, 'args': self.args(),
                          'facts': fam.plan_push(self.args(), CTX)},
                         lambda name: FAKE_GH.encode(), self.github()[0])
         self.assertEqual(e.exception.code, 'credential')
@@ -927,8 +927,8 @@ class EndToEndTests(LaunchCase):
 
     def deliver(self, unit, name):
         import om_secrets
-        catalog = {'native_placements': {'github-native': {'kind': 'gh-hosts', 'path': '/home/j3w1/.config/gh/hosts.yml',
-                                                            'class': 'NATIVE_NONEXPORTABLE', 'owner': 'j3w1',
+        catalog = {'native_placements': {'github-native': {'kind': 'gh-hosts', 'path': f'{adm.c.HOME}/.config/gh/hosts.yml',
+                                                            'class': 'NATIVE_NONEXPORTABLE', 'owner': adm.c.OWNER,
                                                             'consumers': ['admin-executor']}}}
         hosts = ta.HOSTS.replace(ta.FAKE_GH.encode(), FAKE_GH.encode())
         with patch.object(om_secrets, 'admit', side_effect=lambda cat, cap, cr: cat['native_placements'][cr]), \
@@ -944,7 +944,7 @@ class EndToEndTests(LaunchCase):
         op_id, n = 'op-' + unit.split('-')[2], int(unit.split('-')[3])
         step = json.loads(self.deliver(unit + '.service', 'step'))
         token = self.deliver(unit + '.service', 'github-native')
-        open_, _ = self.github(login=getattr(self, 'login', 'j3w1'))
+        open_, _ = self.github(login=getattr(self, 'login', adm.c.OWNER))
         intent = {'dispatched': False}                 # as om-admin-exec: a failure before the push is definite
         dispatch = ex.DISPATCH.set(intent)
         try:
@@ -1161,12 +1161,12 @@ class EndToEndTests(LaunchCase):
             with self.subTest(boundary=boundary):
                 self.setUp()
                 stopped = boundary != 'restore'
-                self.login = 'j3w1'
+                self.login = adm.c.OWNER
                 stage, settle = self.admin.stage, self.admin.settle
 
                 def stage_before_identity_change(*args):
                     stage(*args)
-                    self.login = 'mallory'
+                    self.login = ta.WRONG_LOGIN
 
                 def bump_before_finish(op_id, n, **kwargs):
                     if n == 2:
@@ -1276,7 +1276,7 @@ class EndToEndTests(LaunchCase):
         self.assertEqual(self.remote_tip(), self.sha)
 
     def test_a_failed_probe_finishes_the_operation_with_nothing_bundled_or_staged(self):
-        self.login = 'mallory'
+        self.login = ta.WRONG_LOGIN
         op = self.push()
         self.assertEqual((op['state'], [s.get('kind') for s in op['steps']]), ('failed', ['base']))
         self.assertIn('another GitHub account', op['verdict'])
