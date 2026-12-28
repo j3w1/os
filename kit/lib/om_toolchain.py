@@ -10,6 +10,7 @@ import hashlib
 import subprocess
 from om_core import HOME, ORCA_ROOT, as_owner, capture, pod_bin
 
+KIT = pathlib.Path(__file__).resolve().parents[1]
 CURRENT, DRIFTED, MISSING, UNKNOWN = 'current', 'drifted', 'missing', 'unknown'
 
 
@@ -531,6 +532,22 @@ def pod_material():
 POD_PIN_CANDIDATES = 400
 
 
+def _pod_pinned_slug(repo) -> str:
+    """Only the reviewed upstream may supply Pod, regardless of the machine owner."""
+    try:
+        pinned = pins(KIT)['pod']['repo']
+    except (KeyError, TypeError) as error:
+        raise ValueError('Pod pin repository is missing') from error
+    if isinstance(pinned, str) and isinstance(repo, str) and repo == pinned:
+        match = re.fullmatch(r'https://github\.com/([A-Za-z0-9](?:-?[A-Za-z0-9])*)/([A-Za-z0-9_.-]+)',
+                             pinned.removesuffix('.git'))
+        if match:
+            owner, name = match.groups()
+            if len(owner) <= 39 and len(name) <= 100 and name not in ('.', '..'):
+                return f'{owner}/{name}'
+    raise ValueError('Pod pin repository is not the pinned GitHub identity')
+
+
 def published_pod_pin(version, repo):
     """Find the exact installed bundle in retained published main, then verify its SHA256 bytes.
 
@@ -543,20 +560,18 @@ def published_pod_pin(version, repo):
     nothing is published."""
     import itertools
     import om_machine_update as mu
-    from om_project_create import origin_matches
-    if not origin_matches(repo, 'pod'):
-        raise ValueError('Pod pin repository is not the registered GitHub identity')
+    slug = _pod_pinned_slug(repo)
     material = pod_material()
     if material['version'] != version:
         raise ValueError('Pod changed during pin inspection')
-    published = json.loads(mu._command(['gh', 'api', 'repos/j3w1/pod/commits/main']))
+    published = json.loads(mu._command(['gh', 'api', f'repos/{slug}/commits/main']))
     head = published.get('sha') if isinstance(published, dict) else None
     if not isinstance(head, str) or not re.fullmatch(r'[0-9a-f]{40}', head):
         raise ValueError('Pod published main identity is malformed')
 
     def pin_at(commit):
         """The pin when this published commit holds exactly the installed bundle, else None."""
-        tree = json.loads(mu._command(['gh', 'api', 'repos/j3w1/pod/git/trees/' + commit + '?recursive=1']))
+        tree = json.loads(mu._command(['gh', 'api', f'repos/{slug}/git/trees/{commit}?recursive=1']))
         if not isinstance(tree, dict) or tree.get('truncated') is not False or not isinstance(tree.get('tree'), list):
             raise ValueError('Pod published tree coverage is incomplete')
         blobs, paths, modes = {}, set(), {}
@@ -588,7 +603,7 @@ def published_pod_pin(version, repo):
         if listed != set(material['blobs']) or not all(blobs.get(path) == oid
                                                        for path, oid in material['blobs'].items()):
             return None
-        verify_pod_archive(mu.fetch('https://codeload.github.com/j3w1/pod/tar.gz/' + commit,
+        verify_pod_archive(mu.fetch(f'https://codeload.github.com/{slug}/tar.gz/{commit}',
                                     limit=32 * 1024 * 1024), material)
         pin = {'repo': repo, 'commit': commit, 'version': version, 'bundle_digest': material['bundle_digest']}
         verify_pod_published(pin)
@@ -602,8 +617,7 @@ def published_pod_pin(version, repo):
         listed = []
         for path in histories:
             rows = json.loads(mu._command(['gh', 'api',
-                                          'repos/j3w1/pod/commits?sha=' + head
-                                          + '&path=' + path + '&per_page=100&page=' + str(page)]))
+                                          f'repos/{slug}/commits?sha={head}&path={path}&per_page=100&page={page}']))
             if not isinstance(rows, list) or len(rows) > 100:
                 raise ValueError('Pod published commit coverage is unavailable')
             commits = [row.get('sha') if isinstance(row, dict) else None for row in rows]
@@ -630,10 +644,14 @@ def published_pod_pin(version, repo):
 
 def verify_pod_published(pin):
     from om_machine_update import _command
-    from om_project_create import origin_matches
-    if not origin_matches(pin.get('repo'), 'pod') or not re.fullmatch(r'[0-9a-f]{40}', str(pin.get('commit'))):
+    try:
+        slug = _pod_pinned_slug(pin.get('repo'))
+    except ValueError as error:
+        raise ValueError('Pod publication identity is malformed') from error
+    commit = pin.get('commit')
+    if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('Pod publication identity is malformed')
-    comparison = json.loads(_command(['gh', 'api', 'repos/j3w1/pod/compare/' + pin['commit'] + '...main']))
+    comparison = json.loads(_command(['gh', 'api', f'repos/{slug}/compare/{commit}...main']))
     if (not isinstance(comparison, dict) or comparison.get('status') not in ('ahead', 'identical')
             or not isinstance(comparison.get('merge_base_commit'), dict)
             or comparison['merge_base_commit'].get('sha') != pin['commit']):
