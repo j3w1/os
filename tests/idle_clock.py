@@ -18,11 +18,11 @@ TICK = 0.05
 _HERTZ = os.sysconf('SC_CLK_TCK')
 
 
-def _stat(path):
-    """(state, processor seconds with reaped children) of one /proc stat file, or None when it is gone."""
+def _stat(path, *, children=True):
+    """(state, processor seconds) of one /proc stat file, or None when it is gone."""
     try:
         fields = path.read_bytes().rpartition(b') ')[2].split()
-        return fields[0], sum(map(int, fields[11:15])) / _HERTZ
+        return fields[0], sum(map(int, fields[11:15 if children else 13])) / _HERTZ
     except (OSError, IndexError, ValueError):
         return None
 
@@ -57,18 +57,38 @@ def working(pids, skip=None):
 class _Spent:
     """Processor seconds the process tree of pid used since this was made, its living children included."""
 
-    def __init__(self, pid):
-        self.pid, self.most = pid, 0.0
-        self.start = self.read()
+    def __init__(self, pid, skip=None):
+        self.pid, self.skip = pid, skip
+        self.most = 0.0
+        self.other_most = 0.0
+        self.start, self.other_start = self._read_pair()
 
     def read(self):
         stats = (_stat(pathlib.Path('/proc', str(pid), 'stat')) for pid in tree(self.pid))
         return sum(stat[1] for stat in stats if stat is not None)
 
+    def _read_pair(self):
+        total = self.read()
+        own = 0.0
+        if self.skip is not None:
+            own_stat = _stat(pathlib.Path('/proc', str(self.pid), 'task', str(self.skip), 'stat'), children=False)
+            if own_stat is not None:
+                own = own_stat[1]
+        return total, max(0.0, total - own)
+
     def seconds(self):
         # The highest reading: a child that left the tree takes its time with it, and one read may miss a child.
-        self.most = max(self.most, self.read() - self.start)
+        total, _ = self._read_pair()
+        self.most = max(self.most, total - self.start)
         return self.most
+
+    def step(self):
+        """Return (cumulative tree CPU seconds, non-negative other-work CPU progress since the last step)."""
+        total, other = self._read_pair()
+        self.most = max(self.most, total - self.start)
+        prev_other = self.other_most
+        self.other_most = max(self.other_most, other - self.other_start)
+        return self.most, self.other_most - prev_other
 
 
 def run(argv, *, idle, cpu=None, input=None, check=False, **options):
@@ -77,6 +97,7 @@ def run(argv, *, idle, cpu=None, input=None, check=False, **options):
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
     waited, spent = 0.0, _Spent(process.pid)
+    cpu_limit = idle if cpu is None else cpu
     with process:
         try:
             while True:
@@ -85,9 +106,11 @@ def run(argv, *, idle, cpu=None, input=None, check=False, **options):
                     break
                 except subprocess.TimeoutExpired as expired:
                     input = None  # communicate keeps what it has not sent yet.
-                    if not working(tree(process.pid)):
-                        waited += TICK
-                    if waited >= idle or spent.seconds() >= (idle if cpu is None else cpu):
+                    busy = working(tree(process.pid))
+                    total_cpu, progress = spent.step()
+                    if not busy:
+                        waited += max(0.0, TICK - progress)
+                    if waited >= idle or total_cpu >= cpu_limit:
                         raise subprocess.TimeoutExpired(argv, idle, expired.output, expired.stderr) from None
         except BaseException:
             for pid in tree(process.pid)[1:]:
@@ -122,18 +145,20 @@ class _ThreadClock:
 async def wait_for(awaitable, timeout, cpu=120):
     """asyncio.wait_for whose limit counts only the time in which this process and its children waited; it also ends
     once they have used `cpu` seconds of processor time."""
-    loop, clock, spent, waited = asyncio.get_running_loop(), _ThreadClock(), _Spent(os.getpid()), 0.0
+    own = threading.get_native_id()
+    loop, clock, spent, waited = asyncio.get_running_loop(), _ThreadClock(), _Spent(os.getpid(), skip=own), 0.0
     samples = deque(maxlen=10)
     limit = None
 
     def tick():
         nonlocal limit, waited, timer
         alone = clock.waited()
-        busy = working(tree(os.getpid()), skip=threading.get_native_id())
+        busy = working(tree(os.getpid()), skip=own)
+        total_cpu, progress = spent.step()
         if not busy:
-            waited += alone
-        expired = waited >= timeout or spent.seconds() >= cpu
-        samples.append((round(alone, 3), busy, round(spent.most, 3)))
+            waited += max(0.0, alone - progress)
+        expired = waited >= timeout or total_cpu >= cpu
+        samples.append((round(alone, 3), busy, round(total_cpu, 3)))
         if expired:
             limit = 'idle' if waited >= timeout else 'CPU'
             scope.reschedule(loop.time())
@@ -188,11 +213,14 @@ def when_stalled(idle, action, cpu=120):
     ended = threading.Event()
 
     def watch():
-        waited, spent = 0.0, _Spent(os.getpid())
+        own = threading.get_native_id()
+        waited, spent = 0.0, _Spent(os.getpid(), skip=own)
         while not ended.wait(TICK):
-            if not working(tree(os.getpid()), skip=threading.get_native_id()):
-                waited += TICK
-            if waited >= idle or spent.seconds() >= cpu:
+            busy = working(tree(os.getpid()), skip=own)
+            total_cpu, progress = spent.step()
+            if not busy:
+                waited += max(0.0, TICK - progress)
+            if waited >= idle or total_cpu >= cpu:
                 return action()
 
     def end():
