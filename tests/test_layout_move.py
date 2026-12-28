@@ -154,7 +154,11 @@ class LegacyNames(unittest.TestCase):
             if rel == 'tests/test_agent_questions.py':
                 allowed |= {'ce-devbox-managed-question-hook-extra'}
             if rel == 'kit/lib/om_install.py':
-                allowed |= {'ce-dev'}  # Old standard temporary folder and policy pointer.
+                allowed |= {'ce-dev', 'CE_CONTEXT', 'CE_AGENT_UNIT'}  # Old standard temporary folder, policy pointer, and safe-direction agent markers.
+            if rel in ('kit/lib/om_send_guard.py', 'kit/templates/orca-bash-env.sh'):
+                allowed |= {'CE_CONTEXT', 'CE_AGENT_UNIT'}  # Safe-direction agent markers during transition.
+            if rel == 'tests/test_send_guard.py':
+                allowed |= {'CE_CONTEXT', 'CE_AGENT_UNIT', 'CE_DEV_OWNER_SESSION'}
             if rel in ('kit/lib/om_admin.py', 'kit/lib/om_hermes_state.py', 'kit/lib/om_hermes_update.py',
                        'tests/test_hermes.py', 'tests/test_hermes_update.py', 'tests/test_admin.py',
                        'tests/hermes_pristine_fixture.py'):
@@ -3567,10 +3571,14 @@ class MoveTests(unittest.TestCase):
         # 1a) Missing settings-allow.txt -> custom file is refused.
         errs = m.check_settings_paths(str(home), etc=etc, base=base)
         self.assertTrue(any('local-host-app/custom.json' in e for e in errs), errs)
-        # 1b) Present root:root 0600 settings-allow.txt -> custom file allowed and printed when used (no secret).
+        # 1b) Pre-existing base folder with root:root 0600 settings-allow.txt (line + final newline)
+        # before tree/source.json are unpacked -> custom file allowed and printed when used (no secret).
         allow_file = base / 'settings-allow.txt'
         allow_file.write_text('# host-local exception\n.config/local-host-app/custom.json\n')
         allow_file.chmod(0o600)
+        # Unpack tree and source.json into the already-existing base folder afterward.
+        (base / 'tree').mkdir()
+        (base / 'source.json').write_text('{"state": "verified", "manifest_digest": "abc"}\n')
         real_lstat = pathlib.Path.lstat
         def fake_root_lstat(p, *, mode=0o100600, uid=0, gid=0):
             if p == allow_file:

@@ -153,6 +153,47 @@ class SendGuardWrapperTests(unittest.TestCase):
         self.assertIn('ORCA_AGENT_SESSION_ID', profile)
         self.assertIn('ORCA_STRUCTURED_SESSION', profile)
 
+    def test_legacy_agent_markers_guarded_and_legacy_owner_session_gives_no_bypass(self):
+        import om_install
+        import om_send_guard as guard
+
+        for env in (
+            {'CE_CONTEXT': 'coding'},
+            {'CE_AGENT_UNIT': 'legacy-agent-1'},
+            {'CE_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
+            {'OM_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
+            {'ORCA_TERMINAL_HANDLE': 'term_legacy_1', 'CE_DEV_OWNER_SESSION': '1'},
+        ):
+            with self.subTest(managed_env=env):
+                self.assertTrue(guard.managed(env))
+        self.assertFalse(guard.managed({'OM_CONTEXT': 'coding', 'OM_OWNER_SESSION': '1'}))
+
+        bash_env_src = ROOT / 'kit/templates/orca-bash-env.sh'
+        for marker in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1189'}):
+            with self.subTest(bash_env_marker=marker):
+                res = subprocess.run(
+                    ['bash', '-c', 'printf "%s\\n" "$PATH"'],
+                    env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'BASH_ENV': str(bash_env_src), **marker},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertTrue(res.stdout.strip().startswith('/usr/local/lib/om/orca-terminal:'), res.stdout)
+
+        profile = om_install.profile_text({'HOME': str(self.home), 'HISTFILE': str(self.home / '.bash_history'), 'PATH': '/usr/bin'})
+        prof_file = self.home / 'legacy-agent-profile.sh'
+        prof_file.write_text(profile)
+        for marker in ({'CE_CONTEXT': 'coding'}, {'CE_AGENT_UNIT': 'legacy-agent-1189'}):
+            with self.subTest(profile_marker=marker):
+                res = subprocess.run(
+                    ['bash', '--noprofile', '--norc', '-c', f'. "{prof_file}"; printf "%s\\n%s\\n" "$PATH" "${{BASH_ENV:-}}"'],
+                    env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin', **marker},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out_lines = res.stdout.splitlines()
+                self.assertTrue(out_lines[0].startswith('/usr/local/lib/om/orca-terminal:'), out_lines)
+                self.assertEqual(out_lines[1], '/usr/local/lib/om/templates/orca-bash-env.sh')
+
     def test_1334_orca_passthrough_preserves_args_empty_arg_output_and_exit_code(self):
         """Compatibility pass-through in kit/orca-terminal/orca forwards argv (including ''), output, and exit code unchanged."""
         import om_send_guard as guard

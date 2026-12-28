@@ -3726,6 +3726,7 @@ class DirectorToldTests(WatchCase):
         self.assertEqual(len(self.told()), 1)
         call = self.told()[0]
         self.assertEqual(call.args[1], 'run:run_director')
+        self.assertTrue(call.args[2].startswith('OS Watch: '), call.args[2])
         self.assertIn('Infisical sign-in: the last sign-in to Infisical failed (403)', call.args[3])
         self.assertEqual(len(self.texts()), 1)
         self.assertIn('The Director has been told. Nothing for you to do.', self.texts()[0])

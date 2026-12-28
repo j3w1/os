@@ -143,6 +143,23 @@ class QuestionHookTests(unittest.TestCase):
                 self.assertIn('final result to your caller', self.reason(output))
                 run.assert_not_called()
 
+    def test_legacy_agent_markers_still_guard_and_legacy_owner_session_never_bypasses(self):
+        for env in (
+            {'CE_CONTEXT': 'coding'},
+            {'CE_AGENT_UNIT': 'legacy-agent-fixture'},
+            {'OM_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
+            {'CE_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'},
+            {**ORCA, 'CE_DEV_OWNER_SESSION': '1'},
+        ):
+            with self.subTest(env=env):
+                self.assertTrue(hook.managed(env))
+        self.assertIn('CE_CONTEXT', hook.CURRENT_COMMAND)
+        self.assertIn('CE_AGENT_UNIT', hook.CURRENT_COMMAND)
+        self.assertNotIn('CE_DEV_OWNER_SESSION', hook.CURRENT_COMMAND)
+        _, output, run = self.invoke(env={'CE_CONTEXT': 'coding', 'CE_DEV_OWNER_SESSION': '1'})
+        self.assertIn('final result to your caller', self.reason(output))
+        run.assert_not_called()
+
     def test_other_tools_and_user_input_have_no_effect(self):
         for changes in ({'tool_name': 'Bash'}, {'hook_event_name': 'UserPromptSubmit'}):
             code, output, run = self.invoke(dict(payload(), **changes))
@@ -344,7 +361,8 @@ class QuestionHookInstallTests(unittest.TestCase):
             mail = (': ce-dev-managed-question-hook; : mail-check; '
                     'if [ "${OM_OWNER_SESSION:-}" = 1 ]; then exit 0; fi; '
                     'if [ -n "${ORCA_TERMINAL_HANDLE:-}" ] || [ "${OM_CONTEXT:-}" = coding ] '
-                    '|| [ -n "${OM_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
+                    '|| [ "${CE_CONTEXT:-}" = coding ] || [ -n "${OM_AGENT_UNIT:-}" ] '
+                    '|| [ -n "${CE_AGENT_UNIT:-}" ]; then exec /usr/bin/python3 -I '
                     '/usr/local/lib/om/bin/om-agent-question-hook --mail-check; fi')
             self.assertEqual([h['command'] for row in changed['hooks']['PreToolUse'] for h in row['hooks']],
                              [*keep, mail, mail.replace(': mail-check; ', '').replace(' --mail-check', '')])
