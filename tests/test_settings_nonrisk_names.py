@@ -35,7 +35,7 @@ def _extract_prepare_home_python() -> str:
 
 
 class PrepareHomeSettingsTests(unittest.TestCase):
-    def test_prepare_home_validates_user_and_home_before_changes_and_has_no_fixed_home(self):
+    def test_prepare_home_has_no_fixed_home_and_validates_before_changes(self):
         script = (ROOT / 'kit/00-prepare-home.sh').read_text(encoding='utf-8')
         self.assertNotIn('/home/j3w1', script)
         # Validation block must appear before any disk, mount, mkdir, install -d, or chown action.
@@ -45,6 +45,7 @@ class PrepareHomeSettingsTests(unittest.TestCase):
             if pos != -1:
                 self.assertLess(py_end, pos, f'settings validation must precede {marker!r}')
 
+    def test_prepare_home_validator_accepts_good_and_refuses_bad_settings(self):
         py_code = _extract_prepare_home_python()
         with tempfile.TemporaryDirectory() as tmp:
             settings_path = pathlib.Path(tmp) / 'settings.toml'
@@ -76,10 +77,12 @@ class PrepareHomeSettingsTests(unittest.TestCase):
                 ('missing_home', 'machine_name = "anvil"\nlinux_user = "alex"\n'),
                 ('missing_user', 'machine_name = "anvil"\nhome = "/srv/alex"\n'),
                 ('root_home', 'machine_name = "anvil"\nlinux_user = "alex"\nhome = "/"\n'),
+                ('root_dir_home', 'machine_name = "anvil"\nlinux_user = "alex"\nhome = "/root"\n'),
                 ('relative_home', 'machine_name = "anvil"\nlinux_user = "alex"\nhome = "srv/alex"\n'),
                 ('double_slash_home', 'machine_name = "anvil"\nlinux_user = "alex"\nhome = "//srv/alex"\n'),
                 ('dotdot_home', 'machine_name = "anvil"\nlinux_user = "alex"\nhome = "/srv/../etc"\n'),
                 ('shell_meta_home', 'machine_name = "anvil"\nlinux_user = "alex"\nhome = "/srv/alex;id"\n'),
+                ('root_user', 'machine_name = "anvil"\nlinux_user = "root"\nhome = "/srv/alex"\n'),
                 ('bad_user_upper', 'machine_name = "anvil"\nlinux_user = "Alex"\nhome = "/srv/alex"\n'),
                 ('bad_user_meta', 'machine_name = "anvil"\nlinux_user = "alex;id"\nhome = "/srv/alex"\n'),
             )
