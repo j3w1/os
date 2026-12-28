@@ -2875,6 +2875,28 @@ assert.deepEqual(snapBeforeFence.initialLog.map(r => r[1]), ['role:os/lead']);
 assert.equal(CEAgents.adaptCommsEvent({ ...events['m_curr_coord'], replay: true }, snapBeforeFence.lookup).primaryId, 'orca:os:c1:p1');
 """)
 
+    def test_waiting_on_state_scopes_to_configured_owner_and_falls_back_when_unset(self):
+        run_agents_node(self, r"""
+// Without an explicit owner name (default 'owner' fallback), waiting-on-<name> still maps to 'you'.
+assert.equal(CEAgents.validateState('waiting-on-j3w1').st, 'you');
+assert.equal(CEAgents.validateState('waiting-on-owner').st, 'you');
+assert.equal(CEAgents.validateState('you').st, 'you');
+
+// With an explicit owner name, only that owner (plus generic 'waiting-on-owner'/'you') maps to 'you';
+// unrelated waiting-on-* states such as waiting-on-ci must stay unknown.
+const prevCeui = globalThis.window.CEUI;
+try {
+  globalThis.window.CEUI = { ...prevCeui, deployment: { ...prevCeui.deployment, owner: 'alex' } };
+  assert.equal(CEAgents.validateState('waiting-on-alex').st, 'you');
+  assert.equal(CEAgents.validateState('waiting-on-owner').st, 'you');
+  assert.equal(CEAgents.validateState('you').st, 'you');
+  assert.equal(CEAgents.validateState('waiting-on-ci').st, 'unknown');
+  assert.equal(CEAgents.validateState('waiting-on-j3w1').st, 'unknown');
+} finally {
+  globalThis.window.CEUI = prevCeui;
+}
+""")
+
 
 if __name__ == '__main__':
     unittest.main()
