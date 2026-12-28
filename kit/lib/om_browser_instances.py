@@ -154,7 +154,8 @@ def browser_policy(template: str, instance=None) -> str:
             if UNIFIED_VIEWER_NAME or entry not in ('.@WEB_ADDRESS@', '.')
         ]
     policy['URLAllowlist'] = [instance.downloads.as_uri() + '/.om-uploads/session-']
-    return json.dumps(policy, indent=2) + '\n'
+    rendered = json.dumps(policy, indent=2) + '\n'
+    return om_settings.render_json_template(rendered)
 
 # Only command entry points set this scope, from their argv. Controller connections use an explicit
 # Config.for_instance instead; neither a tool argument nor a request field changes this binding.

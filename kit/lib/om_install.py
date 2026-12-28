@@ -917,9 +917,11 @@ def configure_shell():
 
     The generated file is written through managed_owner_write, so a hand edit is
     detected and must be reviewed rather than silently replaced."""
+    import om_settings as _settings
+    zshrc_text=_settings.render_shell_template((DEST/'templates/zshrc').read_text())
     user_dir(HOME/'.config/om')
     user_dir(HOME/'.cache/zsh')
-    managed_owner_write(HOME/'.zshrc',(DEST/'templates/zshrc').read_text(),0o644)
+    managed_owner_write(HOME/'.zshrc',zshrc_text,0o644)
     local=HOME/'.config/om/zshrc.local'
     if not local.exists():
         atomic(local,'# Your zsh configuration. Sourced last by the generated ~/.zshrc\n'
@@ -1831,7 +1833,11 @@ def browser_documents(templates, visible_gib=None):
     from om_core import VIEWER_NAME
     docs=om_browser.documents(templates, visible_gib)
     docs[str(NATIVE_MESSAGING_MANIFEST)]=(templates/'chromium-native-messaging-host.json').read_text()
-    policy=json.loads((templates/'chromium-policy-om-browser.json').read_text())
+    import om_settings as _settings
+    policy=json.loads(_settings.render_json_template(
+        (templates/'chromium-policy-om-browser.json').read_text(),
+        allow_remaining=frozenset({'@WEB_ADDRESS@'}),
+    ))
     policy['URLBlocklist']=[entry.replace('@WEB_ADDRESS@', VIEWER_NAME)
                             for entry in policy['URLBlocklist'] if VIEWER_NAME or entry != '.@WEB_ADDRESS@']
     docs[str(BROWSER_POLICY)]=om_browser.instances.browser_policy(json.dumps(policy), om_browser.instances.MAIN)

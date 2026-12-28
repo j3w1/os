@@ -676,7 +676,8 @@ def generated_documents(role) -> dict:
         docs['/etc/profile.d/om.sh'] = inst.profile_text(env)
         docs[str(ETC / 'AGENTS.md')] = inst.render_agent_policy((templates / 'AGENTS.md').read_text())
         docs[str(ETC / 'PROFILES.md')] = inst.render_policy_identity((templates / 'PROFILES.md').read_text())
-        docs[str(HOME / '.zshrc')] = (templates / 'zshrc').read_text()
+        import om_settings as _settings
+        docs[str(HOME / '.zshrc')] = _settings.render_shell_template((templates / 'zshrc').read_text())
         for path in ('/etc/systemd/journald.conf.d/om.conf', '/etc/sysctl.d/60-om.conf'):
             docs[path] = inst.STATIC_DOCUMENTS[path]
         try:

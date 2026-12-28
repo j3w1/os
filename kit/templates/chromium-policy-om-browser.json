@@ -2,7 +2,7 @@
   "HttpAllowlist": ["[*.]home.arpa", "[*.]lan", "[*.]local"],
   "NativeMessagingUserLevelHosts": false,
   "SSLErrorOverrideAllowed": false,
-  "URLAllowlist": ["file:///home/j3w1/Downloads/om-browser/.om-uploads/session-"],
+  "URLAllowlist": ["file://@HOME@/Downloads/om-browser/.om-uploads/session-"],
   "URLBlocklist": [
     ".@WEB_ADDRESS@",
     "file://*",

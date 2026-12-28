@@ -960,6 +960,51 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
                 install.configure_units()
         self.assertEqual(writes, [])
 
+    def test_d3_shell_and_json_templates_render_identically_and_refuse_unsafe_values(self):
+        import hashlib
+        import om_browser_instances as I
+
+        templates_dir = support.ROOT / 'kit/templates'
+        # zshrc renders byte-for-byte identical to f020b990 under present settings.
+        zshrc_raw = (templates_dir / 'zshrc').read_text(encoding='utf-8')
+        self.assertNotIn('DEFAULT_USER=j3w1', zshrc_raw)
+        zshrc_rendered = settings.render_shell_template(zshrc_raw)
+        self.assertEqual(
+            hashlib.sha256(zshrc_rendered.encode('utf-8')).hexdigest(),
+            '8b494437d59285ad6563c50592d623bacd65f27f2fcf0fb8fe81c53ce19d4635',
+        )
+        alt = dict(settings.core_snapshot(), linux_user='alex', home='/srv/alex', owner_name='Alex')
+        self.assertIn('DEFAULT_USER=alex\n', settings.render_shell_template(zshrc_raw, settings=alt))
+
+        # Shell renderer refuses shell metachars, whitespace, and unreplaced marks.
+        for bad_user in ('', 'al ex', 'alex;id', 'alex$(id)', "alex'x", 'alex"x', 'alex%n'):
+            with self.subTest(bad_shell_user=bad_user):
+                bad_snap = dict(settings.core_snapshot(), linux_user=bad_user)
+                with self.assertRaises(ValueError):
+                    settings.render_shell_template('DEFAULT_USER=@LINUX_USER@\n', settings=bad_snap)
+        with self.assertRaisesRegex(ValueError, r'Unreplaced template mark'):
+            settings.render_shell_template('DEFAULT_USER=@LINUX_USER@\nX=@UNKNOWN@\n')
+
+        # chromium-policy-om-browser.json renders through json module with zero leftover marks.
+        pol_raw = (templates_dir / 'chromium-policy-om-browser.json').read_text(encoding='utf-8')
+        self.assertNotIn('/home/j3w1', pol_raw)
+        pol_default = json.loads(settings.render_json_template(pol_raw, allow_remaining=frozenset({'@WEB_ADDRESS@'})))
+        self.assertEqual(pol_default['URLAllowlist'], ['file:///home/j3w1/Downloads/om-browser/.om-uploads/session-'])
+        pol_alt = json.loads(settings.render_json_template(pol_raw, settings=alt, allow_remaining=frozenset({'@WEB_ADDRESS@'})))
+        self.assertEqual(pol_alt['URLAllowlist'], ['file:///srv/alex/Downloads/om-browser/.om-uploads/session-'])
+        bp = I.browser_policy(pol_raw, I.MAIN)
+        self.assertNotRegex(bp, r'@[A-Z][A-Z0-9_]*@')
+        self.assertEqual(json.loads(bp)['URLAllowlist'], ['file:///home/j3w1/Downloads/om-browser/.om-uploads/session-'])
+
+        # JSON renderer refuses unsafe home chars and unreplaced marks.
+        for bad_home in ('/home/al ex', '/home/alex"q', '/home/alex\\x', '/home/alex%n'):
+            with self.subTest(bad_json_home=bad_home):
+                bad_snap = dict(settings.core_snapshot(), home=bad_home)
+                with self.assertRaises(ValueError):
+                    settings.render_json_template(pol_raw, settings=bad_snap, allow_remaining=frozenset({'@WEB_ADDRESS@'}))
+        with self.assertRaisesRegex(ValueError, r'Unreplaced template mark'):
+            settings.render_json_template('{"a": "@UNKNOWN@"}')
+
 
 if __name__ == '__main__':
     unittest.main()

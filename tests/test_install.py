@@ -282,7 +282,8 @@ class ShellConfigurationTests(unittest.TestCase):
     profile line, and left five unapproved entries in $HOME."""
 
     def template(self):
-        return (ROOT/'kit/templates/zshrc').read_text()
+        import om_settings
+        return om_settings.render_shell_template((ROOT/'kit/templates/zshrc').read_text())
 
     def test_oh_my_zsh_is_an_approved_home_entry(self):
         self.assertIn('.oh-my-zsh',inst.ENTRIES)

@@ -490,19 +490,10 @@ def validated_home(home: Any) -> pathlib.Path:
 TEMPLATE_MARKS = ('@LINUX_USER@', '@HOME@', '@OWNER_NAME@')
 _TEMPLATE_MARK_RE = re.compile(r'@[A-Z][A-Z0-9_]*@')
 _UNIT_UNSAFE_RE = re.compile(r'[\s%\x00-\x1f\x7f:"\'\\]')
+_SHELL_UNSAFE_RE = re.compile(r'[\s%$`"\';&|<>()\\{}\[\]*?~!\x00-\x1f\x7f:]')
 
 
-def render_unit_template(
-    text: str,
-    *,
-    settings: dict[str, Any] | None = None,
-    allow_remaining: frozenset[str] = frozenset(),
-) -> str:
-    """Render deployment identity marks in a systemd unit or tmpfiles template.
-
-    Refuses missing/invalid settings, unsafe systemd characters (whitespace, %, quotes,
-    backslashes, control characters), or any unreplaced @MARK@ not explicitly allowed.
-    """
+def _template_values(settings: dict[str, Any] | None, *, unsafe_re: re.Pattern[str]) -> dict[str, str]:
     snap = core_snapshot() if settings is None else settings
     linux_user = snap.get('linux_user', '')
     home = snap.get('home', '')
@@ -514,17 +505,20 @@ def render_unit_template(
         if err:
             raise ValueError(err)
     home_path = str(validated_home(home))
-    if _UNIT_UNSAFE_RE.search(linux_user):
-        raise ValueError('linux_user: unsafe character for systemd unit template')
-    if _UNIT_UNSAFE_RE.search(home_path):
-        raise ValueError('home: unsafe character for systemd unit template')
+    if unsafe_re.search(linux_user):
+        raise ValueError('linux_user: unsafe character for template')
+    if unsafe_re.search(home_path):
+        raise ValueError('home: unsafe character for template')
     if re.search(r'[%\x00-\x1f\x7f]', owner_name):
-        raise ValueError('owner_name: unsafe character for systemd unit template')
-    values = {
+        raise ValueError('owner_name: unsafe character for template')
+    return {
         '@LINUX_USER@': linux_user,
         '@HOME@': home_path,
         '@OWNER_NAME@': owner_name,
     }
+
+
+def _substitute_marks(text: str, values: dict[str, str], allow_remaining: frozenset[str]) -> str:
     leftover: list[str] = []
 
     def _replace(match: re.Match[str]) -> str:
@@ -540,6 +534,53 @@ def render_unit_template(
     if leftover:
         raise ValueError('Unreplaced template mark(s): ' + ', '.join(sorted(set(leftover))))
     return out
+
+
+def render_unit_template(
+    text: str,
+    *,
+    settings: dict[str, Any] | None = None,
+    allow_remaining: frozenset[str] = frozenset(),
+) -> str:
+    """Render deployment identity marks in a systemd unit or tmpfiles template.
+
+    Refuses missing/invalid settings, unsafe systemd characters (whitespace, %, quotes,
+    backslashes, control characters), or any unreplaced @MARK@ not explicitly allowed.
+    """
+    return _substitute_marks(text, _template_values(settings, unsafe_re=_UNIT_UNSAFE_RE), allow_remaining)
+
+
+def render_shell_template(
+    text: str,
+    *,
+    settings: dict[str, Any] | None = None,
+    allow_remaining: frozenset[str] = frozenset(),
+) -> str:
+    """Render deployment identity marks in a shell template (e.g. zshrc), refusing shell metachars."""
+    return _substitute_marks(text, _template_values(settings, unsafe_re=_SHELL_UNSAFE_RE), allow_remaining)
+
+
+def render_json_template(
+    text: str,
+    *,
+    settings: dict[str, Any] | None = None,
+    allow_remaining: frozenset[str] = frozenset(),
+) -> str:
+    """Render deployment identity marks in a JSON template using the json module."""
+    values = _template_values(settings, unsafe_re=_UNIT_UNSAFE_RE)
+    data = json.loads(text)
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, str):
+            return _substitute_marks(node, values, allow_remaining)
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if isinstance(node, dict):
+            return {_substitute_marks(k, values, allow_remaining) if isinstance(k, str) else k: _walk(v)
+                    for k, v in node.items()}
+        return node
+
+    return json.dumps(_walk(data), indent=2) + '\n'
 
 
 def protected_json_file(path, *, private, refusal, unique):
