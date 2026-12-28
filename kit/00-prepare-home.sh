@@ -3,9 +3,22 @@
 set -Eeuo pipefail
 [[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
 expected_host=${2:-}
-if [[ -z $expected_host ]]; then
-  expected_host=$(/usr/bin/python3 -IB - <<'PYTHON'
-import os, stat, tomllib
+_om_out=$(/usr/bin/python3 -IB - <<'PYTHON'
+import os, re, stat, tomllib
+
+_USER_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,31}\Z')
+_HOST_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+_UNSAFE_RE = re.compile(r'[\s%$`"\';&|<>()\\{}\[\]*?~!\x00-\x1f\x7f:]')
+
+def _valid_home(value):
+    if not isinstance(value, str) or not value or not value.startswith('/') or value in ('/', '/root') or value.startswith('//'):
+        raise SystemExit('Unsafe or invalid home in /etc/om/settings.toml.')
+    if _UNSAFE_RE.search(value) or '..' in value.split('/'):
+        raise SystemExit('Unsafe or invalid home in /etc/om/settings.toml.')
+    norm = os.path.normpath(value)
+    if norm in ('/', '/root') or norm.startswith('//') or not norm.startswith('/') or _UNSAFE_RE.search(norm):
+        raise SystemExit('Unsafe or invalid home in /etc/om/settings.toml.')
+    return norm
 
 try:
     fd = os.open('/etc/om/settings.toml', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
@@ -13,20 +26,33 @@ try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise SystemExit('Unsafe /etc/om/settings.toml ownership, mode or file type.')
-        name = tomllib.load(source).get('machine_name')
+        data = tomllib.load(source)
 except FileNotFoundError:
-    name = None
+    raise SystemExit('Missing /etc/om/settings.toml; set machine_name, linux_user and home first.')
 except (OSError, tomllib.TOMLDecodeError):
     raise SystemExit('Cannot read /etc/om/settings.toml as TOML.')
-if isinstance(name, str):
-    print(name)
+
+name = data.get('machine_name')
+if name is not None and (not isinstance(name, str) or not _HOST_RE.fullmatch(name)):
+    raise SystemExit('Unsafe or invalid machine_name in /etc/om/settings.toml.')
+user = data.get('linux_user')
+home = _valid_home(data.get('home'))
+if not isinstance(user, str) or user == 'root' or not _USER_RE.fullmatch(user):
+    raise SystemExit('Unsafe or invalid linux_user in /etc/om/settings.toml.')
+print(name or '')
+print(user)
+print(home)
 PYTHON
 )
-fi
+readarray -t _om_settings <<<"$_om_out"
+[[ -n $expected_host ]] || expected_host=${_om_settings[0]:-}
+owner_user=${_om_settings[1]:-}
+owner_home=${_om_settings[2]:-}
+[[ -n $owner_user && -n $owner_home ]] || { echo 'Set valid linux_user and home in /etc/om/settings.toml.' >&2; exit 1; }
 [[ -n $expected_host ]] || { echo 'Set machine_name in /etc/om/settings.toml or pass EXPECTED_HOST after the disk.' >&2; exit 1; }
 [[ $(cat /proc/sys/kernel/hostname) == "$expected_host" ]] || { echo 'Current hostname does not match the expected host.' >&2; exit 1; }
 D=${1:-}
-[[ $# -le 2 && -b $D && $D =~ ^/dev/sd[a-z]+$ ]] || { echo 'Usage: sudo bash 00-prepare-home.sh /dev/sdb [EXPECTED_HOST]' >&2; exit 1; }
+[[ $# -le 2 && -b $D && $D =~ ^/dev/sd[a-z]+$ ]] || { echo 'Usage: sudo bash 00-prepare-home.sh /dev/sdb [EXPECTED_HOST] (requires /etc/om/settings.toml with valid linux_user and home even when EXPECTED_HOST is given)' >&2; exit 1; }
 exec 9>/run/om-home-prepare.lock
 flock -n 9 || { echo 'Another /home operation is running.'; exit 1; }
 if mountpoint -q /home; then
@@ -72,7 +98,7 @@ fi
 systemctl daemon-reload
 findmnt --verify
 findmnt /home
-ls -ld /home/j3w1 /home/j3w1/.ssh
+ls -ld -- "$owner_home" "$owner_home/.ssh"
 install -d -m 0700 /var/lib/om
 install -d -m 0755 /var/lib/om-hold
 printf '%s\n' "$(cat /proc/sys/kernel/random/boot_id)" >/var/lib/om/home-migration-boot

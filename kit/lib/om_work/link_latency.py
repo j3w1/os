@@ -578,6 +578,11 @@ def _encode_ndjson(payload: dict) -> bytes:
     return (json.dumps(payload, separators=(',', ':'), sort_keys=True) + '\n').encode('utf-8')
 
 
+def _default_owner() -> str:
+    import om_settings
+    return om_settings.core_snapshot()['linux_user']
+
+
 def _owner_uid(owner: str) -> int:
     try:
         return pwd.getpwnam(owner).pw_uid
@@ -589,7 +594,7 @@ def main_controller_facts(
     pid: int,
     uid: int,
     *,
-    owner: str = 'j3w1',
+    owner: str | None = None,
     proc: pathlib.Path = pathlib.Path('/proc'),
 ) -> dict:
     """Verify the connecting peer is the main OM Browser controller.
@@ -598,7 +603,7 @@ def main_controller_facts(
     exact systemd unified cgroup `/om.slice/om-browser.slice/om-browser-controller.service`,
     and normal NoNewPrivileges == 1.
     """
-    want_uid = _owner_uid(owner)
+    want_uid = _owner_uid(_default_owner() if owner is None else owner)
     if uid != want_uid:
         raise om_peer.Refusal('caller', 'Only the main OM Browser controller may subscribe.')
     try:
@@ -670,15 +675,16 @@ class LinkLatencyServer:
         *,
         sampler: LinkLatencySampler | None = None,
         max_subscribers: int = MAX_SUBSCRIBERS,
-        owner: str = 'j3w1',
-        group: str = 'j3w1',
+        owner: str | None = None,
+        group: str | None = None,
         log=None,
     ):
         self.socket_path = pathlib.Path(socket_path)
         self.sampler = sampler or LinkLatencySampler()
         self.max_subscribers = max(1, int(max_subscribers))
-        self._owner = owner
-        self._group = group
+        default_owner = _default_owner() if owner is None or group is None else ''
+        self._owner = default_owner if owner is None else owner
+        self._group = default_owner if group is None else group
         self._log = log or (lambda line: None)
         self._server: asyncio.AbstractServer | None = None
         self._bound_socket_id: tuple[int, int] | None = None
