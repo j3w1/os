@@ -613,7 +613,7 @@ class StartReadyFilterTests(unittest.TestCase):
         self.assertEqual(
             rendered,
             '\n'.join([
-                'start-ready j3w1/os [dry-run]',
+                f'start-ready {REPO} [dry-run]',
                 '  coordinators: 0 working (0 waiting, 6 resumable)',
                 '  memory: 20.00 GiB available (12 GiB required)',
                 '  eligible: 2',
@@ -944,7 +944,7 @@ class StartReadyCliTests(unittest.TestCase):
         ) as run_mock, contextlib.redirect_stdout(out):
             self.assertEqual(cli.run(['tasks', 'start-ready', '--dry-run']), 0)
         run_mock.assert_called_once()
-        self.assertIn('start-ready j3w1/os [dry-run]', out.getvalue())
+        self.assertIn(f'start-ready {REPO} [dry-run]', out.getvalue())
 
         rejected = [
             ['tasks', 'start-ready'],
@@ -997,7 +997,7 @@ class StartReadyCliTests(unittest.TestCase):
         ) as start_mock, contextlib.redirect_stdout(out_exec):
             self.assertEqual(cli.run(['tasks', 'start-ready', '--issue', '896']), 0)
         start_mock.assert_called_once_with(896, env=None)
-        self.assertIn('start-ready j3w1/os [started]', out_exec.getvalue())
+        self.assertIn(f'start-ready {REPO} [started]', out_exec.getvalue())
         self.assertIn('Deliver #896', out_exec.getvalue())
 
     def test_help_and_completion(self):

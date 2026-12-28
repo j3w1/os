@@ -13733,19 +13733,20 @@ class TimelineTests(Fixture):
             ('pod', 'opened', None),
             ('pod', 'settled', None),
         ])
-        self.assertEqual(tl['events'][1]['at'], board._iso(NOW - 1200))
+        utc_iso = lambda ts: board.dt.datetime.fromtimestamp(ts, board.dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        self.assertEqual(tl['events'][1]['at'], utc_iso(NOW - 1200))
         self.assertEqual([a['assignment'] for a in tl['assignments']], ['a1', 'a2', 'a3', 'a4', 'a7'])
         self.assertEqual(tl['task_worktree'], 'os/pes-183')
         self.assertEqual(tl['task_stage_coverage'], 'today-partial')
         review = tl['assignments'][2]
         self.assertEqual((review['verdict'], review['verdict_at'], review['review_route']['model']),
-                         ('pass', board._iso(NOW - 2100), 'gpt-6.2-sol'))
+                         ('pass', utc_iso(NOW - 2100), 'gpt-6.2-sol'))
         self.assertEqual(tl['segments'], [
-            {'start_at': board._iso(NOW - 3600), 'end_at': board._iso(NOW - 2800),
+            {'start_at': utc_iso(NOW - 3600), 'end_at': utc_iso(NOW - 2800),
              'state': 'working', 'source': 'pod', 'started_before_day': False, 'basis': 'dispatch', 'assignment': 'a1'},
-            {'start_at': board._iso(NOW - 2800), 'end_at': board._iso(NOW - 2100),
+            {'start_at': utc_iso(NOW - 2800), 'end_at': utc_iso(NOW - 2100),
              'state': 'in-review', 'source': 'pod', 'started_before_day': False, 'basis': 'dispatch', 'assignment': 'a3'},
-            {'start_at': board._iso(NOW - 900), 'end_at': board._iso(NOW),
+            {'start_at': utc_iso(NOW - 900), 'end_at': utc_iso(NOW),
              'state': 'working', 'source': 'pod', 'started_before_day': False, 'open_ended': True,
              'basis': 'dispatch', 'assignment': 'a7'},
         ])
@@ -17906,6 +17907,7 @@ class AgentsTabLogTests(unittest.TestCase):
         self.assertNotIn('kpi_sparks', fit_tight['build'][0])
 
     def test_stage_medians_7d_producer_window_stale_and_budget(self):
+        at = lambda y, m, d, hh, mm: board.dt.datetime(y, m, d, hh, mm, 0, tzinfo=LOCAL_ZONE).isoformat()
         now = board.dt.datetime(2026, 12, 7, 16, 0, 0, tzinfo=LOCAL_ZONE).timestamp()
         # Task 1 (yesterday, within 7d): queued 30m, working 60m, in review 20m, delivered 10m.
         # Task 2 (today): queued 50m, working 120m, in review 40m, delivered 30m.
@@ -17915,43 +17917,43 @@ class AgentsTabLogTests(unittest.TestCase):
                 'os#101': {
                     'binding_unavailable': False,
                     'events': [
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'queued', 'at': '2026-12-06T10:00:00+08:00'},
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'working', 'at': '2026-12-06T10:30:00+08:00'},
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'in-review', 'at': '2026-12-06T11:30:00+08:00'},
-                        {'source': 'pod', 'kind': 'merged', 'at': '2026-12-06T11:50:00+08:00'},
-                        {'source': 'github', 'kind': 'closed', 'at': '2026-12-06T12:00:00+08:00'},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'queued', 'at': at(2026, 12, 6, 10, 0)},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'working', 'at': at(2026, 12, 6, 10, 30)},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'in-review', 'at': at(2026, 12, 6, 11, 30)},
+                        {'source': 'pod', 'kind': 'merged', 'at': at(2026, 12, 6, 11, 50)},
+                        {'source': 'github', 'kind': 'closed', 'at': at(2026, 12, 6, 12, 0)},
                     ],
                 },
                 'os#102': {
                     'binding_unavailable': False,
                     'events': [
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'queued', 'at': '2026-12-07T10:00:00+08:00'},
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'idle', 'at': '2026-12-07T10:50:00+08:00'},
-                        {'source': 'pod', 'kind': 'merged', 'at': '2026-12-07T15:00:00+08:00'},
-                        {'source': 'github', 'kind': 'closed', 'at': '2026-12-07T15:30:00+08:00'},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'queued', 'at': at(2026, 12, 7, 10, 0)},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'idle', 'at': at(2026, 12, 7, 10, 50)},
+                        {'source': 'pod', 'kind': 'merged', 'at': at(2026, 12, 7, 15, 0)},
+                        {'source': 'github', 'kind': 'closed', 'at': at(2026, 12, 7, 15, 30)},
                     ],
                     'assignments': [
                         {
                             'assignment': 'a1', 'role': 'implement', 'state': 'working', 'active': False,
-                            'dispatched_at': '2026-12-07T11:00:00+08:00', 'accepted_at': '2026-12-07T13:00:00+08:00',
+                            'dispatched_at': at(2026, 12, 7, 11, 0), 'accepted_at': at(2026, 12, 7, 13, 0),
                         },
                         {
                             'assignment': 'a2', 'role': 'review', 'state': 'in-review', 'active': False,
-                            'dispatched_at': '2026-12-07T13:00:00+08:00', 'accepted_at': '2026-12-07T13:40:00+08:00',
+                            'dispatched_at': at(2026, 12, 7, 13, 0), 'accepted_at': at(2026, 12, 7, 13, 40),
                         },
                     ],
                 },
                 'os#103': {
                     'binding_unavailable': False,
                     'events': [
-                        {'source': 'work-record', 'kind': 'transition', 'state': 'working', 'at': '2026-11-25T10:00:00+08:00'},
-                        {'source': 'github', 'kind': 'closed', 'at': '2026-11-25T15:00:00+08:00'},
+                        {'source': 'work-record', 'kind': 'transition', 'state': 'working', 'at': at(2026, 11, 25, 10, 0)},
+                        {'source': 'github', 'kind': 'closed', 'at': at(2026, 11, 25, 15, 0)},
                     ],
                 },
                 'os#104': {
                     'binding_unavailable': False,
                     'events': [
-                        {'source': 'report', 'kind': 'observation', 'state': 'working', 'at': '2026-12-07T12:00:00+08:00'},
+                        {'source': 'report', 'kind': 'observation', 'state': 'working', 'at': at(2026, 12, 7, 12, 0)},
                     ],
                 },
             },

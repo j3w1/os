@@ -236,7 +236,7 @@ class CoordinatorDesk(unittest.TestCase):
         self.addCleanup(environment.stop)
         for name in ('POD_STATE_HOME', 'XDG_STATE_HOME'):
             os.environ.pop(name, None)
-        log = self.home / f'.local/state/pod/objectives/{c.GITHUB_USER}--os/issue-1166.jsonl'
+        log = self.home / f'.local/state/pod/objectives/{c.GITHUB_USER.lower()}--os/issue-1166.jsonl'
         log.parent.mkdir(parents=True)
         log.write_text(json.dumps({'kind': 'objective', 'id': 'issue-1166', 'repository': f'{c.GITHUB_USER}/os', 'source': {
             'kind': 'issue', 'repository': f'{c.GITHUB_USER}/os', 'number': 1166, 'title': 'Coordinators come back',
@@ -337,7 +337,7 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
     def log(self, **changes):
         row = {'kind': 'objective', 'n': 0, 'at': '2026-12-22T03:22:18Z', 'id': 'issue-1166',
                'repository': f'{c.GITHUB_USER}/os', 'run': RUN, **changes}
-        path = self.home / f'pod/objectives/{c.GITHUB_USER}--os/issue-1166.jsonl'
+        path = self.home / f'pod/objectives/{c.GITHUB_USER.lower()}--os/issue-1166.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(row) + '\n')
 
@@ -1046,7 +1046,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
         wait = lambda kind, value: (pod_reads.Wait('issue-1166', kind, value, 1),)
         rows = lambda waits: self.desk.rows.__setitem__(0, dataclasses.replace(self.desk.rows[0], waits=waits))
         labels = lambda *names: self.desk.issues[1166].update(labels=[{'name': name} for name in names])
-        log = lambda: self.home / f'.local/state/pod/objectives/{c.GITHUB_USER}--os/issue-1166.jsonl'
+        log = lambda: self.home / f'.local/state/pod/objectives/{c.GITHUB_USER.lower()}--os/issue-1166.jsonl'
         for code, change in (
                 ('wait:parked:later', lambda: rows(wait('parked', 'later'))),
                 ('wait:owner:card', lambda: rows(wait('owner', 'card'))),
@@ -1627,14 +1627,14 @@ class CoordinatorSessionTests(unittest.TestCase):
     def test_the_launcher_resumes_exactly_the_handed_over_session(self):
         """The argv that the recovery desk gives a started provider is the one the real launcher runs."""
         worktree, recorded = '/home/j3w1/worktrees/os/issue-1166', {}
-        pane = dict(_binding(), executionHostId='local', connected=True, orphaned=False, title='Coordinator')
+        pane = dict(_binding(worktree=worktree), executionHostId='local', connected=True, orphaned=False, title='Coordinator')
 
         def record(_worktree, route, **bound):
             recorded.update(bound)
             return pathlib.Path('/nowhere/receipt'), b'{}'
 
         for route in (CLAUDE, CODEX):
-            handoff = {'terminal': _binding(), 'title': 'Coordinator', 'resume_session': SESSION, 'objective': 'issue-1166',
+            handoff = {'terminal': _binding(worktree=worktree), 'title': 'Coordinator', 'resume_session': SESSION, 'objective': 'issue-1166',
                        'run': RUN, 'reserved_tier': 'standard', 'step_tier': 'complex'}
             with self.subTest(agent=route['agent']), \
                     patch.object(cl, '_is_registered_repo', return_value=True), \
