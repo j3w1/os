@@ -712,7 +712,8 @@ def _sidebar_best_effort(adapter, row: dict, **names) -> None:
               + sanitize(str(e))[0][:200], file=sys.stderr)
 
 
-def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = False, trees=None) -> str | None:
+def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = False, trees=None,
+                             warnings: list | None = None) -> str | None:
     """Parent a running lead under its Director in Orca. Best effort like the name: a failure is reported, never undone."""
     if row.get('role') != 'lead':
         return
@@ -720,8 +721,11 @@ def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = 
         return adapter.apply_lead_parent(row, allow_director_move=allow_director_move, trees=trees)
     except Exception as e:
         from om_redact import sanitize
-        print('warning: the Orca parent of lead ' + str(row.get('project')) + ' was not applied: '
-              + type(e).__name__ + ': ' + sanitize(str(e))[0][:200], file=sys.stderr)
+        warning = ('the Orca parent of lead ' + str(row.get('project')) + ' was not applied: '
+                   + type(e).__name__ + ': ' + sanitize(str(e))[0][:200])
+        print('warning: ' + warning, file=sys.stderr)
+        if warnings is not None:
+            warnings.append(warning)
     return None
 
 
@@ -1608,8 +1612,9 @@ class Native:
     def apply_missing_parent(self, child_path: str, parent_path: str, *, child_id=None, child_instance=None,
                              replaceable_parent_paths=()) -> str:
         """Set an absent parent (or move between verified Director parents), checking native identities and lineage."""
+        from om_admin_fam_pod import _reply_runtime
 
-        def shown(selector: str, path: str | None = None) -> dict:
+        def shown(selector: str, path: str | None = None) -> tuple[dict, str | None]:
             reply = self.orca('worktree', 'show', '--worktree', selector)
             wt = (reply.get('result') or {}).get('worktree') if isinstance(reply, dict) and reply.get('ok') is True else None
             if (not isinstance(wt, dict) or (path is not None and wt.get('path') != path)
@@ -1618,7 +1623,7 @@ class Native:
                     or not isinstance(wt.get('id'), str) or not wt['id']
                     or not isinstance(wt.get('instanceId'), str) or not wt['instanceId']):
                 raise ValueError('Orca did not prove the exact local worktree ' + selector + '.')
-            return wt
+            return wt, _reply_runtime(reply)
 
         def lineage(wt: dict):
             flat = wt.get('lineage') if isinstance(wt.get('lineage'), dict) else {}
@@ -1631,8 +1636,55 @@ class Native:
                     and wt.get('parentWorktreeId') == native[2]
                     and wt.get('parentWorktreeInstanceId') in (None, native[3]) else None)
 
-        parent = shown('path:' + parent_path, parent_path)
-        child = shown('path:' + child_path, child_path)
+        def parent_state(wt: dict):
+            return (wt.get('parentWorktreeId'), wt.get('parentWorktreeInstanceId'),
+                    wt.get('lineage'), wt.get('workspaceLineage'))
+
+        def saved_parent_id(wt: dict) -> str | None:
+            raw_flat, raw_ws = wt.get('lineage'), wt.get('workspaceLineage')
+            if (raw_flat is not None and not isinstance(raw_flat, dict)) or (raw_ws is not None and not isinstance(raw_ws, dict)):
+                return None
+            flat, ws = raw_flat or {}, raw_ws or {}
+            if any(src.get('parentHostId') not in (None, 'local') for src in (wt, flat, ws)):
+                return None
+            candidates = []
+            for raw in (wt.get('parentWorktreeId'), flat.get('parentWorktreeId')):
+                if raw in (None, ''):
+                    continue
+                if not isinstance(raw, str):
+                    return None
+                candidates.append(raw)
+            ws_key = ws.get('parentWorkspaceKey')
+            if ws_key not in (None, ''):
+                if not isinstance(ws_key, str) or not ws_key.startswith('worktree:'):
+                    return None
+                ws_id = ws_key.removeprefix('worktree:')
+                if not ws_id:
+                    return None
+                candidates.append(ws_id)
+            return candidates[0] if candidates and len(set(candidates)) == 1 else None
+
+        def saved_parent_local_path(pid: str) -> str | None:
+            repo_part, sep, path_part = pid.partition('::')
+            if (sep != '::' or not repo_part or '/' in repo_part or any(ch.isspace() for ch in repo_part)
+                    or not path_part.startswith('/') or path_part == '/' or '\x00' in path_part
+                    or '..' in pathlib.PurePosixPath(path_part).parts):
+                return None
+            return path_part
+
+        def not_found_selector(reply) -> str | None:
+            if not _is_selector_not_found(reply):
+                return None
+            sel = reply.get('selector')
+            if isinstance(sel, str) and sel:
+                return sel
+            err = reply.get('error')
+            data = err.get('data') if isinstance(err, dict) else None
+            sel = data.get('selector') if isinstance(data, dict) else None
+            return sel if isinstance(sel, str) and sel else None
+
+        parent, _ = shown('path:' + parent_path, parent_path)
+        child, child_runtime = shown('path:' + child_path, child_path)
         if ((child_id is not None and child['id'] != child_id)
                 or (child_instance is not None and child['instanceId'] != child_instance)):
             raise ValueError('Orca lists a different worktree at the recorded path.')
@@ -1640,6 +1692,7 @@ class Native:
         cur_lineage = lineage(child)
         if cur_lineage == expected:
             return 'kept'
+        dead_parent_path = None
         if (child.get('parentWorktreeId') is not None or child.get('parentWorktreeInstanceId') is not None
                 or child.get('lineage') or child.get('workspaceLineage')):
             allowed = False
@@ -1659,13 +1712,31 @@ class Native:
                             and isinstance(cur_lineage[3], str) and cur_lineage[3]):
                         allowed = True
                         break
+            if not allowed and child_runtime:
+                dead_id = saved_parent_id(child)
+                candidate_path = saved_parent_local_path(dead_id) if dead_id else None
+                if candidate_path and not os.path.lexists(candidate_path):
+                    dead_sel = 'id:' + dead_id
+                    dead_reply = self.orca('worktree', 'show', '--worktree', dead_sel)
+                    if _reply_runtime(dead_reply) == child_runtime and not_found_selector(dead_reply) == dead_sel:
+                        allowed = True
+                        dead_parent_path = candidate_path
             if not allowed:
                 raise ValueError('The worktree has another Orca parent.')
+        if dead_parent_path is not None:
+            fresh_child, fresh_runtime = shown('id:' + child['id'], child_path)
+            if fresh_child['id'] != child['id'] or fresh_child['instanceId'] != child['instanceId']:
+                raise ValueError('Orca lists a different worktree at the recorded path.')
+            if lineage(fresh_child) == expected:
+                return 'kept'
+            if (parent_state(fresh_child) != parent_state(child)
+                    or fresh_runtime != child_runtime or os.path.lexists(dead_parent_path)):
+                raise ValueError('The worktree parent changed before update.')
         reply = self.orca('worktree', 'set', '--worktree', 'id:' + child['id'],
                           '--parent-worktree', 'id:' + parent['id'], write=True)
         if not isinstance(reply, dict) or reply.get('ok') is not True:
             raise ValueError('Orca refused the parent.')
-        if lineage(shown('id:' + child['id'], child_path)) != expected:
+        if lineage(shown('id:' + child['id'], child_path)[0]) != expected:
             raise ValueError('Orca readback does not show the expected parent.')
         return 'set'
 
@@ -7432,11 +7503,14 @@ def _refresh_lead_sidebar(adapter, result, *, pane=None, effect_check=None):
     if not result.get('ok') or result.get('native_state') != 'live' or not row or row.get('role') != 'lead':
         return result
     adapter = writes_checked(adapter, effect_check)
-    parent = _lead_parent_best_effort(adapter, row, allow_director_move=True)
+    parent_warnings = []
+    parent = _lead_parent_best_effort(adapter, row, allow_director_move=True, warnings=parent_warnings)
     if parent == 'set':
         info = resolve_lead_parent(row.get('project'))
         result['sidebar_parent'] = ('set to ★ Director' if info['scope'] == 'global'
                                     else f"set to {row.get('project')} Director")
+    if parent_warnings:
+        result['warnings'] = list(result.get('warnings') or ()) + parent_warnings
     if pane is None:
         try:
             pane = adapter.terminal_live(row.get('terminal'))
