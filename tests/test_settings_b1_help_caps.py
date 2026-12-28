@@ -645,10 +645,6 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                                 domain_choices = checked['inputs']['domain']['choices']
                                 self.assertIn('j3w1', domain_choices)
                                 checked['inputs']['domain']['choices'] = [c for c in domain_choices if c != 'j3w1']
-                            elif row['id'] in ('work.handover', 'work.how_decided'):
-                                # Import-time regex built from om_core.GITHUB_USER (not a hardcoded literal).
-                                pat = checked['inputs']['references'].pop('pattern')
-                                self.assertIn(re.escape(caps.GITHUB_USER), pat)
                             checked_blob = json.dumps(checked, sort_keys=True)
                             self.assertNotIn('j3w1', checked_blob, f'j3w1 leaked into capability {row["id"]}')
 
