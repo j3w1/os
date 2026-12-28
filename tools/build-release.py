@@ -1573,13 +1573,15 @@ def _trial_refuse_locked_second_owner(
 def _trial_verify_lifted_repair_refusal(dexec, version: str) -> str:
     """Verify the release repair guide rejects a suffixed trial-only version as Bad release."""
     script = (
-        'v="$1"\n'
-        'case "$v" in\n'
-        '  0.6.[0-9]*) echo "UNEXPECTED_ACCEPT"; exit 1 ;;\n'
-        '  *) echo "Bad release: $v"; exit 2 ;;\n'
-        'esac\n'
+        'import re, sys\n'
+        'v = sys.argv[1]\n'
+        'if re.fullmatch(r"0\\.6\\.[0-9]+", v):\n'
+        '    print("UNEXPECTED_ACCEPT")\n'
+        '    sys.exit(1)\n'
+        'print(f"Bad release: {v}", file=sys.stderr)\n'
+        'sys.exit(2)\n'
     )
-    refused = dexec(['bash', '-c', script, 'trial', version], check=False)
+    refused = dexec(['/usr/bin/python3', '-I', '-c', script, version], check=False)
     output = (refused.stdout or '') + (refused.stderr or '')
     if refused.returncode == 0 or 'Bad release' not in output:
         raise ReleaseError(
