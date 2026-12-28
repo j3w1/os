@@ -154,6 +154,7 @@ class InstallsSettingTests(unittest.TestCase):
         self.assertNotIn('paused by Stop', resumed_status)
 
     def test_control_repair_resets_to_off_and_says_so_in_output(self):
+        # 1. Corrupt state.json repair resets to off and stays off after resume.
         self.store.set_installs('on', by='owner-ssh', now=1_700_000_000.0)
         self.store.state_path.write_bytes(b'{corrupt')
         plan_buf = io.StringIO()
@@ -167,7 +168,69 @@ class InstallsSettingTests(unittest.TestCase):
               contextlib.redirect_stdout(apply_buf)):
             self.assertEqual(om_admin_setup.run(True, registered={}), 0)
         self.assertIn('installs: off', apply_buf.getvalue())
+        self.assertEqual(st.installs_display(self.store.state()), 'off')
+        self.store.set_mode('normal', by='owner-ssh', reason='resume after state repair')
         self.assertFalse(st.installs_on(self.store.state()))
+
+        # 2. Damaged witness (control-epoch.json) repair while 'on' also clears installs,
+        # reports 'off' (not 'on, paused by Stop'), and stays False after resume.
+        self.store.set_installs('on', by='owner-ssh', now=1_700_000_001.0)
+        self.store.witness_path.write_bytes(b'{corrupt-witness')
+        w_plan = io.StringIO()
+        w_apply = io.StringIO()
+        with (patch.object(om_admin_setup, 'store', return_value=self.store),
+              contextlib.redirect_stdout(w_plan)):
+            self.assertEqual(om_admin_setup.run(False, registered={}), 0)
+        self.assertIn('installs=off', w_plan.getvalue())
+        with (patch.object(om_admin_setup, 'store', return_value=self.store),
+              contextlib.redirect_stdout(w_apply)):
+            self.assertEqual(om_admin_setup.run(True, registered={}), 0)
+        self.assertIn('installs: off', w_apply.getvalue())
+        self.assertEqual(st.installs_display(self.store.state()), 'off')
+        self.assertEqual(json.loads((self.store.pub / 'status.json').read_text())['installs'], 'off')
+        self.store.set_mode('normal', by='owner-ssh', reason='resume after witness repair')
+        self.assertFalse(st.installs_on(self.store.state()))
+
+        # 3. Repair while stopped followed by a second repair in a row, then resume: stays off.
+        self.store.set_installs('on', by='owner-ssh', now=1_700_000_002.0)
+        self.store.set_mode('stopped', by='root', reason='stop before repair')
+        self.assertEqual(st.installs_display(self.store.state()), 'on, paused by Stop')
+        self.store.witness_path.write_bytes(b'{corrupt-witness-stopped')
+        with (patch.object(om_admin_setup, 'store', return_value=self.store),
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(om_admin_setup.run(True, registered={}), 0)
+        self.assertEqual(st.installs_display(self.store.state()), 'off')
+        self.store.state_path.write_bytes(b'{corrupt-second-repair')
+        with (patch.object(om_admin_setup, 'store', return_value=self.store),
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(om_admin_setup.run(True, registered={}), 0)
+        self.assertEqual(st.installs_display(self.store.state()), 'off')
+        self.store.set_mode('normal', by='owner-ssh', reason='resume after two repairs')
+        self.assertFalse(st.installs_on(self.store.state()))
+
+    def test_foreign_restored_store_shows_off_and_refuses_on(self):
+        self.store.set_installs('on', by='owner-ssh', now=1_700_000_000.0)
+        self.assertTrue(st.installs_on(self.store.state()))
+        # Simulate copying the whole store folder from a backup onto a host with a different anchor.
+        st.write_atomic(self.store.anchor, b'different-host-instance-anchor\n')
+        self.assertTrue(self.store.foreign())
+        self.store.publish()
+        self.assertEqual(json.loads((self.store.pub / 'status.json').read_text())['installs'], 'off')
+        with patch.object(acli, '_store', return_value=self.store), patch.object(acli.os, 'geteuid', return_value=0):
+            self.assertEqual(acli.status_model()['installs'], 'off')
+        with patch.object(acli, '_store', return_value=self.store), \
+                patch.object(acli.os, 'geteuid', return_value=os.getuid() or 1):
+            self.assertEqual(acli.status_model()['installs'], 'off')
+        with self.assertRaises(st.StoreError):
+            self.store.set_installs('on', by='owner-ssh', now=1_700_000_001.0)
+        with self.assertRaises(Refused):
+            self._run_cli(['installs', 'on', 'apply'], root_uid=True, owner=OWNER)
+        # Fixed proof-word validation in set_installs writer (a1.3).
+        st.write_atomic(self.store.anchor, (self.store.meta()['instance'] + '\n').encode())
+        with self.assertRaises(st.StoreError):
+            self.store.set_installs('on', by='root', now=1_700_000_002.0)
+        with self.assertRaises(st.StoreError):
+            self.store.set_installs('off', by='arbitrary-word', now=1_700_000_003.0)
 
     def test_older_version_store_and_witness_preserve_key_safely(self):
         # Store written by an older version (no 'installs' key) reads cleanly as off.
@@ -199,19 +262,28 @@ class InstallsSettingTests(unittest.TestCase):
         self.assertEqual(state['installs']['by'], 'owner-ssh')
 
     def test_two_writers_serialized_under_store_lock(self):
+        barrier = threading.Barrier(2)
         errors = []
+        refusals = []
+        writes = []
 
         def toggle_loop():
             try:
+                barrier.wait(timeout=5)
                 for i in range(10):
-                    self.store.set_installs('on' if i % 2 == 0 else 'off', by='owner-ssh', now=1_700_000_000.0 + i)
-            except st.StoreError:
-                pass  # Expected if stop races an 'on' write.
+                    want = 'on' if i % 2 == 0 else 'off'
+                    try:
+                        self.store.set_installs(want, by='owner-ssh' if want == 'on' else 'root',
+                                                now=1_700_000_000.0 + i)
+                        writes.append(want)
+                    except st.StoreError as exc:
+                        refusals.append((want, str(exc)))
             except Exception as exc:
                 errors.append(exc)
 
         def stop_writer():
             try:
+                barrier.wait(timeout=5)
                 self.store.set_mode('stopped', by='root', reason='concurrent stop')
             except Exception as exc:
                 errors.append(exc)
@@ -222,11 +294,23 @@ class InstallsSettingTests(unittest.TestCase):
         t2.start()
         t1.join(timeout=15)
         t2.join(timeout=15)
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
         self.assertEqual(errors, [])
-        # State and witness are valid JSON, mode is stopped, and installs_on is False.
+        # Every StoreError refusal must be for 'on' while stopped, never for 'off'.
+        for want, msg in refusals:
+            self.assertEqual(want, 'on')
+            self.assertIn('stopped', msg.lower())
+        # State and witness are valid JSON, mode is stopped, installs_on is False, and history is well-formed.
         state = self.store.state()
         self.assertEqual(state['mode'], 'stopped')
         self.assertFalse(st.installs_on(state))
+        self.assertIn('off', writes)
+        # After Stop, any further 'on' attempt is refused while 'off' still succeeds.
+        with self.assertRaises(st.StoreError):
+            self.store.set_installs('on', by='owner-ssh', now=1_700_000_099.0)
+        self.store.set_installs('off', by='root', now=1_700_000_100.0)
+        self.assertEqual(self.store.state()['installs']['state'], 'off')
 
 
 if __name__ == '__main__':
