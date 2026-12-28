@@ -113,6 +113,16 @@ class TemplateIsolationTests(unittest.TestCase):
                     # #335 corrects the freeze with exactly these lines: the 10-day private /tmp cleanup must never
                     # remove the X11 mountpoint folder of a unit that binds the display's sockets there.
                     expected += X11_CLEANUP_RULES_MAIN
+                if name == 'om-browser-bus.conf':
+                    # os#2 Piece D4: comment-only owner rewording (approved by OS lead).
+                    old = 'only j3w1 may connect.'
+                    self.assertEqual(expected.count(old), 1)
+                    expected = expected.replace(old, 'only the owner may connect.', 1)
+                if name == 'om-browser-controller.socket':
+                    # os#2 Piece D4: comment-only owner rewording (approved by OS lead).
+                    old = "# Anyone may connect: the owner's sessions and Orca (j3w1),"
+                    self.assertEqual(expected.count(old), 1)
+                    expected = expected.replace(old, "# Anyone may connect: the owner's sessions and Orca,", 1)
                 self.assertEqual(I.render((templates / name).read_text(), I.MAIN).encode(), expected.encode())
 
     def test_main_templates_are_staged(self):
