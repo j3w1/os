@@ -1,6 +1,9 @@
 """Regression tests for second-owner container trial tooling and safety guards (os#2 c1)."""
 from __future__ import annotations
 
+import support  # noqa: F401
+from support import ROOT
+
 import hashlib
 import importlib.util
 import json
@@ -8,9 +11,6 @@ import pathlib
 import tarfile
 import tempfile
 import unittest
-
-import support  # noqa: F401
-from support import ROOT
 
 
 def _load_build_release():
