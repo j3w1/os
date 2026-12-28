@@ -621,8 +621,10 @@ standing duty and generic delivered WorkRecords handover requests; each needs j3
 tap on an ordinary [confirmation card](#concierge-intake-and-direct-routing) the Director asks for (or
 j3w1's own SSH command).
 `dev.release.install` is also on the confirmation list and refused under standing duty and generic delivered handover
-requests, and follows its own ship card rule: the Director proposes a root-sealed `Ship it` / `Decline` card (`oq-…`)
-for the exact candidate SHA. After the PR merges, the Director requests the one
+requests, and follows its own ship card rule: on published-release hosts the Director proposes a root-sealed
+`Ship it` / `Decline` card (`oq-…`) bound to the published release tag, commit SHA (verified on `main`, even if
+newer commits landed afterward), archive SHA-256 and manifest digest; on legacy checkout hosts the card seals the
+exact candidate SHA and approved `main` base. After approval (and PR merge on checkout hosts), the Director requests the one
 post-merge dev install with the exact merged SHA and `"authority":{"request":"oq-…"}` through `ce-govr`.
 Distinguish that governed typed enforcement from the operating rule: plain agent questions and working sudo in
 a Director Orca tab grant no direct post-merge install under the Standing Orders, even though raw
@@ -741,7 +743,7 @@ exact Lab workspace with its `.analyst` record left behind—or a same-runtime p
 even with a retained tab—is reported `CLOSED` (never `OWED`), while an exact present Lab workspace
 with verified Lab lineage, a live Run and no tab is `OWED` for Director attention; open Lab
 objectives without a matching `.analyst` receipt and wrong or reparented workspace instances are
-reported `UNKNOWN`. A live seat without OS's settings reads `DRIFTED`. Each seat's row names its Run, says
+reported `UNKNOWN`. A live seat without OS's settings reads `DRIFTED`. An Analyst launch that blocks more MCP servers than OS currently requires (with every required block present and every allowed setting unchanged) counts as verified and notes `blocks N more than required`; a missing required block or any other setting difference still reads `DRIFTED`, and a lead with other fences than OS requires reads `UNKNOWN` until it is started again. Each seat's row names its Run, says
 `STALLED` when mail there has waited 15 minutes, and says `unread_mail=unreadable` when that read failed,
 as `omctl tasks coordinators resume-all` does.
 

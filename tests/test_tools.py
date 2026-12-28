@@ -396,6 +396,88 @@ class ManifestTests(unittest.TestCase):
         support.git(merge_root, 'merge', '-q', '--no-edit', 'second')
         self.assertEqual(self._manifest_untracked_files(merge_root), ['old.txt'])
 
+    def test_make_manifest_refuses_unfinished_merge_and_leaves_sha256sums_unchanged(self):
+        root = self.release({'a.txt': 'base\n', 'b.txt': 'keep\n'})
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        support.git(root, 'add', 'SHA256SUMS')
+        support.git(root, 'commit', '-q', '-m', 'base manifest')
+        base_branch = support.git(root, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip()
+
+        support.git(root, 'checkout', '-q', '-b', 'side')
+        (root / 'a.txt').write_text('side\n')
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        support.git(root, 'add', 'a.txt', 'SHA256SUMS')
+        support.git(root, 'commit', '-q', '-m', 'side change')
+
+        support.git(root, 'checkout', '-q', base_branch)
+        (root / 'a.txt').write_text('main\n')
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        support.git(root, 'add', 'a.txt', 'SHA256SUMS')
+        support.git(root, 'commit', '-q', '-m', 'main change')
+        before = (root / 'SHA256SUMS').read_text()
+
+        # Both SHA256SUMS and a.txt are unmerged: refused, names a.txt, leaves SHA256SUMS as it is.
+        merge = subprocess.run(
+            ['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+             'merge', '--no-edit', 'side'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(merge.returncode, 1, merge.stdout + merge.stderr)
+        self.assertIn('CONFLICT', merge.stdout + merge.stderr)
+        unmerged_now = support.git(root, 'ls-files', '-u').stdout
+        self.assertIn('\ta.txt\n', unmerged_now)
+        self.assertIn('\tSHA256SUMS\n', unmerged_now)
+        before_conflict = (root / 'SHA256SUMS').read_text()
+
+        result = self.run_tool(root, 'make-manifest.py')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('unmerged', result.stdout.lower())
+        self.assertIn('a.txt', result.stdout)
+        self.assertEqual((root / 'SHA256SUMS').read_text(), before_conflict)
+
+        # Resolve a.txt while leaving SHA256SUMS unmerged: make-manifest succeeds and drops all 3 SHA256SUMS entries.
+        (root / 'a.txt').write_text('resolved\n')
+        support.git(root, 'add', 'a.txt')
+        resolved = self.run_tool(root, 'make-manifest.py')
+        self.assertEqual(resolved.returncode, 0, resolved.stdout + resolved.stderr)
+        paths = [line.split('  ', 1)[1] for line in (root / 'SHA256SUMS').read_text().splitlines()]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertNotIn('SHA256SUMS', paths)
+        self.assertNotEqual((root / 'SHA256SUMS').read_text(), before)
+        self.assertEqual(self.run_tool(root, 'verify-release.py').returncode, 0)
+
+    def test_make_manifest_refuses_duplicate_paths_and_verify_release_rejects_doubled_path(self):
+        root = self.release({'a.txt': 'one\n'})
+        self.assertEqual(self.run_tool(root, 'make-manifest.py').returncode, 0)
+        sums = root / 'SHA256SUMS'
+        before = sums.read_text()
+
+        # Verify-release refuses a doubled path in SHA256SUMS.
+        first_line = before.splitlines()[0]
+        sums.write_text(before + first_line + '\n')
+        bad = self.run_tool(root, 'verify-release.py')
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertIn(first_line.split('  ', 1)[1], bad.stdout)
+        sums.write_text(before)
+
+        # make-manifest refuses to write if git ls-files reports a duplicate path.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('make_manifest_dup_test', root / 'tools/make-manifest.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def fake_run(cmd, **_kwargs):
+            if '-u' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+            return subprocess.CompletedProcess(cmd, 0, stdout='a.txt\0a.txt\0', stderr='')
+
+        out = io.StringIO()
+        with patch.object(mod.subprocess, 'run', side_effect=fake_run), redirect_stdout(out):
+            rc = mod.main()
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertIn('duplicate', out.getvalue().lower())
+        self.assertEqual(sums.read_text(), before)
+
 
 class ManifestSafetyTests(links.LinkFixture):
     """Check both manifest tools on checkouts and unpacked archives."""

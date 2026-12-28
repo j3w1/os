@@ -438,6 +438,8 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.proof = {'verificationResult': {'statement': {'subject': [
             {'name': self.archive.name, 'digest': {'sha256': built['sha256']}}]}}}
         self.attested = True
+        self.main_sha = None
+        self.compare_replies = {}
         self.installed = dict(state='ok', version='0.6.629', source_commit='b' * 40, source_tree='a' * 40)
         self.enterContext(patch.multiple(ce_kit, VAR=self.base, PROTECTED=self.base / 'protected',
                                          PROTECTED_OWNER=os.getuid(), INSTALLED=self.base / 'installed'))
@@ -458,9 +460,16 @@ class ReleaseDownloadTests(unittest.TestCase):
             prefix = 'https://api.github.com/repos/j3w1/os/'
             if url == 'https://github.com/j3w1/os/releases/download/v0.6.630/os-0.6.630.tar.gz':
                 return subprocess.CompletedProcess(argv, 0, self.data)
+            if url.startswith(prefix + 'compare/'):
+                key = url[len(prefix + 'compare/'):].split('?', 1)[0]
+                reply = self.compare_replies[key]
+                if isinstance(reply, tuple):
+                    return subprocess.CompletedProcess(argv, reply[0], reply[1])
+                return subprocess.CompletedProcess(argv, 0, json.dumps(reply).encode())
+            main_ref = dict(ref='refs/heads/main', object=dict(type='commit', sha=self.main_sha or self.ref['object']['sha']))
             result = {prefix + 'releases?per_page=100&page=1': [self.release],
                       prefix + 'releases/tags/' + self.tag: self.release,
-                      prefix + 'git/ref/heads/main': dict(self.ref, ref='refs/heads/main'),
+                      prefix + 'git/ref/heads/main': main_ref,
                       prefix + 'git/ref/tags/' + self.tag: self.ref}[url]
             return subprocess.CompletedProcess(argv, 0, json.dumps(result).encode())
         command = argv[argv.index('/usr/bin/gh') + 1:]
@@ -545,6 +554,7 @@ class ReleaseDownloadTests(unittest.TestCase):
     def test_card_fetches_the_unfetched_merge_once_and_checks_the_approved_head(self):
         import ce_admin_fam_dev as admin
 
+        (self.base / 'admin').mkdir()
         upstream, local = self.base / 'src', self.base / 'local'
         git(self.base, 'clone', '-q', '--no-local', str(upstream), str(local))
         base = git(upstream, 'rev-parse', 'HEAD^').stdout.strip()
@@ -560,12 +570,157 @@ class ReleaseDownloadTests(unittest.TestCase):
               patch.object(admin, 'commit_checks', return_value=dict(passed=1, pending=[], failing=[])),
               patch.object(admin, 'merged_release_pr', return_value=pr),
               patch.object(admin, 'fetch_main', side_effect=lambda repo: git(repo, 'fetch', 'origin', 'main')) as fetch):
+            with self.assertRaises(admin.PlanError) as refused:
+                admin.plan_release_install({'sha': self.sha}, {'ship_binding': binding})
+            self.assertEqual(refused.exception.code, 'ship_binding')
+            self.assertIn('old checkout format', str(refused.exception))
+            fetch.assert_not_called()
+
+    def test_checkout_host_card_fetches_the_unfetched_merge_once_and_checks_the_approved_head(self):
+        import ce_admin_fam_dev as admin
+
+        upstream, local = self.base / 'src', self.base / 'local'
+        base = git(upstream, 'rev-parse', 'HEAD').stdout.strip()
+        base_tree = git(upstream, 'rev-parse', base + '^{tree}').stdout.strip()
+        git(self.base, 'clone', '-q', '--no-local', str(upstream), str(local))
+        (upstream / 'VERSION').write_text('5.0.631\n')
+        git(upstream, 'add', 'VERSION')
+        git(upstream, 'commit', '-q', '-m', 'candidate 5.0.631')
+        head = git(upstream, 'rev-parse', 'HEAD').stdout.strip()
+        head_tree = git(upstream, 'rev-parse', head + '^{tree}').stdout.strip()
+        self.sha = git(upstream, 'commit-tree', head_tree, '-p', base, '-p', head, '-m', 'merge').stdout.strip()
+        git(upstream, 'update-ref', 'refs/heads/main', self.sha)
+        binding = dict(repo=admin.REPO, base=base, candidate=head, answered_at=1, answer_date=1)
+        pr = dict(number=7, head_sha=head, merge_commit_sha=self.sha, merged_at='2026-01-01T00:00:00Z')
+        self.installed = dict(state='ok', version='5.0.630', source_commit=base, source_tree=base_tree)
+        with (patch.object(ce_kit, 'source_root', return_value=local),
+              patch.object(ce_kit, '_reader_root', return_value=False),
+              patch.object(ce_kit, 'github_main', return_value=self.sha),
+              patch.object(admin, 'commit_checks', return_value=dict(passed=1, pending=[], failing=[])),
+              patch.object(admin, 'merged_release_pr', return_value=pr),
+              patch.object(admin, 'fetch_main', side_effect=lambda repo: git(repo, 'fetch', 'origin', 'main')) as fetch):
             facts = admin.plan_release_install({'sha': self.sha}, {'ship_binding': binding})
             self.assertEqual(facts['ship']['head'], head)
             with self.assertRaises(admin.PlanError) as refused:
                 admin.plan_release_install({'sha': self.sha}, {'ship_binding': dict(binding, candidate='e' * 40)})
             self.assertEqual(refused.exception.code, 'head_mismatch')
             fetch.assert_called_once_with(local)
+
+    def test_commit_on_main_accepts_identical_and_behind_and_fails_closed(self):
+        newer = 'c' * 40
+        self.main_sha = newer
+        self.assertTrue(ce_kit.commit_on_main(newer, main=newer))
+        key = f'{newer}...{self.sha}'
+        self.compare_replies[key] = {
+            'status': 'behind', 'ahead_by': 0, 'behind_by': 3,
+            'base_commit': {'sha': newer}, 'merge_base_commit': {'sha': self.sha},
+        }
+        self.assertTrue(ce_kit.commit_on_main(self.sha, main=newer))
+        self.compare_replies[key] = {
+            'status': 'identical', 'ahead_by': 0, 'behind_by': 0,
+            'base_commit': {'sha': newer}, 'merge_base_commit': {'sha': self.sha},
+        }
+        self.assertTrue(ce_kit.commit_on_main(self.sha, main=newer))
+        for label, bad in (
+            ('diverged', {'status': 'diverged', 'ahead_by': 1, 'behind_by': 2,
+                          'base_commit': {'sha': newer}, 'merge_base_commit': {'sha': 'd' * 40}}),
+            ('ahead', {'status': 'ahead', 'ahead_by': 1, 'behind_by': 0,
+                       'base_commit': {'sha': newer}, 'merge_base_commit': {'sha': newer}}),
+            ('merge_base_mismatch', {'status': 'behind', 'ahead_by': 0, 'behind_by': 2,
+                                     'base_commit': {'sha': newer}, 'merge_base_commit': {'sha': 'd' * 40}}),
+            ('ahead_nonzero', {'status': 'behind', 'ahead_by': 1, 'behind_by': 2,
+                               'base_commit': {'sha': newer}, 'merge_base_commit': {'sha': self.sha}}),
+            ('behind_zero', {'status': 'behind', 'ahead_by': 0, 'behind_by': 0,
+                             'base_commit': {'sha': newer}, 'merge_base_commit': {'sha': self.sha}}),
+        ):
+            with self.subTest(false_case=label):
+                self.compare_replies[key] = bad
+                self.assertFalse(ce_kit.commit_on_main(self.sha, main=newer))
+        for label, broken in (
+            ('unknown_status', {'status': 'other', 'ahead_by': 0, 'behind_by': 1,
+                                'base_commit': {'sha': newer}, 'merge_base_commit': {'sha': self.sha}}),
+            ('base_mismatch', {'status': 'behind', 'ahead_by': 0, 'behind_by': 1,
+                               'base_commit': {'sha': 'e' * 40}, 'merge_base_commit': {'sha': self.sha}}),
+            ('missing_merge_base', {'status': 'behind', 'ahead_by': 0, 'behind_by': 1,
+                                    'base_commit': {'sha': newer}}),
+            ('truncated_json', (0, b'{"status": "behind"')),
+            ('http_error', (22, b'')),
+        ):
+            with self.subTest(error_case=label):
+                self.compare_replies[key] = broken
+                with self.assertRaises(ValueError):
+                    ce_kit.commit_on_main(self.sha, main=newer)
+
+    def test_published_release_card_binds_and_rechecks_tag_commit_archive_manifest(self):
+        import ce_admin_fam_dev as admin
+
+        (self.base / 'admin').mkdir()
+        newer_main = '9' * 40
+        self.main_sha = newer_main
+        self.compare_replies[f'{newer_main}...{self.sha}'] = {
+            'status': 'behind', 'ahead_by': 0, 'behind_by': 2,
+            'base_commit': {'sha': newer_main}, 'merge_base_commit': {'sha': self.sha},
+        }
+        checked = []
+
+        def fake_checks(commit):
+            checked.append(commit)
+            return dict(passed=1, pending=[], failing=[])
+
+        with (patch.object(inst, 'installed_manifest', return_value={}),
+              patch.object(admin, 'commit_checks', side_effect=fake_checks)):
+            bound = admin.ship_proposal_binding(self.sha)
+            self.assertEqual(set(bound), {'repo', 'tag', 'commit', 'archive_sha256', 'manifest_digest'})
+            self.assertEqual((bound['repo'], bound['tag'], bound['commit'], bound['archive_sha256']),
+                             (admin.REPO, self.tag, self.sha, self.asset['digest'][7:]))
+            ship_binding = {**bound, 'id': 'oq-' + '1' * 24, 'answered_at': 1, 'answer_date': 1}
+            facts = admin.plan_release_install({'sha': self.sha}, {'ship_binding': ship_binding})
+            self.assertEqual(checked, [self.sha])
+            self.assertEqual(facts['ship'], bound)
+
+            # Commit outside main is refused at both proposal and admission.
+            self.compare_replies[f'{newer_main}...{self.sha}'] = {
+                'status': 'diverged', 'ahead_by': 1, 'behind_by': 1,
+                'base_commit': {'sha': newer_main}, 'merge_base_commit': {'sha': 'd' * 40},
+            }
+            for call in (lambda: admin.ship_proposal_binding(self.sha),
+                         lambda: admin.plan_release_install({'sha': self.sha}, {'ship_binding': ship_binding})):
+                with self.assertRaises(admin.PlanError) as err:
+                    call()
+                self.assertEqual(err.exception.code, 'not_github_main')
+
+            self.compare_replies[f'{newer_main}...{self.sha}'] = {
+                'status': 'behind', 'ahead_by': 0, 'behind_by': 2,
+                'base_commit': {'sha': newer_main}, 'merge_base_commit': {'sha': self.sha},
+            }
+            # Another archive or manifest than on the card is refused.
+            with self.assertRaises(admin.PlanError) as arch_err:
+                admin.plan_release_install({'sha': self.sha}, {'ship_binding': dict(ship_binding, archive_sha256='0' * 64)})
+            self.assertEqual(arch_err.exception.code, 'archive_mismatch')
+            with self.assertRaises(admin.PlanError) as man_err:
+                admin.plan_release_install({'sha': self.sha}, {'ship_binding': dict(ship_binding, manifest_digest='0' * 64)})
+            self.assertEqual(man_err.exception.code, 'manifest_mismatch')
+
+            # A tag that moved to another commit is refused.
+            with patch.dict(self.ref['object'], sha='e' * 40), self.assertRaises(admin.PlanError) as tag_err:
+                admin.plan_release_install({'sha': self.sha}, {'ship_binding': ship_binding})
+            self.assertEqual(tag_err.exception.code, 'github')
+
+            # Downgrade via an older card tag is refused.
+            with patch.dict(self.installed, version='0.6.631'), self.assertRaises(admin.PlanError) as down_err:
+                admin.plan_release_install({'sha': self.sha}, {'ship_binding': ship_binding})
+            self.assertEqual(down_err.exception.code, 'downgrade')
+
+        # Directly before install, release_install re-verifies tag, commit, archive and manifest.
+        step = dict(op='fixture', args={'sha': self.sha}, capability='dev.release.install',
+                    facts=facts, caller_native={})
+        with patch.object(admin, '_run') as child, patch('ce_admin_credential.verify_root_launch'):
+            with patch.dict(self.ref['object'], sha='e' * 40), self.assertRaises(admin.StepError):
+                admin.release_install(step)
+            bad_ship_step = dict(step, facts=dict(facts, ship=dict(bound, manifest_digest='0' * 64)))
+            with self.assertRaisesRegex(admin.StepError, 'changed'):
+                admin.release_install(bad_ship_step)
+            child.assert_not_called()
 
     def test_installed_entry_cannot_choose_git_during_the_promotion_gap(self):
         with ce_kit.verified_release(persist=True) as record:
@@ -1037,6 +1192,117 @@ class OfflineCutTests(ProtectedCase):
         self.net.assert_not_called()
 
 
+class CheckoutDowngradeGuardTests(ProtectedCase):
+    """An older checkout is refused unless named by --commit or resuming an interrupted transaction (#110)."""
+
+    def setUp(self):
+        super().setUp()
+        self.dest = self.tmp / 'installed'
+        self.dest.mkdir()
+        self.enterContext(patch.multiple(ce_kit, INSTALLED=self.dest, INSTALLED_OWNER=os.getuid()))
+        self.enterContext(patch('ce_core.as_owner', side_effect=lambda argv: argv))
+        self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
+        self.enterContext(patch('ce_stage_d.assert_no_hold'))
+        self.enterContext(patch.object(inst, 'verified_source', return_value=True))
+        self.enterContext(patch.object(ce_release.Transaction, 'load', return_value=None))
+
+    def _set_installed(self, version):
+        (self.dest / 'release.json').write_text(json.dumps({
+            'schema_version': 1, 'version': version, 'source_commit': 'a' * 40,
+        }))
+
+    def _set_checkout_version(self, version):
+        (self.checkout / 'VERSION').write_text(version + '\n')
+        return self.commit('VERSION', version + '\n', f'Set VERSION {version}')
+
+    def _run_apply(self, *extra):
+        return ce_kit.update_main(['apply', '--no-pull', *extra], here=self.checkout / 'kit')
+
+    def test_older_checkout_refused_without_commit_and_names_offline_command(self):
+        self._set_installed('0.6.632')
+        old_commit = self._set_checkout_version('0.6.631')
+        with patch.object(ce_release, 'apply', return_value=0) as apply:
+            with self.assertRaises(ValueError) as err:
+                self._run_apply()
+            apply.assert_not_called()
+        msg = str(err.exception)
+        self.assertIn('Refusing to install older release 0.6.631 over installed 0.6.632', msg)
+        self.assertIn(f'sudo {self.checkout / "kit/bin/omctl"} host update apply --no-pull --commit {old_commit}', msg)
+        self.assertNotIn('--tag', msg)
+
+    def test_older_checkout_goes_on_with_matching_commit_and_refuses_wrong_commit(self):
+        self._set_installed('0.6.632')
+        old_commit = self._set_checkout_version('0.6.631')
+        buf = io.StringIO()
+        with patch.object(ce_release, 'apply', return_value=0) as apply, patch('sys.stdout', buf):
+            self.assertEqual(self._run_apply('--commit', old_commit), 0)
+            apply.assert_called_once()
+        self.assertIn(f'Going back from 0.6.632 to older release 0.6.631 ({old_commit[:12]}) as requested.', buf.getvalue())
+
+        wrong_commit = 'f' * 40
+        with patch.object(ce_release, 'apply', return_value=0) as apply:
+            with self.assertRaises(ValueError) as err:
+                self._run_apply('--commit', wrong_commit)
+            apply.assert_not_called()
+        self.assertIn(old_commit, str(err.exception))
+        self.assertIn(wrong_commit, str(err.exception))
+
+    def test_resuming_interrupted_transaction_is_never_refused_in_either_direction(self):
+        self._set_installed('0.6.632')
+        self._set_checkout_version('0.6.631')
+        for status in ('failed', 'running'):
+            tx = ce_release.Transaction('tx-110', 'dev', '2026-12-27T00:00:00+00:00',
+                                        status=status, from_version='0.6.632', to_version='0.6.631')
+            with self.subTest(status=status), \
+                    patch.object(ce_release.Transaction, 'load', return_value=tx), \
+                    patch.object(ce_release, 'apply', return_value=0) as apply:
+                self.assertEqual(self._run_apply(), 0)
+                apply.assert_called_once()
+
+    def test_newer_and_uncomparable_versions_behave_fail_closed(self):
+        self._set_installed('0.6.631')
+        self._set_checkout_version('0.6.632')
+        buf = io.StringIO()
+        with patch.object(ce_release, 'apply', return_value=0) as apply, patch('sys.stdout', buf):
+            self.assertEqual(self._run_apply(), 0)
+            apply.assert_called_once()
+        self.assertNotIn('Going back', buf.getvalue())
+
+        # Uncomparable version: never guess; require matching --commit.
+        self._set_installed('0.6.632')
+        weird_commit = self._set_checkout_version('custom-snapshot')
+        with patch.object(ce_release, 'apply', return_value=0) as apply:
+            with self.assertRaises(ValueError) as err:
+                self._run_apply()
+            apply.assert_not_called()
+        self.assertIn('Cannot compare', str(err.exception))
+        self.assertIn(f'--no-pull --commit {weird_commit}', str(err.exception))
+        with patch.object(ce_release, 'apply', return_value=0) as apply, patch('sys.stdout', io.StringIO()):
+            self.assertEqual(self._run_apply('--commit', weird_commit), 0)
+            apply.assert_called_once()
+
+    def test_broken_installed_release_record_refuses_without_commit_and_accepts_named_command(self):
+        (self.dest / 'release.json').write_text('{not valid json\n')
+        good_commit = self._set_checkout_version('0.6.632')
+        with patch.object(ce_release, 'apply', return_value=0) as apply:
+            with self.assertRaises(ValueError) as err:
+                self._run_apply()
+            apply.assert_not_called()
+        msg = str(err.exception)
+        self.assertIn('Cannot compare installed version (malformed)', msg)
+        self.assertIn(f'sudo {self.checkout / "kit/bin/omctl"} host update apply --no-pull --commit {good_commit}', msg)
+        buf = io.StringIO()
+        with patch.object(ce_release, 'apply', return_value=0) as apply, patch('sys.stdout', buf):
+            self.assertEqual(self._run_apply('--commit', good_commit), 0)
+            apply.assert_called_once()
+        self.assertIn('installed malformed, source 0.6.632', buf.getvalue())
+
+    def test_install_sh_hint_names_verified_release_commit_flag(self):
+        reply = subprocess.run(['bash', str(ROOT / 'install.sh')], capture_output=True, text=True)
+        self.assertEqual(reply.returncode, 2)
+        self.assertIn('sudo omctl host update apply --commit FULL_COMMIT', reply.stdout)
+
+
 class ArchivePolicyTests(unittest.TestCase):
     def test_all_entries_and_limits_are_checked_before_any_output(self):
         for name, kind in (('root', tarfile.DIRTYPE), ('root/../outside', tarfile.REGTYPE),
@@ -1060,6 +1326,32 @@ class ArchivePolicyTests(unittest.TestCase):
                         patch.object(pt, 'MAX_OBJECT', 2), self.assertRaises(pt.Unverified):
                     pt.unpack_archive(archive, target, 'root')
                 self.assertFalse(target.exists())
+
+    def test_archive_identity_accepts_only_optional_boolean_true_urgent_key(self):
+        base = {'schema_version': 1, 'version': '0.6.634', 'commit': 'a' * 40, 'tree': 'b' * 40}
+        with tempfile.TemporaryDirectory() as folder:
+            tree = pathlib.Path(folder)
+            (tree / 'VERSION').write_text('0.6.634\n')
+
+            (tree / 'RELEASE.json').write_text(json.dumps(base))
+            self.assertEqual(ce_kit._archive_identity(tree), base)
+
+            urgent = {**base, 'urgent': True}
+            (tree / 'RELEASE.json').write_text(json.dumps(urgent))
+            self.assertEqual(ce_kit._archive_identity(tree), urgent)
+
+            for bad in (
+                {**base, 'urgent': False},
+                {**base, 'urgent': 1},
+                {**base, 'urgent': 'true'},
+                {**base, 'urgent': None},
+                {**base, 'other': True},
+                {**base, 'urgent': True, 'other': 1},
+            ):
+                with self.subTest(bad=bad):
+                    (tree / 'RELEASE.json').write_text(json.dumps(bad))
+                    with self.assertRaisesRegex(ValueError, 'Invalid Cut archive identity'):
+                        ce_kit._archive_identity(tree)
 
 
 if __name__ == '__main__':

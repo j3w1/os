@@ -49,6 +49,10 @@ SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
 
 # Only full runs on main count; pull_request and workflow_call short runs never qualify.
 MAIN_WORKFLOW_EVENTS = frozenset({'push', 'workflow_dispatch'})
+PENDING_RUN_STATUSES = frozenset({'queued', 'in_progress', 'waiting', 'pending', 'requested'})
+DEFAULT_WAIT_SECONDS = 480
+DEFAULT_POLL_INTERVAL = 15
+PLANNED_CUT_SCHEDULE = '19:05 China time (11:05 UTC daily)'
 
 # Exact allowed symlink in a release archive (CLAUDE.md -> AGENTS.md).
 ALLOWED_SYMLINKS = {'CLAUDE.md': 'AGENTS.md'}
@@ -88,6 +92,11 @@ FIX_TITLE_RE = re.compile(r'\b(fix|fixes|fixed|repair|repairs|repaired|prevent|p
 RELEASE_NOTE_HEADING_RE = re.compile(r'(?m)^##\s+Release note\s*$')
 NEXT_HEADING_RE = re.compile(r'(?m)^##\s+')
 HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
+# What may stand before a block in a line: blanks, quote signs and list markers, in any mix.
+BLOCK_PREFIX_RE = re.compile(r'(?: |>|(?:[-*+]|[0-9]{1,9}[.)])(?= ))*')
+CODE_FENCE_RE = re.compile(r'(`{3,})[^`]*$|(~{3,})')
+CODE_SPAN_RE = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)')
+LEFT_OUT_TEXT = '(text left out)'
 SITE_PAGES = ('start', 'fix', 'turn', 'reach', 'server', 'parts')
 SITE_FOOTER_COMMIT_RE = re.compile(
     r'<div\s+class="docs-footer-meta">\s*<span>Commit\s+([0-9a-f]{40})</span>'
@@ -403,6 +412,12 @@ def select_green_commit(
     if not SHA40_RE.fullmatch(tree_sha):
         raise ReleaseError(f'Could not resolve tree SHA for {selected_sha}.')
 
+    notes_prev_tag, notes_prev_version, notes_prev_sha = _latest_complete_release(
+        existing_tags, existing_releases
+    )
+    if not notes_prev_tag:
+        notes_prev_tag, notes_prev_version, notes_prev_sha = prev_tag, prev_version, prev_sha
+
     return {
         'sha': selected_sha,
         'tree': tree_sha,
@@ -411,9 +426,430 @@ def select_green_commit(
         'prev_tag': prev_tag,
         'prev_version': prev_version,
         'prev_sha': prev_sha,
+        'notes_prev_tag': notes_prev_tag,
+        'notes_prev_version': notes_prev_version,
+        'notes_prev_sha': notes_prev_sha,
         'run_id': str(selected_run['id']),
         'run_url': str(selected_run.get('html_url') or ''),
     }
+
+
+def _highest_versioned_tag(existing_tags: dict[str, str]) -> tuple[str, str]:
+    versioned: list[tuple[int, str, str]] = []
+    for tag_name, tag_sha in existing_tags.items():
+        num = parse_tag_number(tag_name)
+        if num is not None:
+            versioned.append((num, tag_name, tag_sha))
+    if not versioned:
+        return '', ''
+    _, tag_name, tag_sha = max(versioned, key=lambda item: item[0])
+    return tag_name, tag_sha
+
+
+def _latest_complete_release(
+    existing_tags: dict[str, str],
+    existing_releases: list[dict],
+) -> tuple[str, str, str]:
+    """Return (tag, version, sha) for the newest complete non-draft v0.6.N release (including pre-releases)."""
+    complete: list[tuple[int, str, str, str]] = []
+    for rel in existing_releases:
+        if not isinstance(rel, dict) or rel.get('draft'):
+            continue
+        tag_name = str(rel.get('tag_name') or '')
+        num = parse_tag_number(tag_name)
+        if num is None:
+            continue
+        version = f'0.6.{num}'
+        tag_sha = str(existing_tags.get(tag_name) or '')
+        if not SHA40_RE.fullmatch(tag_sha):
+            continue
+        expected_asset = f'os-{version}.tar.gz'
+        asset_names = {
+            str(a.get('name') or '')
+            for a in (rel.get('assets') or ())
+            if isinstance(a, dict)
+        }
+        if expected_asset not in asset_names:
+            continue
+        complete.append((num, tag_name, version, tag_sha))
+    if not complete:
+        return '', '', ''
+    _, tag_name, version, tag_sha = max(complete, key=lambda item: item[0])
+    return tag_name, version, tag_sha
+
+
+def _incomplete_release_fault(
+    tag: str,
+    sha: str,
+    existing_releases: list[dict],
+) -> str | None:
+    """Return a fault message with a safe repair step if reserved `tag` lacks a complete non-draft release."""
+    version = tag.removeprefix('v')
+    expected_asset = f'os-{version}.tar.gz'
+    matching = [
+        rel for rel in existing_releases
+        if isinstance(rel, dict) and str(rel.get('tag_name') or '') == tag
+    ]
+    for rel in matching:
+        if rel.get('draft'):
+            continue
+        asset_names = {
+            str(a.get('name') or '')
+            for a in (rel.get('assets') or ())
+            if isinstance(a, dict)
+        }
+        if expected_asset in asset_names:
+            return None
+    if any(not rel.get('draft') for rel in matching):
+        return (
+            f'Version {tag} ({sha[:12]}) is half-finished: release is missing archive {expected_asset}. '
+            f'Never delete a published release; verify and upload {expected_asset} to {tag} at {sha[:12]} '
+            'or cut the next version from a newer commit.'
+        )
+    if matching:
+        return (
+            f'Version {tag} ({sha[:12]}) is half-finished: tag exists with a draft release. '
+            f'Verify the original attested archive {expected_asset} and tag {tag} at {sha[:12]} '
+            f'(finishing the upload if needed) and complete publication on GitHub Releases, or — only if '
+            f'the OS lead independently confirms {tag} was never published or downloadable — remove the '
+            f'draft and tag {tag} by hand and re-run Cut release.'
+        )
+    return (
+        f'Version {tag} ({sha[:12]}) is half-finished: tag exists without a GitHub release. '
+        f'Verify the original attested archive {expected_asset} and finish creating the {tag} release '
+        f'at {sha[:12]} on GitHub Releases, or — only if the OS lead independently confirms {tag} '
+        f'was never published or downloadable — remove the tag {tag} by hand and re-run Cut release.'
+    )
+
+
+def _classify_target_runs(
+    runs: list[dict],
+    *,
+    target_sha: str,
+    branch: str,
+    jobs_for_run: Callable[[int], list[dict]],
+) -> tuple[str, dict | None]:
+    matching = [
+        run for run in runs
+        if isinstance(run, dict)
+        and str(run.get('head_sha') or '') == target_sha
+        and run.get('head_branch') == branch
+        and run.get('event') in MAIN_WORKFLOW_EVENTS
+    ]
+    for run in matching:
+        run_id = run.get('id')
+        if (
+            run.get('status') == 'completed'
+            and run.get('conclusion') == 'success'
+            and isinstance(run_id, int)
+            and is_full_green_run(jobs_for_run(run_id))
+        ):
+            return 'green', run
+    for run in matching:
+        if run.get('status') in PENDING_RUN_STATUSES:
+            return 'pending', run
+    if matching:
+        newest = matching[0]
+        if newest.get('conclusion') == 'cancelled':
+            return 'cancelled', newest
+        if newest.get('status') == 'completed' and newest.get('conclusion') == 'success':
+            return 'incomplete', newest
+        return 'red', newest
+    return 'missing', None
+
+
+def resolve_cut_commit(
+    *,
+    target_sha: str,
+    main_commits: list[str],
+    fetch_runs: Callable[[], list[dict]],
+    jobs_for_run: Callable[[int], list[dict]],
+    existing_tags: dict[str, str],
+    existing_releases: list[dict],
+    is_ancestor: Callable[[str, str], bool],
+    tree_for_commit: Callable[[str], str],
+    live_main_sha: Callable[[], str | None] | None = None,
+    is_commit_on_main: Callable[[str, str], bool] | None = None,
+    branch: str = 'main',
+    first_number: int = FIRST_NUMBER,
+    dry_run: bool = False,
+    allow_noop: bool = True,
+    wait_seconds: int = DEFAULT_WAIT_SECONDS,
+    poll_interval: int = DEFAULT_POLL_INTERVAL,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Resolve the Cut target commit with quiet no-op, up-to-8m wait, and superseded handling.
+
+    Real Cuts publish only `target_sha` (the exact commit GitHub attests), even if `main` moved
+    forward while waiting for `target_sha`'s Main run to finish green.
+    """
+    if not SHA40_RE.fullmatch(target_sha or ''):
+        raise ReleaseError(f'Invalid target commit SHA: {target_sha!r}')
+    highest_tag, highest_sha = _highest_versioned_tag(existing_tags)
+    if highest_tag and (
+        target_sha == highest_sha
+        or (SHA40_RE.fullmatch(highest_sha) and is_ancestor(target_sha, highest_sha))
+    ):
+        fault = _incomplete_release_fault(highest_tag, highest_sha, existing_releases)
+        if fault is not None:
+            raise ReleaseError(fault)
+        if allow_noop:
+            return {
+                'outcome': 'nothing_new',
+                'nothing_new': 'true',
+                'sha': '',
+                'tree': '',
+                'version': '',
+                'tag': '',
+                'prev_tag': highest_tag,
+                'prev_version': highest_tag.removeprefix('v'),
+                'prev_sha': highest_sha,
+                'notes_prev_tag': '',
+                'notes_prev_version': '',
+                'notes_prev_sha': '',
+                'run_id': '',
+                'run_url': '',
+                'reason': f'Nothing new merged to {branch} since {highest_tag} ({highest_sha[:12]}).',
+            }
+        raise ReleaseError(
+            f'Commit {target_sha} is already released as or older than {highest_tag}; nothing new to cut.'
+        )
+
+    def _require_live_main_sha() -> str | None:
+        if live_main_sha is None:
+            return None
+        sha = live_main_sha()
+        if not sha or not SHA40_RE.fullmatch(sha):
+            raise ReleaseError(f'Could not read live {branch} branch head from GitHub; nothing published.')
+        return sha
+
+    deadline = monotonic() + max(0, wait_seconds)
+    missing_deadline = monotonic() + min(60, max(0, wait_seconds))
+    runs: list[dict] = []
+    last_run: dict | None = None
+    last_state = 'missing'
+
+    while True:
+        runs = fetch_runs()
+        state, run = _classify_target_runs(
+            runs,
+            target_sha=target_sha,
+            branch=branch,
+            jobs_for_run=jobs_for_run,
+        )
+        last_state, last_run = state, run
+
+        if state == 'green' and run is not None:
+            live_sha = _require_live_main_sha()
+            if live_sha and live_sha != target_sha:
+                on_main = (
+                    is_commit_on_main(target_sha, live_sha)
+                    if is_commit_on_main is not None
+                    else is_ancestor(target_sha, live_sha)
+                )
+                if not on_main:
+                    raise ReleaseError(
+                        f'Commit {target_sha} is no longer on {branch} (head is {live_sha}); nothing published.'
+                    )
+            selected = select_green_commit(
+                main_commits=[target_sha],
+                runs=[run],
+                jobs_for_run=jobs_for_run,
+                existing_tags=existing_tags,
+                existing_releases=existing_releases,
+                is_ancestor=is_ancestor,
+                tree_for_commit=tree_for_commit,
+                branch=branch,
+                first_number=first_number,
+            )
+            return {
+                'outcome': 'cut',
+                'nothing_new': 'false',
+                'reason': f"Selected {selected['tag']} at {target_sha[:12]}.",
+                **selected,
+            }
+
+        if dry_run and state != 'pending':
+            selected = select_green_commit(
+                main_commits=main_commits,
+                runs=runs,
+                jobs_for_run=jobs_for_run,
+                existing_tags=existing_tags,
+                existing_releases=existing_releases,
+                is_ancestor=is_ancestor,
+                tree_for_commit=tree_for_commit,
+                branch=branch,
+                first_number=first_number,
+            )
+            return {
+                'outcome': 'cut',
+                'nothing_new': 'false',
+                'reason': f"Dry run selected newest green commit {selected['sha'][:12]}.",
+                **selected,
+            }
+
+        if state == 'cancelled':
+            live_sha = _require_live_main_sha()
+            if live_sha and live_sha != target_sha:
+                return {
+                    'outcome': 'superseded',
+                    'nothing_new': 'true',
+                    'sha': '',
+                    'tree': '',
+                    'version': '',
+                    'tag': '',
+                    'prev_tag': highest_tag,
+                    'prev_version': highest_tag.removeprefix('v') if highest_tag else '',
+                    'prev_sha': highest_sha,
+                    'notes_prev_tag': '',
+                    'notes_prev_version': '',
+                    'notes_prev_sha': '',
+                    'run_id': str(run.get('id') or '') if isinstance(run, dict) else '',
+                    'run_url': str(run.get('html_url') or '') if isinstance(run, dict) else '',
+                    'reason': (
+                        f'Main run for {target_sha[:12]} was superseded by newer {branch} commit '
+                        f'{live_sha[:12]}; ending quietly.'
+                    ),
+                }
+            run_url = str(run.get('html_url') or '') if isinstance(run, dict) else ''
+            suffix = f' ({run_url})' if run_url else ''
+            raise ReleaseError(
+                f'Main run for {target_sha[:12]} was cancelled without a newer push{suffix}; nothing published.'
+            )
+
+        if state == 'incomplete':
+            run_url = str(run.get('html_url') or '') if isinstance(run, dict) else ''
+            suffix = f' ({run_url})' if run_url else ''
+            raise ReleaseError(
+                f'Main checks for {target_sha[:12]} did not contain all ten passing jobs{suffix}; nothing published.'
+            )
+
+        if state == 'red':
+            run_url = str(run.get('html_url') or '') if isinstance(run, dict) else ''
+            conclusion = str(run.get('conclusion') or 'failed') if isinstance(run, dict) else 'failed'
+            suffix = f' ({run_url})' if run_url else ''
+            raise ReleaseError(
+                f'Main checks for {target_sha[:12]} finished {conclusion}{suffix}; nothing published.'
+            )
+
+        if state == 'missing':
+            live_sha = _require_live_main_sha()
+            if live_sha and live_sha != target_sha:
+                return {
+                    'outcome': 'superseded',
+                    'nothing_new': 'true',
+                    'sha': '',
+                    'tree': '',
+                    'version': '',
+                    'tag': '',
+                    'prev_tag': highest_tag,
+                    'prev_version': highest_tag.removeprefix('v') if highest_tag else '',
+                    'prev_sha': highest_sha,
+                    'notes_prev_tag': '',
+                    'notes_prev_version': '',
+                    'notes_prev_sha': '',
+                    'run_id': '',
+                    'run_url': '',
+                    'reason': (
+                        f'Commit {target_sha[:12]} had no Main run and was superseded by {live_sha[:12]}; '
+                        'ending quietly.'
+                    ),
+                }
+            remaining_missing = missing_deadline - monotonic()
+            if remaining_missing <= 0:
+                raise ReleaseError(
+                    f'No Main workflow run found for {target_sha[:12]}; nothing published.'
+                )
+            sleep(min(poll_interval, remaining_missing))
+            continue
+
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(poll_interval, remaining))
+
+    if dry_run:
+        selected = select_green_commit(
+            main_commits=main_commits,
+            runs=runs,
+            jobs_for_run=jobs_for_run,
+            existing_tags=existing_tags,
+            existing_releases=existing_releases,
+            is_ancestor=is_ancestor,
+            tree_for_commit=tree_for_commit,
+            branch=branch,
+            first_number=first_number,
+        )
+        return {
+            'outcome': 'cut',
+            'nothing_new': 'false',
+            'reason': f"Dry run selected newest green commit {selected['sha'][:12]}.",
+            **selected,
+        }
+
+    run_url = str(last_run.get('html_url') or '') if isinstance(last_run, dict) else ''
+    suffix = f' ({run_url})' if run_url else ''
+    raise ReleaseError(
+        f'Main checks for {target_sha[:12]} did not turn green within {wait_seconds}s '
+        f'(last state: {last_state}){suffix}; nothing published.'
+    )
+
+
+def build_cut_preview(
+    *,
+    repo: str,
+    branch: str,
+    latest_tag: str,
+    latest_sha: str,
+    main_head: str,
+    main_status: str,
+    main_run_url: str,
+    merged_commits: list[tuple[str, str]] | None,
+    open_prs: list[dict] | None,
+    checkout_branch: str | None = None,
+    release_baseline_unavailable: bool = False,
+    schedule: str = PLANNED_CUT_SCHEDULE,
+) -> str:
+    """Render a plain-word pre-Cut summary: what is in, what is open, and planned Cut time."""
+    if release_baseline_unavailable:
+        prev_text = 'unavailable'
+    elif latest_tag:
+        prev_text = f'{latest_tag} (`{latest_sha[:12]}`)'
+    else:
+        prev_text = 'none yet'
+    lines = [
+        '## Planned Cut preview',
+        '',
+        f'- **Planned Cut:** {schedule}',
+        f'- **Previous release:** {prev_text}',
+    ]
+    status_detail = f' ({main_run_url})' if main_run_url else ''
+    if checkout_branch and checkout_branch != branch:
+        head_label = f'Current checkout (`{checkout_branch}`, not `{branch}`)'
+    else:
+        head_label = f'Current `{branch}`'
+    lines.append(f'- **{head_label}:** `{main_head[:12]}` — Main checks: **{main_status}**{status_detail}')
+    lines.extend(['', '### Merged since last release', ''])
+    if merged_commits is None:
+        lines.append('- Commit list unavailable without the GitHub release baseline.')
+    elif merged_commits:
+        for sha, subject in merged_commits:
+            lines.append(f'- `{sha[:12]}` {subject}')
+    else:
+        lines.append('- Nothing new merged since the last release.')
+    lines.extend(['', '### Still open pull requests', ''])
+    if open_prs is None:
+        lines.append('- Open pull requests unavailable.')
+    elif open_prs:
+        for pr in sorted(open_prs, key=lambda item: int(item.get('number') or 0)):
+            num = pr.get('number')
+            title = ' '.join(str(pr.get('title') or '').strip().split())
+            draft = ' (draft)' if pr.get('draft') else ''
+            lines.append(f'- #{num} {title}{draft}')
+    else:
+        lines.append('- No open pull requests.')
+    return '\n'.join(lines) + '\n'
 
 
 def is_installer_file(path: str) -> bool:
@@ -684,8 +1120,11 @@ def build_archive(
     out_path: pathlib.Path,
     *,
     run_verifier: bool = True,
+    urgent: bool = False,
 ) -> dict[str, Any]:
     """Build deterministic os-0.6.N.tar.gz from `git archive` of `commit`."""
+    if type(urgent) is not bool:
+        raise ReleaseError('urgent must be a boolean.')
     if not SHA40_RE.fullmatch(commit or ''):
         raise ReleaseError(f'Expected 40-hex commit SHA, got {commit!r}.')
     parse_version_number(version)
@@ -759,12 +1198,14 @@ def build_archive(
         version_file.write_text(f'{version}\n', encoding='utf-8')
         os.chmod(version_file, 0o644)
 
-        release_meta = {
+        release_meta: dict[str, Any] = {
             'schema_version': 1,
             'version': version,
             'commit': commit_sha,
             'tree': tree_sha,
         }
+        if urgent:
+            release_meta['urgent'] = True
         release_json = stage_root / 'RELEASE.json'
         release_json.write_text(json.dumps(release_meta, indent=2, sort_keys=True) + '\n', encoding='utf-8')
         os.chmod(release_json, 0o644)
@@ -827,6 +1268,7 @@ def build_archive(
         'version': version,
         'commit': commit_sha,
         'tree': tree_sha,
+        'urgent': urgent,
         'sha256': _sha256_file(out_path),
         'size': out_path.stat().st_size,
         'files': manifest_count,
@@ -839,6 +1281,7 @@ def verify_archive(
     *,
     expected_version: str | None = None,
     expected_commit: str | None = None,
+    expected_urgent: bool | None = None,
     run_verifier: bool = True,
 ) -> dict[str, Any]:
     """Safely inspect, unpack to a temp dir, and verify os-0.6.N.tar.gz."""
@@ -912,14 +1355,27 @@ def verify_archive(
             meta = json.loads(meta_file.read_text(encoding='utf-8'))
         except ValueError as exc:
             raise ReleaseError(f'RELEASE.json is malformed: {exc}') from None
-        if not isinstance(meta, dict) or set(meta) != {'schema_version', 'version', 'commit', 'tree'}:
-            raise ReleaseError('RELEASE.json must have exact keys: schema_version, version, commit, tree.')
-        if meta['schema_version'] != 1 or meta['version'] != version:
+        required_keys = {'schema_version', 'version', 'commit', 'tree'}
+        extra_keys = set(meta) - required_keys if isinstance(meta, dict) else None
+        if (
+            not isinstance(meta, dict)
+            or not required_keys <= set(meta)
+            or (extra_keys and (extra_keys != {'urgent'} or meta['urgent'] is not True))
+        ):
+            raise ReleaseError(
+                'RELEASE.json must have exact keys: schema_version, version, commit, tree (and optional urgent: true).'
+            )
+        if type(meta['schema_version']) is not int or meta['schema_version'] != 1 or meta['version'] != version:
             raise ReleaseError('RELEASE.json schema_version or version mismatch.')
         if not SHA40_RE.fullmatch(str(meta['commit'])) or not SHA40_RE.fullmatch(str(meta['tree'])):
             raise ReleaseError('RELEASE.json commit or tree is not a 40-hex SHA.')
         if expected_commit is not None and meta['commit'] != expected_commit:
             raise ReleaseError(f"RELEASE.json commit {meta['commit']} does not match expected {expected_commit}.")
+        actual_urgent = meta.get('urgent') is True
+        if expected_urgent is not None and actual_urgent is not expected_urgent:
+            raise ReleaseError(
+                f'RELEASE.json urgent={actual_urgent!r} does not match expected {expected_urgent!r}.'
+            )
 
         if run_verifier:
             verify_manifest_tree(stage_root)
@@ -929,6 +1385,7 @@ def verify_archive(
         'version': version,
         'commit': meta['commit'],
         'tree': meta['tree'],
+        'urgent': actual_urgent,
         'sha256': _sha256_file(archive_path),
         'size': archive_path.stat().st_size,
         'files': file_count,
@@ -1241,8 +1698,35 @@ def run_trial(
         if pid1 != 'systemd' or systemd_state not in ('running', 'degraded'):
             raise ReleaseError(f'Container did not boot systemd as PID 1 (pid1={pid1!r}, state={systemd_state!r}).')
 
-        # 2. Install minimal Python runtime and create invented owner account(s).
-        dexec(['pacman', '-Sy', '--noconfirm', '--needed', 'python'], timeout=300)
+        # 2. Install minimal runtime packages and create invented owner account(s).
+        upgrading = bool(prev_archive is not None and prev_version)
+        packages = ['python']
+        if upgrading:
+            packages.extend(['e2fsprogs', 'sudo', 'git', 'git-lfs', 'php', 'npm'])
+        dexec(['pacman', '-Sy', '--noconfirm', '--needed', *packages], timeout=300)
+        if upgrading:
+            # Mount a sparse 620-GiB ext4 /home, stage host-hardware stub units, and place a stub
+            # /opt/orca/current/AppRun so the real updater (`omctl host update apply --no-pull --yes`)
+            # and Orca policy staging run unmodified inside the container.
+            dexec([
+                'bash', '-ec',
+                'truncate -s 620G /var/tmp/trial-home.img && '
+                'mkfs.ext4 -q -F /var/tmp/trial-home.img && '
+                'mount -o loop /var/tmp/trial-home.img /home',
+            ])
+            stub_script = (
+                'import pathlib\n'
+                'root = pathlib.Path("/etc/systemd/system")\n'
+                'for name in ("NetworkManager.service", "vmtoolsd.service", "tailscaled.service", "sshd.service", "fstrim.service"):\n'
+                '    (root / name).write_text("[Unit]\\nDescription=Trial stub\\n[Service]\\nType=oneshot\\nExecStart=/usr/bin/true\\nRemainAfterExit=yes\\n[Install]\\nWantedBy=multi-user.target\\n")\n'
+                '(root / "fstrim.timer").write_text("[Unit]\\nDescription=Trial stub timer\\n[Timer]\\nOnCalendar=weekly\\n[Install]\\nWantedBy=timers.target\\n")\n'
+                'orca = pathlib.Path("/opt/orca/current/AppRun")\n'
+                'orca.parent.mkdir(parents=True, exist_ok=True)\n'
+                'orca.write_text("#!/bin/sh\\nexit 0\\n")\n'
+                'orca.chmod(0o755)\n'
+            )
+            dexec(['python3', '-c', stub_script])
+            dexec(['systemctl', 'daemon-reload'])
         for user, home in sorted(accounts):
             dexec(['bash', '-c', 'id -u "$1" >/dev/null 2>&1 || useradd -m -d "$2" -s /bin/bash -- "$1"',
                    'trial', user, home])
@@ -1265,7 +1749,9 @@ def run_trial(
 
         # 3. Previous version install when upgrading; fresh install on the very first release.
         mode = 'fresh'
-        if prev_archive is not None and prev_version:
+        upgrade_protected_folder = ''
+        if upgrading:
+            assert prev_archive is not None and prev_version
             mode = f'upgrade:{prev_version}->{version}'
             seed_settings(prev_settings_raw)
             dcp(prev_archive, f'/opt/release-trial/{prev_archive.name}')
@@ -1279,15 +1765,63 @@ def run_trial(
             dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
 
         # 4. Install / upgrade to the new release archive.
-        seed_settings(new_settings_raw)
+        # On upgrade, keep the previous release's /etc/ce-dev/settings.toml untouched and run the
+        # real updater from a root-owned protected copy so any required new setting without a default fails.
         dcp(archive_path, f'/opt/release-trial/{archive_path.name}')
         dexec(['mkdir', '-p', '/opt/release-trial/new'])
         dexec(['tar', '-xzf', f'/opt/release-trial/{archive_path.name}', '-C', '/opt/release-trial/new'])
         dexec(['chmod', '-R', 'a+rX', '/opt/release-trial/new'])
-        dexec(['bash', f'/opt/release-trial/new/os-{version}/install.sh', 'dev', 'recovery', '--yes'])
+        if upgrading:
+            upgrade_protected_folder = f'/var/lib/ce-dev/release-src/{commit[:12]}-1'
+            stage_script = r'''
+import hashlib, json, os, pathlib, shutil, sys
+folder = pathlib.Path(sys.argv[1])
+src = pathlib.Path(sys.argv[2])
+commit, version, archive_sha = sys.argv[3], sys.argv[4], sys.argv[5]
+folder.parent.mkdir(parents=True, exist_ok=True)
+os.chmod(folder.parent, 0o755)
+if folder.exists():
+    shutil.rmtree(folder)
+folder.mkdir(mode=0o700)
+tree = folder / 'tree'
+shutil.copytree(src, tree, symlinks=True)
+os.chmod(tree, 0o755)
+for root, dirs, files in os.walk(folder):
+    os.lchown(root, 0, 0)
+    for name in dirs + files:
+        os.lchown(os.path.join(root, name), 0, 0)
+meta = json.loads((tree / 'RELEASE.json').read_bytes())
+sums = (tree / 'SHA256SUMS').read_bytes()
+record = {
+    'schema_version': 1, 'commit': commit, 'version': version, 'source_tree': meta['tree'],
+    'path': str(tree), 'origin': 'manual-archive', 'archive_sha256': archive_sha,
+    'manifest_digest': hashlib.sha256(sums).hexdigest(), 'files': len(sums.decode().splitlines()),
+    'subject': 'Upgrade trial', 'checkout': None, 'state': 'verified', 'reason': None,
+}
+rec_path = folder / 'source.json'
+rec_path.write_text(json.dumps(record, sort_keys=True) + '\n', encoding='utf-8')
+os.chmod(rec_path, 0o644)
+'''
+            dexec([
+                'python3', '-I', '-B', '-c', stage_script,
+                upgrade_protected_folder,
+                f'/opt/release-trial/new/os-{version}',
+                commit,
+                version,
+                _sha256_file(archive_path),
+            ])
+            dexec([
+                '/usr/bin/python3', '-I', '-B',
+                f'{upgrade_protected_folder}/tree/kit/bin/omctl',
+                'host', 'update', 'apply', '--no-pull', '--yes',
+            ])
+        else:
+            seed_settings(new_settings_raw)
+            dexec(['bash', f'/opt/release-trial/new/os-{version}/install.sh', 'dev', 'recovery', '--yes'])
 
         # 5. Read back version, settings, integrity, rollback backup, and systemd/services.
-        expect_settings_toml = new_settings_raw is not None
+        active_settings = prev_settings if upgrading else new_settings
+        expect_settings_toml = (prev_settings_raw if upgrading else new_settings_raw) is not None
         readback_script = r'''
 import glob, json, pathlib, subprocess, sys
 sys.path.insert(0, '/usr/local/lib/ce-dev/lib')
@@ -1362,14 +1896,14 @@ print(json.dumps({
                 '/etc/ce-dev/settings.toml was not verified through ce_settings.'
             )
         if (
-            readback['owner'] != new_settings['owner']
-            or readback['dev_host'] != new_settings['dev_host']
-            or readback['domain'] != new_settings['domain']
+            readback['owner'] != active_settings['owner']
+            or readback['dev_host'] != active_settings['dev_host']
+            or readback['domain'] != active_settings['domain']
         ):
             raise ReleaseError(
                 f"Settings readback mismatch: got owner={readback['owner']!r}, host={readback['dev_host']!r}, "
-                f"domain={readback['domain']!r}; expected owner={new_settings['owner']!r}, "
-                f"host={new_settings['dev_host']!r}, domain={new_settings['domain']!r}."
+                f"domain={readback['domain']!r}; expected owner={active_settings['owner']!r}, "
+                f"host={active_settings['dev_host']!r}, domain={active_settings['domain']!r}."
             )
         if prev_archive is not None and prev_version:
             rb_versions = readback.get('rollback_versions') or []
@@ -1488,6 +2022,8 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
             raise ReleaseError('ce-govx trial did not settle to succeeded.')
 
         # 8. Break and repair the command only after testing the original installation.
+        if upgrade_protected_folder:
+            dexec(['rm', '-rf', upgrade_protected_folder])
         _trial_offline_repair(dexec, archive_path, version, commit)
         return {
             'offline_repair': 'saved copy and local archive passed',
@@ -1501,11 +2037,19 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
                 'installed_tree_intact': True,
             },
             'govx_trial': govx_trial,
-            'does_not_prove': [
-                'Recovery install in a container does not prove a full foundation Arch package install (pacman -Syu) on a real host.',
-                'Does not run full dev_configure() service enablement or Orca, Hermes, or OM Browser runtime activation.',
-                'Does not test server-side release download and build-provenance verification (covered in Part B).',
-            ],
+            'does_not_prove': (
+                [
+                    'Update in a container does not prove a full foundation Arch package install (pacman -Syu) or real host hardware services.',
+                    'Runs dev_configure() with stubbed host units and Orca AppRun; does not prove Orca, Hermes, or OM Browser runtime activation.',
+                    'Does not test server-side release download and build-provenance verification (covered in Part B).',
+                ]
+                if upgrading
+                else [
+                    'Recovery install in a container does not prove a full foundation Arch package install (pacman -Syu) on a real host.',
+                    'Does not run full dev_configure() service enablement or Orca, Hermes, or OM Browser runtime activation.',
+                    'Does not test server-side release download and build-provenance verification (covered in Part B).',
+                ]
+            ),
         }
     finally:
         _run(['docker', 'rm', '-f', container], timeout=60)
@@ -1885,6 +2429,61 @@ def promote_ship_release(
     }
 
 
+def unclosed_block(text: str) -> tuple[str, int] | None:
+    """The first code block or HTML comment that can hide what follows, as (problem, line number).
+
+    This is stricter than Markdown on purpose, so it needs no knowledge of nesting: a code block must close in the
+    column where it opened, with no line in between that leaves its list or quote, and a comment in its own line."""
+    opened = None
+    for number, raw in enumerate(re.split(r'\r\n|\r|\n', text), 1):
+        line = raw.expandtabs(4)
+        if opened:
+            prefix, sign, first = opened
+            if '>' in prefix:
+                line = re.sub(r'>(?! )', '> ', line)
+            if not (line + ' ' * len(prefix)).startswith(prefix):
+                break
+            rest = line[len(prefix):].rstrip(' ')
+            if rest.startswith(sign) and not rest.strip(sign[0]):
+                opened = None
+            continue
+        before = BLOCK_PREFIX_RE.match(line)[0]
+        if fence := CODE_FENCE_RE.match(line[len(before):]):
+            prefix = re.sub(r'[^ >]', ' ', re.sub(r'>(?! )', '> ', before))
+            opened = prefix, fence[1] or fence[2], number
+            continue
+        if not line.startswith('<!--', len(before)):       # after a comment at the start, backticks are plain text
+            line = CODE_SPAN_RE.sub('', line)
+        if '<!--' in HTML_COMMENT_RE.sub('', line):
+            return 'an HTML comment in line {} and does not close it in that line', number
+    return ('a code block in line {} and does not close it in the same column', opened[2]) if opened else None
+
+
+def _pr_title(pr: dict) -> str:
+    return ' '.join(str(pr.get('title') or '').strip().split())
+
+
+def _collected_text(text: str) -> str:
+    """A text taken from a pull request, or a marker for one that would hide the entries below it."""
+    return LEFT_OUT_TEXT if unclosed_block(f'- {text}') else text
+
+
+def _ordered_prs(prs: list[dict]) -> list[dict]:
+    unique = {pr['number']: pr for pr in prs if isinstance(pr, dict) and isinstance(pr.get('number'), int)}
+    return [unique[number] for number in sorted(unique)]
+
+
+def _pr_summary(pr: dict) -> str:
+    return _extract_release_note_line(str(pr.get('body') or '')) or _pr_title(pr)
+
+
+def left_out_prs(prs: list[dict], *, automatic: bool) -> list[int]:
+    """Numbers of the pull requests with a text that render_notes leaves out; `automatic` without a release text."""
+    return [pr['number'] for pr in _ordered_prs(prs)
+            if any(_collected_text(text) != text
+                   for text in (_pr_title(pr), *([_pr_summary(pr)] if automatic else [])))]
+
+
 def _extract_release_note_line(body: str) -> str:
     if not body:
         return ''
@@ -1942,8 +2541,7 @@ def _automatic_release_sections(ordered_prs: list[dict]) -> list[str]:
     fixes_by_topic: dict[str, list[str]] = {}
     for pr in ordered_prs:
         number = pr['number']
-        title = ' '.join(str(pr.get('title') or '').strip().split())
-        summary = _extract_release_note_line(str(pr.get('body') or '')) or title
+        summary = _collected_text(_pr_summary(pr))
         entry = f'- {summary} (#{number})'
         if _is_fix_pr(pr):
             topic = _pr_topic(pr)
@@ -1986,12 +2584,7 @@ def render_notes(
         raise ReleaseError(f'Invalid commit SHA {commit!r}.')
     version = f'0.6.{num}'
 
-    unique_prs: dict[int, dict] = {}
-    for pr in prs:
-        if not isinstance(pr, dict) or not isinstance(pr.get('number'), int):
-            continue
-        unique_prs[pr['number']] = pr
-    ordered_prs = [unique_prs[n] for n in sorted(unique_prs)]
+    ordered_prs = _ordered_prs(prs)
 
     if prev_tag:
         prev_line = (
@@ -2016,7 +2609,7 @@ def render_notes(
     if ordered_prs:
         for pr in ordered_prs:
             number = pr['number']
-            title = ' '.join(str(pr.get('title') or '').strip().split())
+            title = _collected_text(_pr_title(pr))
             user = pr.get('user')
             author = str(user.get('login') if isinstance(user, dict) else pr.get('author') or 'unknown').strip()
             lines.append(f'- {title} by @{author} in #{number}')
@@ -2161,17 +2754,16 @@ def _write_github_output(path: pathlib.Path, values: dict[str, str]) -> None:
             handle.write(f'{key}={value}\n')
 
 
-def _cmd_select_commit(args: argparse.Namespace) -> int:
-    if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
-        raise ReleaseError(
-            f"Cut release must run from refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
-        )
-    git_dir = pathlib.Path(args.git_dir)
-    rev_list = _git(git_dir, 'rev-list', '--first-parent', '-n', str(args.limit), 'HEAD')
-    if rev_list.returncode != 0:
-        raise ReleaseError(f'git rev-list failed: {rev_list.stderr.strip()}')
-    main_commits = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()]
+def _append_summary(path_text: str, markdown: str) -> None:
+    if not path_text:
+        return
+    path = pathlib.Path(path_text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as handle:
+        handle.write(markdown.rstrip() + '\n\n')
 
+
+def _read_existing_tags(git_dir: pathlib.Path) -> dict[str, str]:
     tag_proc = _git(
         git_dir,
         'for-each-ref',
@@ -2190,13 +2782,28 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
             existing_tags[tag_name] = peeled_sha
         elif obj_type == 'commit' and SHA40_RE.fullmatch(obj_sha):
             existing_tags[tag_name] = obj_sha
+    return existing_tags
 
-    runs = _gh_paginated_list(
-        f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&status=completed&per_page=100',
-        key='workflow_runs',
-        max_pages=3,
-    )
+
+def _cmd_select_commit(args: argparse.Namespace) -> int:
+    if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
+        raise ReleaseError(
+            f"Cut release must run from refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
+        )
+    git_dir = pathlib.Path(args.git_dir)
+    rev_list = _git(git_dir, 'rev-list', '--first-parent', '-n', str(args.limit), 'HEAD')
+    if rev_list.returncode != 0:
+        raise ReleaseError(f'git rev-list failed: {rev_list.stderr.strip()}')
+    main_commits = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()]
+    existing_tags = _read_existing_tags(git_dir)
     releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100')
+
+    def fetch_runs() -> list[dict]:
+        return _gh_paginated_list(
+            f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&per_page=100',
+            key='workflow_runs',
+            max_pages=3,
+        )
 
     def jobs_for_run(run_id: int) -> list[dict]:
         return _gh_paginated_list(
@@ -2216,17 +2823,95 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
             raise ReleaseError(f'git rev-parse tree failed for {sha}.')
         return proc.stdout.strip()
 
-    result = select_green_commit(
-        main_commits=main_commits,
-        runs=runs,
-        jobs_for_run=jobs_for_run,
-        existing_tags=existing_tags,
-        existing_releases=releases,
-        is_ancestor=is_ancestor,
-        tree_for_commit=tree_for_commit,
-        branch=args.branch,
-        first_number=args.first_number,
-    )
+    def live_main_sha() -> str:
+        status, data = _gh_api_request(f'repos/{args.repo}/git/ref/heads/{args.branch}', method='GET')
+        if status != 200 or not isinstance(data, dict):
+            raise ReleaseError(
+                f'Could not read live {args.branch} branch head from GitHub (HTTP {status}); nothing published.'
+            )
+        obj = data.get('object') if isinstance(data.get('object'), dict) else {}
+        sha = str(obj.get('sha') or '')
+        if not SHA40_RE.fullmatch(sha):
+            raise ReleaseError(
+                f'GitHub returned an unreadable {args.branch} branch head; nothing published.'
+            )
+        return sha
+
+    def is_commit_on_main(older: str, newer: str) -> bool:
+        if older == newer:
+            return True
+        status, data = _gh_api_request(f'repos/{args.repo}/compare/{older}...{newer}', method='GET')
+        if status != 200 or not isinstance(data, dict):
+            raise ReleaseError(
+                f'Could not verify whether {older[:12]} is still on {args.branch} via GitHub (HTTP {status}); '
+                'nothing published.'
+            )
+        compare_status = data.get('status')
+        if compare_status not in ('ahead', 'identical', 'behind', 'diverged'):
+            raise ReleaseError(
+                f'GitHub returned an unreadable compare status for {older[:12]} on {args.branch}; '
+                'nothing published.'
+            )
+        return compare_status in ('ahead', 'identical')
+
+    if args.target_sha:
+        try:
+            result = resolve_cut_commit(
+                target_sha=args.target_sha,
+                main_commits=main_commits,
+                fetch_runs=fetch_runs,
+                jobs_for_run=jobs_for_run,
+                existing_tags=existing_tags,
+                existing_releases=releases,
+                is_ancestor=is_ancestor,
+                tree_for_commit=tree_for_commit,
+                live_main_sha=live_main_sha,
+                is_commit_on_main=is_commit_on_main,
+                branch=args.branch,
+                first_number=args.first_number,
+                dry_run=args.dry_run,
+                allow_noop=args.allow_noop,
+                wait_seconds=args.wait_seconds,
+                poll_interval=args.poll_interval,
+            )
+        except ReleaseError as exc:
+            _append_summary(args.summary_out, f'### Cut stopped\n\n{exc}')
+            raise
+    else:
+        runs = _gh_paginated_list(
+            f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&status=completed&per_page=100',
+            key='workflow_runs',
+            max_pages=3,
+        )
+        result = {
+            'outcome': 'cut',
+            'nothing_new': 'false',
+            'reason': '',
+            **select_green_commit(
+                main_commits=main_commits,
+                runs=runs,
+                jobs_for_run=jobs_for_run,
+                existing_tags=existing_tags,
+                existing_releases=releases,
+                is_ancestor=is_ancestor,
+                tree_for_commit=tree_for_commit,
+                branch=args.branch,
+                first_number=args.first_number,
+            ),
+        }
+
+    if result['outcome'] != 'cut':
+        result['installer_files_changed'] = 'false'
+        result['recovery_install_required'] = 'false'
+        result['recovery_install_reason'] = result['outcome']
+        _append_summary(args.summary_out, f"### Cut skipped ({result['outcome']})\n\n{result['reason']}")
+        if args.github_output:
+            _write_github_output(pathlib.Path(args.github_output), {k: str(v) for k, v in result.items()})
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print(result['reason'])
+        return 0
 
     def changed_files(_prev_tag: str, sha: str) -> list[str] | None:
         base_sha = result.get('prev_sha') or ''
@@ -2258,6 +2943,84 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cut_preview(args: argparse.Namespace) -> int:
+    git_dir = pathlib.Path(args.git_dir)
+    head_proc = _git(git_dir, 'rev-parse', '--verify', 'HEAD^{commit}')
+    if head_proc.returncode != 0 or not SHA40_RE.fullmatch(head_proc.stdout.strip()):
+        raise ReleaseError('Could not resolve HEAD commit for cut-preview.')
+    main_head = head_proc.stdout.strip()
+    branch_proc = _git(git_dir, 'rev-parse', '--abbrev-ref', 'HEAD')
+    checkout_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 and branch_proc.stdout.strip() else 'HEAD'
+    if checkout_branch == 'HEAD' and os.environ.get('GITHUB_REF') == f'refs/heads/{args.branch}':
+        checkout_branch = args.branch
+    existing_tags = _read_existing_tags(git_dir)
+    release_baseline_unavailable = False
+    latest_tag, latest_sha = '', ''
+    try:
+        releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100')
+        latest_tag, _, latest_sha = _latest_complete_release(existing_tags, releases)
+    except ReleaseError:
+        release_baseline_unavailable = True
+    merged_commits: list[tuple[str, str]] | None = None
+    if not release_baseline_unavailable:
+        rev_range = f'{latest_sha}..{main_head}' if latest_sha else main_head
+        log_proc = _git(git_dir, 'log', '--first-parent', '--format=%H%x09%s', '-n', str(args.limit), rev_range)
+        if log_proc.returncode != 0:
+            raise ReleaseError(f'git log failed for {rev_range}: {log_proc.stderr.strip()}')
+        merged_commits = []
+        for line in log_proc.stdout.splitlines():
+            if '\t' in line:
+                sha, subject = line.split('\t', 1)
+                merged_commits.append((sha.strip(), subject.strip()))
+
+    main_status = 'unknown'
+    main_run_url = ''
+    try:
+        runs = _gh_paginated_list(
+            f'repos/{args.repo}/actions/workflows/{args.workflow}/runs?branch={args.branch}&per_page=20',
+            key='workflow_runs',
+            max_pages=1,
+        )
+        matching = [
+            r for r in runs
+            if isinstance(r, dict)
+            and r.get('head_sha') == main_head
+            and r.get('head_branch') == args.branch
+            and r.get('event') in MAIN_WORKFLOW_EVENTS
+        ]
+        if matching:
+            newest = matching[0]
+            main_status = str(newest.get('conclusion') or newest.get('status') or 'unknown')
+            main_run_url = str(newest.get('html_url') or '')
+        else:
+            main_status = 'no run yet'
+    except ReleaseError:
+        main_status = 'unavailable'
+
+    open_prs: list[dict] | None = None
+    try:
+        open_prs = _gh_paginated_list(f'repos/{args.repo}/pulls?state=open&per_page=100', max_pages=2)
+    except ReleaseError:
+        open_prs = None
+
+    text = build_cut_preview(
+        repo=args.repo,
+        branch=args.branch,
+        latest_tag=latest_tag,
+        latest_sha=latest_sha,
+        main_head=main_head,
+        main_status=main_status,
+        main_run_url=main_run_url,
+        merged_commits=merged_commits,
+        open_prs=open_prs,
+        checkout_branch=checkout_branch,
+        release_baseline_unavailable=release_baseline_unavailable,
+    )
+    _append_summary(args.summary_out, text)
+    sys.stdout.write(text)
+    return 0
+
+
 def _cmd_check_publish_gate(args: argparse.Namespace) -> int:
     verdict = check_publish_gate(
         resolve_result=args.resolve_result,
@@ -2279,6 +3042,7 @@ def _cmd_build_archive(args: argparse.Namespace) -> int:
         args.version,
         pathlib.Path(args.out),
         run_verifier=not args.no_verify,
+        urgent=args.urgent,
     )
     if args.github_output:
         _write_github_output(pathlib.Path(args.github_output), {
@@ -2295,10 +3059,16 @@ def _cmd_build_archive(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify_archive(args: argparse.Namespace) -> int:
+    expected_urgent: bool | None = None
+    if args.expected_urgent == 'true':
+        expected_urgent = True
+    elif args.expected_urgent == 'false':
+        expected_urgent = False
     result = verify_archive(
         pathlib.Path(args.archive),
         expected_version=args.expected_version or None,
         expected_commit=args.expected_commit or None,
+        expected_urgent=expected_urgent,
         run_verifier=not args.no_verify,
     )
     if args.json:
@@ -2326,6 +3096,21 @@ def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
         raise ReleaseError(
             f"Publish requires refs/heads/main (got {os.environ.get('GITHUB_REF')!r})."
         )
+    if args.notes_file:
+        notes_path = pathlib.Path(args.notes_file)
+        if not notes_path.is_file():
+            raise ReleaseError(f'Missing notes file {notes_path}.')
+        if args.expected_notes_sha256:
+            actual_notes_sha = _sha256_file(notes_path)
+            if actual_notes_sha != args.expected_notes_sha256:
+                raise ReleaseError(
+                    f'Release notes digest mismatch: expected {args.expected_notes_sha256}, got {actual_notes_sha}.'
+                )
+        notes_text = notes_path.read_text(encoding='utf-8')
+    elif args.notes:
+        notes_text = args.notes
+    else:
+        raise ReleaseError('Either --notes or --notes-file is required.')
     result = publish_prerelease(
         repo=args.repo,
         tag=args.tag,
@@ -2333,7 +3118,7 @@ def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
         sha=args.sha,
         tarball_path=pathlib.Path(args.archive),
         expected_sha256=args.expected_sha256,
-        notes=args.notes,
+        notes=notes_text,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
@@ -2395,8 +3180,15 @@ def _cmd_select_ship(args: argparse.Namespace) -> int:
 
 def _cmd_render_notes(args: argparse.Namespace) -> int:
     release_text = os.environ.get('OS_RELEASE_TEXT', '')
+    # Judge what is published: the text without the blanks around it, the headline in one line.
+    skipped = release_text[:len(release_text) - len(release_text.lstrip())]
+    release_text = release_text.strip()
     if len(release_text) > 3000:
         raise ReleaseError('Release text must be at most 3000 characters.')
+    for name, text, offset in (('headline', ' '.join(args.headline.split()), 0),
+                               ('release text', release_text, len(re.findall(r'\r\n|\r|\n', skipped)))):
+        if found := unclosed_block(text):
+            raise ReleaseError(f'The {name} opens {found[0].format(found[1] + offset)}.')
 
     git_dir = pathlib.Path(args.git_dir)
     if args.prs_json:
@@ -2404,10 +3196,19 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         commit = args.commit
     else:
         rev = _git(git_dir, 'rev-parse', '--verify', f'refs/tags/{args.tag}^{{commit}}')
-        if rev.returncode != 0:
+        if rev.returncode == 0:
+            commit = args.commit or rev.stdout.strip()
+            end_ref = f'refs/tags/{args.tag}'
+        elif args.commit:
+            chk = _git(git_dir, 'rev-parse', '--verify', f'{args.commit}^{{commit}}')
+            if chk.returncode != 0:
+                raise ReleaseError(f'Commit {args.commit} not found locally.')
+            commit = chk.stdout.strip()
+            end_ref = commit
+        else:
             raise ReleaseError(f'Tag {args.tag} not found locally.')
-        commit = args.commit or rev.stdout.strip()
-        rev_range = f'refs/tags/{args.prev_tag}..refs/tags/{args.tag}' if args.prev_tag else f'refs/tags/{args.tag}'
+        prev_ref = args.prev_sha or (f'refs/tags/{args.prev_tag}' if args.prev_tag else '')
+        rev_range = f'{prev_ref}..{end_ref}' if prev_ref else end_ref
         log_proc = _git(git_dir, 'rev-list', '--first-parent', rev_range)
         if log_proc.returncode != 0:
             raise ReleaseError(f'git rev-list failed for {rev_range}: {log_proc.stderr.strip()}')
@@ -2430,6 +3231,13 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         headline=args.headline,
         release_text=release_text,
     )
+    if left_out := left_out_prs(prs, automatic=not release_text):
+        warning = ('Release notes: a text with an unclosed code block or HTML comment was left out for '
+                   + ', '.join(f'#{number}' for number in left_out) + '.')
+        print(warning, file=sys.stderr)
+        if summary_path := os.environ.get('GITHUB_STEP_SUMMARY'):
+            with open(summary_path, 'a', encoding='utf-8') as summary:
+                summary.write(warning + '\n')
     if args.out:
         out_path = pathlib.Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2461,15 +3269,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_sel.add_argument('--first-number', type=int, default=FIRST_NUMBER)
     p_sel.add_argument('--limit', type=int, default=100)
     p_sel.add_argument('--require-main-ref', action='store_true')
+    p_sel.add_argument('--target-sha', default='')
+    p_sel.add_argument('--dry-run', action='store_true')
+    p_sel.add_argument('--allow-noop', action='store_true')
+    p_sel.add_argument('--wait-seconds', type=int, default=DEFAULT_WAIT_SECONDS)
+    p_sel.add_argument('--poll-interval', type=int, default=DEFAULT_POLL_INTERVAL)
+    p_sel.add_argument('--summary-out', default='')
     p_sel.add_argument('--github-output', default='')
     p_sel.add_argument('--json', action='store_true')
     p_sel.set_defaults(func=_cmd_select_commit)
+
+    p_prev = sub.add_parser('cut-preview', help='List commits in the next Cut, open PRs, and planned time')
+    p_prev.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'j3w1/os'))
+    p_prev.add_argument('--workflow', default='main.yml')
+    p_prev.add_argument('--branch', default='main')
+    p_prev.add_argument('--git-dir', default='.')
+    p_prev.add_argument('--limit', type=int, default=100)
+    p_prev.add_argument('--summary-out', default='')
+    p_prev.set_defaults(func=_cmd_cut_preview)
 
     p_build = sub.add_parser('build-archive', help='Build deterministic os-0.6.N.tar.gz from commit')
     p_build.add_argument('--commit', required=True)
     p_build.add_argument('--version', required=True)
     p_build.add_argument('--out', required=True)
     p_build.add_argument('--git-dir', default='.')
+    p_build.add_argument('--urgent', action='store_true')
     p_build.add_argument('--no-verify', action='store_true')
     p_build.add_argument('--github-output', default='')
     p_build.add_argument('--json', action='store_true')
@@ -2479,6 +3303,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument('--archive', required=True)
     p_ver.add_argument('--expected-version', default='')
     p_ver.add_argument('--expected-commit', default='')
+    p_ver.add_argument('--expected-urgent', choices=('', 'true', 'false'), default='')
     p_ver.add_argument('--no-verify', action='store_true')
     p_ver.add_argument('--json', action='store_true')
     p_ver.set_defaults(func=_cmd_verify_archive)
@@ -2509,7 +3334,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument('--sha', required=True)
     p_pub.add_argument('--archive', required=True)
     p_pub.add_argument('--expected-sha256', required=True)
-    p_pub.add_argument('--notes', required=True)
+    p_pub.add_argument('--notes', default='')
+    p_pub.add_argument('--notes-file', default='')
+    p_pub.add_argument('--expected-notes-sha256', default='')
     p_pub.add_argument('--require-main-ref', action='store_true')
     p_pub.set_defaults(func=_cmd_publish_prerelease)
 
@@ -2540,6 +3367,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_notes.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'j3w1/os'))
     p_notes.add_argument('--tag', required=True)
     p_notes.add_argument('--prev-tag', default='')
+    p_notes.add_argument('--prev-sha', default='')
     p_notes.add_argument('--commit', default='')
     p_notes.add_argument('--headline', default='')
     p_notes.add_argument('--git-dir', default='.')
