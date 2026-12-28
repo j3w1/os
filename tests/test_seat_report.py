@@ -994,16 +994,16 @@ class SeatReportTests(unittest.TestCase):
     def test_unproven_launch_settings_say_back_not_proven_while_missing_and_doubled_stay_not_back(self):
         import ce_admin
 
-        live_handle, live_run = 'term_lead_live', 'run_lead_live'
+        live_handle, live_run = 'term_lead-live', 'run_lead-live'
         live_rec = _start_real_role(self.store, 'lead', 'os', handle=live_handle, inc='inc-live', run_id=live_run)
-        dir_handle, dir_run = 'term_dir_live', 'run_dir_live'
+        dir_handle, dir_run = 'term_dir-live', 'run_dir-live'
         dir_rec = _start_real_role(self.store, 'director', 'os', handle=dir_handle, inc='inc-dir', run_id=dir_run)
-        unproved_handle, unproved_run = 'term_lead_unproved', 'run_lead_unproved'
+        unproved_handle, unproved_run = 'term_lead-unproved', 'run_lead-unproved'
         unproved_rec = _start_real_role(self.store, 'lead', 'theme', handle=unproved_handle, inc='inc-unproved',
                                         run_id=unproved_run)
-        owed_rec = _start_real_role(self.store, 'lead', 'demo-app', handle='term_lead_old', inc='inc-old',
-                                    run_id='run_lead_owed', session_obs={'source': 'claude_status'})
-        dup_winner, dup_extra, dup_run = 'term_dup_1', 'term_dup_2', 'run_lead_dup'
+        owed_rec = _start_real_role(self.store, 'lead', 'demo-app', handle='term_lead-old', inc='inc-old',
+                                    run_id='run_lead-owed', session_obs={'source': 'claude_status'})
+        dup_winner, dup_extra, dup_run = 'term_dup-1', 'term_dup-2', 'run_lead-dup'
         dup_rec = _start_real_role(self.store, 'lead', 'pod', handle=dup_winner, inc='inc-dup-1', run_id=dup_run)
 
         with patch.object(roles, 'agent_executable', return_value='/fake/claude'):
@@ -1039,7 +1039,7 @@ class SeatReportTests(unittest.TestCase):
                 live_run: _run_reply(live_run, live_handle),
                 dir_run: _run_reply(dir_run, dir_handle),
                 unproved_run: _run_reply(unproved_run, unproved_handle),
-                'run_lead_owed': _run_reply('run_lead_owed', None),
+                'run_lead-owed': _run_reply('run_lead-owed', None),
                 dup_run: _run_reply(dup_run, dup_winner),
             },
         )
