@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -434,12 +433,6 @@ def read_settings(repos=None) -> dict:
 #: scripts/whatsapp-bridge over the copy in its home whenever it looks for the bridge
 #: (gateway/platforms/whatsapp_common.py, resolve_whatsapp_bridge_dir).
 SOURCE_PLACE = {'hermes-scripts': 'scripts/'}
-
-
-def link_target(home, link) -> str:
-    """Where a link of the Hermes home points, as a path in the home when it is inside; nothing is opened."""
-    path = os.path.normpath(os.path.join(home, os.path.dirname(link['path']), str(link['target'])))
-    return os.path.relpath(path, home) if path.startswith(str(home) + os.sep) else path
 
 
 def source_sub(source, rel) -> str:

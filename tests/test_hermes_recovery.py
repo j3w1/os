@@ -357,7 +357,7 @@ class PlainTests(RecoveryRepoCase):
         head = pr.remote_head('j3w1/private-state', branch)
         with patch.object(upd, 'management', side_effect=contextlib.nullcontext), \
              patch.object(upd, 'chats', return_value=[]), \
-             patch.object(pr, 'capture', side_effect=st.capture):
+             patch.object(pr, 'capture', side_effect=self.captured):
             return pr.apply(self.settings, {'remote_head': head})
 
     def test_interrupted_first_publication_cannot_supply_reuse_proof(self):
@@ -452,8 +452,8 @@ class PlainTests(RecoveryRepoCase):
         self.assertEqual(self.preserve(), 0)
         previous = pr.previous_manifest('j3w1/private-state', self.published())
         staging = pr.STAGING / 'reuse-claim'
-        result = st.capture(staging, self.settings['age_recipient'],
-                            pr.capture_previous('j3w1/private-state', self.published()))
+        result = self.captured(staging, self.settings['age_recipient'],
+                               pr.capture_previous('j3w1/private-state', self.published()))
         self.assertTrue(any(entry.get('reused') for entry in result['components'].values()))
         previous.pop('recipient_sha256')
         with patch.object(pr, 'previous_manifest', return_value=previous):

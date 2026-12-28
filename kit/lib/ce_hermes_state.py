@@ -164,13 +164,19 @@ def flagged(data: bytes) -> bool:
     return bool(sanitize(data.decode(errors='replace'))[1])
 
 
-def walk(root: pathlib.Path):
+def walk(root: pathlib.Path, onerror=None):
     """Every entry under root, sorted, never following a symlink."""
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror, followlinks=False):
         dirnames.sort()
         for name in sorted(filenames) + [d for d in dirnames if (pathlib.Path(dirpath) / d).is_symlink()]:
             p = pathlib.Path(dirpath) / name
             yield p, str(p.relative_to(root))
+
+
+def home_path(root: pathlib.Path, path) -> str | None:
+    """The path in the home that `path` really is, every link followed, or None when it is outside."""
+    real, top = os.path.realpath(path), os.path.realpath(root)
+    return os.path.relpath(real, top) if real.startswith(top + os.sep) else None
 
 
 def inventory(root: pathlib.Path | None = None) -> dict:
@@ -178,7 +184,12 @@ def inventory(root: pathlib.Path | None = None) -> dict:
     entries are errors: an incomplete capture never advances the remote."""
     root = HERMES_HOME if root is None else root
     rows, errors = [], []
-    for p, rel in walk(root):
+
+    def folder(error):
+        rel = os.path.relpath(error.filename, root)
+        if classify(rel + '/x')[0] != 'excluded':
+            errors.append(rel + ': unreadable folder')
+    for p, rel in walk(root, folder):
         try:
             st = p.lstat()
         except OSError as e:
@@ -196,14 +207,20 @@ def inventory(root: pathlib.Path | None = None) -> dict:
             errors.append(rel + ': unreadable')
             continue
         row = {'path': rel, 'class': cls, 'component': why, 'bytes': st.st_size, 'link': stat.S_ISLNK(st.st_mode)}
+        if row['link']:
+            # Where it leads through every link on the way, when that is inside the home.
+            row.update(target=os.readlink(p), resolves=home_path(root, p))
         if cls == 'readable' and stat.S_ISREG(st.st_mode):
             # An unmodified stock or CE file is not personal state: it is rebuilt from its
             # source at restore. An edited one stays readable, and is scanned like any other.
-            digest, executable = _sha256(p), bool(st.st_mode & 0o100)
+            data, executable = p.read_bytes(), bool(st.st_mode & 0o100)
+            digest = hashlib.sha256(data).hexdigest()
             row.update(sha256=digest, executable=executable)
             source = provenance(rel, digest)
             if source in hp.SOURCE_PLACE and bool(source_file(source, rel).stat().st_mode & 0o100) != executable:
-                source = None            # a script made runnable, or not, at home is the owner's
+                source, row['mode_edited'] = None, True      # a script made runnable, or not, at home is the owner's
+            if not source:
+                row['flagged'] = flagged(data)
             if source:
                 row.update({'class': 'reconstructible', 'component': source})
         rows.append(row)
@@ -275,6 +292,17 @@ def seal(plain: bytes, recipient: str, out: pathlib.Path):
         if re.search(rb'no space left on device|disk quota exceeded', p.stderr, re.I):
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(out))
         raise subprocess.CalledProcessError(p.returncode, p.args, p.stdout, p.stderr)
+    back = subprocess.run(['zstd', '-q', '-d', '-c'], input=z, capture_output=True, check=True).stdout
+    if back != plain or not sealed_whole(out, len(z)):
+        raise ValueError('The encrypted part ' + out.name + ' is not complete.')
+
+
+def sealed_whole(out: pathlib.Path, size: int) -> bool:
+    """Whether an age file is exactly as long as `size` bytes make it. Only the identity can open it; its length
+    follows from the format: header, 16-byte nonce, and a 16-byte tag for each 64 KiB."""
+    with open(out, 'rb') as f:
+        header = re.match(rb'age-encryption\.org/v1\n(?:.*\n)*?--- [A-Za-z0-9+/]{43}\n', f.read(65536))
+    return bool(header) and out.stat().st_size == header.end() + 16 + size + 16 * max(1, -(-size // 65536))
 
 
 # ---------- commands (each runs as ce-hermes) ----------
@@ -1010,6 +1038,56 @@ def backup(dest: pathlib.Path) -> dict:
 CAPTURE_TMP = pathlib.Path('/tmp/ce-hermes-capture')
 
 
+def arrange(rows, proven) -> dict:
+    """Which encrypted part each listed file goes to, and which links and earlier shipped files are listed."""
+    groups, links, earlier, hidden = {}, [], [], set()
+    for row in rows:
+        rel, cls = row['path'], row['class']
+        if cls in ('excluded', 'reconstructible'):
+            continue
+        if cls == 'readable':
+            before = proven.get(rel)
+            if (isinstance(before, list) and before[:1] == [row['sha256']] and hp.source_sub(before[1], rel)
+                    and not row.get('mode_edited')):
+                groups.setdefault(STOCK_EARLIER, []).append(rel)
+                earlier.append({'path': rel, 'sha256': row['sha256'], 'source': before[1]})
+            elif row['flagged']:
+                groups.setdefault(FLAGGED, []).append(rel)
+                hidden.add(rel)
+        elif row['link']:
+            links.append(row)
+        else:
+            groups.setdefault(row['component'], []).append(rel)
+    # A link is listed with its target, which must not name an encrypted file: a link that leads to one, directly or
+    # through other links, goes with it. The archive holds only links that stay inside the home by their own words.
+    errors = []
+    for row in [link for link in links if link['resolves'] in hidden]:
+        links.remove(row)
+        inside = os.path.normpath(os.path.join(os.path.dirname(row['path']), row['target']))
+        if os.path.isabs(row['target']) or inside.startswith('..') or home_path(HERMES_HOME, HERMES_HOME / inside) != row['resolves']:
+            errors.append('a link to a file that has to stay encrypted gives its full path or leaves the Hermes home; '
+                          'make it a simple relative link: ' + row['path'])
+        groups[FLAGGED].append(row['path'])
+    return {'groups': groups, 'links': [{'path': r['path'], 'target': r['target']} for r in links],
+            'stock_earlier': earlier, 'errors': errors}
+
+
+def snapshot(previous: dict) -> dict:
+    """The list root checks a capture against, made in a run of its own: every file with its facts, and for each
+    encrypted part its members and the digest its contents must have."""
+    inv = inventory()
+    plan = arrange(inv['rows'], previous.get('proven', {}))
+    errors = inv['errors'] + plan['errors']
+    parts = {}
+    for name, rels in plan['groups'].items() if not errors else ():
+        if name.startswith('db-') and len(rels) == 1:
+            digest = 'rows:' + db_digest(HERMES_HOME / rels[0])
+        else:
+            digest = 'tar:' + hashlib.sha256(tar_bytes([(rel, HERMES_HOME / rel) for rel in rels])).hexdigest()
+        parts[name] = {'paths': rels, 'digest': digest}
+    return {'rows': inv['rows'], 'errors': errors, 'parts': parts, 'links': plan['links']}
+
+
 def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
     """Build the readable tree and one encrypted component per store into `staging`.
 
@@ -1022,55 +1100,29 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
     reusable = (previous.get('components', {})
                 if previous.get('recipient_sha256') == hp.recipient_sha256(recipient) else {})
     inv = inventory()
-    if inv['errors']:
-        return {'complete': False, 'errors': inv['errors']}
+    plan = arrange(inv['rows'], proven)
+    if inv['errors'] or plan['errors']:
+        return {'complete': False, 'errors': inv['errors'] + plan['errors']}
     readable_dir, payload = staging / 'readable', staging / 'payload'
     readable_dir.mkdir(parents=True)
     payload.mkdir()
     tmp = CAPTURE_TMP
     tmp.mkdir(mode=0o700, exist_ok=True)
-    groups: dict[str, list] = {}
-    readable, excluded, links, rebuilt, earlier = [], [], [], [], []
+    groups = plan['groups']
+    encrypted = {rel for rels in groups.values() for rel in rels}
+    readable, excluded, rebuilt = [], [], []
     for row in inv['rows']:
         rel, cls = row['path'], row['class']
         if cls == 'excluded':
             excluded.append({'path': rel, 'rule': row['component']})
-            continue
-        if cls == 'reconstructible':
+        elif cls == 'reconstructible':
             rebuilt.append({'path': rel, 'sha256': row['sha256'], 'source': row['component']})
-            continue
-        if cls == 'readable':
+        elif cls == 'readable' and rel not in encrypted:
             data = (HERMES_HOME / rel).read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
-            before = proven.get(rel)
-            if isinstance(before, list) and before[:1] == [digest] and hp.source_sub(before[1], rel):
-                groups.setdefault(STOCK_EARLIER, []).append(rel)
-                earlier.append({'path': rel, 'sha256': digest, 'source': before[1]})
-                continue
-            if flagged(data):
-                groups.setdefault(FLAGGED, []).append(rel)
-                continue
             (readable_dir / rel).parent.mkdir(parents=True, exist_ok=True)
             (readable_dir / rel).write_bytes(data)
-            entry = {'path': rel, 'sha256': digest, 'bytes': len(data)}
-            if (HERMES_HOME / rel).stat().st_mode & 0o100:
-                entry['executable'] = True
-            readable.append(entry)
-            continue
-        if row['link']:
-            # Recorded, never archived: restore recreates it, so extraction never meets a link.
-            links.append({'path': rel, 'target': os.readlink(HERMES_HOME / rel)})
-            continue
-        groups.setdefault(row['component'], []).append(rel)
-    # A link is listed with its target, which must not name an encrypted file: such a link goes with it.
-    # So does a link to that link, until none is left.
-    while found := [row for row in links if hp.link_target(HERMES_HOME, row) in groups.get(FLAGGED, [])]:
-        for link in found:
-            if os.path.isabs(link['target']):
-                return {'complete': False, 'errors': ['a link gives the full path of a file that has to stay encrypted; '
-                                                      'make it a relative link: ' + link['path']]}
-            links.remove(link)
-            groups[FLAGGED].append(link['path'])
+            readable.append(dict({'path': rel, 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)},
+                                 **({'executable': True} if row['executable'] else {})))
     components = {}
     for name, rels in sorted(groups.items()):
         if name.startswith('db-') and len(rels) == 1:
@@ -1089,12 +1141,14 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             entry['reused'] = True
         else:
             seal(plain if plain is not None else tar_bytes(members), recipient, staging / entry['file'])
-            entry['bytes'] = (staging / entry['file']).stat().st_size
+            # What the encryption finished, for root to compare with the file it publishes.
+            entry.update(bytes=(staging / entry['file']).stat().st_size, sealed=_sha256(staging / entry['file']))
         components[name] = entry
     shutil.rmtree(tmp, ignore_errors=True)
     config = HERMES_HOME / 'config.yaml'
     summary_flagged = False
-    if config.is_file() and not config.is_symlink():
+    taken = any(row['path'] == 'config.yaml.sanitized' for row in inv['rows'])       # a real file of that name wins
+    if config.is_file() and not config.is_symlink() and not taken:
         sanitized = sanitize_config(config.read_text())
         # The original is in the encrypted supporting component either way, and no restore reads the summary.
         summary_flagged = flagged(sanitized.encode())
@@ -1103,7 +1157,8 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             readable.append({'path': 'config.yaml.sanitized', 'sha256': hashlib.sha256(sanitized.encode()).hexdigest(),
                              'bytes': len(sanitized.encode())})
     return {'complete': True, 'errors': [], 'readable': readable, 'components': components,
-            'excluded': excluded, 'links': links, 'reconstructible': rebuilt, 'stock_earlier': earlier,
+            'excluded': excluded, 'links': plan['links'], 'reconstructible': rebuilt,
+            'stock_earlier': plan['stock_earlier'],
             'summary_flagged': summary_flagged}
 
 
@@ -2030,6 +2085,8 @@ def main(argv=None) -> int:
             result = backup(pathlib.Path(args[0]))
         elif cmd == 'inventory':
             result = inventory()
+        elif cmd == 'snapshot':
+            result = snapshot(json.loads(pathlib.Path(args[0]).read_text()))
         elif cmd == 'migrate-env':
             result = migrate_env()
         elif cmd == 'retire-delivery':
@@ -2046,12 +2103,14 @@ def main(argv=None) -> int:
             result = (restore_check(pathlib.Path(args[0]), identity) if cmd == 'restore-check'
                       else restore_apply(pathlib.Path(args[0]), identity, pathlib.Path(args[1])))
         else:
-            print('usage: ce-assist-state seed|compat|backup|inventory|capture|restore-check|restore-apply|effective|guarded|'
+            print('usage: ce-assist-state seed|compat|backup|inventory|snapshot|capture|restore-check|restore-apply|effective|guarded|'
                   'messaging-skips|telegram-ready|migrate-env|retire-delivery|protect-paths|render-env',
                   file=sys.stderr)
             return 2
     except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.CalledProcessError, tarfile.TarError) as e:
-        result = {'error': type(e).__name__ + ': ' + str(e)[:400]}
+        # Cleaned before it is shortened: half a credential-shaped file name would no longer be recognised.
+        from ce_redact import sanitize
+        result = {'error': type(e).__name__ + ': ' + sanitize(str(e))[0][:400]}
         if cmd == 'retire-delivery' and isinstance(e, DeliveryRetirementRefused):
             result['refused'] = e.code
         print(json.dumps(result))

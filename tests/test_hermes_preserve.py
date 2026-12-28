@@ -113,9 +113,6 @@ class PreserveRepoCase(unittest.TestCase):
         e(patch.object(st, 'CAPTURE_TMP', base / 'capture-tmp'))
         self.plain = {}
         e(patch.object(st, 'seal', side_effect=self.seal))
-        real_capture = st.capture
-        # pr.capture lists every file on its own before the capture; tests that call the state program directly do too.
-        e(patch.object(st, 'capture', side_effect=lambda *a: dict({'snapshot': st.inventory()['rows']}, **real_capture(*a))))
         self.sources = {'hermes': base / 'release/src/skills', 'ce': base / 'kit/templates/hermes-seed/skills'}
         for root in self.sources.values():
             root.mkdir(parents=True)
@@ -154,11 +151,17 @@ class PreserveRepoCase(unittest.TestCase):
         pr.git('r', pr.REPO_DIR, 'reset', '-q', '--hard', head)
         staging = pr.STAGING / os.urandom(4).hex()
         staging.parent.mkdir(parents=True, exist_ok=True)
-        result = st.capture(staging, self.settings['age_recipient'], pr.capture_previous('j3w1/private-state', head))
+        result = self.captured(staging, self.settings['age_recipient'], pr.capture_previous('j3w1/private-state', head))
         try:
             return pr.publish('j3w1/private-state', 'main', head, staging, result, self.settings)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+
+    @staticmethod
+    def captured(staging, recipient, previous):
+        """The list and the capture as pr.capture hands them to publish; ApplyCase runs pr.capture itself."""
+        listed = st.snapshot(previous)
+        return dict(st.capture(staging, recipient, previous), snapshot=listed)
 
     def seal(self, plain, recipient, out):
         """The stand-in for age, remembering what each object holds as only the identity could tell."""
@@ -187,8 +190,9 @@ class PreserveRepoCase(unittest.TestCase):
         return fresh, result
 
     def assert_moved(self, rel, *secrets):
-        """`rel` is in the encrypted part, equal after a restore, and neither its text nor its name is in
-        the readable part, the manifest, the Git history or the record."""
+        """`rel` is in the encrypted part and equal after a restore. Its name is in neither the readable part, the
+        manifest nor the record of this copy (an earlier, clean version may be in the history); its flagged text is
+        nowhere in the history either. assert_never_published covers names that were never clean."""
         payload = self.fetched()
         plain = self.plain[(payload / 'payload/flagged.tar.zst.age').read_bytes()]
         with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
@@ -272,7 +276,7 @@ class PublishTests(PreserveRepoCase):
         staging = pr.STAGING / 'moved'
         staging.parent.mkdir(parents=True, exist_ok=True)
         stale = pr.git('r', pr.REPO_DIR, 'rev-parse', 'HEAD').stdout.strip()
-        result = st.capture(staging, RECIPIENT, pr.capture_previous('r', stale))
+        result = self.captured(staging, RECIPIENT, pr.capture_previous('r', stale))
         with self.assertRaisesRegex(pr.Refused, 'moved'):
             pr.publish('j3w1/private-state', 'main', stale, staging, result, self.settings)
         self.assertEqual(self.remote('rev-parse', 'main').strip(), owner)
@@ -321,10 +325,17 @@ class PublishTests(PreserveRepoCase):
             self.assertFalse(st.capture(self.base / 'st-x', RECIPIENT, {})['complete'])
         import ce_hermes_update as upd
         with patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
-             patch.object(upd, 'running', return_value={'state': 'inactive'}), \
-             patch.object(upd, 'as_hermes', return_value=(0, json.dumps({'complete': False, 'errors': ['x']}), '')):
-            with self.assertRaisesRegex(pr.Refused, 'incomplete'):
-                pr.capture(self.base / 'st-y', RECIPIENT, {})
+             patch.object(upd, 'running', return_value={'state': 'inactive'}):
+            good, bad = (0, json.dumps(st.snapshot({})), ''), (0, json.dumps({'complete': False, 'errors': ['x']}), '')
+            for name, answers in (('capture', [good, bad]), ('list', [(0, json.dumps({'rows': [], 'errors': ['x']}), '')])):
+                with self.subTest(name), patch.object(upd, 'as_hermes', side_effect=answers) as unit:
+                    with self.assertRaisesRegex(pr.Refused, 'incomplete'):
+                        pr.capture(self.base / ('st-' + name), RECIPIENT, {})
+                    self.assertEqual([c.args[0][3] for c in unit.call_args_list], ['snapshot', 'capture'][:len(answers)])
+            whole = {'complete': True, 'errors': [], 'readable': []}
+            with patch.object(upd, 'as_hermes', side_effect=[good, (0, json.dumps(whole), '')]):
+                self.assertEqual(pr.capture(self.base / 'st-z', RECIPIENT, {}), dict(whole, snapshot=st.snapshot({})),
+                                 'the list of the first run is kept, not one the capture sends')
 
 
 def sha(text):
@@ -387,7 +398,7 @@ class RuntimeChurnTests(PreserveRepoCase):
         self.gateway_cycle(2)
         staging = pr.STAGING / 'cycle'
         staging.parent.mkdir(parents=True, exist_ok=True)
-        result = st.capture(staging, RECIPIENT, pr.capture_previous('r', self.remote('rev-parse', 'main').strip()))
+        result = self.captured(staging, RECIPIENT, pr.capture_previous('r', self.remote('rev-parse', 'main').strip()))
         self.assertTrue(result['components'])
         self.assertEqual({n for n, c in result['components'].items() if not c.get('reused')}, set())
         rules = {e['rule'] for e in result['excluded']}
@@ -485,7 +496,7 @@ class SkillCase(PreserveRepoCase):
         pr.git('r', pr.REPO_DIR, 'reset', '-q', '--hard', head)
         staging = pr.STAGING / os.urandom(4).hex()
         staging.parent.mkdir(parents=True, exist_ok=True)
-        result = st.capture(staging, RECIPIENT, pr.capture_previous('r', head))
+        result = self.captured(staging, RECIPIENT, pr.capture_previous('r', head))
         edit(result)
         with self.assertRaises(pr.Refused):
             pr.publish('j3w1/private-state', 'main', head, staging, result, self.settings)
@@ -750,8 +761,8 @@ class ProvenanceReviewTests(SkillCase):
         # F6: WhatsApp session files are named after contacts.
         session = self.home / 'platforms/whatsapp/session'
         session.mkdir(parents=True)
-        (session / 'session-15551234567.0.json').write_text('{}')
-        (self.home / 'sessions/saved/chat-with-15551234567.json').write_text('{}')
+        (session / 'session-12025550123.0.json').write_text('{}')
+        (self.home / 'sessions/saved/chat-with-12025550123.json').write_text('{}')
         self.assertEqual(self.preserve(), 0)
         text = self.remote('show', 'main:manifest.json')
         self.assertNotIn('12025550123', text)
@@ -971,6 +982,9 @@ class FlaggedFilesTests(FlaggedCase):
                 ('the whole part dropped', lambda r: r['components'].pop('flagged')),
                 ('a readable file dropped', lambda r: r['readable'].pop(0)),
                 ('settings dropped', lambda r: r['components']['supporting']['paths'].remove('config.yaml')),
+                ('a file called a link', lambda r: (r['readable'].remove(next(
+                    x for x in r['readable'] if x['path'] == 'memories/MEMORY.md')),
+                    r['links'].append({'path': 'memories/MEMORY.md', 'target': 'x'}))),
                 ('a file more than the home holds', lambda r: r['components']['flagged']['paths'].append('memories/x.md')),
         ):
             with self.subTest(name):
@@ -984,10 +998,63 @@ class FlaggedFilesTests(FlaggedCase):
 
         def edited(result):
             self.assertIn(path, [r['path'] for r in result['reconstructible']])
-            for row in result['snapshot']:
+            for row in result['snapshot']['rows']:
                 if row['path'] == path:
                     row.update({'class': 'readable', 'component': path, 'sha256': sha('edited\n')})
         self.publish_with(edited)
+
+    def one_capture(self, edit):
+        """A capture of the home as it is now, changed by `edit(result, staging)`, is refused; main stays."""
+        head, objects = self.remote('rev-parse', 'main').strip(), self.lfs_objects()
+        pr.git('r', pr.REPO_DIR, 'reset', '-q', '--hard', head)
+        staging = pr.STAGING / os.urandom(4).hex()
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        result = self.captured(staging, RECIPIENT, pr.capture_previous('r', head))
+        edit(result, staging)
+        with self.assertRaises(pr.Refused) as caught:
+            pr.publish('j3w1/private-state', 'main', head, staging, result, self.settings)
+        self.assertEqual((self.remote('rev-parse', 'main').strip(), self.lfs_objects()), (head, objects))
+        return str(caught.exception)
+
+    def test_an_earlier_part_never_stands_in_for_changed_contents(self):
+        self.put('memories/ACCESS.md', self.TOKEN)
+        self.assertEqual(self.preserve(), 0)
+        old = self.manifest()['components']['flagged']['digest']
+        self.put('memories/ACCESS.md', 'another line\n' + self.TOKEN)
+        self.assertIn('an encrypted part', self.one_capture(
+            lambda result, staging: result['components']['flagged'].update(reused=True, digest=old)))
+        self.put('memories/ACCESS.md', self.TOKEN, 0o700)
+        self.assertIn('an encrypted part', self.one_capture(
+            lambda result, staging: result['components']['flagged'].update(reused=True, digest=old)))
+
+    def test_only_the_file_the_encryption_finished_is_published(self):
+        self.put('memories/ACCESS.md', self.TOKEN)
+        self.assertEqual(self.preserve(), 0)
+        part = 'payload/flagged.tar.zst.age'
+        for name, change in (('stale', lambda data: b'FAKE-AGE\n' + b'x' * 64), ('shortened', lambda data: data[:-1])):
+            with self.subTest(name):
+                self.put('memories/ACCESS.md', name + ' ' + self.TOKEN)
+                self.assertIn('not the file the encryption finished', self.one_capture(
+                    lambda result, staging: (staging / part).write_bytes(change((staging / part).read_bytes()))))
+        real = pr.git
+
+        def swapped(repo, cwd, *args, **kw):
+            done = real(repo, cwd, *args, **kw)
+            if args == ('show', ':' + part):
+                done.stdout = done.stdout.replace(done.stdout.split('sha256:')[1][:64], 'a' * 64)
+            return done
+        with patch.object(pr, 'git', side_effect=swapped):
+            self.assertIn('not stored as it was encrypted', self.one_capture(lambda result, staging: None))
+
+    def test_the_length_of_an_encrypted_file_shows_whether_it_is_whole(self):
+        header = b'age-encryption.org/v1\n-> X25519 ' + b'A' * 43 + b'\n' + b'B' * 43 + b'\n--- ' + b'C' * 43 + b'\n'
+        out = self.base / 'part.age'
+        for size, tags in ((0, 1), (1, 1), (65536, 1), (65537, 2)):
+            whole = header + b'n' * 16 + b'x' * (size + 16 * tags)
+            for data, want in ((whole, True), (whole[:-1], False), (whole + b'x', False), (whole[30:], False)):
+                with self.subTest(size=size, length=len(data)):
+                    out.write_bytes(data)
+                    self.assertEqual(st.sealed_whole(out, size), want)
 
     def test_a_reused_part_must_hold_as_many_files_as_before(self):
         self.put('memories/ACCESS.md', self.TOKEN)
@@ -1011,13 +1078,29 @@ class FlaggedFilesTests(FlaggedCase):
         self.assertEqual(os.readlink(fresh / 'scripts/note.md'), '../memories/ACCESS.md')
         self.assertEqual((fresh / 'scripts/again.md').read_text(), self.TOKEN)
 
-    def test_a_full_path_link_to_a_flagged_file_stops_before_publication(self):
+    def test_a_link_through_a_linked_folder_never_shows_a_flagged_name(self):
         self.put('memories/ACCESS.md', self.TOKEN)
-        (self.home / 'memories/link.md').symlink_to(self.home / 'memories/ACCESS.md')
-        result = st.capture(self.base / 'st-link', RECIPIENT, {})
-        self.assertFalse(result['complete'])
-        self.assertIn('memories/link.md', result['errors'][0])
-        self.assertNotIn('ACCESS.md', json.dumps(result['errors']))
+        self.put('scripts/x', 'x\n')
+        (self.home / 'scripts/folder').symlink_to('../memories')
+        (self.home / 'scripts/note.md').symlink_to('folder/ACCESS.md')
+        self.assertEqual(self.preserve(), 0)
+        self.assert_never_published('ACCESS.md', 'note.md', 'ghp_')
+        self.assertEqual(self.manifest()['links'], [{'path': 'scripts/folder', 'target': '../memories'}])
+        fresh, _ = self.bring_back()
+        self.assertEqual(os.readlink(fresh / 'scripts/note.md'), 'folder/ACCESS.md')
+        self.assertEqual((fresh / 'scripts/note.md').read_text(), self.TOKEN)
+
+    def test_a_link_that_leaves_the_home_to_reach_a_flagged_file_stops_before_publication(self):
+        self.put('memories/ACCESS.md', self.TOKEN)
+        link = self.home / 'memories/link.md'
+        for target in (self.home / 'memories/ACCESS.md', '../../' + self.home.name + '/memories/ACCESS.md'):
+            with self.subTest(str(target)):
+                link.unlink(missing_ok=True)
+                link.symlink_to(target)
+                for result in (st.capture(self.base / ('st-' + os.urandom(3).hex()), RECIPIENT, {}), st.snapshot({})):
+                    self.assertFalse(result.get('complete'))
+                    self.assertIn('memories/link.md', result['errors'][0])
+                    self.assertNotIn('ACCESS.md', json.dumps(result['errors']))
 
     def test_root_refuses_a_link_that_names_a_flagged_file(self):
         self.put('memories/ACCESS.md', self.TOKEN)
@@ -1025,6 +1108,14 @@ class FlaggedFilesTests(FlaggedCase):
         for target in ('ACCESS.md', '../memories/ACCESS.md', str(hp.HERMES_HOME / 'memories/ACCESS.md')):
             with self.subTest(target):
                 self.publish_with(lambda result: result['links'][0].update(target=target))
+
+                def both(result):            # the list has the same target and says where it leads
+                    result['links'][0].update(target=target)
+                    result['snapshot']['links'][0].update(target=target)
+                    for row in result['snapshot']['rows']:
+                        if row['path'] == 'memories/link.md':
+                            row.update(target=target, resolves='memories/ACCESS.md')
+                self.publish_with(both)
 
     def test_an_error_never_shows_a_flagged_file_name(self):
         import ce_hermes_update as upd
@@ -1047,6 +1138,45 @@ class FlaggedFilesTests(FlaggedCase):
             pr.preserve_main(False)
         self.assertIn('cannot capture', out.getvalue())
         self.assertNotIn('ghp_', out.getvalue())
+
+    def test_a_name_in_a_file_that_is_never_copied_neither_stops_the_copy_nor_shows(self):
+        name = 'ghp_' + 'C' * 36
+        self.put('platforms/pairing/' + name + '.json', '{}')
+        self.assertNotIn(name, self.said())
+        self.assert_never_published(name)
+        self.assertNotIn(name, hp.PRESERVATIONS.read_text())
+
+    # 7: a folder nobody can read
+    @unittest.skipIf(os.geteuid() == 0, 'root reads every folder')
+    def test_an_unreadable_folder_stops_the_copy_unless_it_is_never_copied(self):
+        self.put('kanban/deep/board.json', '{}')
+        for rel, stops in (('kanban/deep', True), ('platforms/pairing', False)):
+            folder = self.home / rel
+            os.chmod(folder, 0)
+            try:
+                with self.subTest(rel):
+                    listed = st.snapshot({})
+                    result = st.capture(self.base / ('st-' + os.urandom(3).hex()), RECIPIENT, {})
+                    want = [rel + ': unreadable folder'] if stops else []
+                    self.assertEqual((listed['errors'], result['errors'], result['complete']), (want, want, not stops))
+            finally:
+                os.chmod(folder, 0o700)
+
+    def test_a_real_file_or_link_with_the_name_of_the_settings_summary_is_kept(self):
+        self.put('config.yaml', 'model: x\n')
+        for link in (False, True):
+            with self.subTest(link=link):
+                path = self.home / 'config.yaml.sanitized'
+                if link:
+                    path.unlink()
+                    path.symlink_to('config.yaml')
+                else:
+                    self.put('config.yaml.sanitized', 'my own notes\n')
+                self.assertEqual(self.preserve(), 0)
+                self.assertNotIn('readable/config.yaml.sanitized', self.tree())
+                fresh, _ = self.bring_back()
+                self.assertEqual((fresh / 'config.yaml.sanitized').read_text(), 'model: x\n' if link else 'my own notes\n')
+                self.assertEqual((fresh / 'config.yaml.sanitized').is_symlink(), link)
 
     def test_a_flagged_settings_summary_is_left_out_and_its_original_stays_encrypted(self):
         self.put('config.yaml', 'model: x\n')
@@ -1092,11 +1222,12 @@ class FlaggedFilesTests(FlaggedCase):
     def test_the_last_check_reads_the_finished_names_and_allows_no_extra_file(self):
         head = self.remote('rev-parse', 'main').strip()
         real = pr.atomic
-        for name, wanted in (('ghp_' + 'C' * 36 + '.md', 'file name'), ('late.md', 'not what was checked')):
+        for name, wanted in (('memories/ghp_' + 'C' * 36 + '.md', 'file name'), ('memories/late.md', 'not what was checked'),
+                             ('manifest.json', 'not what was checked'), ('../late.txt', 'file that was not checked')):
             def late(path, text, mode, name=name):
                 real(path, text, mode)
                 if path.name == 'manifest.json':
-                    (path.parent / 'readable/memories' / name).write_text('harmless\n')
+                    (path.parent / 'readable' / name).write_text('harmless\n')
             with self.subTest(wanted), patch.object(pr, 'atomic', side_effect=late), \
                  self.assertRaisesRegex(pr.Refused, wanted) as caught:
                 self.preserve()
@@ -1141,6 +1272,25 @@ class FlaggedRestoreTests(FlaggedCase):
         fresh, _ = self.bring_back()
         for name, kept in (('made-runnable.sh', 0o700), ('made-plain.sh', 0o600)):
             self.assertEqual(stat.S_IMODE((fresh / 'scripts' / name).stat().st_mode), kept, name)
+
+    def test_a_script_only_made_runnable_later_is_the_owners_and_is_scanned(self):
+        for name, text in (('plain.sh', '#!/bin/sh\n'), ('example.sh', self.EXAMPLE)):
+            (self.sources['hermes-scripts'] / name).write_text(text)
+            os.chmod(self.sources['hermes-scripts'] / name, 0o644)
+            self.put('scripts/' + name, text)
+        self.assertEqual(self.preserve(), 0)
+        self.assertEqual({r['path'] for r in self.manifest()['reconstructible']}, {'scripts/plain.sh', 'scripts/example.sh'})
+        for name in ('plain.sh', 'example.sh'):
+            os.chmod(self.home / 'scripts' / name, 0o700)
+        text = self.said()
+        manifest = self.manifest()
+        self.assertEqual((manifest['reconstructible'], manifest['stock_earlier']), ([], []))
+        self.assertIn('readable/scripts/plain.sh', self.tree())
+        self.assertIn('scripts/example.sh', text)
+        self.assert_moved('scripts/example.sh', 'AIRTABLE_API_KEY')
+        fresh, _ = self.bring_back()
+        for name in ('plain.sh', 'example.sh'):
+            self.assertEqual(stat.S_IMODE((fresh / 'scripts' / name).stat().st_mode), 0o700, name)
 
     def test_a_newer_release_supplies_its_own_bridge_and_names_no_skill_for_it(self):
         self.ship_bridge('bridge.js', 'v1\n')
@@ -1247,10 +1397,14 @@ class ProvenanceWiringTests(unittest.TestCase):
         seen = []
         with patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
              patch.object(upd, 'running', return_value={'state': 'inactive'}), \
-             patch.object(upd, 'as_hermes', side_effect=lambda argv, **kw: seen.append(argv) or (1, '', 'x')), \
+             patch.object(upd, 'as_hermes', side_effect=lambda argv, **kw: seen.append(argv) or (
+                 (0, json.dumps({'rows': [], 'parts': {}, 'links': [], 'errors': []}), '') if argv[3] == 'snapshot'
+                 else (1, '', 'x'))), \
              tempfile.TemporaryDirectory() as t, self.assertRaises(pr.Refused):
             pr.capture(pathlib.Path(t) / 's', RECIPIENT, {})
-        self.assertEqual(seen[0][:2], ['/usr/bin/python3', '-I'])
+        self.assertEqual([argv[3] for argv in seen], ['snapshot', 'capture'])
+        for argv in seen:
+            self.assertEqual(argv[:2], ['/usr/bin/python3', '-I'])
         for path in ('kit/lib/ce_hermes.py', 'kit/lib/ce_hermes_update.py', 'kit/lib/ce_hermes_preserve.py'):
             text = (pathlib.Path(__file__).resolve().parents[1] / path).read_text()
             self.assertNotRegex(text, r"python3?'\)?, str\((?:hp\.)?INSTALLED / 'bin/ce-assist-state'")
@@ -1479,6 +1633,36 @@ class DestinationTests(ApplyCase):
         create.assert_not_called()
         inventory.assert_not_called()
         destroy.assert_not_called()
+
+
+class QuietErrorTests(ApplyCase):
+    """An error of the operating system can hold a file name; a credential-shaped one is never repeated."""
+
+    NAME = 'ghp_' + 'C' * 36
+
+    def refused(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(pr.Refused) as caught:
+            self.apply()
+        for text in (str(caught.exception), out.getvalue(), json.dumps(self.records())):
+            self.assertNotIn('ghp_', text)
+        return str(caught.exception)
+
+    def test_a_name_in_an_operating_system_error_is_removed_before_the_text_is_cut(self):
+        self.assertEqual(self.apply(), 0)
+        for step in ('snapshot', 'capture'):
+            for padding in (0, 350):         # with 350, a cut at 400 would leave half the name
+                error = PermissionError(13, 'Permission denied', '/' + 'x' * padding + '/' + self.NAME)
+                with self.subTest(step, padding=padding), patch.object(st, step, side_effect=error):
+                    self.assertIn('Permission denied', self.refused())
+
+    def test_an_answer_that_cannot_be_read_is_not_repeated(self):
+        import ce_hermes_update as upd
+        self.assertEqual(self.apply(), 0)
+        for text, wanted in (('Traceback: ' + self.NAME[:20], 'exit status 1'),
+                             (self.NAME[:20] + ' No space left on device', 'disk is full')):
+            with self.subTest(wanted), patch.object(upd, 'as_hermes', return_value=(1, '', text)):
+                self.assertIn(wanted, self.refused())
 
 
 class InterruptedFlaggedTests(ApplyCase):

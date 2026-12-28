@@ -335,6 +335,13 @@ def cleaned(text) -> str:
     return sanitize(str(text))[0]
 
 
+def unreadable(what, rc, *output) -> str:
+    """The state program gave no answer: its own words may hold half a file name, so none are repeated."""
+    full = DISK_FULL.search(' '.join(str(o) for o in output))
+    return (what + ' gave no readable answer (exit status ' + str(rc) + (', ' + full[0] if full else '')
+            + '); nothing was published.')
+
+
 def stop(phase_name, left, why):
     why = cleaned(why)
     with contextlib.suppress(OSError):          # on a full disk the row may not fit either
@@ -354,9 +361,9 @@ def phase(name, left, every=False):
         if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
             why = 'the disk is full (' + os.strerror(e.errno) + (', ' + str(e.filename) if e.filename else '') + ')'
         elif isinstance(e, Refused) and DISK_FULL.search(str(e)):
-            why = 'the disk is full (' + str(e)[-240:] + ')'
+            why = 'the disk is full (' + cleaned(e)[-240:] + ')'
         elif every:
-            why = str(e)[-300:] if isinstance(e, Refused) else type(e).__name__ + ': ' + str(e)[-240:]
+            why = cleaned(e)[-300:] if isinstance(e, Refused) else type(e).__name__ + ': ' + cleaned(e)[-240:]
         else:
             raise
         stop(name, left, why)
@@ -433,7 +440,7 @@ def inventory_as_hermes() -> dict:
     try:
         return json.loads(out.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        raise Refused('The Hermes state inventory failed: ' + cleaned((err or out).strip()[-300:]))
+        raise Refused(unreadable('The Hermes state inventory', rc, out, err)) from None
 
 
 def render_inventory(inv) -> list[str]:
@@ -562,10 +569,17 @@ def capture(staging, recipient, previous) -> dict:
         echo('Pausing ce-hermes.service for a consistent capture (Orca is not touched) ...')
         run(['systemctl', 'stop', hp.UNIT], timeout=120)
     try:
-        # A list of every file, made on its own while Hermes is paused: publish checks the capture against it.
-        snapshot = inventory_as_hermes()
-        if snapshot.get('error') or snapshot.get('errors') or not isinstance(snapshot.get('rows'), list):
-            raise Refused('Capture incomplete; nothing was published: '
+        # A list of every file, made in a run of its own while Hermes is paused: publish checks the capture against it.
+        rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'), 'snapshot',
+                                      str(prev)],
+                                     extra=['BindPaths=' + str(staging), 'PrivateNetwork=yes'], timeout=1800,
+                                     kind='snapshot')
+        try:
+            snapshot = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise Refused(unreadable('The list of the Hermes files', rc, out, err)) from None
+        if snapshot.get('error') or snapshot.get('errors') or not all(k in snapshot for k in ('rows', 'parts', 'links')):
+            raise Refused('Capture incomplete; the list of the Hermes files failed and nothing was published: '
                           + cleaned(snapshot.get('error') or snapshot.get('errors'))[:400])
         rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'), 'capture',
                                       str(staging), recipient, str(prev)],
@@ -578,10 +592,10 @@ def capture(staging, recipient, previous) -> dict:
     try:
         result = json.loads(out.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        raise Refused('The capture failed: ' + cleaned((err or out).strip()[-300:]))
+        raise Refused(unreadable('The capture', rc, out, err)) from None
     if result.get('error') or not result.get('complete'):
         raise Refused('Capture incomplete; nothing was published: ' + cleaned(result.get('error') or result.get('errors'))[:400])
-    return dict(result, snapshot=snapshot['rows'])
+    return dict(result, snapshot=snapshot)
 
 
 def safe_rel(rel) -> str:
@@ -589,7 +603,7 @@ def safe_rel(rel) -> str:
     parts = pathlib.PurePosixPath(rel).parts if isinstance(rel, str) else ()
     if (not parts or rel.startswith('/') or '..' in parts or str(pathlib.PurePosixPath(rel)) != rel
             or any(p.startswith('.git') or p == '.lfsconfig' for p in parts)):
-        raise Refused('Unsafe path in the capture: ' + repr(rel)[:120])
+        raise Refused('Unsafe path in the capture: ' + cleaned(repr(rel))[:120])
     return rel
 
 
@@ -699,43 +713,53 @@ def refuse_names(paths):
 
 
 def captured_paths(result) -> list:
-    """Every path the capture reports, in whatever part; the settings summary is no file of the home."""
+    """Every path the capture reports, in whatever part. The settings summary it makes is no file of the home, unless
+    the home has a file of that name."""
     try:
+        made = not any(row['path'] == 'config.yaml.sanitized' for row in result['snapshot']['rows'])
         rows = [row['path'] for key in ('readable', 'reconstructible', 'links') for row in result[key]]
-        return ([rel for rel in rows if rel != 'config.yaml.sanitized']
+        return ([rel for rel in rows if not (made and rel == 'config.yaml.sanitized')]
                 + [rel for component in result['components'].values() for rel in component['paths']])
     except (KeyError, TypeError, AttributeError):
         raise Refused('The capture sent a malformed list of files; nothing was published.') from None
 
 
-def verify_complete(result, flagged):
-    """Every file of the separate snapshot is in exactly one part, unchanged since: nothing can be left out,
-    taken for a shipped file after an edit, or listed twice."""
-    want = {row['path']: row for row in result['snapshot'] if row['class'] != 'excluded'}
-    paths = captured_paths(result)
+def verify_complete(result):
+    """The capture is exactly what the separate list says: every file in one part, with its type, bytes and execute
+    bit, and every encrypted part with those members and that content, a reused one too."""
+    def differs(what):
+        return Refused('The capture and the separate list of the Hermes files differ (' + what + '); nothing was '
+                       'published. Preserve again.')
+    listed = result['snapshot']
+    want = {row['path']: row for row in listed['rows'] if row['class'] != 'excluded'}
+    paths, parts = captured_paths(result), listed['parts']
     if len(paths) != len(set(paths)) or set(paths) != set(want):
-        raise Refused('The capture does not hold exactly the files of the Hermes home (' + str(len(set(want) - set(paths)))
-                      + ' missing, ' + str(len(set(paths) - set(want))) + ' unexpected); nothing was published. '
-                      'Preserve again.')
-    for key, kinds in (('readable', ('readable',)), ('reconstructible', ('reconstructible',)),
-                       ('stock_earlier', ('readable',))):
+        raise differs(str(len(set(want) - set(paths))) + ' missing, ' + str(len(set(paths) - set(want))) + ' unexpected')
+    if ({name: (sorted(c['paths']), c.get('digest')) for name, c in result['components'].items()}
+            != {name: (sorted(c['paths']), c['digest']) for name, c in parts.items()}):
+        raise differs('an encrypted part')
+    if sorted((k['path'], str(k.get('target'))) for k in result['links']) != sorted((k['path'], k['target']) for k in listed['links']):
+        raise differs('the links')
+    # Root's own reading of the list: what is flagged is encrypted, and no listed link leads to it.
+    earlier = {row['path'] for row in result['stock_earlier']}
+    hidden = {rel for rel, row in want.items() if row.get('flagged') and rel not in earlier}
+    hidden |= {rel for rel, row in want.items() if row['link'] and row['resolves'] in hidden}
+    if hidden != set((parts.get(FLAGGED) or {'paths': []})['paths']):
+        raise differs('the flagged files')
+    for key, kind in (('readable', 'readable'), ('reconstructible', 'reconstructible'), ('stock_earlier', 'readable')):
         for row in result[key]:
             seen = want.get(row['path'])
             if seen is None:
                 continue                 # the settings summary
-            if (seen['class'] not in kinds or seen.get('sha256') != row['sha256']
+            if (seen['class'] != kind or seen.get('sha256') != row['sha256']
                     or key == 'readable' and bool(row.get('executable')) != seen.get('executable')):
-                raise Refused('A file of the Hermes home is not what the capture says it is; nothing was published. '
-                              'Preserve again.')
-    for link in result['links']:
-        if hp.link_target(hp.HERMES_HOME, link) in flagged:
-            raise Refused('A link names a file that has to stay encrypted; nothing was published.')
+                raise differs('a file')
 
 
 def finished_files() -> dict[str, bytes]:
     """Every readable file as it now stands in the checkout, about to be committed, and the manifest."""
-    root = REPO_DIR / 'readable'
-    files = {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob('*')) if not p.is_dir()}
+    files = {str(p.relative_to(REPO_DIR)): p.read_bytes() for p in sorted((REPO_DIR / 'readable').rglob('*'))
+             if not p.is_dir()}
     return dict(files, **{'manifest.json': (REPO_DIR / 'manifest.json').read_bytes()})
 
 
@@ -744,7 +768,7 @@ def refuse_findings(files):
     findings = secret_findings(files)
     if findings:
         raise Refused('Readable output holds credential-shaped text in ' + str(len(findings)) + ' file(s): '
-                      + ', '.join(refusal_hint(f) for f in findings) + '. The capture should have encrypted them. '
+                      + ', '.join(refusal_hint(f.removeprefix('readable/')) for f in findings) + '. The capture should have encrypted them. '
                       'Nothing was published.')
 
 
@@ -817,7 +841,10 @@ def publish(repo, branch, head, staging, result, settings) -> int:
     # Everything the capture sent is checked, and the manifest built, before the repository
     # changes: a refusal leaves it as it was.
     previous = capture_previous(repo, head)
-    refuse_names(captured_paths(result))
+    # Before any message can hold a name. A file that is never copied (a cache, a login) does not stop the copy for
+    # its name: it is only counted, by its rule.
+    refuse_names(captured_paths(result) + [row['path'] for row in result['snapshot']['rows'] if row['class'] != 'excluded']
+                 + [row.get('path') for row in result.get('stock_earlier', []) if isinstance(row, dict)])
     readable, rows = {}, []
     for row in result['readable']:
         rel = safe_rel(row.get('path') if isinstance(row, dict) else None)
@@ -834,7 +861,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
         set(readable) | {e['path'] for e in result['reconstructible_verified']}, previous['proven'])
     flagged = verify_flagged(result['components'], set(readable) | {
         e['path'] for key in ('reconstructible_verified', 'stock_earlier_verified') for e in result[key]})
-    verify_complete(result, flagged)
+    verify_complete(result)
     refuse_findings(readable)
     old = previous['components']
     recipient_sha256 = hp.recipient_sha256(settings['age_recipient'])
@@ -864,6 +891,8 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             continue
         payload[rel] = read_regular(staging / rel)
         sizes[name] = len(payload[rel])
+        if c.get('sealed') != hashlib.sha256(payload[rel]).hexdigest() or c.get('bytes') != sizes[name]:
+            raise Refused('Component ' + name + ' is not the file the encryption finished; nothing was published.')
     manifest_text = json.dumps(manifest_of(result, sizes, recipient_sha256), indent=2, sort_keys=True) + '\n'
     if secret_findings({'manifest.json': manifest_text.encode()}):
         raise Refused('manifest.json would carry credential-shaped text (a link target or a file name); nothing '
@@ -892,9 +921,14 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             finished = finished_files()
             refuse_names(finished)
             refuse_findings(finished)
-            if finished != dict(readable, **{'manifest.json': manifest_text.encode()}):
+            if finished != dict({'readable/' + rel: data for rel, data in readable.items()},
+                                **{'manifest.json': manifest_text.encode()}):
                 raise Refused('The finished files are not what was checked; nothing was published.')
             git(repo, REPO_DIR, 'add', '-A')
+            staged = git(repo, REPO_DIR, 'diff', '--cached', '--name-only', '--no-renames', '--diff-filter=d', '-z').stdout
+            if set(filter(None, staged.split('\0'))) - set(finished) - set(payload) - set(reused) - {
+                    'RESTORE.md', '.gitattributes'}:
+                raise Refused('The commit would hold a file that was not checked; nothing was published.')
             for rel, pointer in reused.items():
                 if git(repo, REPO_DIR, 'show', ':' + rel).stdout != pointer:
                     raise Refused('Reused component ' + rel + ' differs from the published LFS pointer.')
@@ -905,6 +939,8 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                     m = POINTER.fullmatch(text)
                     if not m:
                         raise Refused('The encrypted component ' + rel + ' was not stored as an LFS pointer.')
+                    if (m[1], int(m[2])) != (hashlib.sha256(payload[rel]).hexdigest(), len(payload[rel])):
+                        raise Refused('The encrypted component ' + rel + ' was not stored as it was encrypted.')
                     staged_sizes[m[1]] = int(m[2])
                 usage = require_lfs_headroom(repo, settings['lfs_cap_bytes'], staged_sizes)
                 message = ('Preserve OM Hermes state ' + iso_now().strftime('%Y-%m-%d %H:%M UTC') + '\n\n'

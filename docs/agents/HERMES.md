@@ -928,8 +928,12 @@ before uploading. It scans every personal and edited readable file for credentia
 nothing whitelisted, and encrypts each file it flags instead of publishing it as text. Root scans the
 finished files again right before the commit; if one is still flagged there, nothing is published. The
 command names every flagged file before it uploads anything, never its text. A file *name* that looks like a
-credential stops everything until you rename the file. While Hermes is paused, a separate list of all its files is
-made; a capture that misses one, or differs from it, is refused. It commits without force, uploads the encrypted objects and reads them back
+credential stops everything until you rename the file. While Hermes is paused, a separate run first
+lists every file: its type, digest and execute bit, and the members and digest of each encrypted part. Root refuses a
+capture that differs from that list, a reused part included, and an encrypted file that is not the one the
+encryption finished. **Known limit:** the list and the capture both come from the Hermes account, which owns the
+files, so a taken-over Hermes could lie in both. Root cannot open the encrypted parts either; `restore` proves
+their contents. A link to a flagged file must stay inside the Hermes home; one that does not stops the copy. It commits without force, uploads the encrypted objects and reads them back
 from a fresh clone. An unchanged state makes no commit. Remote edits, a lost push answer, storage
 over the cap and an incomplete capture all stop safely without advancing `main`.
 
