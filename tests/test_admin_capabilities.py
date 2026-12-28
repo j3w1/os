@@ -201,6 +201,31 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
                 fam_dev.verify_ship_release({'release': {'tag': 'v0.6.1'}}, bad_release_binding)
             self.assertEqual(rel_err.exception.code, 'ship_binding')
 
+    def test_github_labels_delete_protects_os_workflow_labels_using_github_user(self):
+        import om_core
+
+        ctx = {'repos': {'alex-dev/os', 'alex-dev/app'}, 'projects': {'os', 'app'}}
+        cap = caps.get('github.labels.delete')
+        with patch.object(om_core, 'OWNER', 'alex'), \
+                patch.object(om_core, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(caps, 'GITHUB_USER', 'alex-dev'):
+            for label in ('wait:release', 'on-hold:owner', 'priority:now', 'release:0.6.700'):
+                with self.subTest(label=label), self.assertRaises(caps.Invalid) as err:
+                    cap.validate({'repo': 'alex-dev/os', 'names': [label]}, ctx)
+                self.assertEqual(err.exception.code, 'protected_label')
+            with self.assertRaises(caps.Invalid) as err:
+                cap.validate({'repo': 'alex/os', 'names': ['stale']}, ctx)
+            self.assertEqual(err.exception.code, 'repo')
+            validated = cap.validate({'repo': 'alex-dev/app', 'names': ['wait:custom']}, ctx)
+            self.assertEqual(validated['repo'], 'alex-dev/app')
+
+        with patch.object(om_core, 'OWNER', 'j3w1'), \
+                patch.object(om_core, 'GITHUB_USER', 'j3w1'), \
+                patch.object(caps, 'GITHUB_USER', 'j3w1'):
+            with self.assertRaises(caps.Invalid) as err:
+                cap.validate({'repo': 'j3w1/os', 'names': ['wait:release']}, CTX)
+            self.assertEqual(err.exception.code, 'protected_label')
+
 
 if __name__ == '__main__':
     unittest.main()

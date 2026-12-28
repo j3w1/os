@@ -1271,5 +1271,29 @@ class CliTests(unittest.TestCase):
             self.assertNotIn('role', request)
 
 
+class CallerGithubUserScopeTests(unittest.TestCase):
+    def test_project_and_label_duty_scope_strip_only_exact_github_user(self):
+        import om_core as c
+
+        cap = caps.get('github.labels.delete')
+        proof = {
+            'caller': {'role': 'lead', 'target': {'project': 'app'}},
+            'authority': {'duty': callers.GITHUB_LABEL_DELETE_DUTY},
+        }
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertEqual(callers._project(None, cap, {'repo': 'alex-dev/app'}), 'app')
+            self.assertEqual(callers._project(None, cap, {'repo': 'alex/app'}), 'alex/app')
+            self.assertEqual(callers._project(None, cap, {'repo': 'Alex-Dev/app'}), 'Alex-Dev/app')
+            self.assertEqual(callers._project(None, cap, {'repo': 'other/app'}), 'other/app')
+            callers._scope(None, cap, {'repo': 'alex-dev/app', 'names': ['stale']}, proof)
+            for bad_repo in ('alex/app', 'Alex-Dev/app', 'other/app'):
+                with self.subTest(repo=bad_repo), self.assertRaises(Refused):
+                    callers._scope(None, cap, {'repo': bad_repo, 'names': ['stale']}, proof)
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(callers._project(None, cap, {'repo': 'j3w1/app'}), 'app')
+            callers._scope(None, cap, {'repo': 'j3w1/app', 'names': ['stale']}, proof)
+
+
 if __name__ == '__main__':
     unittest.main()
