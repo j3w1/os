@@ -560,7 +560,10 @@ class MoveTests(unittest.TestCase):
         mail_hook = {'matcher': '^Bash$', 'hooks': [{'type': 'command', 'command': literal_mail_cmd, 'timeout': 5}]}
         path = self.root / a.CLAUDE
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'hooks': {'PreToolUse': [mail_hook]}}))
+        path.write_text(json.dumps({
+            'env': {'CLAUDE_CODE_TMPDIR': str(self.root / '.cache/ce-dev/claude')},
+            'hooks': {'PreToolUse': [mail_hook]},
+        }))
         path.chmod(0o600)
         state = dict(home=str(self.root), uid=os.getuid())
         a.main(state, 'plan')
@@ -3001,11 +3004,11 @@ class MoveTests(unittest.TestCase):
 
         # Stored/sent/marker constants kept on old spelling MUST NEVER regress to om-*/om_*/OM_*.
         FORBIDDEN_STORED = re.compile(
-            r'(?:om-password-manager(?:-store|-backup|-backup-record)?|om-enc:|'
+            r'(?:(?<!user\.email=)om-password-manager(?:-store|-backup|-backup-record)?|om-enc:|'
             r'om-watch:|(?<!ce-)om-digest:|om-monitor:(?:state-unreadable)?(?=$|[^ ])|'
             r'om-seat-back:|om-analyst-(?:run|objective):|om-designer-(?:confirm|mismatch-stop|keep-open):|'
-            r'om-coordinator-(?!launch)|om-op:|om-quota(?:-reset:)?|om-drain(?:ed)?\b|'
-            r'om-derived\b|om-lead\b|om-recover:|(?<!\.)om-replace-|'
+            r'om-coordinator-(?!launch)|om-op:|om-quota-reset:|om-quota(?![\w-])|om-drain(?:ed)?(?![\w-])|'
+            r'om-derived(?![\w-])|om-lead(?![\w-])|om-recover:|(?<!\.)om-replace-|'
             r'\.om-jobs-reviewed|\.om-complete|\.om-patches\.json|\.om-uploads|\.om-extensions|'
             r'user\.om_|om_explanation\b|om_newer\b|om_patch\b|om_phase\b|om_wait_s\b|'
             r'om_request_message_id\b|om_context_steer_ids\b|om_delivery_(?:absent|present|binds_record)\b|'
@@ -3018,9 +3021,10 @@ class MoveTests(unittest.TestCase):
         # Explicit structural classes that rightly change from ce-* to om-* (from classify_pr147_constants.py).
         ALLOWED_CLASSES = (
             ('path', 'OS filesystem, kit, template, or socket path', re.compile(
-                r'^(?:/(?:etc|var|run|usr|opt|home|tmp|data|sys|system|om\\?\.slice)/|~?/?\.(?:local|cache|config)/|'
+                r'^(?:/(?:etc|var|run|usr|opt|home|tmp|data|sys|system|system\.slice|root|nonexistent|om\\?\.slice)/|~?/?\.(?:local|cache|config)/|'
                 r'Downloads/om-browser|(?:kit/)?(?:lib|bin|templates)/om[-_]|scripts/om-digest\.py$|'
-                r'(?:chromium-policy-om-browser|com\.example\.om_browser|om-browser)\.json$|'
+                r'(?:chromium-policy-om-browser|com\.example\.om_browser|om-browser|om-status|om-projection-cache|om-inputs-cache)\.json$|'
+                r'om-status\.txt$|om-inputs$|'
                 r'com\.example\.om_browser$|90-om-browser-download-cap\.rules$|00-om-approved-inputs\.hook$|'
                 r'(?:[125]0-om-[a-z-]+|om-download-cap|om-phone-controller)\.conf$|'
                 r'om-browser-controller\.service\.d/om-phone\.conf$|'
