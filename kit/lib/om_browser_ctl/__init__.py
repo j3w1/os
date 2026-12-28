@@ -26,8 +26,8 @@ import pathlib
 import om_browser_instances as instances
 
 VERSION = '1'
-OWNER = 'j3w1'
-HOME = pathlib.Path('/home') / OWNER
+OWNER = instances.OWNER
+HOME = instances.HOME
 KIT = pathlib.Path(__file__).resolve().parents[2]
 
 

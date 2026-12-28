@@ -49,8 +49,8 @@ import om_settings
 
 VIEWER_NAME = om_settings.viewer_name()
 
-OWNER = 'j3w1'
-HOME = Path('/home') / OWNER
+OWNER = instances.OWNER
+HOME = instances.HOME
 #: The private runtime folder: root:om-browser 2770, no access for others. Only the OM Browser units
 #: carry the group, so nothing else (owner logins, Orca, Hermes) can open what is in it.
 RUNTIME = instances.MAIN.runtime

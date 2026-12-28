@@ -29,16 +29,22 @@ OWNER_MODES = frozenset({'ORDINARY LOGIN SESSION — PRIVILEGES NOT TESTED', 'CE
 #: Only the units where Hermes's model runs: its build, probe, snapshot and observation units (and the task sandbox,
 #: which runs as the owner) never drive the browser, and an upstream release's build code runs in the build unit.
 HERMES_MODES = frozenset({'OM Hermes SERVICE', 'OM Hermes CHAT', 'OM Hermes INVESTIGATION'})
+OWNER = instances.OWNER
 #: principal -> (the classes it is, the account it must run as, NoNewPrivileges it must have)
-PRINCIPALS = {
-    'owner': (OWNER_MODES, 'j3w1', 0),
-    'orca_agent': (frozenset({ORCA_OWNER, ORCA_CONFINED}), 'j3w1', 1),
-    'coding_worker': (frozenset({'CE CODING SANDBOX'}), 'j3w1', 1),
-    'hermes': (HERMES_MODES, 'om-hermes', 1),
-    'relay': (frozenset({'CE TELEGRAM RELAY'}), 'om-telegram', 1),
-    'native_host': (frozenset({'CE BROWSER'}), 'j3w1', 1),
-    'root': (frozenset({'ROOT ADMIN SESSION'}), 'root', 0),
-}
+def _principals(owner: str | None = None) -> dict:
+    acct = OWNER if owner is None else owner
+    return {
+        'owner': (OWNER_MODES, acct, 0),
+        'orca_agent': (frozenset({ORCA_OWNER, ORCA_CONFINED}), acct, 1),
+        'coding_worker': (frozenset({'CE CODING SANDBOX'}), acct, 1),
+        'hermes': (HERMES_MODES, 'om-hermes', 1),
+        'relay': (frozenset({'CE TELEGRAM RELAY'}), 'om-telegram', 1),
+        'native_host': (frozenset({'CE BROWSER'}), acct, 1),
+        'root': (frozenset({'ROOT ADMIN SESSION'}), 'root', 0),
+    }
+
+
+PRINCIPALS = _principals()
 #: Principals that drive the browser through MCP.
 AGENTS = frozenset({'owner', 'orca_agent', 'coding_worker', 'hermes'})
 #: Declared adapter scope ladder (FA-6): a peer may only ever lower its kernel authority, never raise it.
@@ -75,7 +81,7 @@ def effective_scope(principal_kind: str, declared: str | None) -> str:
 def principal_table(instance=instances.MAIN) -> dict:
     """Bind the native host to the browser unit."""
     instance = instances.resolve(instance)
-    table = dict(PRINCIPALS, native_host=(frozenset({instance.context}), 'j3w1', 1))
+    table = dict(_principals(), native_host=(frozenset({instance.context}), OWNER, 1))
     return table
 
 
@@ -120,7 +126,7 @@ class Facts:
     def __init__(self, uids: dict | None = None, proc: pathlib.Path = pathlib.Path('/proc'), *, instance=instances.MAIN):
         self.instance = instances.resolve(instance)
         self.uids = uids if uids is not None else {name: account_uid(name)
-                                                   for name in {p[1] for p in PRINCIPALS.values()}}
+                                                   for name in {p[1] for p in principal_table(self.instance).values()}}
         self.proc = proc
 
     def __call__(self, pid: int, uid: int) -> dict:
