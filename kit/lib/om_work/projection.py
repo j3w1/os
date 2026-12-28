@@ -2331,7 +2331,7 @@ def _label_historical_usage_worktrees(rows, current, objectives, *, home, owner_
         if key not in priced or record['worktree'] != str(home / 'worktrees' / key):
             continue
         project = key.split('/', 1)[0]
-        repo = f'{c.OWNER}/{project}'
+        repo = c.owner_repo(project)
         if (source['repository'] != repo or record['repository'] != repo
                 or record['namespace'] != pod.key(repo)):
             continue

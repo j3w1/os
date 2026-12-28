@@ -6136,6 +6136,7 @@ class ReleaseCatalogSourceTests(unittest.TestCase):
 class StatusGithubUserTests(unittest.TestCase):
     def test_sources_github_queries_assignment_roles_and_plan_digest_use_github_user(self):
         import om_core as c
+        import om_pod_reads as pod_reads
         from om_work import analyst_plans
 
         src = status.Sources.__new__(status.Sources)
@@ -6154,7 +6155,8 @@ class StatusGithubUserTests(unittest.TestCase):
         src.issues = lambda cmd, fields, **kw: (seen_issue_cmds.append(list(cmd)), [])[1]
 
         with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
-                patch.object(status, 'batch_assignment_roles_result', return_value=({}, True, '')) as batch:
+                patch.object(status, 'batch_assignment_roles_result',
+                             return_value=pod_reads.AssignmentRead(ok=True, roles={}, reason='')) as batch:
             src.closed_issues('2026-12-01')
             src('github')
             src.agent_assignment_roles([], 'app')

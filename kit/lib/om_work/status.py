@@ -1370,7 +1370,7 @@ class Sources:
         rows, total = {}, 0
         for page in range(1, CLOSED_ISSUE_LIMIT // CLOSED_PAGE_ROWS + 1):
             reply = self.command(['gh', 'api', '-X', 'GET', 'search/issues',
-                                  '-f', f'q=user:{c.OWNER} type:issue state:closed closed:>={since}',
+                                  '-f', f'q=user:{c.GITHUB_USER} type:issue state:closed closed:>={since}',
                                   '-f', 'sort=updated', '-f', 'order=desc',
                                   '-F', f'per_page={CLOSED_PAGE_ROWS}', '-F', f'page={page}', '--jq', CLOSED_ISSUE_PAGE])
             if not isinstance(reply, dict) or type(reply.get('total')) is not int:
@@ -1513,7 +1513,7 @@ class Sources:
         """Project the assignment detail carried by the current Pod inventory row."""
         if self._native_halted:
             return _PodAssignmentRoles({}, read_ok=False, read_reason='native_halted')
-        return _display_assignment_roles(batch_assignment_roles_result(pod, c.OWNER + '/' + project))
+        return _display_assignment_roles(batch_assignment_roles_result(pod, c.owner_repo(project)))
 
     def agent_worker(self, dispatch, *, timeout=2, deadline=None):
         from om_hermes_broker import ReadCleanupUnknown
@@ -1846,7 +1846,7 @@ class Sources:
                 self.github_at = obs
                 self._record_cache_gap(gap)
                 return rows
-            return self.issues(['gh', 'search', 'issues', '--owner', c.OWNER, '--state', 'open', '--limit', '1000'],
+            return self.issues(['gh', 'search', 'issues', '--owner', c.GITHUB_USER, '--state', 'open', '--limit', '1000'],
                                ISSUE_FIELDS + ',labels', open_issues=True)
         if name == 'closed':           # the Workboard's done lane (#362): the last week's closed issues
             if self._cached_inputs is not None:
@@ -2736,7 +2736,7 @@ def _digest_plans(read, gaps):
         issues = []
         for repo, number in plan.touches:
             title, state = result.get((repo, number), ('', 'unknown'))
-            ident = repo.removeprefix(c.OWNER + '/') + '#' + str(number)
+            ident = c.strip_owner_repo(repo) + '#' + str(number)
             fallback = 'Title unavailable'
             label = _ref_label({'id': ident, 'item': title if isinstance(title, str) and title else fallback})
             issues.append((label, state))

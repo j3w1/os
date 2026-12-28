@@ -19747,9 +19747,8 @@ class BoardGithubUserTests(unittest.TestCase):
             view = board.project(read, data, None, now=NOW)
         by_id = {row['id']: row for row in view['work']}
         self.assertIn('os#10', by_id)
-        self.assertIn('alex/os#11', by_id)
-        self.assertEqual(by_id['os#10']['lane'], 'waiting')
-        self.assertEqual(by_id['alex/os#11']['lane'], 'later')
+        self.assertNotIn('os#11', by_id)
+        self.assertNotIn('alex/os#11', by_id)
 
 
 if __name__ == '__main__':

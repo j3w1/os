@@ -157,7 +157,7 @@ def _closed_operation(row):
 
 def _repo(full):
     full = str(full or '')
-    return full.split('/', 1)[1] if full.startswith(c.OWNER + '/') else full
+    return c.strip_owner_repo(full)
 
 
 def _url(value):
@@ -685,7 +685,7 @@ def _work_bindings(read, gaps, *, state=None):
         fields = ('worktree', 'run', 'objective')
         for task in work:
             if isinstance(task, dict) and all(isinstance(task.get(name), str) for name in ('project', *fields)):
-                binding = (key(c.OWNER + '/' + task['project']), *(task[name] for name in fields))
+                binding = (key(c.owner_repo(task['project'])), *(task[name] for name in fields))
                 if binding in tasks:
                     info['ambiguous'].add(binding)
                     if 'Work records: ambiguous binding' not in gaps:
@@ -785,7 +785,7 @@ def _pod_item(row):
         return None
     path = Path(row.worktree)
     if (path.parent.parent != c.WORKTREES or str(path) != row.worktree or not NAME.fullmatch(path.name)
-            or key(c.OWNER + '/' + path.parent.name) != key(row.repository)):
+            or key(c.owner_repo(path.parent.name)) != key(row.repository)):
         return None
     project = path.parent.name
     return {'id': 'pod:' + project + '/' + row.objective, 'role': 'coordinator', 'project': project,
@@ -797,7 +797,7 @@ def _unique_pod(rows, row, item):
 
     if not item:
         return False
-    repository = c.OWNER + '/' + item['project']
+    repository = c.owner_repo(item['project'])
     try:
         return all(match(rows, repository=repository, **{key: item[key]}) == row
                    for key in ('objective', 'worktree', 'run') if item[key])
@@ -810,7 +810,7 @@ def _listed_pod_objective(rows, row, item):
     if not item:
         return False
     try:
-        return pod_reads.match(rows, repository=c.OWNER + '/' + item['project'], objective=row.objective) == row
+        return pod_reads.match(rows, repository=c.owner_repo(item['project']), objective=row.objective) == row
     except pod_reads.Problem:
         return False
 
@@ -819,7 +819,7 @@ def _shared_pod_report_target(rows, row, item):
     if not item or not row.run:
         return False
     try:
-        return pod_reads.report_target(rows, repository=c.OWNER + '/' + item['project'],
+        return pod_reads.report_target(rows, repository=c.owner_repo(item['project']),
                                        worktree=row.worktree, objective=row.objective) == (row, True)
     except pod_reads.Problem:
         return False
@@ -862,7 +862,7 @@ def _admitted_pod_target(pod, row, item, tasks, operations, rejected, open_pod_b
 
     if not row.run or not row.branch or not item or item['id'] in rejected:
         return False
-    repository = c.OWNER + '/' + item['project']
+    repository = c.owner_repo(item['project'])
     if not _same_repo_pod_scope(pod, row, repository):
         return False
 
@@ -1333,7 +1333,7 @@ def _pod_observations(read, data, pod, tasks, work_status, previous, now, gaps, 
     for ident, observation in zip(batch, observations):
         item, row, task = candidates[ident]
         old = checks.get(ident) or {}
-        cache = dict(old, checked=now, repository=c.OWNER + '/' + item['project'], objective=row.objective,
+        cache = dict(old, checked=now, repository=c.owner_repo(item['project']), objective=row.objective,
                      pod=[row.run, row.worktree, row.branch, row.opened])
         old_quiet = status._dict(cache.get('quiet'))
         prior = {'digest': old_quiet.get('proof'), 'first_at': old_quiet.get('since'), 'last_at': old_quiet.get('last')}
@@ -2040,7 +2040,7 @@ def _project(read, data, edge, now, gaps, previous, silent_proofs):
 
     def owned_issue(item):
         repo = status._dict(item.get('repository')).get('nameWithOwner')
-        return isinstance(repo, str) and bool(SLUG.fullmatch(repo)) and repo.split('/')[0].casefold() == c.OWNER.casefold()
+        return isinstance(repo, str) and bool(SLUG.fullmatch(repo)) and repo.split('/')[0].casefold() == c.GITHUB_USER.casefold()
 
     import om_priority
     import om_start_ready
@@ -2151,7 +2151,7 @@ def _project(read, data, edge, now, gaps, previous, silent_proofs):
                 try:
                     source_number = om_start_ready._objective_issue_number(
                         row,
-                        repository or f'{c.OWNER}/os',
+                        repository or c.owner_repo('os'),
                         objectives_dir=pod_objectives_home(home=c.HOME),
                         owner_uid=c.uidgid()[0],
                     )
@@ -2529,7 +2529,7 @@ def _coordinator_objective_facts(terminals, pod, rows, facts, run_holder, contex
 
     for project, panes in by_project.items():
         try:
-            objectives = pod_reads.listed(pod, c.OWNER + '/' + project)
+            objectives = pod_reads.listed(pod, c.owner_repo(project))
         except pod_reads.Problem:
             continue
         by_handle = {}
@@ -2557,7 +2557,7 @@ def _coordinator_objective_facts(terminals, pod, rows, facts, run_holder, contex
             work_id = f'{project}#{issue}'
             work = rows.get(work_id) or {
                 'id': work_id, 'title': f'Issue #{issue}',
-                'url': f'https://github.com/{c.OWNER}/{project}/issues/{issue}',
+                'url': f'https://github.com/{c.owner_repo(project)}/issues/{issue}',
             }
             job = f'#{issue}' + (f' +{len(active) - 1}' if len(active) > 1 else '')
             current_title = pane['title']
@@ -3411,10 +3411,10 @@ def _agent_facts(read, data, roles, coordinators, pod, evidence, rows, now, *, g
         work = rows.get(work_id)
         if not work:
             continue
-        ident = target(c.OWNER + '/' + item['project'], item['objective'], item['run'])
+        ident = target(c.owner_repo(item['project']), item['objective'], item['run'])
         objective = by_target.get(ident)
         if (objective and objective.branch and work.get('lane') != 'done'
-                and _same_repo_pod_scope(pod, objective, c.OWNER + '/' + item['project'])):
+                and _same_repo_pod_scope(pod, objective, c.owner_repo(item['project']))):
             work_by_target[ident] = (item, work)
     if pod_targets is not None:
         worker_targets = {}
@@ -3423,7 +3423,7 @@ def _agent_facts(read, data, roles, coordinators, pod, evidence, rows, now, *, g
             objective = by_target.get(ident)
             if (work and work.get('lane') != 'done' and work.get('run') == item['run']
                     and objective and objective.branch
-                    and _same_repo_pod_scope(pod, objective, c.OWNER + '/' + item['project'])):
+                    and _same_repo_pod_scope(pod, objective, c.owner_repo(item['project']))):
                 worker_targets[ident] = (item, work)
     else:
         worker_targets = dict(work_by_target)
@@ -3476,7 +3476,7 @@ def _agent_facts(read, data, roles, coordinators, pod, evidence, rows, now, *, g
         holder = seen.get('holder')
         if not work:
             continue
-        ident = target(c.OWNER + '/' + item['project'], item['objective'], item['run'])
+        ident = target(c.owner_repo(item['project']), item['objective'], item['run'])
         objective = by_target.get(ident)
         if holder:
             pane = holder[0]
@@ -5343,7 +5343,7 @@ def _store_issue_title(titles, ident, title):
         titles['#' + number] = title
     titles[ident] = title
     titles[ident.casefold()] = title
-    full = f'{c.OWNER}/{ident}'
+    full = c.owner_repo(ident)
     titles[full] = title
     titles[full.casefold()] = title
 
@@ -6154,11 +6154,11 @@ def _pod_inventory():
 def _pod_work_ref(ident):
     if ROW_ID.fullmatch(ident):
         repo, number = ident.rsplit('#', 1)
-        return c.OWNER + '/' + repo, 'issue-' + number
+        return c.owner_repo(repo), 'issue-' + number
     if ident.startswith('pod:'):
         repo, _, objective = ident[4:].rpartition('/')
         if pod_reads.NAME.fullmatch(objective) and (pod_reads.SLUG.fullmatch(repo) or pod_reads.NAME.fullmatch(repo)):
-            qualified = repo if '/' in repo else c.OWNER + '/' + repo.removeprefix(c.OWNER + '--')
+            qualified = repo if '/' in repo else c.owner_repo(repo.removeprefix(c.GITHUB_USER.lower() + '--'))
             return qualified, objective
     return None
 
@@ -6673,7 +6673,7 @@ def _owner_card_question_row(read, record, work, holders, deadline):
     issue = re.fullmatch(r'issue-([1-9][0-9]{0,6})', objective)
     number = int(issue[1]) if issue else None
     ident = project + '#' + issue[1] if issue else 'pod:' + project + '/' + objective
-    issue_url = f'https://github.com/{c.OWNER}/{project}/issues/{number}' if issue else None
+    issue_url = f'https://github.com/{c.owner_repo(project)}/issues/{number}' if issue else None
     if any('issue' in binding and (type(binding['issue']) is not int or binding['issue'] != number)
            for binding in (task, thread)):
         return None
