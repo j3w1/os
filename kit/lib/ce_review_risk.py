@@ -2,7 +2,7 @@
 
 With --pod it is the project's review_risk command: it answers which review Pod's gate demands. Pod runs the copy
 of the target base, which holds the rule itself, so a change never judges itself:
-    python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE:kit/lib/ce_review_risk.py")" --pod
+    python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE^{commit}:kit/lib/ce_review_risk.py")" --pod
 """
 
 import argparse
@@ -20,16 +20,22 @@ FAST_CHECKER = '/usr/local/lib/ce-dev/lib/ce_review_risk.py'
 # Read from Git and run with -c, this program has no file of its own.
 POLICY = Path(globals().get('__file__', FAST_CHECKER)).resolve().parents[1] / 'docs/agents/ROLES.md'
 # Every change needs the deep review, except one that touches only these texts, tests and pictures (#169). No program
-# is named here. A * also matches across folders. A picture or page that can hold script (svg, html, js) is program.
-LIGHT = ('README.md', 'docs/*.md', 'tests/test_*.py', 'tests/ui/*.mjs', '*.css', '*.png', '*.woff2', 'SHA256SUMS')
-# In a light place, but it decides something: what agents obey, and the tests and helpers that check a release,
-# an install or a review, or that decide what the other tests report.
+# is named here, and a new folder is deep until it is named. A * also matches across folders. A picture or page that
+# can hold script (svg, html, js) is program, and so is a guide that agents follow (all other folders of docs).
+LIGHT = ('README.md', 'SHA256SUMS', 'docs/build/*.md', 'docs/reference/*.md', 'docs/images/*.png',
+         'kit/browser/ui/static/*.css', 'kit/browser/ui/static/*.woff2', 'site/*.css', 'site/*.woff2',
+         'tests/test_*.py', 'tests/ui/*.mjs')
+# Tests that decide something: those that check a release, an install or a review or that decide what the others
+# report, and every test file such a test takes helpers from.
 NEVER_LIGHT = (
-    'kit/templates/*', 'docs/agents/*', 'docs/secure/*',
     'tests/test_ci_*', 'tests/test_deep_review_*', 'tests/test_docs.py', 'tests/test_inventory.py', 'tests/test_tools.py',
     'tests/test_release_*', 'tests/test_*install*', 'tests/test_*update.py', 'tests/test_protected_*',
-    'tests/test_*guard.py', 'tests/test_ver*',
-    'tests/ui/harness.mjs', 'tests/ui/*check*', 'tests/ui/compact-layout.mjs', 'tests/ui/live-alignment.mjs')
+    'tests/test_*guard.py', 'tests/test_ver*', 'tests/test_browser_engine_suite.py', 'tests/test_claude_link.py',
+    'tests/test_confirm_cards.py', 'tests/test_coordinator_launch.py', 'tests/test_orca_maintenance.py',
+    'tests/test_retention.py', 'tests/test_admin.py', 'tests/test_admin_callers.py', 'tests/test_admin_edge.py',
+    'tests/test_roles_thin.py', 'tests/test_seat_report.py',
+    'tests/ui/harness.mjs', 'tests/ui/board-fixture.mjs', 'tests/ui/*check*', 'tests/ui/compact-layout.mjs',
+    'tests/ui/live-alignment.mjs')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 
 

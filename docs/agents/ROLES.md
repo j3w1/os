@@ -1180,9 +1180,9 @@ kit/templates/ce-gov*
 docs/agents/ROLES.md
 ```
 
-Every change needs the deep review, except one of fewer than ten files that are all texts, tests or pictures.
-`ce_review_risk.py --pod` answers this for Pod with the rule of the target base, so a change never judges itself; it
-takes effect when `.pod/config.yaml` names it as `review_risk`.
+Every change needs the deep review, except one of fewer than ten files that are all texts, tests or pictures on the
+short list in `ce_review_risk.py`. With `--pod` it answers for Pod by the list of the target base, so a change never
+judges itself; it takes effect when `.pod/config.yaml` names it as `review_risk`.
 
 ## Stop, pause and resume
 
