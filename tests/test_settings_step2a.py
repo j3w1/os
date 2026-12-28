@@ -2,9 +2,11 @@
 import support
 
 from collections import Counter
+from contextlib import ExitStack
 import copy
 import hashlib
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -22,10 +24,18 @@ import om_browser
 import om_browser_launch as launch
 import om_core
 import om_install as install
+import om_kit
+import om_machine_update
 import om_release as release
 import om_settings as settings
 from test_browser_launch import Layout, unlocked
 from test_settings import _write_toml
+
+DEFAULTS = settings.fallback_values()
+DEFAULT_HOME = Path(DEFAULTS['home'])
+DEFAULT_USER = DEFAULTS['linux_user']
+DEFAULT_OWNER = DEFAULTS['owner_name']
+DEFAULT_GATEWAY = DEFAULTS['gateway']['host']
 
 
 class SettingsInstallTests(unittest.TestCase):
@@ -123,7 +133,7 @@ class SettingsInstallTests(unittest.TestCase):
         for key, name in (('machine_name', 'machine'), ('gateway.host', 'phone'),
                           ('gateway.host', 'forge'), ('workstations', 'desk.lab'),
                           ('workstations', 'klıo'),
-                          ('workstations', 'ce-edge')):
+                          ('workstations', DEFAULT_GATEWAY)):
             with self.subTest(key=key, name=name):
                 data = settings.fallback_values()
                 if key == 'gateway.host':
@@ -328,7 +338,7 @@ class SettingsInstallTests(unittest.TestCase):
 
 
 class InstallerRefusalByMistakeKindTests(unittest.TestCase):
-    """os#2 c4: every kind of settings mistake stops first install and update before any host change."""
+    """os#2 c4: all forward paths refuse bad settings, but the exact-prior return stays usable."""
 
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -369,12 +379,14 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
     def _write_valid(self, data: dict | None = None, *, mode: int = 0o644) -> dict:
         payload = self._valid_settings() if data is None else data
         _write_toml(self.folder, self.path.name, payload, mode=mode)
+        with self.path.open('a', encoding='utf-8') as stream:
+            stream.write('# SENTINEL_PRIVATE_CONTENT\n')
         return payload
 
-    def _fstat_with(self, *, uid: int = 0, mode: int | None = None):
+    def _fstat_with(self, *, uid: int = 0, mode: int | None = None, path=None):
         real_fstat = os.fstat
         try:
-            identity = self.path.lstat()
+            identity = (path or self.path).lstat()
         except OSError:
             identity = None
 
@@ -411,25 +423,38 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
         mode: int | None = None,
     ):
         probe = self._valid_machine(self._valid_settings()) if machine is None else machine
+        effects = (
+            (om_core, 'require_host'), (install, 'run'), (install, 'confirm'),
+            (install, 'sync_source'), (install, 'managed_write'), (install, 'write_completions'),
+            (release, 'transaction_lock'), (release, 'plan'), (release, 'reconcile_config'),
+            (om_machine_update, 'apply_tools'),
+        )
         for label, action in (
             ('first-install', lambda: install.main(['dev'])),
             ('update', lambda: release.apply('dev')),
+            ('recovery', lambda: release.recovery('dev')),
+            ('update-only', lambda: om_kit.update_main(['apply', '--only', 'codex'], here=om_kit.INSTALLED)),
         ):
             before = self._snapshot_dir()
-            with self.subTest(action=label, reason=reason):
-                with self._fstat_with(uid=uid, mode=mode), \
-                        patch.object(settings, '_default_machine', return_value=probe), \
-                        patch.object(om_core, 'require_host') as host, \
-                        patch.object(install, 'run') as run, \
-                        patch.object(install, 'sync_source') as sync, \
-                        patch.object(release, 'transaction_lock') as lock:
-                    with self.assertRaisesRegex(settings.SettingsError, reason):
-                        action()
-                    host.assert_not_called()
-                    run.assert_not_called()
-                    sync.assert_not_called()
-                    lock.assert_not_called()
+            with self.subTest(action=label, reason=reason), ExitStack() as stack:
+                stack.enter_context(self._fstat_with(uid=uid, mode=mode))
+                stack.enter_context(patch.object(settings, '_default_machine', return_value=probe))
+                stack.enter_context(patch.object(install, 'verified_source', return_value=True))
+                stack.enter_context(patch('omctl.cli.detect_role', return_value='dev'))
+                spies = [stack.enter_context(patch.object(module, name)) for module, name in effects]
+                with self.assertRaisesRegex(settings.SettingsError, reason) as refusal:
+                    action()
+                for spy in spies:
+                    spy.assert_not_called()
                 self.assertEqual(self._snapshot_dir(), before)
+                message = str(refusal.exception)
+                self.assertNotIn('SENTINEL_PRIVATE_CONTENT', message)
+                self.assertNotIn('\n', message)
+                self.assertLessEqual(len(message), 240)
+                self.assertTrue('settings.toml' in message or any(
+                    spec.full_key in message for spec in settings.SETTINGS), message)
+                self.assertRegex(message, r'\b(add|choose|chmod|chown|create|disable|edit|fix|remove|replace|'
+                                          r'restore|set|use|expected|must be|requires)\b')
 
     def test_refuses_missing_settings_file_before_host_change(self):
         self._assert_refused_before_host_change('file not found')
@@ -480,7 +505,7 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
         self._assert_refused_before_host_change('invalid UTF-8')
 
     def test_refuses_broken_toml_before_host_change(self):
-        self.path.write_text('[gateway\n', encoding='utf-8')
+        self.path.write_text('# SENTINEL_PRIVATE_CONTENT\n[gateway\n', encoding='utf-8')
         os.chmod(self.path, 0o644)
         self._assert_refused_before_host_change('invalid TOML')
 
@@ -539,6 +564,7 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
             (lambda d: d.__setitem__('time_zone', 'Mars/Olympus'), 'time_zone: unknown IANA time zone'),
             (lambda d: d['backups'].__setitem__('branch', 'release.lock'), 'backups.branch: invalid git branch name'),
             (lambda d: d.__setitem__('workstations', ['desk-7', 'desk-7']), 'workstations: contains duplicate entries'),
+            (lambda d: d.__setitem__('workstations', ['SENTINEL_PRIVATE_CONTENT']), 'workstations: invalid entry'),
             (lambda d: d['disk'].__setitem__('swap', True), 'disk.swap: OS requires swap to be false'),
             (lambda d: d.__setitem__('linux_user', 'root'), 'linux_user: must not be root'),
             (lambda d: d.__setitem__('home', '/root'), 'home: must not be /root'),
@@ -565,12 +591,59 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
         data = self._write_valid()
         base = self._valid_machine(data)
         for override, reason in (
-            ({'user_info': lambda _: None}, 'does not exist on this machine'),
-            ({'user_info': lambda _: (0, data['home'])}, 'has UID 0'),
-            ({'user_info': lambda _: (1000, '/home/other')}, 'does not match'),
-            ({'is_dir': lambda _: False}, 'directory .* does not exist on this machine'),
+            ({'user_info': lambda _: None}, 'linux_user: .*does not exist on this machine'),
+            ({'user_info': lambda _: (0, data['home'])}, 'linux_user: .*has UID 0'),
+            ({'user_info': lambda _: (1000, '/home/other')}, 'home: .*does not match'),
+            ({'is_dir': lambda _: False}, 'home: directory .* does not exist on this machine'),
+            ({'home_stat': lambda _: None}, 'home: directory .* does not exist on this machine'),
+            ({'home_stat': lambda _: self.path.lstat()}, 'home: directory .* does not exist on this machine'),
         ):
             self._assert_refused_before_host_change(reason, machine={**base, **override})
+
+        real = self.folder / 'home'
+        real.mkdir()
+        link = self.folder / 'link'
+        link.symlink_to(real)
+        self._assert_refused_before_host_change(
+            r'home: .*real directory.*symlink.*(replace|set home)',
+            machine={**base, 'home_stat': lambda _: os.lstat(link)},
+        )
+        foreign = os.stat_result((*real.stat()[:4], 2000, *real.stat()[5:]))
+        self._assert_refused_before_host_change(
+            r'home: .*owned by uid 2000.*1000.*(chown|set home)',
+            machine={**base, 'home_stat': lambda _: foreign},
+        )
+
+    def test_apply_refuses_symlink_home_before_dispatch_staging_or_checkout(self):
+        import om_release_jobs as jobs
+
+        data = self._write_valid()
+        link = self.folder / 'link'
+        link.symlink_to(self.folder)
+        machine = dict(self._valid_machine(data), home_stat=lambda _: link.lstat())
+        self.enterContext(self._fstat_with())
+        self.enterContext(patch.object(settings, '_default_machine', return_value=machine))
+        self.assertEqual(settings.load_core(), data)
+        self.enterContext(patch('omctl.cli.detect_role', return_value='dev'))
+        self.enterContext(patch.object(os, 'geteuid', return_value=0))
+        self.enterContext(patch.object(om_kit, 'source_root', return_value=self.folder))
+        effects = ((jobs, 'start'), (jobs, 'sudo_lead_run'), (om_kit, 'verified_release'),
+                   (om_kit, 'prepare_checkout'), (om_kit, 'reexec_to_checkout'), (release, 'apply'),
+                   (om_machine_update, 'apply_tools'), (om_core, 'require_host'))
+        spies = [self.enterContext(patch.object(module, name)) for module, name in effects]
+        for here, published, flags in (
+            (om_kit.INSTALLED, True, ['--no-pull', '--commit', 'a' * 40, '--yes', '--detach']),
+            (om_kit.INSTALLED, True, ['--commit', 'a' * 40]),
+            (om_kit.INSTALLED, False, []),
+            (self.folder / 'kit', False, []),
+            (om_kit.INSTALLED, False, ['--only', 'codex']),
+        ):
+            with self.subTest(here=here, published=published, flags=flags), \
+                    patch.object(om_kit, 'release_host', return_value=published):
+                with self.assertRaisesRegex(settings.SettingsError, 'home: .*symlink'):
+                    om_kit.update_main(['apply', *flags], here=here)
+                for spy in spies:
+                    spy.assert_not_called()
 
     def test_refuses_machine_disk_and_swap_mismatches_before_host_change(self):
         with_dev = self._valid_settings()
@@ -628,6 +701,69 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
             mutator(data)
             self._write_valid(data)
             self._assert_refused_before_host_change(reason, machine=self._valid_machine(data))
+
+    def test_install_script_routes_each_stage_to_its_guarded_entry_point(self):
+        script = (support.ROOT / 'install.sh').read_text()
+        self.assertRegex(script, r'foundation\) exec .*from om_install import main; .*sys.exit\(main\(\)\)')
+        self.assertRegex(script, r'recovery\) exec .*from om_release import recovery_main; .*sys.exit\(recovery_main\(\)\)')
+        self.assertRegex(script, r'home\) .*exec bash "\$ROOT/kit/00-prepare-home.sh"')
+        with patch.object(install, 'verified_source', return_value=True), \
+                patch.object(om_core, 'require_host') as host, patch.object(release, 'transaction_lock') as lock:
+            with self.assertRaisesRegex(settings.SettingsError, 'settings.toml: file not found'):
+                release.recovery_main(['dev'])
+            host.assert_not_called()
+            lock.assert_not_called()
+
+    def test_prepare_home_refuses_before_hostname_disk_or_lock(self):
+        script = (support.ROOT / 'kit/00-prepare-home.sh').read_text()
+        # Execute only the read-only settings reader, never the disk commands or the real settings path.
+        prefix, rest = script.split('readarray -t _om_settings', 1)
+        for operation in ('/proc/sys/kernel/hostname', '/run/om-home-prepare.lock', 'flock -n', 'mkfs.ext4'):
+            self.assertIn(operation, rest)
+        reader = prefix.split("<<'PYTHON'\n", 1)[1].split('\nPYTHON\n', 1)[0]
+        reader = reader.replace("'/etc/om/settings.toml'", repr(str(self.path)))
+        reader = reader.replace('info.st_uid != 0', 'info.st_uid != os.getuid()')
+        for kind, reason in (('missing', 'Missing'), ('broken', 'Cannot read'), ('writable', 'Unsafe')):
+            with self.subTest(kind=kind):
+                if kind == 'broken':
+                    self.path.write_text('[bad\n# SENTINEL_PRIVATE_CONTENT\n')
+                    self.path.chmod(0o644)
+                elif kind == 'writable':
+                    self._write_valid(mode=0o664)
+                before = self._snapshot_dir()
+                result = subprocess.run([sys.executable, '-IB', '-'], input=reader, text=True,
+                                        capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertIn('settings.toml', result.stderr)
+                self.assertNotIn('SENTINEL_PRIVATE_CONTENT', result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(self._snapshot_dir(), before)
+
+    def test_installed_cli_reports_malformed_settings_without_a_traceback(self):
+        self.path.write_text('[broken\n')
+        self.path.chmod(0o644)
+        code = """
+import os, pathlib, runpy, sys
+sys.path.insert(0, sys.argv[1])
+import om_settings
+om_settings.SETTINGS_PATH = pathlib.Path(sys.argv[2])
+om_settings._is_installed = lambda: True
+real_fstat = os.fstat
+def root_owned(fd):
+    info = real_fstat(fd)
+    return os.stat_result((*info[:4], 0, *info[5:]))
+os.fstat = root_owned
+sys.argv = [sys.argv[3], 'host', 'update', 'apply']
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, '-IB', '-c', code, str(support.ROOT / 'kit/lib'),
+                                 str(self.path), str(support.ROOT / 'kit/bin/omctl')],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+        self.assertIn('invalid TOML', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
 
     def test_installed_machine_with_valid_settings_passes_preflight_for_install_and_update(self):
         data = self._write_valid()
@@ -689,19 +825,19 @@ class GatewayFreePeerAndLinkListTests(unittest.TestCase):
             importlib.reload(link_latency)
 
     def test_gateway_enabled_peer_and_link_lists_stay_identical(self):
-        state = self._reload_with_gateway(True, 'ce-edge')
-        self.assertEqual(state['kit_peers'], ('ce-edge',))
-        self.assertEqual(state['kit_machines'], (om_core.DEV_HOST, 'ce-edge'))
+        state = self._reload_with_gateway(True, DEFAULT_GATEWAY)
+        self.assertEqual(state['kit_peers'], (DEFAULT_GATEWAY,))
+        self.assertEqual(state['kit_machines'], (om_core.DEV_HOST, DEFAULT_GATEWAY))
         self.assertEqual(state['gateway_keys'], ('edge',))
         self.assertIn('edge', state['node_keys'])
         self.assertIn('edge', state['link_peer_keys'])
-        self.assertEqual(state['link_peer_labels']['edge'], 'ce-edge')
+        self.assertEqual(state['link_peer_labels']['edge'], DEFAULT_GATEWAY)
         self.assertIn('edge', state['peer_order'])
-        self.assertEqual(state['peer_labels']['edge'], 'ce-edge')
-        self.assertEqual(state['link_names']['edge'], 'dev ↔ ce-edge')
+        self.assertEqual(state['peer_labels']['edge'], DEFAULT_GATEWAY)
+        self.assertEqual(state['link_names']['edge'], f'dev ↔ {DEFAULT_GATEWAY}')
 
     def test_gateway_free_peer_and_link_lists_omit_edge(self):
-        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+        for enabled, edge_host in ((False, ''), (False, DEFAULT_GATEWAY), (True, '')):
             with self.subTest(enabled=enabled, edge_host=edge_host):
                 state = self._reload_with_gateway(enabled, edge_host)
                 self.assertEqual(state['kit_peers'], ())
@@ -735,15 +871,15 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         import om_system
         from om_browser_ui import server as ui_server, system_view
 
-        self.assertEqual(om_hold._CANONICAL_HOME, Path('/home/j3w1'))
-        self.assertEqual(om_core.validated_home(), Path('/home/j3w1'))
-        self.assertEqual(ui_server.DOWNLOADS, Path('/home/j3w1/Downloads/om-browser'))
-        self.assertEqual(system_view.HOME_BIND_PATH, Path('/home/j3w1/dev'))
-        self.assertEqual(system_view.HOME_OWN_FS_ROOT, '/j3w1/dev')
-        self.assertEqual(system_view.HOME_ON_ROOT_ROOT, '/home/j3w1/dev')
+        self.assertEqual(om_hold._CANONICAL_HOME, DEFAULT_HOME)
+        self.assertEqual(om_core.validated_home(), DEFAULT_HOME)
+        self.assertEqual(ui_server.DOWNLOADS, DEFAULT_HOME / 'Downloads/om-browser')
+        self.assertEqual(system_view.HOME_BIND_PATH, DEFAULT_HOME / 'dev')
+        self.assertEqual(system_view.HOME_OWN_FS_ROOT, f'/{DEFAULT_HOME.name}/dev')
+        self.assertEqual(system_view.HOME_ON_ROOT_ROOT, str(DEFAULT_HOME / 'dev'))
         self.assertEqual(
             om_system._rollback_authorized_keys(),
-            (om_system.ROLLBACK / 'j3w1/.ssh/authorized_keys', Path('/home/j3w1/.ssh/authorized_keys')),
+            (om_system.ROLLBACK / DEFAULT_HOME.name / '.ssh/authorized_keys', DEFAULT_HOME / '.ssh/authorized_keys'),
         )
         # HOME_OWN_FS_ROOT and ROLLBACK key path derive from HOME, not OWNER (e.g. home=/home/alex, owner=sam).
         with patch.object(om_core, 'OWNER', 'sam'):
@@ -769,19 +905,19 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             )
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('OM_KIT_SOURCE', None)
-            self.assertEqual(om_kit.source_root(), Path('/home/j3w1/dev/os'))
+            self.assertEqual(om_kit.source_root(), DEFAULT_HOME / 'dev/os')
 
         mcp = self._load_browser_mcp()
         self.assertEqual(
-            mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/worktrees/os/issue-2', 'displayName': 'issue-2'})['project'],
+            mcp.orca_identity({'title': 'Coordinator'}, {'path': str(DEFAULT_HOME / 'worktrees/os/issue-2'), 'displayName': 'issue-2'})['project'],
             'os',
         )
         self.assertEqual(
-            mcp.orca_identity({'title': 'Lead'}, {'path': '/home/j3w1/dev/os', 'displayName': 'os'})['project'],
+            mcp.orca_identity({'title': 'Lead'}, {'path': str(DEFAULT_HOME / 'dev/os'), 'displayName': 'os'})['project'],
             'os',
         )
 
-        # om_context.inspect keeps exact protected mount list for /home/j3w1 and tracks configured /home/alex.
+        # om_context.inspect keeps exact protected mount list for the default home and tracks configured /home/alex.
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
             pdir = proc / '42'
@@ -789,13 +925,13 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             (pdir / 'status').write_text('Name:\tbash\nNoNewPrivs:\t0\nUid:\t1000\t1000\t1000\t1000\nSeccomp:\t0\n', encoding='utf-8')
             (pdir / 'cgroup').write_text('0::/user.slice/user-1000.slice/session-1.scope\n', encoding='utf-8')
             (pdir / 'mountinfo').write_text(
-                '1 0 8:1 / /home/j3w1/.ssh rw - ext4 /dev/sda1 rw\n'
+                f'1 0 8:1 / {DEFAULT_HOME}/.ssh rw - ext4 /dev/sda1 rw\n'
                 '2 0 8:1 / /home/alex/.ssh rw - ext4 /dev/sda1 rw\n',
                 encoding='utf-8',
             )
             with patch.object(os, 'readlink', return_value='/'):
                 default_mounts = [m['path'] for m in om_context.inspect(42, proc_root=proc)['mounts']]
-                self.assertEqual(default_mounts, ['/home/j3w1/.ssh'])
+                self.assertEqual(default_mounts, [str(DEFAULT_HOME / '.ssh')])
                 with patch.object(om_core, 'HOME', Path('/home/alex')), \
                         patch.object(om_core, 'OWNER', 'alex'):
                     alex_mounts = [m['path'] for m in om_context.inspect(42, proc_root=proc)['mounts']]
@@ -808,7 +944,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             )
             self.assertNotIn(
                 'project',
-                mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/worktrees/os/issue-2', 'displayName': 'issue-2'}),
+                mcp.orca_identity({'title': 'Coordinator'}, {'path': str(DEFAULT_HOME / 'worktrees/os/issue-2'), 'displayName': 'issue-2'}),
             )
 
     def test_folder_protecting_guards_refuse_empty_relative_or_root_home(self):
@@ -828,7 +964,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             pdir.mkdir()
             (pdir / 'status').write_text('Name:\tbash\nNoNewPrivs:\t0\nUid:\t1000\t1000\t1000\t1000\nSeccomp:\t0\n', encoding='utf-8')
             (pdir / 'cgroup').write_text('0::/user.slice/user-1000.slice/session-1.scope\n', encoding='utf-8')
-            (pdir / 'mountinfo').write_text('1 0 8:1 / /home/j3w1/.ssh rw - ext4 /dev/sda1 rw\n', encoding='utf-8')
+            (pdir / 'mountinfo').write_text(f'1 0 8:1 / {DEFAULT_HOME}/.ssh rw - ext4 /dev/sda1 rw\n', encoding='utf-8')
             for bad_home in bad_homes:
                 with self.subTest(bad_home=bad_home):
                     with self.assertRaisesRegex(ValueError, r'^home: '):
@@ -842,7 +978,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
                         om_hold.assert_records_endpoints_custody(None, None)
                     self.assertTrue(hold_err.exception.reason.startswith('home: '))
                     with patch.object(mcp, 'HOME', bad_home), self.assertRaisesRegex(ValueError, r'^home: '):
-                        mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/dev/os', 'displayName': 'os'})
+                        mcp.orca_identity({'title': 'Coordinator'}, {'path': str(DEFAULT_HOME / 'dev/os'), 'displayName': 'os'})
 
         # om_hold imports cleanly under python3 -I without raising on import.
         res = subprocess.run(
@@ -850,7 +986,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             capture_output=True, text=True, check=False, timeout=15,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(res.stdout.strip(), '/home/j3w1')
+        self.assertEqual(res.stdout.strip(), str(DEFAULT_HOME))
 
         # om_orca_names stays stdlib-only for `python3 -I __file__ dev-lead-place ...` and tracks OWNER in is_branch_slug.
         orca_res = subprocess.run(
@@ -869,7 +1005,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         import om_orca
 
         # Exact SHA-256 digests of the 10 D1 templates at rename head f020b990.
-        # Under present settings (j3w1, /home/j3w1), rendered output must be byte-for-byte identical.
+        # Under present settings for the default account, rendered output must be byte-for-byte identical.
         f020b990_digests = {
             'om-disk-hygiene.service': '3b5c2a113c3632b582da0af76a6b5bb934db803ea7736fcb296c61c81712bdfe',
             'om-project-audit.service': '349ec30b949bec57106a883e9aa86281a06a6c1c076dfc7e7f823234ea5a4701',
@@ -886,7 +1022,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         for name, expected in f020b990_digests.items():
             with self.subTest(template=name):
                 raw = (templates_dir / name).read_text(encoding='utf-8')
-                self.assertNotIn('j3w1', raw, f'{name} still contains literal j3w1')
+                self.assertNotIn(DEFAULT_USER, raw, f'{name} still contains the default user')
                 rendered = settings.render_unit_template(
                     raw,
                     allow_remaining=frozenset(I.MAIN.placeholders()) if name.startswith('om-browser') else frozenset(),
@@ -967,7 +1103,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         templates_dir = support.ROOT / 'kit/templates'
         # zshrc renders byte-for-byte identical to f020b990 under present settings.
         zshrc_raw = (templates_dir / 'zshrc').read_text(encoding='utf-8')
-        self.assertNotIn('DEFAULT_USER=j3w1', zshrc_raw)
+        self.assertNotIn(f'DEFAULT_USER={DEFAULT_USER}', zshrc_raw)
         zshrc_rendered = settings.render_shell_template(zshrc_raw)
         self.assertEqual(
             hashlib.sha256(zshrc_rendered.encode('utf-8')).hexdigest(),
@@ -993,21 +1129,21 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             settings.render_shell_template('OWNER=@OWNER_NAME@\n')
 
         # All 7 policy and role guides render via render_policy_identity() with another owner/home,
-        # leaving zero /home/j3w1 and only the exact allowlisted theme/label/anchor occurrences.
-        kept_j3w1 = {
+        # leaving no default home path and only the exact allowlisted theme/label/anchor occurrences.
+        kept_tokens = {
             'AGENTS.md': [],
-            'PROFILES.md': ['j3w1 Theme'],
-            'roles/analyst.md': ['j3w1 Theme'],
+            'PROFILES.md': [f'{DEFAULT_OWNER} Theme'],
+            'roles/analyst.md': [f'{DEFAULT_OWNER} Theme'],
             'roles/coordinator.md': [],
-            'roles/director.md': ['j3w1 Theme', 'j3w1 theme'],
-            'roles/lead.md': ['j3w1 Theme', 'j3w1 theme'],
+            'roles/director.md': [f'{DEFAULT_OWNER} Theme', f'{DEFAULT_OWNER} theme'],
+            'roles/lead.md': [f'{DEFAULT_OWNER} Theme', f'{DEFAULT_OWNER} theme'],
             'roles/worker.md': [],
         }
         with patch.object(settings, 'core_snapshot', return_value=alt):
-            for rel, expected_kept in kept_j3w1.items():
+            for rel, expected_kept in kept_tokens.items():
                 with self.subTest(policy_guide=rel):
                     rendered = install.render_policy_identity((templates_dir / rel).read_text(encoding='utf-8'))
-                    self.assertNotIn('/home/j3w1', rendered)
+                    self.assertNotIn(str(DEFAULT_HOME), rendered)
                     self.assertIn('Alex', rendered)
                     if rel == 'AGENTS.md':
                         self.assertIn('/srv/alex/', rendered)
@@ -1015,7 +1151,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
                     for token in expected_kept:
                         self.assertIn(token, scrubbed)
                         scrubbed = scrubbed.replace(token, '', 1)
-                    self.assertNotIn('j3w1', scrubbed)
+                    self.assertNotIn(DEFAULT_OWNER, scrubbed)
 
         # Live zshrc callers: configure_shell() refuses before any dir/file write, and generated_documents renders identically.
         shell_actions = []
@@ -1036,14 +1172,14 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
 
         # chromium-policy-om-browser.json renders through json module with zero leftover marks.
         pol_raw = (templates_dir / 'chromium-policy-om-browser.json').read_text(encoding='utf-8')
-        self.assertNotIn('/home/j3w1', pol_raw)
+        self.assertNotIn(str(DEFAULT_HOME), pol_raw)
         pol_default = json.loads(settings.render_json_template(pol_raw, allow_remaining=frozenset({'@WEB_ADDRESS@'})))
-        self.assertEqual(pol_default['URLAllowlist'], ['file:///home/j3w1/Downloads/om-browser/.om-uploads/session-'])
+        self.assertEqual(pol_default['URLAllowlist'], [f'file://{DEFAULT_HOME}/Downloads/om-browser/.om-uploads/session-'])
         pol_alt = json.loads(settings.render_json_template(pol_raw, settings=alt, allow_remaining=frozenset({'@WEB_ADDRESS@'})))
         self.assertEqual(pol_alt['URLAllowlist'], ['file:///srv/alex/Downloads/om-browser/.om-uploads/session-'])
         bp = I.browser_policy(pol_raw, I.MAIN)
         self.assertNotRegex(bp, r'@[A-Z][A-Z0-9_]*@')
-        self.assertEqual(json.loads(bp)['URLAllowlist'], ['file:///home/j3w1/Downloads/om-browser/.om-uploads/session-'])
+        self.assertEqual(json.loads(bp)['URLAllowlist'], [f'file://{DEFAULT_HOME}/Downloads/om-browser/.om-uploads/session-'])
 
         # JSON renderer refuses unsafe home chars and unreplaced marks.
         for bad_home in ('/home/al ex', '/home/alex"q', '/home/alex\\x', '/home/alex%n'):
@@ -1078,7 +1214,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         for name, expected in f020b990_digests.items():
             with self.subTest(template=name):
                 raw = (templates_dir / name).read_text(encoding='utf-8')
-                self.assertNotIn('j3w1', raw, f'{name} still contains literal j3w1')
+                self.assertNotIn(DEFAULT_USER, raw, f'{name} still contains the default user')
                 self.assertEqual(hashlib.sha256(rendered_map[name].encode('utf-8')).hexdigest(), expected)
 
         alt = dict(settings.core_snapshot(), linux_user='alex', home='/srv/alex', owner_name='Alex')
@@ -1130,7 +1266,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             with self.assertRaises(om_secrets.Refusal):
                 om_secrets.checked_placement_path('gh-hosts', f'/home/{om_secrets.OWNER}/.config/gh/hosts.yml')
 
-        fake_pw = SimpleNamespace(pw_name='j3w1')
+        fake_pw = SimpleNamespace(pw_name=DEFAULT_USER)
         fake_ctx = {'euid': os.geteuid(), 'no_new_privileges': 0, 'mode': om_secrets.OWNER_MODES[0]}
         with patch.object(om_secrets, 'OWNER', 'alex'), \
                 patch.object(om_secrets, 'inspect', return_value=fake_ctx), \
@@ -1139,7 +1275,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             with self.assertRaises(om_secrets.Refusal):
                 om_secrets.owner_shell()
 
-        self.assertIn('from j3w1 on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
+        self.assertIn(f'from {DEFAULT_OWNER} on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
         snap = dict(settings.core_snapshot(), owner_name='Alex')
         with patch.object(settings, 'core_snapshot', return_value=snap):
             self.assertIn('from Alex on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
@@ -1151,7 +1287,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
 
         self.assertEqual(broker.OWNER, om_core.OWNER)
         self.assertEqual(relay.BROWSER_OWNER, om_core.OWNER)
-        self.assertEqual(dl_cap.MOUNT_UNIT, 'home-j3w1-Downloads-om\\x2dbrowser.mount')
+        self.assertEqual(dl_cap.MOUNT_UNIT, f'home-{DEFAULT_HOME.name}-Downloads-om\\x2dbrowser.mount')
         self.assertEqual(
             dl_cap._systemd_mount_unit(Path('/srv/alex/Downloads/om-browser')),
             'srv-alex-Downloads-om\\x2dbrowser.mount',
@@ -1201,7 +1337,7 @@ print(json.dumps({{
         self.assertEqual(launch.HOME, om_core.HOME)
         self.assertEqual(peers.OWNER, om_core.OWNER)
 
-        uids = {'alex': 2000, 'j3w1': 1000, 'other': 3000, 'om-hermes': 900, 'om-telegram': 901, 'root': 0}
+        uids = {'alex': 2000, DEFAULT_USER: 1000, 'other': 3000, 'om-hermes': 900, 'om-telegram': 901, 'root': 0}
         cases = (
             ('owner', '0::/user.slice/user-2000.slice/session-1.scope', 0),
             ('orca_agent', '0::/om.slice/om-workloads.slice/orca-serve.service', 1),
@@ -1212,7 +1348,7 @@ print(json.dumps({{
             with patch.object(peers, 'account_uid', side_effect=lambda name: uids.get(name)):
                 facts_obj = peers.Facts()
             self.assertIn('alex', facts_obj.uids)
-            self.assertNotIn('j3w1', facts_obj.uids)
+            self.assertNotIn(DEFAULT_USER, facts_obj.uids)
             for expected_kind, cgroup, nnp in cases:
                 with self.subTest(kind=expected_kind):
                     self.assertEqual(
@@ -1265,10 +1401,10 @@ print(json.dumps({{
                 (support.ROOT / 'kit/templates/roles/analyst.md').read_text(encoding='utf-8')
             )
             self.assertIn('`waiting-on-alex`', analyst_rendered)
-            self.assertNotIn('waiting-on-j3w1', analyst_rendered)
+            self.assertNotIn(f'waiting-on-{DEFAULT_OWNER}', analyst_rendered)
             self.assertEqual(board._display_state('waiting-on-alex'), 'you')
             self.assertEqual(board._display_state('waiting-on-owner'), 'you')
-            self.assertIsNone(board._display_state('waiting-on-j3w1'))
+            self.assertIsNone(board._display_state(f'waiting-on-{DEFAULT_OWNER}'))
 
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
@@ -1288,7 +1424,7 @@ print(json.dumps({{
                         board._analyst_progress('ws-1', evidence_dir=folder, project='os'),
                         {'analyst_round': 3, 'analyst_state': 'waiting-on-owner'},
                     )
-                    plan.write_text('Workboard: 4 / waiting-on-j3w1\n', encoding='utf-8')
+                    plan.write_text(f'Workboard: 4 / waiting-on-{DEFAULT_OWNER}\n', encoding='utf-8')
                     self.assertEqual(board._analyst_progress('ws-1', evidence_dir=folder, project='os'), {})
 
         run_agents_node(
@@ -1299,11 +1435,11 @@ try {
   globalThis.window.CEUI = { ...prevCeui, deployment: { ...prevCeui.deployment, owner: 'Alex' } };
   assert.equal(CEAgents.validateState('waiting-on-alex').st, 'you');
   assert.equal(CEAgents.validateState('waiting-on-owner').st, 'you');
-  assert.equal(CEAgents.validateState('waiting-on-j3w1').st, 'unknown');
+  assert.equal(CEAgents.validateState(DEFAULT_STATE).st, 'unknown');
 } finally {
   globalThis.window.CEUI = prevCeui;
 }
-""",
+""".replace('DEFAULT_STATE', json.dumps(f'waiting-on-{DEFAULT_OWNER}')),
         )
 
 

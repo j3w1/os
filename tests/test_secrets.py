@@ -243,7 +243,13 @@ class FixtureClient:
 s.broker_values=lambda *a,**k: {'APP_VALUE':'nonsecret'}
 s.execute('run','fixture',command=sys.argv[1:])
 '''.replace('CATALOG',repr(catalog()))
-        env={'PATH':os.environ['PATH'],'PYTHONPATH':str(pathlib.Path(s.__file__).parent)}
+        py_path = str(pathlib.Path(s.__file__).parent)
+        if os.environ.get('PYTHONPATH'):
+            py_path = os.environ['PYTHONPATH'] + os.pathsep + py_path
+        env = {'PATH': os.environ['PATH'], 'PYTHONPATH': py_path}
+        for key in ('OM_C1_SETTINGS_FILE', 'OM_SETTINGS_PATH'):
+            if key in os.environ:
+                env[key] = os.environ[key]
         for command,expected in [(['/bin/sh','-c','exit 23'],23),(['/bin/sh','-c','kill -TERM $$'],-15)]:
             result=subprocess.run([sys.executable,'-c',script,*command],env=env,capture_output=True,timeout=10)
             self.assertEqual(result.returncode,expected);self.assertEqual(result.stdout,b'')

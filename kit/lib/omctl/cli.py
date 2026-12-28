@@ -871,7 +871,25 @@ def interrupted(stream=None) -> str:
 
 
 def run(argv=None) -> int:
+    import om_settings
     argv = list(sys.argv[1:] if argv is None else argv)
+    owner_child = argv[:1] == [registry.OWNER_CHILD]
+    argv = argv[owner_child:]
+    request = None
+    at = 1 if argv[:1] == ['--json'] else 0
+    if len(argv) >= at + 3 and argv[at] == registry.FOR_REQUEST and not argv[at + 1].startswith('-'):
+        request = argv[at + 1]
+        del argv[at:at + 2]
+
+    try:
+        return _run(argv, owner_child, request)
+    except om_settings.SettingsError as error:
+        print('Refused: ' + str(error).partition('\n')[0], file=sys.stderr)
+        return 3
+
+
+def _run(argv, owner_child, request) -> int:
+    import om_settings
     role = detect_role()
     # Decided once, for each real stream. Everything below prints through these two.
     from .style import detect, problem
@@ -880,14 +898,9 @@ def run(argv=None) -> int:
     def fail(kind, message, guidance=''):
         print(problem(kind, message, guidance, err), file=sys.stderr)
 
-    owner_child = argv[:1] == [registry.OWNER_CHILD]
-    argv = argv[owner_child:]
-    request = None
-    if argv[:1] == [registry.FOR_REQUEST]:
-        if role != registry.DEV or len(argv) < 3 or argv[1].startswith('-'):
-            fail('error', 'Usage on dev: sudo ' + PROG + ' ' + registry.FOR_REQUEST_USAGE + ' COMMAND [ARGS]')
-            return 2
-        request, argv = argv[1], argv[2:]
+    if argv[:1] == [registry.FOR_REQUEST] or (request is not None and role != registry.DEV):
+        fail('error', 'Usage on dev: sudo ' + PROG + ' ' + registry.FOR_REQUEST_USAGE + ' COMMAND [ARGS]')
+        return 2
 
     if not argv:
         print(top_help(role, short=True, style=out))
@@ -977,6 +990,8 @@ def run(argv=None) -> int:
     except Refused as e:
         fail('refused', str(e))
         return 3
+    except om_settings.SettingsError:
+        raise
     except KeyboardInterrupt:
         # A person pressed Ctrl+C. One line, exit 130, never a traceback.
         print(interrupted(sys.stderr), file=sys.stderr)
