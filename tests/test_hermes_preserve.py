@@ -1011,15 +1011,17 @@ class SmallBackupTests(CopyCase):
         first = self.remote('show', 'main:payload/personal.tar.zst.age')
         self.file(self.home, 'SOUL.md', 'You are OM Hermes!\n')
         self.assertEqual(self.apply(), 0)
-        note, env = self.base / 'note', dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_LFS_SKIP_SMUDGE='1')
-        subprocess.run(['git', 'clone', '-q', str(self.bare), str(note)], check=True, env=env)
-        # Straight into the index: Git LFS would make a new pointer of the text of an older one.
-        blob = subprocess.run(['git', '-C', str(note), 'hash-object', '-w', '--stdin'], input=first, text=True, check=True,
-                              env=env, capture_output=True).stdout.strip()
-        for args in (['update-index', '--cacheinfo', '100644,' + blob + ',payload/personal.tar.zst.age'],
-                     ['-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-qm', 'an older part'],
-                     ['push', '-q', '--no-verify', 'origin', 'main']):        # the LFS hook wants objects this clone lacks
-            subprocess.run(['git', '-C', str(note), *args], check=True, env=env)
+        # Straight into the test's own remote: a clone with Git LFS would make a new pointer, or refuse an object it lacks.
+        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_INDEX_FILE=str(self.base / 'planted-index'),
+                   **{'GIT_' + who + '_' + what: 'o@x' for who in ('AUTHOR', 'COMMITTER') for what in ('NAME', 'EMAIL')})
+
+        def bare(*args, text=None):
+            return subprocess.run(['git', '--git-dir', str(self.bare), *args], input=text, text=True, check=True, env=env,
+                                  capture_output=True).stdout.strip()
+        blob = bare('hash-object', '-w', '--stdin', text=first)
+        bare('read-tree', 'main')
+        bare('update-index', '--cacheinfo', '100644,' + blob + ',payload/personal.tar.zst.age')
+        bare('update-ref', 'refs/heads/main', bare('commit-tree', bare('write-tree'), '-p', 'main', '-m', 'an older part'))
         self.assertEqual(self.remote('show', 'main:payload/personal.tar.zst.age'), first)
         self.change()
         self.assertEqual(self.apply(), 0)
