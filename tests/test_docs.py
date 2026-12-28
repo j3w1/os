@@ -438,7 +438,7 @@ class PolicyHomeTests(unittest.TestCase):
         self.assertLessEqual(len(soul), 1100)
         guide = ' '.join((ROOT / self.GUIDES[0]).read_text().split())
         for phrase in ('The Director is the Claude session of role record `director`',
-                       "reached through the registered role's verified Run", "j3w1's authenticated exact words",
+                       "reached through the registered role's verified Run", "the owner's authenticated exact words",
                        'Do not ask a "Which project or task?" card', 'original Telegram thread',
                        'labelled "OM Hermes summary"', 'reports honestly that delivery failed',
                        'Hermes executes no operation'):

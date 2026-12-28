@@ -1,4 +1,4 @@
-Work on <TASK> in /home/j3w1/dev/<REPO> or a canonical worktree created by
+Work on <TASK> in <HOME>/dev/<REPO> or a canonical worktree created by
 `omctl tasks add <PROJECT> <TASK-SLUG> [BASE] [--branch <BRANCH>] [apply]`.
 The task slug always names the directory; omit `--branch` for `agent/<TASK-SLUG>`.
 Read /etc/om/AGENTS.md and the repository instructions before changes.

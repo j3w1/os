@@ -9,7 +9,7 @@ ListenStream=@I_API@/control.sock
 Accept=no
 # The controller tells its sockets apart by name: this one is the API, @I_PREFIX@-ui.socket the private UI.
 FileDescriptorName=control
-# Anyone may connect: the owner's sessions and Orca (j3w1), OM Hermes (om-hermes) and the relay (om-telegram).
+# Anyone may connect: the owner's sessions and Orca, OM Hermes (om-hermes) and the relay (om-telegram).
 # The controller serves only the principals it classifies from the kernel's view of each peer (SO_PEERCRED,
 # its pidfd and its cgroup) and refuses every other process.
 SocketUser=root
