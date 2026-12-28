@@ -319,8 +319,8 @@ def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside):
             fields['absent'] = True
             return
         _, raw = read(path, uid)
-        if b'\r' in raw or (raw and not raw.endswith(b'\n')):
-            raise ValueError('policy file must use LF and end with a newline')
+        if b'\r' in raw:
+            raise ValueError('policy file must use LF')
         lines = raw.decode('utf-8').splitlines(keepends=True)
         if any(ln.rstrip('\r\n') == new_l for _, new_l in pairs for ln in lines):
             raise ValueError('new policy reference already present')
@@ -346,23 +346,22 @@ def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside):
         out = [repl[ln.rstrip('\r\n')] + ln[len(ln.rstrip('\r\n')):] if ln.rstrip('\r\n') in repl else ln for ln in lines]
         write(path, info, raw, ''.join(out))
         return
-    out = list(lines)
-    for i, (old_l, new_l) in enumerate(pairs):
+    text = ''.join(lines)
+    for i, (old_l, new_l) in reversed(list(enumerate(pairs))):
         if i in had:
-            if any(ln.rstrip('\r\n') == new_l for ln in out):
-                out = [(old_l + ln[len(ln.rstrip('\r\n')):]) if ln.rstrip('\r\n') == new_l else ln for ln in out]
-            elif not any(ln.rstrip('\r\n') == old_l for ln in out):
+            cur = text.splitlines(keepends=True)
+            if any(ln.rstrip('\r\n') == new_l for ln in cur):
+                text = ''.join((old_l + ln[len(ln.rstrip('\r\n')):]) if ln.rstrip('\r\n') == new_l else ln for ln in cur)
+            elif not any(ln.rstrip('\r\n') == old_l for ln in cur):
                 warn(rel)
         else:
-            cleaned = []
-            for idx, ln in enumerate(out):
-                if ln.rstrip('\r\n') == new_l:
-                    if cleaned and cleaned[-1] == '\n' and idx == len(out) - 1:
-                        cleaned.pop()
-                    continue
-                cleaned.append(ln)
-            out = cleaned
-    write(path, info, raw, ''.join(out))
+            if text == new_l + '\n':
+                text = ''
+            elif text.endswith('\n' + new_l + '\n'):
+                text = text[:-len('\n' + new_l + '\n')]
+            else:
+                text = ''.join(ln for ln in text.splitlines(keepends=True) if ln.rstrip('\r\n') != new_l)
+    write(path, info, raw, text)
 
 
 def split_codex_fence(text):

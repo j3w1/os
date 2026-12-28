@@ -18,8 +18,6 @@ import subprocess
 import sys
 import tarfile
 import time
-import urllib.error
-import urllib.request
 from zoneinfo import ZoneInfo
 
 TREE = Path(__file__).resolve().parents[1]
@@ -44,7 +42,7 @@ ROOTS = {
             'dev-update hermes hermes-boundary-probe hermes-management home-prepare orca-management owner-pts '
             'preview-local secrets telegram workspace',
     '~/.config': 'dev', '~/.cache': 'dev', '~/.local/share': 'dev browser',
-    '~/.local/state': 'dev browser', '~/Downloads': 'browser',
+    '~/.local/state': 'dev browser gd', '~/Downloads': 'browser',
 }
 USERS = ('hermes', 'telegram')
 GROUPS = (*USERS, 'admin', 'browser', 'browser-auth', 'dev-phone-client')
@@ -63,11 +61,10 @@ PROC = Path('/proc')
 SWEEPS = ('ce-monitor.service', 'ce-om-projection.service', 'ce-om-projection-inputs.service')
 OM_SWEEPS = ('om-monitor.service', 'om-projection.service', 'om-projection-inputs.service')
 HERMES_BUILD_HOSTS = (
-    'github.com', 'objects.githubusercontent.com', 'pypi.org',
-    'files.pythonhosted.org', 'registry.npmjs.org',
+    'github.com', 'objects.githubusercontent.com', 'raw.githubusercontent.com',
+    'pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org',
 )
-BACKUP_RESTART_WAIT = 20.0
-MOVE_STOP_WAIT = 60.0
+LOCK_WAIT = 15.0
 WRITABLE_MAP = {
     '.local/state/ce-dev/reports': '.local/state/om/reports',
     '.local/state/ce-gd': '.local/state/om-gd',
@@ -289,18 +286,33 @@ def unit_pairs(home):
                     for p in (path, path.with_name('om-browser')))
 
 
+def _lstat_opt(path, errors, label):
+    try:
+        return Path(path).lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        errors.append(f'Unreadable {label} {path}: {type(exc).__name__}')
+        return None
+
+
+def _dir_items(path, errors, label, pattern=None):
+    info = _lstat_opt(path, errors, label)
+    if info is None or not stat.S_ISDIR(info.st_mode):
+        return []
+    try:
+        return sorted(path.glob(pattern) if pattern else path.iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        errors.append(f'Unreadable {label} {path}: {type(exc).__name__}')
+        return []
+
+
 def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var/lib/ce-secrets-broker/pm'),
                          tg_dir=Path('/var/lib/ce-telegram'), hermes_home=Path('/home/ce-hermes')):
     """Read-only check: list discovered stored format names (never values) and stop on unknown/missing/unreadable."""
-    import om_browser_preserve
-    import om_decisions
-    import om_hermes_state
-    import om_orca_resume
-    import om_pm_preserve
-    import om_pm_store
-    import om_start_ready
-    import om_telegram_relay
-
+    import om_browser_preserve, om_decisions, om_hermes_state, om_orca_resume, om_pm_store, om_start_ready, om_telegram_relay
     errors, seen = [], []
     def load_json(path):
         try:
@@ -314,25 +326,21 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
         return doc
 
     def check_field(path, key, expected):
-        if not exists(path):
-            return
-        doc = load_json(path)
-        if doc is None:
+        if not exists(path) or (doc := load_json(path)) is None:
             return
         val = doc.get(key)
         if not isinstance(val, str) or not val:
             errors.append(f'Missing {key} in stored record {path}')
-            return
-        if val != expected:
+        elif val != expected:
             errors.append(f'Unknown {key} {val!r} in {path} (expected {expected!r})')
-            return
-        seen.append(f'{path.name}:{key}={val}')
+        else:
+            seen.append(f'{path.name}:{key}={val}')
 
     check_field(pm_dir / 'store.json', 'format', om_pm_store.FORMAT)
     check_field(pm_dir / 'backup.json', 'branch', om_pm_store.BACKUP_BRANCH)
     for rec_path, ok_kinds, ok_branch in (
         (var / 'password-manager/preservation.jsonl', {'backup', 'commit', 'import', 'restore'}, om_pm_store.BACKUP_BRANCH),
-        (var / 'browser/preservation.jsonl', {'backup', 'commit', 'import', 'restore'}, om_browser_preserve.BRANCH),
+        (var / 'browser/preservation.jsonl', {'backup', 'commit', 'headroom_notice', 'import', 'restore'}, om_browser_preserve.BRANCH),
     ):
         if not exists(rec_path):
             continue
@@ -369,25 +377,23 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
             seen.append(f'hermes:{om_hermes_state.JOBS_REVIEWED}')
         else:
             errors.append(f'Missing Hermes schedule marker {marker}')
-    resume_dir = var / 'admin/orca-resume'
-    if exists(resume_dir) and resume_dir.is_dir():
-        for wf in sorted(resume_dir.glob('win-*.json')):
-            check_field(wf, 'schema', om_orca_resume.SCHEMA)
+    for wf in _dir_items(var / 'admin/orca-resume', errors, 'stored format dir', 'win-*.json'):
+        check_field(wf, 'schema', om_orca_resume.SCHEMA)
     sr_dir = Path(home) / '.cache/ce-dev/claude-status/.start-ready'
-    if exists(sr_dir) and sr_dir.is_dir():
-        for rec in sorted((*sr_dir.glob('issue-*.json'), *sr_dir.glob('*/issue-*.json'))):
-            check_field(rec, 'schema', om_start_ready.RECORD_SCHEMA)
-    req_dir = var / 'admin/requests'
-    if exists(req_dir) and req_dir.is_dir():
-        for rf in sorted(req_dir.glob('*.json')):
-            doc = load_json(rf)
-            if doc is not None:
-                prun = (doc.get('proposer') or {}).get('run') if isinstance(doc.get('proposer'), dict) else None
-                if isinstance(prun, str) and prun.startswith(('ce-recover:', 'om-recover:')):
-                    if not om_decisions.RECOVER_RUN.fullmatch(prun):
-                        errors.append(f'Unknown recover proposer prefix in {rf}')
-                    else:
-                        seen.append(f'{rf.name}:proposer.run={prun.split(":", 1)[0]}')
+    for rec in (*_dir_items(sr_dir, errors, 'stored format dir', 'issue-*.json'),
+                *_dir_items(sr_dir, errors, 'stored format dir', '*/issue-*.json')):
+        check_field(rec, 'schema', om_start_ready.RECORD_SCHEMA)
+    for rf in _dir_items(var / 'admin/owner-requests', errors, 'stored format dir', '*.json'):
+        doc = load_json(rf)
+        if doc is not None:
+            dec = doc.get('decision') if isinstance(doc.get('decision'), dict) else {}
+            proposer = dec.get('proposer') if isinstance(dec.get('proposer'), dict) else {}
+            prun = proposer.get('run')
+            if isinstance(prun, str) and prun.startswith(('ce-recover:', 'om-recover:')):
+                if not om_decisions.RECOVER_RUN.fullmatch(prun):
+                    errors.append(f'Unknown recover proposer prefix in {rf}')
+                else:
+                    seen.append(f'{rf.name}:proposer.run={prun.split(":", 1)[0]}')
     notices = tg_dir / 'notices.json'
     if exists(notices):
         doc = load_json(notices)
@@ -406,11 +412,8 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
 def check_open_ops(var=Path('/var/lib/ce-dev')):
     """Read-only check: stop before renaming when any admin operation is open, unknown, or unreadable."""
     import om_admin_store as st
-    ops_dir = Path(var) / 'admin/ops'
-    if not exists(ops_dir) or not ops_dir.is_dir():
-        return []
     errors = []
-    for path in sorted(ops_dir.glob('op-*.json')):
+    for path in _dir_items(Path(var) / 'admin/ops', errors, 'admin ops dir', 'op-*.json'):
         if not st.OP_ID.fullmatch(path.name[:-len('.json')]):
             continue
         try:
@@ -425,24 +428,24 @@ def check_open_ops(var=Path('/var/lib/ce-dev')):
 
 
 def check_hermes_build_network(*, hermes_opt=Path('/opt/ce-hermes'), timeout=5, total_timeout=15.0):
-    """Read-only reachability check of Hermes build hosts before move; any HTTP status counts as reachable."""
+    """Read-only reachability check of Hermes build hosts via curl HEAD; any HTTP status counts as reachable."""
     if not exists(hermes_opt):
         return []
-    deadline = time.monotonic() + total_timeout
-    errors = []
+    deadline, errors = time.monotonic() + total_timeout, []
     for host in HERMES_BUILD_HOSTS:
         left = deadline - time.monotonic()
         if left <= 0:
             errors.append(f'Hermes build host unreachable ({host}): timed out')
             continue
-        req = urllib.request.Request(f'https://{host}/', method='HEAD')
         try:
-            with urllib.request.urlopen(req, timeout=min(timeout, left)):
-                pass
-        except urllib.error.HTTPError:
-            pass
-        except (urllib.error.URLError, OSError) as exc:
-            errors.append(f'Hermes build host unreachable ({host}): {exc}')
+            res = subprocess.run(
+                ['/usr/bin/curl', '-sS', '-I', '--max-time', str(timeout), '-o', '/dev/null',
+                 '-w', '%{http_code}', f'https://{host}/'],
+                env=ENV, cwd='/', timeout=min(timeout, left), capture_output=True, text=True)
+            if res.returncode != 0 or not (res.stdout.strip().isdigit() and int(res.stdout.strip()) >= 100):
+                errors.append(f'Hermes build host unreachable ({host}): curl exit {res.returncode}')
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            errors.append(f'Hermes build host unreachable ({host}): {type(exc).__name__}')
     return errors
 
 
@@ -515,35 +518,36 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
     candidates = [hp / n for n in ('.bashrc', '.profile', '.bash_profile', '.zshrc', '.gitconfig', '.gitignore', '.claude.json')]
     for d in (hp / '.local/bin', hp / '.npm-global/bin', hp / '.local/state/claude', hp / '.local/state/codex',
               hp / '.gemini/config', hp / '.junie', hp / '.config/environment.d'):
-        if d.is_dir():
-            candidates.extend(sorted(d.iterdir()))
+        candidates.extend(_dir_items(d, errors, 'settings dir'))
     cfg = hp / '.config'
-    if cfg.is_dir():
-        for c in sorted(cfg.iterdir()):
-            if c.name in SETTINGS_SKIP_CFG:
-                continue
-            if c.is_file() or c.is_symlink():
-                candidates.append(c)
-            elif c.is_dir():
-                for dp, dns, fns in os.walk(c):
-                    rel = os.path.relpath(dp, cfg)
-                    if rel.startswith('orca'):
-                        dns[:] = [d for d in dns if d in ('codex-runtime-home', 'home', 'config', 'mcp')]
-                    else:
-                        dns[:] = [d for d in dns if d not in SETTINGS_SKIP_SUB]
-                    candidates.extend(Path(dp) / fn for fn in sorted(fns))
-    if etc.is_dir():
+    def _walk_err(exc):
+        if not isinstance(exc, FileNotFoundError):
+            errors.append(f'Unreadable settings path: {exc.filename}')
+    for c in _dir_items(cfg, errors, 'settings dir'):
+        if c.name in SETTINGS_SKIP_CFG:
+            continue
+        ci = _lstat_opt(c, errors, 'settings file')
+        if ci is None:
+            continue
+        if stat.S_ISREG(ci.st_mode) or stat.S_ISLNK(ci.st_mode):
+            candidates.append(c)
+        elif stat.S_ISDIR(ci.st_mode):
+            for dp, dns, fns in os.walk(c, onerror=_walk_err):
+                rel = os.path.relpath(dp, cfg)
+                if rel.startswith('orca'):
+                    dns[:] = [d for d in dns if d in ('codex-runtime-home', 'home', 'config', 'mcp')]
+                else:
+                    dns[:] = [d for d in dns if d not in SETTINGS_SKIP_SUB]
+                candidates.extend(Path(dp) / fn for fn in sorted(fns))
+    etc_info = _lstat_opt(etc, errors, 'settings dir')
+    if etc_info is not None and stat.S_ISDIR(etc_info.st_mode):
         for name in ('passwd', 'passwd-', 'group', 'group-', 'shadow', 'shadow-', 'gshadow', 'gshadow-', 'environment'):
             candidates.append(etc / name)
         for sub in ('profile.d', 'environment.d', 'cron.d', 'logrotate.d', 'bash_completion.d'):
-            sd = etc / sub
-            if sd.is_dir():
-                candidates.extend(sorted(sd.iterdir()))
-        sd_sys = etc / 'systemd/system'
-        if sd_sys.is_dir():
-            for d in sorted(sd_sys.glob('*.d')):
-                if d.is_dir() and not d.name.startswith(('ce-', 'om-')):
-                    candidates.extend(sorted(d.iterdir()))
+            candidates.extend(_dir_items(etc / sub, errors, 'settings dir'))
+        for d in _dir_items(etc / 'systemd/system', errors, 'settings dir', '*.d'):
+            if not d.name.startswith(('ce-', 'om-')):
+                candidates.extend(_dir_items(d, errors, 'settings dir'))
     checked, used_allow = [], []
     seen = set()
     for p in candidates:
@@ -554,11 +558,14 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
         rel_etc = sp[len(str(etc)) + 1:] if sp.startswith(str(etc) + '/') else None
         if rel_etc in SETTINGS_MAY_STAY_ETC:
             continue
+        pi = _lstat_opt(p, errors, 'settings file')
+        if pi is None:
+            continue
         try:
-            if p.is_symlink():
+            if stat.S_ISLNK(pi.st_mode):
                 hit = bool(SETTINGS_OLD_RE.search(os.readlink(p)))
-            elif p.is_file():
-                if p.stat().st_size > 2_000_000 or p.name.endswith(('.jsonl', '.log', '.sqlite', '.db', '.wal', '.shm', '.png', '.jpg', '.webp', '.pyc', '.bin', '.pak')):
+            elif stat.S_ISREG(pi.st_mode):
+                if pi.st_size > 2_000_000 or p.name.endswith(('.jsonl', '.log', '.sqlite', '.db', '.wal', '.shm', '.png', '.jpg', '.webp', '.pyc', '.bin', '.pak')):
                     continue
                 hit = bool(SETTINGS_OLD_RE.search(p.read_bytes().decode('utf-8', 'ignore')))
             else:
@@ -627,16 +634,9 @@ def preflight(proof):
     tg_store = Path('/var/lib/ce-telegram')
     check(exists(tg_store) and not tg_store.is_symlink() and tg_store.is_dir(),
           'Missing /var/lib/ce-telegram store.')
-    for fmt_err in check_stored_formats(home):
-        check(False, fmt_err)
-    for op_err in check_open_ops():
-        check(False, op_err)
-    for set_err in check_settings_paths(home):
-        check(False, set_err)
-    for sp_err in check_backup_space(home):
-        check(False, sp_err)
-    for net_err in check_hermes_build_network():
-        check(False, net_err)
+    for err in (*check_stored_formats(home), *check_open_ops(), *check_settings_paths(home),
+                *check_backup_space(home), *check_hermes_build_network()):
+        check(False, err)
     previous = om_kit.installed_release(Path('/usr/local/lib/ce-dev'))
     check(previous['state'] == 'ok' and re.fullmatch(r'0\.6\.\d+', previous['version']) and
             int(previous['version'].split('.')[-1]) >= 632, 'Unrecognized starting release.')
@@ -807,21 +807,14 @@ def plan_files(state, check):
 
 
 def backup_excludes(home):
-    return {
-        '/var/cache/ce-dev', '/var/cache/ce-hermes-build',
-        str(Path(home) / '.cache/ce-dev'),
-        '/home/.ce-browser-downloads', '/usr/local/lib/ce-dev', '/opt/ce-hermes',
-    }
+    return {'/var/cache/ce-dev', '/var/cache/ce-hermes-build', str(Path(home) / '.cache/ce-dev'),
+            '/home/.ce-browser-downloads', '/usr/local/lib/ce-dev', '/opt/ce-hermes'}
 
 
 def backup_subtree_excludes(home):
-    return (
-        '/var/lib/ce-dev/rollback',
-        str(Path(home) / '.local/state/ce-dev/installers'),
-        '/var/lib/ce-dev/orca-update',
-        '/home/ce-dev-phone/store',
-        str(Path(home) / '.local/share/ce-browser/rollback'),
-    )
+    return ('/var/lib/ce-dev/rollback', str(Path(home) / '.local/state/ce-dev/installers'),
+            '/var/lib/ce-dev/orca-update', '/home/ce-dev-phone/store',
+            str(Path(home) / '.local/share/ce-browser/rollback'))
 
 
 def tar_exclude_args(home):
@@ -857,45 +850,44 @@ def check_backup_space(home, *, base=BASE, roots=None):
             '/home/ce-hermes', '/var/lib/ce-dev/hermes', '/etc/hermes',
             *(str(old) for old, _ in paths(home) if not str(old).startswith('/run/') and str(old) not in excluded),
         })
-    total = 0
-    seen_roots = []
+    total, seen_roots, errors = 0, [], []
+    def _bwalk_err(exc):
+        if not isinstance(exc, FileNotFoundError):
+            errors.append(f'Unreadable backup path: {exc.filename}')
     for key in sorted(roots):
         p = Path(key)
-        if not exists(p) or any(str(par) in seen_roots for par in p.parents):
+        if any(str(par) in seen_roots for par in p.parents):
+            continue
+        pi = _lstat_opt(p, errors, 'backup path')
+        if pi is None:
             continue
         seen_roots.append(key)
-        if p.is_file() and not p.is_symlink():
-            total += p.lstat().st_size
+        if stat.S_ISREG(pi.st_mode):
+            total += pi.st_size
             continue
-        if not p.is_dir() or p.is_symlink():
+        if not stat.S_ISDIR(pi.st_mode):
             continue
-        root_dev = p.lstat().st_dev
-        for dp, dns, fns in os.walk(p, followlinks=False):
+        root_dev = pi.st_dev
+        for dp, dns, fns in os.walk(p, followlinks=False, onerror=_bwalk_err):
             if dp in excluded or dp in subtrees:
                 dns[:] = []
                 continue
             kept = []
             for d in dns:
                 full = os.path.join(dp, d)
-                if full in excluded or full in subtrees:
-                    continue
-                try:
-                    st = os.lstat(full)
-                    if not stat.S_ISLNK(st.st_mode) and st.st_dev == root_dev:
+                if full not in excluded and full not in subtrees:
+                    st = _lstat_opt(full, errors, 'backup path')
+                    if st is not None and not stat.S_ISLNK(st.st_mode) and st.st_dev == root_dev:
                         kept.append(d)
-                except OSError:
-                    pass
             dns[:] = kept
             for fn in fns:
                 full = os.path.join(dp, fn)
-                if full in excluded or full in subtrees:
-                    continue
-                try:
-                    st = os.lstat(full)
-                    if stat.S_ISREG(st.st_mode):
+                if full not in excluded and full not in subtrees:
+                    st = _lstat_opt(full, errors, 'backup path')
+                    if st is not None and stat.S_ISREG(st.st_mode):
                         total += st.st_size
-                except OSError:
-                    pass
+    if errors:
+        return errors
     probe = base if exists(base) else base.parent
     while not exists(probe) and probe != probe.parent:
         probe = probe.parent
@@ -916,7 +908,9 @@ def verify_hermes_backup(archive, *, hermes_home=Path('/home/ce-hermes')):
     prefix = str(hermes_home).lstrip('/')
     live = {}
     total_bytes = 0
-    for dp, dns, fns in os.walk(hermes_home, followlinks=False):
+    def _hermes_walk_err(exc):
+        raise ValueError(f'Unreadable Hermes path during backup verify: {exc.filename}')
+    for dp, dns, fns in os.walk(hermes_home, followlinks=False, onerror=_hermes_walk_err):
         dns[:] = [d for d in sorted(dns) if not Path(dp, d).is_symlink()]
         for fn in sorted(fns):
             fp = Path(dp, fn)
@@ -1183,6 +1177,8 @@ def reconcile_hermes():
 
 
 def forward(state, proof):
+    require('stop' not in state.get('attempted', ()),
+            'Move already stopped services; run --back first, then start fresh.')
     if 'access' not in state['done'] and state.get('home'):
         fmt_errs = check_stored_formats(state['home'])
         require(not fmt_errs, 'Stored format precheck failed:\n' + '\n'.join(fmt_errs))
@@ -1199,89 +1195,62 @@ def forward(state, proof):
         except (FileNotFoundError, ProcessLookupError, IndexError):
             current_start = None
         require(current_start == start, 'Original SSH connection lost. Return with --back.')
-    if 'stop' not in state['done']:
-        net_errs = check_hermes_build_network()
-        require(not net_errs, 'Hermes build network precheck failed:\n' + '\n'.join(net_errs))
-    once(state, 'stop', lambda: quiesce(state))
+    net_errs = check_hermes_build_network()
+    require(not net_errs, 'Hermes build network precheck failed:\n' + '\n'.join(net_errs))
+    # Border: before `agents` (only access and stopped services touched), failure undoes itself automatically; from `agents` on, only --back.
     try:
+        once(state, 'stop', lambda: quiesce(state))
+        op_errs = check_open_ops()
+        require(not op_errs, 'Open admin operation blocks move:\n' + '\n'.join(op_errs))
         once(state, 'backup', lambda: backup(state))
-    except Exception:
-        enabled = list(state.get('enabled', ()))
-        active = list(state.get('active', ()))
-        restart_failed = []
-        if enabled:
-            try:
-                control('enable', enabled)
-            except Exception:
-                for unit in enabled:
-                    try:
-                        control('enable', [unit])
-                    except Exception as restart_exc:
-                        restart_failed.append(f'enable {unit}: {restart_exc}')
-        if active:
-            try:
-                control('start', active)
-            except Exception:
-                for unit in active:
-                    if unit_active(unit) != 'active':
-                        try:
-                            control('start', [unit])
-                        except Exception as restart_exc:
-                            restart_failed.append(f'start {unit}: {restart_exc}')
-            deadline = time.monotonic() + BACKUP_RESTART_WAIT
-            while True:
-                states = {unit: unit_active(unit) for unit in active}
-                if not any(st == 'activating' for st in states.values()) or time.monotonic() >= deadline:
-                    break
-                time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
-            for unit in active:
-                st = states[unit]
-                if st != 'active':
-                    if not any(f'start {unit}:' in item for item in restart_failed):
-                        restart_failed.append(f'start {unit}: state={st}')
-        if restart_failed:
-            print('Backup failed; could not restart stopped service(s): ' + '; '.join(restart_failed),
+    except Exception as exc:
+        try:
+            back(state)
+        except Exception as back_exc:
+            print(f'Automatic undo after early failure also failed ({back_exc}); run --back.',
                   file=sys.stderr, flush=True)
-        elif 'stop' in state['done']:
-            state['done'].remove('stop')
-        with contextlib.suppress(Exception):
-            save(state, 'forward', 'backup-failed')
+        raise exc
+    try:
+        if state.get('agent_fields'):
+            once(state, 'agents', lambda: move_agents.main(state, 'forward'))
+        for kind, old, new, number in state['accounts']:
+            once(state, kind + ':' + old, lambda: account_move(kind, old, new, number))
+        for a, b, *identity in state['moves']:
+            if identity:
+                once(state, 'move:' + a, lambda: rename(Path(a), Path(b), *identity))
+        if 'phone_store' in state and len(state['phone_store']) == 5:
+            _, om_store, saved_store, dev, ino = state['phone_store']
+            once(state, 'phone-store', lambda: rename(Path(om_store), Path(saved_store), dev, ino))
+        om_settings.load(NEW / 'settings.toml', check_machine=True)
+        for folder, old, new in state['branches']:
+            once(state, 'branch:' + folder, lambda: branch(state, folder, old, new))
+        for source in state['edits']:
+            once(state, 'edit:' + source, lambda: edit(state, source))
+        once(state, 'files', lambda: prepare_files(state))
+        require(state['approved'] == today(), 'Renew owner approval before installing.')
+        if 'download_mount' in state:
+            once(state, 'mount', lambda: control('start', [u for u in dict(state['units']).values() if u.endswith('.mount')]))
+            require(os.path.ismount(state['download_mount'][1]), 'New Downloads mount missing.')
+        once(state, 'install', lambda: install(proof))
+        if exists(Path('/etc/hermes/config.yaml')) and account('user', 'om-hermes') is not None:
+            once(state, 'hermes-config', reconcile_hermes)
+        if state.get('agent_fields'):
+            once(state, 'agent-readback', lambda: move_agents.main(state, 'installed'))
+        once(state, 'records-verify', lambda: require(records(state['home'], DATA) == state['records'],
+                                                      'Saved record count or content changed.'))
+        units = dict(state['units'])
+        once(state, 'enable', lambda: control('enable', [units[u] for u in state['enabled']]))
+        to_start = [units[u] for u in state['active']]
+        if 'om-hermes.service' in to_start and not exists(Path('/opt/om-hermes/current')):
+            to_start.remove('om-hermes.service')
+            state['hermes_deferred'] = True
+            print('Hermes: not started, rebuild owed', file=sys.stderr, flush=True)
+        once(state, 'start', lambda: control('start', to_start))
+    except Exception:
+        step = (state.get('last') or ['forward'])[0]
+        print(f'Move stopped at {step} (log: {BASE / "steps.log"}); run --back only.',
+              file=sys.stderr, flush=True)
         raise
-    if state.get('agent_fields'):
-        once(state, 'agents', lambda: move_agents.main(state, 'forward'))
-    for kind, old, new, number in state['accounts']:
-        once(state, kind + ':' + old, lambda: account_move(kind, old, new, number))
-    for a, b, *identity in state['moves']:
-        if identity:
-            once(state, 'move:' + a, lambda: rename(Path(a), Path(b), *identity))
-    if 'phone_store' in state and len(state['phone_store']) == 5:
-        _, om_store, saved_store, dev, ino = state['phone_store']
-        once(state, 'phone-store', lambda: rename(Path(om_store), Path(saved_store), dev, ino))
-    om_settings.load(NEW / 'settings.toml', check_machine=True)
-    for folder, old, new in state['branches']:
-        once(state, 'branch:' + folder, lambda: branch(state, folder, old, new))
-    for source in state['edits']:
-        once(state, 'edit:' + source, lambda: edit(state, source))
-    once(state, 'files', lambda: prepare_files(state))
-    require(state['approved'] == today(), 'Renew owner approval before installing.')
-    if 'download_mount' in state:
-        once(state, 'mount', lambda: control('start', [u for u in dict(state['units']).values() if u.endswith('.mount')]))
-        require(os.path.ismount(state['download_mount'][1]), 'New Downloads mount missing.')
-    once(state, 'install', lambda: install(proof))
-    if exists(Path('/etc/hermes/config.yaml')) and account('user', 'om-hermes') is not None:
-        once(state, 'hermes-config', reconcile_hermes)
-    if state.get('agent_fields'):
-        once(state, 'agent-readback', lambda: move_agents.main(state, 'installed'))
-    once(state, 'records-verify', lambda: require(records(state['home'], DATA) == state['records'],
-                                                  'Saved record count or content changed.'))
-    units = dict(state['units'])
-    once(state, 'enable', lambda: control('enable', [units[u] for u in state['enabled']]))
-    to_start = [units[u] for u in state['active']]
-    if 'om-hermes.service' in to_start and not exists(Path('/opt/om-hermes/current')):
-        to_start.remove('om-hermes.service')
-        state['hermes_deferred'] = True
-        print('Hermes: not started, rebuild owed', file=sys.stderr, flush=True)
-    once(state, 'start', lambda: control('start', to_start))
     save(state, 'forward', 'done')
     if state.get('hermes_deferred'):
         print('Hermes: not started, rebuild owed', flush=True)
@@ -1538,7 +1507,7 @@ def open_writers(roots):
     return hits
 
 
-def back_preflight(state, attempted, *, stopped_move=False):
+def back_preflight(state, attempted):
     errors = []
     done = set(state.get('done', ()))
     need_restore = ('files' in attempted or 'install' in attempted
@@ -1621,10 +1590,8 @@ def back_preflight(state, attempted, *, stopped_move=False):
             path = Path(dest)
             if exists(path) and not om_kit._owned(path, False):
                 errors.append(f'Unsafe new configuration during reversal: {dest}')
-    header = ('Rollback preflight refused. The running rename was stopped; repeat the first command to continue, '
-              'or fix the cause and repeat --back:\n'
-              if stopped_move else 'Rollback preflight refused (nothing changed):\n')
-    require(not errors, header + '\n'.join(dict.fromkeys(errors)))
+    require(not errors, 'Rollback preflight refused (nothing changed); repair this, then repeat --back:\n'
+            + '\n'.join(dict.fromkeys(errors)))
 
 
 def unit_active(unit):
@@ -1814,16 +1781,24 @@ def today():
     return datetime.datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
 
 
-def _stop_live_move():
-    if unit_active('os-layout-move.service') not in ('active', 'activating', 'deactivating'):
-        return False
-    control('stop', ['os-layout-move.service'])
-    deadline = time.monotonic() + MOVE_STOP_WAIT
-    while unit_active('os-layout-move.service') in ('active', 'activating', 'deactivating'):
-        if time.monotonic() >= deadline:
-            raise ValueError('The rename service did not stop in time; nothing was changed.')
-        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
-    return True
+def _check_back_idle():
+    busy = ('active', 'activating', 'deactivating')
+    require(unit_active('os-layout-back.service') not in busy,
+            'Undo of the rename is already running; follow with: journalctl -u os-layout-back -f')
+    require(unit_active('os-layout-move.service') not in busy,
+            'Rename is still running; nothing changed. Stop it with `sudo systemctl stop os-layout-move.service`, then run --back.')
+
+
+def _acquire_lock(fd, wait=False):
+    deadline = time.monotonic() + (LOCK_WAIT if wait else 0.0)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if not wait or time.monotonic() >= deadline:
+                raise ValueError('Another rename or undo operation is already running; nothing was changed.') from None
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
 
 def main():
@@ -1837,18 +1812,12 @@ def main():
     os.umask(0o077)
     os.chdir('/')
     proof = identity()
-    stopped_move = False
     if args.back:
-        require(unit_active('os-layout-back.service') not in ('active', 'activating', 'deactivating'),
-                'Undo of the rename is already running; follow with: journalctl -u os-layout-back -f')
-        stopped_move = _stop_live_move()
+        _check_back_idle()
     with contextlib.ExitStack() as stack:
         lock = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, lock)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError('Another rename or undo operation is already running; nothing was changed.') from None
+        _acquire_lock(lock, wait=(args.resume or args.back_run))
         hold()
         if exists(JOURNAL):
             state = json.loads(JOURNAL.read_bytes())
@@ -1857,18 +1826,25 @@ def main():
             require(not (args.back or args.back_run or args.prove_access or args.resume), 'No move in progress.')
             state = preflight(proof)
         if args.back:
-            require(unit_active('os-layout-back.service') not in ('active', 'activating', 'deactivating'),
-                    'Undo of the rename is already running; follow with: journalctl -u os-layout-back -f')
-            back_preflight(state, set(state.get('reversing', state.get('attempted', ()))), stopped_move=stopped_move)
+            _check_back_idle()
+            back_preflight(state, set(state.get('reversing', state.get('attempted', ()))))
+            if 'reversing' not in state:
+                state['reversing'] = list(state.get('attempted', ()))
+                save(state, 'back', 'reserved')
             fcntl.flock(lock, fcntl.LOCK_UN)
-            run('systemd-run', '--collect', '--unit=os-layout-back', '--property=Type=exec',
-                '/usr/bin/python3', '-IB', TREE / 'tools/move-layout.py', '--back-run')
+            try:
+                run('systemd-run', '--collect', '--unit=os-layout-back', '--property=Type=exec',
+                    '/usr/bin/python3', '-IB', TREE / 'tools/move-layout.py', '--back-run')
+            except Exception as exc:
+                raise ValueError(f'Undo is reserved in move.json, but os-layout-back.service failed to start ({exc}); repeat --back.') from None
             print('Undo of the rename started in os-layout-back.service; follow with: journalctl -u os-layout-back -f')
             return
         if args.back_run:
             back(state)
             return
         require('reversing' not in state, 'Finish --back first.')
+        require('stop' not in state.get('attempted', ()),
+                'Move already stopped services; run --back first, then start fresh.')
         if args.resume:
             require(state.get('approved') == today(), 'Owner approval must be renewed today.')
             forward(state, proof)

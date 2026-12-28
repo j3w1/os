@@ -157,33 +157,43 @@ first. Keep every other update and configuration writer stopped until verificati
    contents before executing anything. Confirm the installed release has a clean
    integrity report, the independent backup has been read back, and there are no open
    protected cards (`ce-devctl tasks needs-you`) and no open operations
-   (`ce-devctl host admin ops`) before starting. Pre-move finished operation results
+   (`omctl tasks needs-you`) and no open or unknown admin operation
+   (`sudo omctl host admin ops`) before starting. Pre-move finished operation results
    remain in `/var/lib/private/ce-govx` (not moved; finished operations keep their
    recorded state without needing that folder) and are removed only during
    post-acceptance cleanup, not by the mover.
-2. From the owner's original SSH session, run the first command below. Review the
+2. From the owner's original SSH session, run the move command below. Review the
    commit against the approval. The move records its plan, saves the original SSH
    configuration, stages the new access files and pauses for a fresh login. Check the
    service log and the last completed step before continuing.
+
+```bash
+sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
+```
+
 3. From a second, newly authenticated SSH connection without multiplexing, run the
-   second command. It proves the login and sudo before retiring either original
-   policy. The service stops managed services and the downloads mount, verifies the
-   post-quiesce backup (measuring its duration separately — including the full stopped
-   Hermes state in `/var/lib/os-move/before.tar`, which requires free space on `/var`
-   and stays untouched until the undo of the rename is closed and `/var/lib/os-move` is removed
-   after a clean readback; five exact heavy subtrees
-   that come back by renaming — rollback snapshots, tool installers, Orca update
-   staging, the phone image store, and old browser rollback versions — are listed
-   with their sizes before the stop and left out of the tar copy), renames the
-   layout, moves the old phone image store aside to `/home/om-phone/.os-before-phone-store`
-   (removed only together with `/usr/local/lib/.os-before-move` and
-   `/opt/.os-before-hermes` after the rename is accepted; the phone loads its
-   pinned-digest image on first start while keeping existing Android data and ADB
-   keys), installs the verified release and starts services. Unit-derived Watch alert
-   keys (`dev/failed-unit:om-*` and `service:om-*`) follow the new unit names, so a
-   pre-move open unit alert can notify once under the new unit key after cutover. The
-   command returning only proves dispatch. Inspect `/var/lib/os-move/steps.log` and
-   `journalctl -u os-layout-move`.
+   access-proof command below. It proves the login and sudo before retiring either original
+   policy. The service stops managed services and the downloads mount, rechecks for open
+   admin operations, verifies the post-quiesce backup (measuring its duration separately —
+   including the full stopped Hermes state in `/var/lib/os-move/before.tar`, which requires
+   free space on `/var` and stays untouched until the undo of the rename is closed and
+   `/var/lib/os-move` is removed after a clean readback; five exact heavy subtrees that come
+   back by renaming — rollback snapshots, tool installers, Orca update staging, the phone
+   image store, and old browser rollback versions — are listed with their sizes before the
+   stop and left out of the tar copy), renames the layout, moves the old phone image store
+   aside to `/home/om-phone/.os-before-phone-store` (removed only together with
+   `/usr/local/lib/.os-before-move` and `/opt/.os-before-hermes` after the rename is
+   accepted; the phone loads its pinned-digest image on first start while keeping existing
+   Android data and ADB keys), installs the verified release and starts services.
+   Unit-derived Watch alert keys (`dev/failed-unit:om-*` and `service:om-*`) follow the new
+   unit names, so a pre-move open unit alert can notify once under the new unit key after
+   cutover. The command returning only proves dispatch. Inspect `/var/lib/os-move/steps.log`
+   and `journalctl -u os-layout-move -f`.
+
+```bash
+sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --prove-access
+```
+
 4. **Hermes rebuild and readback (same window, while `--back` stays open).** The
    previous Hermes runtime folder is moved aside to `/opt/.os-before-hermes` while
    its build cache moves in place to `/var/cache/om-hermes-build`, so the installer
@@ -207,24 +217,28 @@ first. Keep every other update and configuration writer stopped until verificati
 sudo python3 -IB -c "import json, pathlib, sys; sys.path.insert(0, '/usr/local/lib/om/lib'); import om_hermes_paths as hp, om_hermes_update as upd; print(upd.stage(hp.pin_of(json.loads(pathlib.Path('/usr/local/lib/om/templates/toolchain.json').read_text()))))"
 ```
 
-```bash
-sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
-sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --prove-access
-```
-
-After an interruption, keep the same verified tree, journal and backup. Repeat
-the first command to continue. If the original login is lost, the old or new
-policy fails, a record differs, or the installed identity or integrity check
-fails, keep services and seats offline. Use the independent console or original
-SSH session to start the undo of the rename with
+One way forward, one way back: before the first step that changes anything beyond
+access and stopped services (that is, before `agents`), a failure in `quiesce`,
+post-quiesce open-op check, or `backup` undoes itself automatically; from `agents`
+on, a move is never continued after services stop — only `--back`, then a fresh
+start. Before services stop, keep the same verified tree and repeat
+`sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py` (or `--prove-access`).
+If the original login is lost, the old or new policy fails, a record differs, or
+the installed identity or integrity check fails, keep services and seats offline.
+If `os-layout-move.service` is still running, stop it first with
+`sudo systemctl stop os-layout-move.service`, then use the independent console or
+original SSH session to start the undo of the rename with
 `sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --back`.
-It stops `os-layout-move.service` first if still running, checks the reversal
-plan synchronously, runs the undo of the rename in its own `os-layout-back.service`
-from `/var/lib/os-move/tree` (even if `/usr/local/lib/om` is damaged or missing),
-and prints `journalctl -u os-layout-back -f`. A duplicate `--back` while the undo
-is running is refused in one sentence; after an interruption, repeat the exact same
-`--back` command to continue cleanly from `move.json`. Keep the backup and log for
-diagnosis. Confirm the original release identity and integrity before resuming work.
+It refuses while `os-layout-move.service` is active, checks the reversal plan
+synchronously, reserves `reversing` in `move.json` under lock, runs the undo of
+the rename in its own `os-layout-back.service` from `/var/lib/os-move/tree` (even
+if `/usr/local/lib/om` is damaged or missing), and prints
+`journalctl -u os-layout-back -f`. A duplicate `--back` while the undo is running
+is refused in one sentence; `--back` works from every stop, also when `--back`
+itself was broken off (power, reboot, kill), any number of times — repeat the
+exact same `--back` command to continue cleanly from `move.json`. Keep the backup
+and log for diagnosis. Confirm the original release identity and integrity before
+resuming work.
 
 After a completed move, compare the installed commit and tree with the release,
 run `sudo omctl host update integrity`, check the active units and mount, then

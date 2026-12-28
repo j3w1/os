@@ -713,9 +713,13 @@ def build(pin: dict) -> pathlib.Path:
     hp.RELEASES.mkdir(parents=True, exist_ok=True, mode=0o755)
     _root_owned(hp.ROOT, directory=True)
     _root_owned(hp.RELEASES, directory=True)
+    hp.ROOT.chmod(0o755)
+    hp.RELEASES.chmod(0o755)
     hp.BUILD_CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    hp.BUILD_CACHE.chmod(0o700)
     os.chown(hp.BUILD_CACHE, *ids)
     release.mkdir(mode=0o755)
+    release.chmod(0o755)
     os.chown(release, *ids)
     try:
         echo('Building Hermes ' + hp.display(pin) + ' in a sandbox at ' + str(release) + ' ...')

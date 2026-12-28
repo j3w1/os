@@ -3274,12 +3274,13 @@ class MoveTests(unittest.TestCase):
         import om_owner_requests as reqs
         store = ast.Store(var / 'admin', sub / 'anchor/instance')
         store.init()
+        rec_effect = dec.confirm_row('dev.reboot', {})[1]
         rec_decision = {
-            'type': 'confirm', 'capability': 'host.orca.start', 'args': {},
-            'effect': 'Start Orca', 'reason': 'Recovery card test',
+            'type': 'confirm', 'capability': 'dev.reboot', 'args': {},
+            'effect': rec_effect, 'reason': 'Recovery card test',
             'proposer': {'role': dec.RECOVER_PROPOSER, 'project': 'os', 'run': 'ce-recover:0123456789abcdef',
                          'terminal': 'telegram-relay', 'worktree': 'none'},
-            'binding': {}, 'plan_digest': 'a' * 64,
+            'binding': {}, 'plan_digest': 'sha256:' + 'a' * 64,
         }
         dec.validate(rec_decision)
         created_req = reqs.Requests(store, clock=lambda: 1790000000).create(
@@ -3582,6 +3583,7 @@ class MoveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
             m.verify_hermes_backup(good_tar, hermes_home=hermes)
         # 3) Rule A3: forward() runs ordinary back(state) automatically when backup() fails after quiesce().
+        import json
         calls = []
         state = dict(
             commit='a' * 40, home=str(home), owner='demo',
@@ -4196,6 +4198,7 @@ class MoveTests(unittest.TestCase):
         self.assertNotIn('continue', msg4.lower())
 
     def test_a6_3_hermes_build_sets_0755_parents_and_0700_cache_under_umask_077(self):
+        import json
         import os
         import shutil
         import stat
@@ -4206,10 +4209,7 @@ class MoveTests(unittest.TestCase):
         opt_root = sub / 'opt/om-hermes'
         releases = opt_root / 'releases'
         cache = sub / 'var/cache/om-hermes-build'
-        pin = {
-            'repo': 'NousResearch/hermes-agent', 'version': '0.9.9',
-            'tag': 'v0.9.9', 'commit': 'a' * 40, 'python': '3.12',
-        }
+        pin = hp.pin_of(json.loads((ROOT / 'kit/templates/toolchain.json').read_text(encoding='utf-8')))
         old_umask = os.umask(0o077)
         try:
             def run_build_once():
@@ -4279,12 +4279,10 @@ class MoveTests(unittest.TestCase):
                 claude_dir.mkdir(parents=True)
                 # Also create minimal required claude settings.json for plan/forward/back.
                 s_path = claude_dir / 'settings.json'
+                old_h = ma.old_hooks()
                 s_path.write_text(json.dumps({
                     'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')},
-                    'hooks': {'PreToolUse': [{'matcher': 'AskUserQuestion', 'hooks': [
-                        {'type': 'command', 'command': ma.old_hooks()[0]},
-                        {'type': 'command', 'command': ma.old_hooks()[1]},
-                    ]}]},
+                    'hooks': {'PreToolUse': [old_h[0], old_h[len(old_h) // 2]]},
                 }) + '\n')
                 c_path = claude_dir / 'CLAUDE.md'
                 c_path.write_bytes(orig_text.encode('utf-8'))
