@@ -14402,7 +14402,7 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
     import om_orca_resume as resume
     import om_pod_reads
     import om_seat_report as sr
-    from om_admin_fam_pod import terminal_inventory_snapshot
+    from om_admin_fam_pod import terminal_inventory_snapshot, worktree_inventory_snapshot
     from om_roles_thin import RoleProblem, _reopened_provider
 
     guard = sr._NativeGuard(native)
@@ -14447,6 +14447,11 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
     by_run, claims, seats, found = collections.defaultdict(list), collections.defaultdict(set), [], {}
     for row in rows:
         by_run[row.run or object()].append(row)
+    worktrees = None
+    if any(len(jobs) > 1 for jobs in by_run.values()):
+        wts, wt_rt, _ = worktree_inventory_snapshot(guard)
+        if wts is not None and wt_rt == runtime:
+            worktrees = wts
     unproved = (RoleProblem, Refused, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
     for run_id, jobs in by_run.items():
         for job in jobs:
@@ -14456,7 +14461,7 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
             continue
         try:
             run = sr._read_run(guard, run_id, runtime, {})
-            row, home = _coordinator_home(jobs, run_id, run['coordinator_handle'])
+            row, home = _coordinator_home(jobs, run_id, run['coordinator_handle'], worktrees=worktrees)
         except unproved as error:
             record_skip(jobs[0], f'error:{type(error).__name__}')
             continue
@@ -15364,7 +15369,20 @@ def recorded_coordinator_homes(project, run_id, holder) -> dict:
     return found
 
 
-def _coordinator_home(jobs, run_id, holder):
+def _norm_branch(branch):
+    return branch.removeprefix('refs/heads/') if isinstance(branch, str) and branch else None
+
+
+def _worktree_live_branch(worktrees, home):
+    if not worktrees or not home:
+        return None
+    home_norm = os.path.normpath(home)
+    matched = [w for w in worktrees if w.get('host_id') == 'local' and not w.get('is_archived')
+               and os.path.normpath(w.get('path') or '') == home_norm]
+    return matched[0].get('branch') if len(matched) == 1 else None
+
+
+def _coordinator_home(jobs, run_id, holder, *, worktrees=None):
     """(the job this coordinator is brought back for, its folder). One Run is one coordinator, however many jobs it holds.
 
     The launch record of the exact tab that the Run names says where the coordinator lives: a job may name another folder.
@@ -15381,13 +15399,19 @@ def _coordinator_home(jobs, run_id, holder):
     if len(found) > 1:
         raise _hold_seat('coordinator_home_ambiguous', 'Launch records of this Run name several folders: ' + ', '.join(sorted(found)))
     home, started_for = next(iter(found.items()), (jobs[0].worktree, None))
-    return coordinator_first_job(jobs, home, started_for), home
+    return coordinator_first_job(jobs, home, started_for, branch=_worktree_live_branch(worktrees, home)), home
 
 
-def coordinator_first_job(jobs, home, started_for):
-    """The job a coordinator with several is named by: the one it was started for, else the one of its folder."""
-    return next((row for row in jobs if row.objective == started_for), None) or next(
-        (row for row in jobs if os.path.normpath(row.worktree or '') == home), jobs[0])
+def coordinator_first_job(jobs, home, started_for, *, branch=None):
+    """The job a coordinator with several is named by: the one matching its folder's live branch, else started_for, else one in its folder."""
+    home_norm = os.path.normpath(home) if home else None
+    in_home = [row for row in jobs if home_norm and os.path.normpath(row.worktree or '') == home_norm]
+    live_branch = _norm_branch(branch)
+    if live_branch and in_home:
+        on_branch = [row for row in in_home if _norm_branch(row.branch) == live_branch]
+        if on_branch:
+            return next((row for row in on_branch if row.objective == started_for), on_branch[0])
+    return next((row for row in jobs if row.objective == started_for), None) or (in_home[0] if in_home else jobs[0])
 
 
 def recover_restored_coordinators(native, *, effect_check=None, on_item=None, begun=(), note_begun=None,
@@ -15446,7 +15470,8 @@ def recover_restored_coordinators(native, *, effect_check=None, on_item=None, be
         if jobs[0].problem is None and jobs[0].run:
             try:
                 seat.run = sr._read_run(sr._NativeGuard(seat.native), jobs[0].run, runtime, {})
-                seat.row, seat.home = _coordinator_home(jobs, jobs[0].run, seat.run.get('coordinator_handle'))
+                seat.row, seat.home = _coordinator_home(
+                    jobs, jobs[0].run, seat.run.get('coordinator_handle'), worktrees=worktrees)
             except (RoleProblem, om_admin.Refusal, Refused, OSError, ValueError, KeyError, TypeError,
                     subprocess.TimeoutExpired) as held:
                 seat.problem = held     # It holds this seat when its turn comes, never the others.
@@ -15969,6 +15994,42 @@ def _analyst_current_session_matches(binding, process, record):
     )
 
 
+_ANALYST_RESUME_WAIT_S = 15.0
+_ANALYST_RESUME_STEP_S = 1.0
+_ANALYST_RESUME_RETRY_CODES = frozenset(('shell_not_idle', 'terminal_list_incomplete'))
+
+
+def _analyst_attempt_stage(workspace_id):
+    try:
+        with _analyst_workspace_lock(workspace_id, create=False) as fd:
+            attempt = _read_analyst_attempt(fd)
+    except (OSError, ValueError, Refused):
+        return None
+    if not isinstance(attempt, dict) or attempt.get('kind') != 'fence_in_place':
+        return None
+    return attempt.get('stage')
+
+
+def _analyst_resume_retryable(result, workspace_id):
+    if not result or result.get('ok') is True:
+        return False
+    items = result.get('items') or ()
+    errors = result.get('errors') or ()
+    if len(items) == 1 and not errors:
+        item = items[0]
+        if item.get('status') != 'held' or not item.get('waiting'):
+            return False
+        code = item.get('code')
+        if code == 'analyst_attempt_pending':
+            return _analyst_attempt_stage(workspace_id) == 'exiting'
+        return (code in _ANALYST_RESUME_RETRY_CODES
+                or code == 'analyst_session_live'
+                and 'Orca still lists a session' in (item.get('message') or ''))
+    if not items and len(errors) == 1:
+        return errors[0].get('code') == 'terminal_list_incomplete'
+    return False
+
+
 def _resume_live_analyst_pane(selector, route, *, repo, task, scope, native=None):
     """Bring this Analyst back by the one way: take the tab where it runs, or start it when it sleeps or is gone."""
     if not selector.startswith('id:'):
@@ -15993,7 +16054,15 @@ def _resume_live_analyst_pane(selector, route, *, repo, task, scope, native=None
         worktree=root, run_id=prior['run'], workspace_selector=selector,
         workspace_instance_id=fp['workspace_instance_id'],
     )
-    result = _try_auto_relink_analyst(native, fp['workspace_instance_id'], expected_record=prior, live_only=False)
+    deadline = time.monotonic() + _ANALYST_RESUME_WAIT_S
+    while True:
+        result = _try_auto_relink_analyst(native, fp['workspace_instance_id'], expected_record=prior, live_only=False)
+        if not _analyst_resume_retryable(result, fp['workspace_id']):
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(_ANALYST_RESUME_STEP_S, remaining))
     if not result or result.get('ok') is not True or len(result.get('items', ())) != 1:
         if result:
             failures = [item for item in result.get('items', ()) if item.get('status') == 'held']

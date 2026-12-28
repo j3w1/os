@@ -1982,6 +1982,12 @@ processes needed to rule out another copy of the conversation. The new tab check
 `analyst_session_live` names unreadable processes, save remote work, end the SSH login and repeat
 the command. Running recovery as root still leaves the new tab running as the owner.
 
+The command waits up to 15 seconds for an old session to finish exiting or Orca's tab list to settle
+before starting the new session, so one run may take up to about 30 seconds. If
+`analyst_attempt_pending` or `terminal_list_incomplete` still appears after that, check the Analyst
+tab to confirm the old session has exited and no new session is already starting, then repeat the
+command once it settles.
+
 An idle shell in a separate tab stays open during recovery when its prompt is empty and it has
 no agent, Run or child process. Inspect any tab named in a refusal. In Claude, leave the input
 box visible and empty. A page title in the permissions footer is fine. Save drafts before retrying.

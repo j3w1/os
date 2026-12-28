@@ -114,6 +114,21 @@ class OneRunOneSeatTests(CoordinatorDesk):
         self.job('another-job', folder='another-job')
         self.assertEqual(self.saved(), [(OLD, 'issue-1166', str(self.worktree), SESSION)])
 
+    def test_sealed_evidence_saves_the_job_matching_the_live_worktree_branch(self):
+        self.seated()
+        self.job('job-two')
+        real_orca = self.desk.orca
+
+        def on_second_branch(*words, **options):
+            reply = real_orca(*words, **options)
+            if words[:2] == ('worktree', 'list'):
+                for tree in (reply.get('result') or {}).get('worktrees') or ():
+                    tree['branch'] = 'refs/heads/orca/job-two'
+            return reply
+
+        self.desk.orca = on_second_branch
+        self.assertEqual(self.saved(), [(OLD, 'job-two', str(self.worktree), SESSION)])
+
     def test_a_second_live_tab_with_a_launch_record_of_the_run_saves_neither(self):
         self.seated()
         self.job('job-two')
@@ -216,6 +231,38 @@ class OneRunOneSeatTests(CoordinatorDesk):
         self.job('job-two', folder='job-two')
         out, item = self.recover()
         self.assertBackOnce(out, item, 'job-two')
+        self.assertIn('pod resume --objective job-two', json.dumps(self.desk.sent()))
+        self.assertNotIn('pod resume --objective issue-1166', json.dumps(self.desk.sent()))
+
+    def test_recovery_resumes_the_job_matching_the_worktree_branch_and_keeps_the_other_open(self):
+        self.restored()
+        self.job('job-two')
+        real_orca = self.desk.orca
+
+        def on_second_branch(*words, **options):
+            reply = real_orca(*words, **options)
+            if words[:2] == ('worktree', 'list'):
+                for tree in (reply.get('result') or {}).get('worktrees') or ():
+                    tree['branch'] = 'refs/heads/orca/job-two'
+            elif words[:2] == ('worktree', 'show'):
+                tree = (reply.get('result') or {}).get('worktree')
+                if isinstance(tree, dict):
+                    tree['branch'] = 'refs/heads/orca/job-two'
+            return reply
+
+        self.desk.orca = on_second_branch
+        out, item = self.recover()
+        import om_roles_thin as roles
+        self.assertEqual({key: item.get(key) for key in ('status', 'code', 'fenced', 'associated')},
+                         {'status': 'back', 'code': 'fenced_in_place', 'fenced': True, 'associated': True}, item)
+        self.assertEqual(self.desk.runs[RUN]['coordinator_handle'], item['handle'])
+        self.assertIn(item['handle'], roles.run_coordinator_handles(RUN))
+        receipt = roles.read_status_file(cl.coordinator_status_path(self.worktree, item['handle']))
+        self.assertEqual((receipt['provider_session'], receipt['objective'], receipt['run']), (SESSION, 'job-two', RUN))
+        self.assertEqual((item['handle'], item['worktree'], len(out['items'])), (PANE, str(self.worktree), 1))
+        self.assertEqual(item.get('same_seat'), ['issue-1166'])
+        self.assertEqual((self.created(), list(self.desk.panes)), ([], [PANE]))
+        self.assertEqual(item['objective'], 'job-two')
         self.assertIn('pod resume --objective job-two', json.dumps(self.desk.sent()))
         self.assertNotIn('pod resume --objective issue-1166', json.dumps(self.desk.sent()))
 

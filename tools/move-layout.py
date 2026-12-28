@@ -694,14 +694,7 @@ def prepare_files(state):
 
 
 def compatibility():
-    # The neighbour still consumes these paths after a reboot.
-    if (NEW / 'neighbour.json').exists():
-        OLD.mkdir(mode=0o755, exist_ok=True)
-        checked_dir(OLD)
-        name = OLD / 'neighbour.json'
-        if not exists(name):
-            name.symlink_to(NEW / name.name)
-        require(name.is_symlink() and name.resolve() == NEW / name.name, 'Unexpected neighbour path.')
+    # The neighbour still consumes /run/ce-secrets after a reboot.
     config = Path('/etc/tmpfiles.d/om-neighbour.conf')
     om_manage.atomic(config, 'L /run/ce-secrets - - - - /run/om-secrets\n', 0o644)
     run('systemd-tmpfiles', '--create', config)
@@ -1110,13 +1103,9 @@ def back(state):
             require(not os.path.ismount(state['download_mount'][1]), 'New Downloads mount is still busy.')
         once(state, 'back-mount', stop_new_mount)
     if 'compatibility' in attempted:
-        for link, target in ((OLD / 'neighbour.json', NEW / 'neighbour.json'),
-                             (Path('/run/ce-secrets'), Path('/run/om-secrets'))):
-            if link.is_symlink() and os.readlink(link) == str(target):
-                link.unlink()
-        if exists(OLD) and exists(NEW):
-            with contextlib.suppress(OSError):
-                OLD.rmdir()
+        link = Path('/run/ce-secrets')
+        if link.is_symlink() and os.readlink(link) == '/run/om-secrets':
+            link.unlink()
         Path('/etc/tmpfiles.d/om-neighbour.conf').unlink(missing_ok=True)
     moved_dirs = tuple(b for _, b, *_ in state['moves'])
     if 'files' in attempted or 'install' in attempted:

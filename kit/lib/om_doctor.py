@@ -20,7 +20,8 @@ import socket
 
 import om_projects
 from om_agent import ACCEPTANCE, EXPECTED_TEST_CHECKS, source_hashes
-from om_core import (DEV_HOST, DEV_VCPU, CLAUDE_TMP_BASE, edge_summary, edge_call, EDGE_SSH, ORCA_ROOT, HOME, LOCAL_REG, as_owner, boot_id, REPO, capture, inspectable,
+from om_core import (DEV_HOST, DEV_VCPU, CLAUDE_TMP_BASE, edge_summary, edge_call, EDGE_SSH,
+                     edge_ssh_unavailable_for_root, ORCA_ROOT, HOME, LOCAL_REG, as_owner, boot_id, REPO, capture, inspectable,
                      iso_now, name, local_time, records, utc_parse)
 from om_firewall import table as firewall_table, violations as firewall_violations
 from om_tailnet import INGRESS
@@ -576,14 +577,18 @@ def check_rows(*, monitor=False, full=False, auth=False, edge=False):
     if auth:
         for row in auth_rows(): add(*row)
     if edge:
-        try:
-            summary = edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))
-        except (OSError, ValueError):
-            add('WARN', 'edge:reachable', 'the gateway did not answer')
+        reason = edge_ssh_unavailable_for_root('omctl host check --edge')
+        if reason:
+            add('NOT_TESTED', 'edge:reachable', reason)
         else:
-            for check, code in summary['checks'].items():
-                add('NOT_TESTED' if code is None else 'WARN' if code else 'PASS', 'edge:'+check,
-                    'unknown' if code is None else 'failed' if code else 'passed')
+            try:
+                summary = edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))
+            except (OSError, ValueError):
+                add('WARN', 'edge:reachable', 'the gateway did not answer')
+            else:
+                for check, code in summary['checks'].items():
+                    add('NOT_TESTED' if code is None else 'WARN' if code else 'PASS', 'edge:'+check,
+                        'unknown' if code is None else 'failed' if code else 'passed')
     if full:
         rc,_=capture(['curl','--fail','--silent','--max-time','15','--output','/dev/null','https://archlinux.org'])
         test(rc==0,'https-egress','Arch HTTPS probe','WARN')

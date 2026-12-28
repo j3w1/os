@@ -4981,6 +4981,42 @@ class Service:
                 raise Unavailable(str(error)) from error
             return run
 
+        answer_run_fn = resolve_answer_run
+        pod_card = req.get('pod_card')
+        if isinstance(pod_card, dict) and 'append_options' not in req:
+            def resolve_pod_answer_run():
+                from om_pod_reads import NAME as POD_NAME, RUN as POD_RUN
+
+                objective = pod_card.get('objective')
+                card_kind = 'pod-scope' if pod_card.get('kind') == 'scope' else 'review-cap'
+                if not isinstance(objective, str) or not POD_NAME.fullmatch(objective):
+                    raise Refused('Pod card objective name is missing or invalid; nothing was saved or sent.')
+                observer = native if project == 'os' else self._native(project)
+                try:
+                    objective_status = observer.pod_objective(objective, timeout=15, local=True)
+                except (OSError, ValueError, Refused, Unavailable, TimeoutError, AttributeError):
+                    objective_status = None
+                valid_open = (isinstance(objective_status, dict)
+                              and objective_status.get('objective') == objective
+                              and objective_status.get('state') == 'open')
+                job_run = objective_status.get('run') if valid_open else None
+                if not isinstance(job_run, str) or not POD_RUN.fullmatch(job_run):
+                    raise Refused(
+                        f"Could not read an open job Run from Pod for {objective}; no {card_kind} card was saved or sent. "
+                        'Confirm the objective is open with a recorded Run and ask from its coordinator seat.'
+                    )
+                resolved_run = resolve_answer_run()
+                if resolved_run != job_run:
+                    held = resolved_run or 'no Run'
+                    raise Refused(
+                        f"Ask {card_kind} for {objective} from its coordinator seat holding {job_run} "
+                        f'(this seat holds {held}); mail that coordinator to run omctl tasks ask. '
+                        'Nothing was saved or sent.'
+                    )
+                return resolved_run
+
+            answer_run_fn = resolve_pod_answer_run
+
         candidate = _role_seat_for_path(sender, project)
         role_seat_stamp = (lambda src: {'role': candidate[0], 'project': candidate[1]}
                            if candidate and _verified_role_record_locked(self.admin.store, *candidate, sender, src.get('answer_run')) else None)
@@ -5012,7 +5048,7 @@ class Service:
                                            parts=req['parts'] if 'parts' in req else _UNSET,
                                            new_question=req.get('new_question', False),
                                            expires_in_s=expiry, epoch=epoch, _before_write=still_running,
-                                           _answer_run=resolve_answer_run, _role_seat_stamp=role_seat_stamp,
+                                           _answer_run=answer_run_fn, _role_seat_stamp=role_seat_stamp,
                                            _prior_ingress=self._read_ingress, _prior_out=prior_out,
                                            _on_create=created, _retry_only=req.get('retry_only', False),
                                            _pod_card=req.get('pod_card'), _afk=req.get('afk'))

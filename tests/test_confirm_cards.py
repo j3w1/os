@@ -3611,6 +3611,85 @@ class DrainCardTests(CardCase):
         census_plain = run_census(proc_plain, {4242, 4243, 4250, 4260})
         self.assertEqual(census_plain['tty_sessions'], 3)
 
+    def test_antigravity_command_terminals_count_to_their_tab_only_with_an_unbroken_chain_154(self):
+        """Process chains as seen on a live server (names, sessions and terminals; numbers shortened).
+
+        Each case runs the real process census and then the whole count before a stop, with two awake tabs:
+        Claude in terminal 34820 and Antigravity (`agy`, 4246) in terminal 34821."""
+        import om_orca_maintenance as om
+        import om_orca_window as ow
+
+        # pid: (name, parent, group, session, terminal, terminal's foreground group, start)
+        tabs = {4242: ('orca-terminal-h', 1, 4242, 4242, 0, -1, 10),
+                4243: ('zsh', 4242, 4243, 4243, 34820, 4245, 20),
+                4245: ('claude', 4243, 4245, 4243, 34820, 4245, 25),
+                4244: ('zsh', 4242, 4244, 4244, 34821, 4246, 21),
+                4246: ('agy', 4244, 4246, 4244, 34821, 4246, 26)}
+        bash = ('bash', 4246, 4250, 4250, 34840, 4250, 40)
+        without_agy = {pid: row for pid, row in tabs.items() if pid != 4246}
+        without_agy[4244] = ('zsh', 4242, 4244, 4244, 34821, 4244, 21)
+
+        def count(name, procs):
+            proc = self.tmp / ('proc_154_' + name)
+            for pid, (comm, parent, pgrp, session, tty, tpgid, start) in procs.items():
+                (proc / str(pid)).mkdir(parents=True)
+                (proc / str(pid) / 'stat').write_text(
+                    f'{pid} ({comm}) S {parent} {pgrp} {session} {tty} {tpgid} ' + '0 ' * 13 + f'{start} 0 0\n')
+            with (patch.object(pathlib.Path, 'is_file', return_value=True),
+                  patch.object(ow, 'cgroup_tree', return_value=set(procs)),
+                  patch.object(om, '_claude_binary', return_value=False),
+                  patch.object(om, '_coordinator_launcher', return_value=False)):
+                seen = self.real_cgroup_census(self.service_state['ControlGroup'], proc=proc)
+            with patch.object(om, '_cgroup_session_census', return_value=seen):
+                try:
+                    return seen, om.drain_census(self.orca, store=self.store, settle_s=0), ''
+                except om.DrainCensusError as error:
+                    return seen, None, str(error)
+
+        counted = {
+            'bash_first': {4250: bash, 4251: ('python3', 4250, 4250, 4250, 34840, 4250, 41)},
+            'python_first': {4250: ('python3', 4246, 4250, 4250, 34840, 4250, 40),
+                             4251: ('MainThread', 4250, 4250, 4250, 34840, 4250, 41)},
+            'git_children': {4250: bash,
+                             4251: ('python3', 4250, 4250, 4250, 34840, 4250, 41),
+                             4252: ('git', 4251, 4250, 4250, 34840, 4250, 42),
+                             4253: ('git', 4252, 4250, 4250, 34840, 4250, 43),
+                             4254: ('git-remote-http', 4253, 4250, 4250, 34840, 4250, 44)},
+        }
+        for name, command in counted.items():
+            with self.subTest(counted=name):
+                seen, done, refusal = count(name, {**tabs, **command})
+                self.assertEqual(refusal, '')
+                self.assertEqual(seen['tty_leaders'], {4243, 4244})
+                self.assertEqual(done['count'], 2)
+
+        more = 'more active terminal sessions (3) than Orca listed (2)'
+        refused = {
+            # The agent ended and its command lives on: the kernel gave the command another parent.
+            'agent_ended_parent_init': ({**without_agy, 4250: ('bash', 1, *bash[2:])}, {4243, 4244, 4250}, more),
+            'agent_ended_parent_orca': ({**without_agy, 4250: ('bash', 4242, *bash[2:])}, {4243, 4244, 4250}, more),
+            # An agent that started after the command did not start it: its process number was used again.
+            'parent_younger': ({**tabs, 4246: (*tabs[4246][:6], 50), 4250: bash}, {4243, 4244, 4250}, more),
+            # A command that opens a second terminal: only the first one hangs on the agent itself.
+            'nested_terminal': ({**tabs, 4250: bash,
+                                 4251: ('script', 4250, 4250, 4250, 34840, 4250, 41),
+                                 4260: ('sh', 4251, 4260, 4260, 34841, 4260, 42)}, {4243, 4244, 4260}, more),
+            # An agent started by hand under strace, below a Claude seat.
+            'strace_agent': ({**tabs,
+                              4270: ('_', 4245, 4270, 4270, 0, -1, 40),
+                              4271: ('timeout', 4270, 4271, 4270, 0, -1, 41),
+                              4272: ('python3', 4271, 4271, 4270, 0, -1, 42),
+                              4280: ('strace', 4272, 4280, 4280, 34841, 4280, 43),
+                              4281: ('agy', 4280, 4280, 4280, 34841, 4280, 44)}, {4243, 4244, 4280},
+                             'Unattributed background agent session(s) in Orca cgroup cannot be listed on the card: agy:4281'),
+        }
+        for name, (procs, leaders, words) in refused.items():
+            with self.subTest(refused=name):
+                seen, done, refusal = count(name, procs)
+                self.assertIsNone(done)
+                self.assertEqual(seen['tty_leaders'], leaders)
+                self.assertIn(words, refusal)
+
     def test_drain_census_names_unattributed_tty_sessions_safely(self):
         import om_orca_maintenance as om
         import om_orca_window as ow

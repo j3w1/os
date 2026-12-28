@@ -325,7 +325,7 @@ const files = new Map([
 ]);
 
 const send = (response, status, type, body, headers = {}) => {
-  response.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', ...headers });
+  response.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', Connection: 'close', ...headers });
   response.end(body);
 };
 
@@ -2654,6 +2654,10 @@ try {
   else if (scenario === 'states') await checkDashboardStates(browser);
   else assert.fail('Unknown Dashboard scenario: ' + scenario);
 } finally {
+  console.error(`[dashboard:${scenario}] closing browser`);
   await browser?.close();
+  console.error(`[dashboard:${scenario}] closing server`);
+  server.closeAllConnections?.();
   await new Promise(resolve => server.close(resolve));
+  console.error(`[dashboard:${scenario}] closed`);
 }

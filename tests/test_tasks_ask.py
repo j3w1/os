@@ -2577,5 +2577,130 @@ class PriorAnswerLookupTests(unittest.TestCase):
             self.assertEqual(q.read_relay_ingress_snapshot(root), [])
 
 
+class ReviewCapAskerGuardTests(unittest.TestCase):
+    setUp = fixtures.RequestCase.setUp
+
+    def _pod_ask_req(self, reference='review-193', objective='issue-193'):
+        return {
+            'v': 1, 'op': 'owner.ask', 'reference': reference,
+            'question': '<b>Review decision</b>\n\nTwo fixes needed before shipping.',
+            'html': True,
+            'options': ['Split and retry', 'One more round', 'Park'],
+            'recommend': 0,
+            'sender': dict(ATTRIBUTION),
+            'pod_card': {
+                'objective': objective, 'kind': 'review-cap', 'excluded': [],
+                'failed_reviews': ['j3w1--fixture/issue-193#1', 'j3w1--fixture/issue-193#2'],
+            },
+            'afk': {'types': ['progress', 'progress', 'stop'], 'excluded': []},
+        }
+
+    def test_review_cap_asked_by_non_holder_lead_is_refused_before_save_or_send(self):
+        self.native.current_run = 'run_lead'
+        self.native.pod_objective = lambda objective, **kw: {
+            'objective': objective, 'state': 'open', 'run': 'run_coord',
+        }
+        with patch.object(self.admin, 'relay') as relay, self.assertRaises(q.Refused) as raised:
+            self.service.internal(self._pod_ask_req(), WHO, Peer())
+        msg = str(raised.exception)
+        self.assertIn('issue-193', msg)
+        self.assertIn('run_coord', msg)
+        self.assertIn('coordinator', msg.lower())
+        relay.assert_not_called()
+        self.assertEqual(self.requests.rows(), [])
+
+    def test_review_cap_with_unreadable_job_run_is_refused_without_guessing(self):
+        self.native.current_run = 'run_coord'
+        for status in (None, {'objective': 'issue-193', 'state': 'open', 'run': None}):
+            with self.subTest(status=status):
+                self.native.pod_objective = lambda objective, _s=status, **kw: _s
+                with patch.object(self.admin, 'relay') as relay, self.assertRaises(q.Refused) as raised:
+                    self.service.internal(self._pod_ask_req(), WHO, Peer())
+                msg = str(raised.exception)
+                self.assertIn('Run', msg)
+                relay.assert_not_called()
+                self.assertEqual(self.requests.rows(), [])
+
+    def test_review_cap_asked_by_job_coordinator_succeeds_and_ordinary_lead_card_stays_untouched(self):
+        self.native.current_run = 'run_coord'
+        self.native.pod_objective = lambda objective, **kw: {
+            'objective': objective, 'state': 'open', 'run': 'run_coord',
+        }
+        reply = self.service.internal(self._pod_ask_req(), WHO, Peer())
+        self.assertTrue(reply['ok'])
+        self.assertEqual(reply['request']['source']['answer_run'], 'run_coord')
+        self.assertEqual(reply['request']['pod_card']['objective'], 'issue-193')
+
+        # Ordinary card of a lead without a job does not touch Pod and succeeds as before.
+        self.native.current_run = 'run_lead'
+        self.native.pod_objective = lambda *a, **kw: (_ for _ in ()).throw(AssertionError('pod_objective called'))
+        ordinary = self.service.internal({
+            'v': 1, 'op': 'owner.ask', 'reference': 'lead-ordinary',
+            'question': '<b>Ordinary choice</b>\n\n<b>TL;DR</b> Pick one.\n\nKeep or change?',
+            'html': True,
+            'options': ['Keep', 'Change'], 'recommend': 0, 'sender': dict(ATTRIBUTION),
+        }, WHO, Peer())
+        self.assertTrue(ordinary['ok'])
+        self.assertEqual(ordinary['request']['source']['answer_run'], 'run_lead')
+
+        # Ordinary typed-owner card of the Director for a job (no pod_card) also passes untouched.
+        self.native.current_run = 'run_director'
+        director_ordinary = self.service.internal({
+            'v': 1, 'op': 'owner.ask', 'reference': 'director-ordinary-job',
+            'question': '<b>Job decision</b>\n\n<b>TL;DR</b> Pick one for the job.\n\nApprove or defer?',
+            'html': True,
+            'options': ['Approve', 'Defer'], 'recommend': 0, 'sender': dict(ATTRIBUTION),
+            'afk': {'types': ['owner', 'owner'], 'excluded': []},
+        }, WHO, Peer())
+        self.assertTrue(director_ordinary['ok'])
+        self.assertEqual(director_ordinary['request']['source']['answer_run'], 'run_director')
+        self.assertNotIn('pod_card', director_ordinary['request'])
+
+    def test_closed_or_dropped_objective_refused_and_exact_retry_short_circuits(self):
+        # Closed or dropped objective is refused even if caller still holds the historical Run.
+        self.native.current_run = 'run_coord'
+        for bad_state in ('closed', 'dropped'):
+            with self.subTest(state=bad_state):
+                self.native.pod_objective = lambda objective, _s=bad_state, **kw: {
+                    'objective': objective, 'state': _s, 'run': 'run_coord',
+                }
+                with patch.object(self.admin, 'relay') as relay, self.assertRaises(q.Refused) as raised:
+                    self.service.internal(self._pod_ask_req(), WHO, Peer())
+                self.assertIn('open job Run', str(raised.exception))
+                relay.assert_not_called()
+                self.assertEqual(self.requests.rows(), [])
+
+        # Once created while open, an exact idempotent retry returns the recorded row without re-reading Pod.
+        self.native.pod_objective = lambda objective, **kw: {
+            'objective': objective, 'state': 'open', 'run': 'run_coord',
+        }
+        created = self.service.internal(self._pod_ask_req(), WHO, Peer())
+        self.assertTrue(created['ok'])
+        self.native.pod_objective = lambda *a, **kw: (_ for _ in ()).throw(AssertionError('pod_objective called on retry'))
+        retried = self.service.internal(self._pod_ask_req(), WHO, Peer())
+        self.assertTrue(retried['ok'])
+        self.assertEqual(retried['request']['id'], created['request']['id'])
+
+    def test_pod_scope_refuses_non_holder_in_broker(self):
+        self.native.current_run = 'run_lead'
+        self.native.pod_objective = lambda objective, **kw: {
+            'objective': objective, 'state': 'open', 'run': 'run_coord',
+        }
+        scope_req = {
+            'v': 1, 'op': 'owner.ask', 'reference': 'scope-193',
+            'question': '<b>Scope choice</b>\n\n<b>TL;DR</b> Pick scope.\n\nKeep or cut?',
+            'html': True, 'options': ['Cut extra', 'Keep all'], 'recommend': 0,
+            'sender': dict(ATTRIBUTION),
+            'pod_card': {'objective': 'issue-193', 'kind': 'scope', 'excluded': []},
+            'afk': {'types': ['progress', 'stop'], 'excluded': []},
+        }
+        with patch.object(self.admin, 'relay') as relay, self.assertRaises(q.Refused) as raised:
+            self.service.internal(scope_req, WHO, Peer())
+        self.assertIn('pod-scope', str(raised.exception))
+        self.assertIn('run_coord', str(raised.exception))
+        relay.assert_not_called()
+        self.assertEqual(self.requests.rows(), [])
+
+
 if __name__ == '__main__':
     unittest.main()
