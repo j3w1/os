@@ -167,6 +167,9 @@ def _read_run(guard: _NativeGuard, run_id: str, expected_runtime: str | None, ca
         return done(_run_entry('unreadable', 'read_cleanup_unknown'))
     run_rt = pod_fam._reply_runtime(reply)
     if not run_rt:
+        # Orca outages have no verified runtime. Keep the reason without inferring Run absence.
+        if reply.get('outage') is True and reply.get('code') in pod_fam.OUTAGE:
+            return done(_run_entry('unreadable', reply['code']))
         return done(_run_entry('unreadable', 'run_runtime_missing'))
     if expected_runtime is not None and run_rt != expected_runtime:
         return done(_run_entry('mixed_runtime', 'mixed_runtime', run_rt))

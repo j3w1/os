@@ -763,6 +763,12 @@ class SeatReportTests(unittest.TestCase):
         self.assertNotIn('gone', err_line)
         self.assertNotIn('reestablish', err_line)
 
+        unproved, line = report_with((1, _error_envelope('run_not_found', rt=None), b''))
+        self.assertEqual((unproved['status'], unproved['reason'], unproved['run_state']),
+                         ('UNKNOWN', 'run_runtime_missing', 'unreadable'))
+        self.assertNotIn('reestablish', line)
+        self.assertNotIn('gone', line)
+
     def test_364_parked_run_report_across_boot_and_workspace_states(self):
         row = _start_real_role(self.store, 'lead', 'pod', handle='term_old', inc='inc-old', run_id='run_pod')
         wt = row['worktree']
