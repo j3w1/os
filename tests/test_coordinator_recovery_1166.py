@@ -40,7 +40,7 @@ RULE = '\u2500' * 40
 BINDING_KEYS = ('handle', 'incarnationId', 'ptyId', 'worktreeId', 'worktreePath', 'tabId', 'leafId')
 
 
-def _binding(handle='term_coord-1', worktree='/home/j3w1/worktrees/os/issue-1166', inc='inc-1'):
+def _binding(handle='term_coord-1', worktree=f'{c.HOME}/worktrees/os/issue-1166', inc='inc-1'):
     return {'handle': handle, 'incarnationId': inc, 'ptyId': 'pty-1', 'worktreeId': 'wt-1', 'worktreePath': worktree,
             'tabId': 'tab-1', 'leafId': 'leaf-1'}
 
@@ -76,7 +76,7 @@ class Desk(OrcaRuns):
         self.worktree, self.processes, self.drafts = worktree, {}, {}
         self.exits, self.starts, self.made, self.agents = 'shell', 'runs', 0, None
         self.role_holds, self.issues = [], {1166: {'number': 1166, 'state': 'OPEN', 'labels': [{'name': 'ready'}]}}
-        self.rows = [pod_reads.Row('issue-1166', 'j3w1/os', worktree=str(worktree), branch='orca/issue-1166',
+        self.rows = [pod_reads.Row('issue-1166', f'{c.GITHUB_USER}/os', worktree=str(worktree), branch='orca/issue-1166',
                                    run=RUN)]
 
     def provider(self, handle, argv, *, scope=True):
@@ -236,10 +236,10 @@ class CoordinatorDesk(unittest.TestCase):
         self.addCleanup(environment.stop)
         for name in ('POD_STATE_HOME', 'XDG_STATE_HOME'):
             os.environ.pop(name, None)
-        log = self.home / '.local/state/pod/objectives/j3w1--os/issue-1166.jsonl'
+        log = self.home / f'.local/state/pod/objectives/{c.GITHUB_USER.lower()}--os/issue-1166.jsonl'
         log.parent.mkdir(parents=True)
-        log.write_text(json.dumps({'kind': 'objective', 'id': 'issue-1166', 'repository': 'j3w1/os', 'source': {
-            'kind': 'issue', 'repository': 'j3w1/os', 'number': 1166, 'title': 'Coordinators come back',
+        log.write_text(json.dumps({'kind': 'objective', 'id': 'issue-1166', 'repository': f'{c.GITHUB_USER}/os', 'source': {
+            'kind': 'issue', 'repository': f'{c.GITHUB_USER}/os', 'number': 1166, 'title': 'Coordinators come back',
             'digest': '0' * 64}}) + '\n')
 
         def provider(pane, *, role, allow_unfenced=False, **_options):
@@ -321,7 +321,7 @@ class CoordinatorDesk(unittest.TestCase):
     def sealed(self, session, handle=OLD):
         worktree = str(self.worktree)
         return {'kind': 'coordinator', 'project': 'os', 'worktree': worktree, 'handle': handle, 'session': session,
-                'binding': {'run': RUN, 'objective': {'repository': 'j3w1/os', 'objective': 'issue-1166',
+                'binding': {'run': RUN, 'objective': {'repository': f'{c.GITHUB_USER}/os', 'objective': 'issue-1166',
                                                       'worktree': worktree, 'branch': 'orca/issue-1166', 'run': RUN}}}
 
 
@@ -336,13 +336,13 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
 
     def log(self, **changes):
         row = {'kind': 'objective', 'n': 0, 'at': '2026-12-22T03:22:18Z', 'id': 'issue-1166',
-               'repository': 'j3w1/os', 'run': RUN, **changes}
-        path = self.home / 'pod/objectives/j3w1--os/issue-1166.jsonl'
+               'repository': f'{c.GITHUB_USER}/os', 'run': RUN, **changes}
+        path = self.home / f'pod/objectives/{c.GITHUB_USER.lower()}--os/issue-1166.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(row) + '\n')
 
     def ask(self, handle=OLD, **changes):
-        request = {'schema': 'pod-authorization/v1', 'action': 'dispatching-lead', 'repository': 'j3w1/os',
+        request = {'schema': 'pod-authorization/v1', 'action': 'dispatching-lead', 'repository': f'{c.GITHUB_USER}/os',
                    'objective': 'issue-1166', 'run': RUN, **changes}
         stdout = io.StringIO()
         with patch.dict(os.environ, {'POD_STATE_HOME': str(self.home / 'pod'), 'ORCA_TERMINAL_HANDLE': handle}), \
@@ -506,8 +506,8 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
         self.receipt(OLD, objective='issue-1166', lead_run=self.LEAD)
         self.assertUnrecorded(run=OTHER_RUN)
         self.assertUnrecorded(objective='issue-1167')
-        self.assertUnrecorded(repository='j3w1/theme')
-        for changes in ({'run': OTHER_RUN}, {'repository': 'j3w1/theme'}, {'worktree': None},
+        self.assertUnrecorded(repository=f'{c.GITHUB_USER}/theme')
+        for changes in ({'run': OTHER_RUN}, {'repository': f'{c.GITHUB_USER}/theme'}, {'worktree': None},
                         {'worktree': str(self.home / 'worktrees/os/issue-1')}):
             with self.subTest(changes=changes):
                 self.log(**{'worktree': str(self.worktree), **changes})
@@ -756,7 +756,7 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
                 self.setUp()
                 desk, left, kept = self.restored(provider_session=None, objective=None, run=None), [allowed], []
                 self.manifests.append({'entries': [self.sealed(SESSION)]})
-                desk.rows.append(pod_reads.Row('issue-1', 'j3w1/os', worktree='/x', run=OTHER_RUN))
+                desk.rows.append(pod_reads.Row('issue-1', f'{c.GITHUB_USER}/os', worktree='/x', run=OTHER_RUN))
 
                 def effect_check():
                     if not left[0]:
@@ -880,11 +880,11 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
                 ('the Run names nobody', lambda: self.desk.run(RUN, None)),
                 ('the Run names a pane elsewhere', lambda: self.desk.panes[OLD].update(worktreePath='/elsewhere')),
                 ('two objectives claim the Run', lambda: self.desk.rows.append(
-                    pod_reads.Row('issue-9', 'j3w1/os', worktree='/x', branch='x', run=RUN))),
+                    pod_reads.Row('issue-9', f'{c.GITHUB_USER}/os', worktree='/x', branch='x', run=RUN))),
                 ('another provider runs there', lambda: self.desk.provider(OLD, fenced_argv(CODEX, SESSION))),
                 ('the pane was replaced', lambda: self.desk.panes[OLD].update(incarnationId='inc-2')),
                 ('its branch is unknown', lambda: self.desk.rows.__setitem__(
-                    0, pod_reads.Row('issue-1166', 'j3w1/os', worktree=str(self.worktree), run=RUN)))):
+                    0, pod_reads.Row('issue-1166', f'{c.GITHUB_USER}/os', worktree=str(self.worktree), run=RUN)))):
             with self.subTest(name):
                 ready_seat()
                 change()
@@ -1046,7 +1046,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
         wait = lambda kind, value: (pod_reads.Wait('issue-1166', kind, value, 1),)
         rows = lambda waits: self.desk.rows.__setitem__(0, dataclasses.replace(self.desk.rows[0], waits=waits))
         labels = lambda *names: self.desk.issues[1166].update(labels=[{'name': name} for name in names])
-        log = lambda: self.home / '.local/state/pod/objectives/j3w1--os/issue-1166.jsonl'
+        log = lambda: self.home / f'.local/state/pod/objectives/{c.GITHUB_USER.lower()}--os/issue-1166.jsonl'
         for code, change in (
                 ('wait:parked:later', lambda: rows(wait('parked', 'later'))),
                 ('wait:owner:card', lambda: rows(wait('owner', 'card'))),
@@ -1444,7 +1444,7 @@ class CoordinatorSessionTests(unittest.TestCase):
     """What a receipt and /proc say about a coordinator's provider session."""
 
     def test_write_and_update_coordinator_launch_persists_session_objective_run_and_rejects_conflict(self):
-        wt = '/home/j3w1/worktrees/os/issue-1166'
+        wt = f'{c.HOME}/worktrees/os/issue-1166'
         binding = _binding(worktree=wt)
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         placement = ['proj-1', None, None]
@@ -1515,7 +1515,7 @@ class CoordinatorSessionTests(unittest.TestCase):
                 self.assertEqual(hrec['run'], 'run_aaaa11112222')
 
     def test_start_guarded_coordinator_codex_captures_and_persists_provider_session(self):
-        wt = '/home/j3w1/worktrees/os/issue-1166'
+        wt = f'{c.HOME}/worktrees/os/issue-1166'
         binding = _binding(handle='term_codex-1', worktree=wt)
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         codex_sess = '33333333-3333-4333-8333-333333333333'
@@ -1580,7 +1580,7 @@ class CoordinatorSessionTests(unittest.TestCase):
         self.assertEqual(updated_calls[0]['expected_nonce'], 'a' * 32)
 
     def test_capture_codex_session_rejects_mismatched_footer_route(self):
-        wt = '/home/j3w1/worktrees/os/issue-1166'
+        wt = f'{c.HOME}/worktrees/os/issue-1166'
         binding = _binding(handle='term_codex-2', worktree=wt)
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         codex_sess = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -1605,7 +1605,7 @@ class CoordinatorSessionTests(unittest.TestCase):
 
     def test_prove_coordinator_session_absent_uses_real_descriptor_claim_signature(self):
         sess = '77777777-7777-4777-8777-777777777777'
-        wt = '/home/j3w1/worktrees/os/issue-1166'
+        wt = f'{c.HOME}/worktrees/os/issue-1166'
         uid = os.getuid()
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1627,14 +1627,14 @@ class CoordinatorSessionTests(unittest.TestCase):
     def test_the_launcher_resumes_exactly_the_handed_over_session(self):
         """The argv that the recovery desk gives a started provider is the one the real launcher runs."""
         worktree, recorded = '/home/j3w1/worktrees/os/issue-1166', {}
-        pane = dict(_binding(), executionHostId='local', connected=True, orphaned=False, title='Coordinator')
+        pane = dict(_binding(worktree=worktree), executionHostId='local', connected=True, orphaned=False, title='Coordinator')
 
         def record(_worktree, route, **bound):
             recorded.update(bound)
             return pathlib.Path('/nowhere/receipt'), b'{}'
 
         for route in (CLAUDE, CODEX):
-            handoff = {'terminal': _binding(), 'title': 'Coordinator', 'resume_session': SESSION, 'objective': 'issue-1166',
+            handoff = {'terminal': _binding(worktree=worktree), 'title': 'Coordinator', 'resume_session': SESSION, 'objective': 'issue-1166',
                        'run': RUN, 'reserved_tier': 'standard', 'step_tier': 'complex'}
             with self.subTest(agent=route['agent']), \
                     patch.object(cl, '_is_registered_repo', return_value=True), \

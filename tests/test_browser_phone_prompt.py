@@ -10,6 +10,7 @@ from contextlib import suppress
 from unittest.mock import MagicMock, Mock, patch
 
 import support  # noqa: F401
+import om_core
 import om_owner_requests as owner_requests
 import test_owner_requests as owner_fixtures
 from test_browser_mcp_adapter import FakeController, Pipes, mcp
@@ -310,7 +311,10 @@ class PhoneStartForwardingTests(unittest.TestCase):
 
 
 class PhoneStartAdmissionTests(unittest.TestCase):
-    setUp = owner_fixtures.RequestCase.setUp
+    def setUp(self):
+        # Both the original and racing Native callers must belong to the registered workspace.
+        self.enterContext(patch.dict(owner_fixtures.SENDER, worktreePath=str(om_core.WORKTREES / 'fixture/task')))
+        owner_fixtures.RequestCase.setUp(self)
 
     def ask(self, revision, service=None, sender=owner_fixtures.ATTRIBUTION, **fields):
         req = {'v': 1, 'op': 'owner.ask', 'sender': dict(sender), 'reference': ADVICE['reference'],

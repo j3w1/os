@@ -50,15 +50,15 @@ class ProjectGitTests(unittest.TestCase):
                     if args[0] == 'gh' and assigned.get('GH_HOST') == 'github.com':
                         command = args[1:]
                         if command[:2] == ['api', 'user']:
-                            return 0, 'j3w1'
+                            return 0, c.GITHUB_USER
                         if command[:2] == ['repo', 'view']:
                             return ((0, json.dumps({'name': 'demo', 'visibility': 'PRIVATE'})) if exists
-                                    else (1, "Could not resolve to a Repository with the name 'j3w1/demo'"))
+                                    else (1, f"Could not resolve to a Repository with the name '{c.GITHUB_USER}/demo'"))
                         if command[:2] == ['repo', 'create']:
                             subprocess.run(['git', 'init', '--bare', '--quiet', str(remote / 'demo.git')],
                                            env=env, check=True)
                             subprocess.run(['git', '-C', str(home / 'dev/demo'), 'remote', 'add', 'origin',
-                                            'https://github.com/j3w1/demo.git'], env=env, check=True)
+                                            f'https://github.com/{c.GITHUB_USER}/demo.git'], env=env, check=True)
                             exists = True
                             return 0, ''
                     if args == ['sudo', '-n', 'true']:
@@ -72,7 +72,7 @@ class ProjectGitTests(unittest.TestCase):
                     if any(word in args for word in ('push', 'ls-remote')):
                         # Replace only the network transport. The stored/effective
                         # origin the product validates remains the real GitHub URL.
-                        args = ['git', '-c', 'url.file://' + str(remote) + '/.insteadOf=https://github.com/j3w1/', *args[1:]]
+                        args = ['git', '-c', 'url.file://' + str(remote) + f'/.insteadOf=https://github.com/{c.GITHUB_USER}/', *args[1:]]
                     # Real Git runs with the product's own no-prompt environment and closed input.
                     result = subprocess.run(args, env={**env, **assigned}, stdin=stdin, capture_output=True,
                                             text=True, timeout=timeout)

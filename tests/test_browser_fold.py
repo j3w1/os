@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import ANY, AsyncMock, Mock, call, patch
 
 import support  # noqa: F401
+import om_settings
 
 from om_browser_ctl import Config, tools
 from om_browser_ctl.auth import RelayUnavailable
@@ -27,6 +28,7 @@ from om_browser_ctl.server import Controller
 from test_browser_phone import PNG
 
 
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
 FOLD_DISPLAY_COMMAND = 'cmd display get-displays android.hardware.display.category.ALL_INCLUDING_DISABLED'
 
 
@@ -1274,7 +1276,7 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('_meta', result)
         refusal = json.loads(result['content'][0]['text'])
         self.assertEqual(refusal['reason'], 'pairing_required')
-        self.assertIn('pairing code from j3w1', refusal['message'])
+        self.assertIn(f"pairing code from {OWNER_NAME}", refusal['message'])
         journal = self.ctl.journal.tail(1)[0]
         self.assertEqual(journal['outcome'], 'refused:phone_adb')
         self.assertEqual(journal['detail'], 'phase=connect_port reason=connection_refused errno=ECONNREFUSED')
@@ -1901,7 +1903,8 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
                                       reason='connection_refused')
         rejected = Refused(
             'phone_adb',
-            'The phone rejected the stored ADB key. A pairing code from j3w1 is needed to pair again. Tell the Director.',
+            f"The phone rejected the stored ADB key. A pairing code from {OWNER_NAME} "
+            "is needed to pair again. Tell the Director.",
             reason='authentication_failed',
         )
         adb.connect.side_effect = [False, rejected]
@@ -1933,7 +1936,8 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         adb.reachable = AsyncMock(return_value=True)
         adb.arm.side_effect = Refused(
             'phone_pairing',
-            'The phone rejected the stored ADB key. A pairing code from j3w1 is needed to pair again. Tell the Director.',
+            f"The phone rejected the stored ADB key. A pairing code from {OWNER_NAME} "
+            "is needed to pair again. Tell the Director.",
             stage='debugging_port', reason='authentication_failed',
         )
         self.assertEqual(self.ctl.deliver_fold_port_hint({'v': 1, 'op': 'fold.port_hint', 'port': 41993,
@@ -2012,7 +2016,8 @@ class FoldTests(unittest.IsolatedAsyncioTestCase):
         adb.reachable = AsyncMock(return_value=True)
         rejected = Refused(
             'phone_adb',
-            'The phone rejected the stored ADB key. A pairing code from j3w1 is needed to pair again. Tell the Director.',
+            f"The phone rejected the stored ADB key. A pairing code from {OWNER_NAME} "
+            "is needed to pair again. Tell the Director.",
             reason='authentication_failed',
         )
 
