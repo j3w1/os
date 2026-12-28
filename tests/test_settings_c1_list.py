@@ -5,7 +5,6 @@ Mocked: no network or live host state; inspects repository files and git HEAD~1 
 import support  # noqa: F401  (kit/lib on sys.path; owner guard)
 
 import ast
-import pathlib
 import subprocess
 import tomllib
 import unittest
@@ -73,13 +72,14 @@ class C1SecondSettingsListTests(unittest.TestCase):
                 self.assertEqual(data['machine_name'], 'anvil')
                 self.assertNotIn(data['machine_name'], om_settings.INVENTED_VALUES)
                 if hasattr(om_settings, '_check_step1_compatibility'):
-                    with patch.object(om_settings, '_check_step1_compatibility', lambda d, p: None):
-                        parsed = om_settings.validate(data, pathlib.Path(f'/synthetic/c1-{variant}.toml'))
+                    with patch.object(om_settings, '_check_step1_compatibility', lambda d: []):
+                        parsed = om_settings.validate(data)
                 else:
-                    parsed = om_settings.validate(data, pathlib.Path(f'/synthetic/c1-{variant}.toml'))
-                self.assertEqual(parsed.gateway.enabled, expected_gw)
-                self.assertEqual(parsed.owner_name, 'alex')
-                self.assertEqual(parsed.github_user, 'alex-dev')
+                    parsed = om_settings.validate(data)
+                om_settings.check_not_invented(parsed)
+                self.assertEqual(parsed['gateway']['enabled'], expected_gw)
+                self.assertEqual(parsed['owner_name'], 'alex')
+                self.assertEqual(parsed['github_user'], 'alex-dev')
 
     def test_main_workflow_defines_main_only_second_settings_leg_for_both_variants(self):
         workflow = (ROOT / '.github/workflows/main.yml').read_text(encoding='utf-8')

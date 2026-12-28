@@ -229,10 +229,14 @@ if _cfg:
         if _lib not in sys.path:
             sys.path.insert(0, _lib)
     import om_settings
-    om_settings.SETTINGS_PATH = pathlib.Path(_cfg)
+    _path = pathlib.Path(_cfg)
+    om_settings.SETTINGS_PATH = _path
     if hasattr(om_settings, '_check_step1_compatibility'):
-        om_settings._check_step1_compatibility = lambda data, path: None
-    om_settings.reset()
+        om_settings._check_step1_compatibility = lambda data: []
+    om_settings.load_core = lambda _p=_path: om_settings.load(
+        _p, owner_uid=None, check_mode=False, check_account=False
+    )
+    om_settings._snapshot.cache_clear()
 """
 
 
