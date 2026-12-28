@@ -976,14 +976,36 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         alt = dict(settings.core_snapshot(), linux_user='alex', home='/srv/alex', owner_name='Alex')
         self.assertIn('DEFAULT_USER=alex\n', settings.render_shell_template(zshrc_raw, settings=alt))
 
-        # Shell renderer refuses shell metachars, whitespace, and unreplaced marks.
+        # Shell renderer refuses shell metachars (in linux_user and home), whitespace, and unreplaced marks.
         for bad_user in ('', 'al ex', 'alex;id', 'alex$(id)', "alex'x", 'alex"x', 'alex%n'):
             with self.subTest(bad_shell_user=bad_user):
                 bad_snap = dict(settings.core_snapshot(), linux_user=bad_user)
                 with self.assertRaises(ValueError):
                     settings.render_shell_template('DEFAULT_USER=@LINUX_USER@\n', settings=bad_snap)
+        for bad_home in ('/home/alex;id', '/home/alex$(id)', '/home/alex$HOME', '/home/alex`id`', '/home/alex|sh'):
+            with self.subTest(bad_shell_home=bad_home):
+                bad_snap = dict(settings.core_snapshot(), home=bad_home)
+                with self.assertRaises(ValueError):
+                    settings.render_shell_template('HOME=@HOME@\n', settings=bad_snap)
         with self.assertRaisesRegex(ValueError, r'Unreplaced template mark'):
             settings.render_shell_template('DEFAULT_USER=@LINUX_USER@\nX=@UNKNOWN@\n')
+
+        # Live zshrc callers: configure_shell() refuses before any dir/file write, and generated_documents renders identically.
+        shell_actions = []
+        bad_shell_snap = dict(settings.core_snapshot(), linux_user='alex;id')
+        with patch.object(install, 'DEST', support.ROOT / 'kit'), \
+                patch.object(settings, 'core_snapshot', return_value=bad_shell_snap), \
+                patch.object(install, 'user_dir', side_effect=lambda *a, **k: shell_actions.append(('dir', a))), \
+                patch.object(install, 'managed_owner_write', side_effect=lambda *a, **k: shell_actions.append(('write', a))):
+            with self.assertRaises(ValueError):
+                install.configure_shell()
+        self.assertEqual(shell_actions, [])
+        with patch.object(release, 'visible_memory_gib', return_value=64):
+            gen_docs = release.generated_documents('dev')
+        self.assertEqual(
+            hashlib.sha256(gen_docs[str(release.HOME / '.zshrc')].encode('utf-8')).hexdigest(),
+            '8b494437d59285ad6563c50592d623bacd65f27f2fcf0fb8fe81c53ce19d4635',
+        )
 
         # chromium-policy-om-browser.json renders through json module with zero leftover marks.
         pol_raw = (templates_dir / 'chromium-policy-om-browser.json').read_text(encoding='utf-8')
