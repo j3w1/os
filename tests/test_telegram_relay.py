@@ -13372,7 +13372,8 @@ class OwnerRequestTests(RelayCase):
         self.assertIn('CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', unit)
         self.assertNotIn('SupplementaryGroups=', unit)
         self.assertIn('SupplementaryGroups=om-admin om-browser-auth\n', control_unit)
-        self.assertIn('SocketGroup=j3w1\n', (ROOT / 'kit/templates/om-owner-requests.socket').read_text())
+        import om_settings
+        self.assertIn('SocketGroup=j3w1\n', om_settings.render_unit_template((ROOT / 'kit/templates/om-owner-requests.socket').read_text()))
         self.assertIn('SocketGroup=om-admin\n', (ROOT / 'kit/templates/om-gov-admission.socket').read_text())
         before = len(self.fake.called('sendMessage'))
         active = threading.local()
@@ -17323,7 +17324,8 @@ class PrefixMediaHandoverTests(RelayCase):
         root = pathlib.Path(__file__).resolve().parents[1]
         inbox = fam_work.HANDOVER_MEDIA_INBOX
         self.assertEqual(inbox, pathlib.Path('/var/lib/om/admin/telegram-inbox'))
-        tmpfiles = (root / 'kit/templates/om-admin.tmpfiles').read_text()
+        import om_settings
+        tmpfiles = om_settings.render_unit_template((root / 'kit/templates/om-admin.tmpfiles').read_text())
         self.assertIn('d /var/lib/om/admin/telegram-inbox 2750 root j3w1 7d\n', tmpfiles)
         unit_text = (root / 'kit/templates/om-gov-admission@.service').read_text()
         rw_paths = []

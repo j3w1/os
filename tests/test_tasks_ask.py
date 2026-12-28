@@ -1450,10 +1450,11 @@ class TaskTests(unittest.TestCase):
     def test_units_reuse_admission_without_changing_old_access_and_install_the_new_socket(self):
         import om_install as install
         import om_admin_activate as activate
+        import om_settings
         templates = support.ROOT / 'kit/templates'
         old = (templates / 'om-gov-admission.socket').read_text()
-        new = (templates / 'om-owner-requests.socket').read_text()
-        service = (templates / 'om-gov-admission@.service').read_text()
+        new = om_settings.render_unit_template((templates / 'om-owner-requests.socket').read_text())
+        service = om_settings.render_unit_template((templates / 'om-gov-admission@.service').read_text())
         self.assertIn('SocketGroup=om-admin\n', old)
         self.assertIn('SocketGroup=j3w1\n', new)
         self.assertIn('PassCredentials=yes', new)
@@ -1461,7 +1462,7 @@ class TaskTests(unittest.TestCase):
         self.assertIn('PrivateNetwork=yes', service)
         # An accepting socket starts <socket>@N.service; Service= is not allowed there (4.6.9 clean install).
         self.assertNotIn('Service=', new)
-        own = (templates / 'om-owner-requests@.service').read_text()
+        own = om_settings.render_unit_template((templates / 'om-owner-requests@.service').read_text())
 
         def section(text, name):
             return text.split('[' + name + ']\n', 1)[1].split('\n[', 1)[0]

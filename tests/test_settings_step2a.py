@@ -960,6 +960,56 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
                 install.configure_units()
         self.assertEqual(writes, [])
 
+    def test_d2_risk_unit_templates_render_byte_identical_to_f020b990_and_fail_closed(self):
+        import hashlib
+
+        # Exact SHA-256 digests of the 5 D2 risk templates at rename head f020b990.
+        f020b990_digests = {
+            'om-admin.tmpfiles': 'e594b74e07124da51c9e76c9c720c9f76c83858df667319160e91cc87a21c56c',
+            'om-owner-requests.socket': '2cdcc8fc4c7792f28ad26d85fac2139fd06a1d56853b317b83bd42716396a7a3',
+            'om-owner-requests@.service': '41800cd8b0efab8607c2ba580083422d987830e3936906afa6787466699659d9',
+            'om-gov-admission@.service': '5fac12bf4753220a395f19a7fefaaa02ddee34ed0b00de919e5e0b75711e0d76',
+            'om-secrets-broker.socket': '95f337ba3100cec6ce704960f03618590d42d56317d806db9d56e940c7efc2fb',
+        }
+        templates_dir = support.ROOT / 'kit/templates'
+        admin_docs = install.admin_documents(templates_dir)
+        secrets_docs = install.secrets_documents(templates_dir)
+        rendered_map = {
+            'om-admin.tmpfiles': admin_docs[install.ADMIN_TMPFILES],
+            'om-owner-requests.socket': admin_docs['/etc/systemd/system/om-owner-requests.socket'],
+            'om-owner-requests@.service': admin_docs['/etc/systemd/system/om-owner-requests@.service'],
+            'om-gov-admission@.service': admin_docs['/etc/systemd/system/om-gov-admission@.service'],
+            'om-secrets-broker.socket': secrets_docs['/etc/systemd/system/om-secrets-broker.socket'],
+        }
+        for name, expected in f020b990_digests.items():
+            with self.subTest(template=name):
+                raw = (templates_dir / name).read_text(encoding='utf-8')
+                self.assertNotIn('j3w1', raw, f'{name} still contains literal j3w1')
+                self.assertEqual(hashlib.sha256(rendered_map[name].encode('utf-8')).hexdigest(), expected)
+
+        alt = dict(settings.core_snapshot(), linux_user='alex', home='/srv/alex', owner_name='Alex')
+        with patch.object(settings, 'core_snapshot', return_value=alt):
+            alt_admin = install.admin_documents(templates_dir)
+            alt_secrets = install.secrets_documents(templates_dir)
+        self.assertIn('d /run/om-admin/om 0750 root alex -', alt_admin[install.ADMIN_TMPFILES])
+        self.assertIn('SocketGroup=alex\n', alt_admin['/etc/systemd/system/om-owner-requests.socket'])
+        self.assertIn('InaccessiblePaths=-/run/user -/root -/srv/alex/.ssh', alt_admin['/etc/systemd/system/om-gov-admission@.service'])
+        self.assertIn('InaccessiblePaths=-/run/user -/root -/srv/alex/.ssh', alt_admin['/etc/systemd/system/om-owner-requests@.service'])
+        self.assertIn('SocketGroup=alex\n', alt_secrets['/etc/systemd/system/om-secrets-broker.socket'])
+        for text in (*alt_admin.values(), *alt_secrets.values()):
+            self.assertNotRegex(text, r'@[A-Z][A-Z0-9_]*@')
+
+        # Pre-write refusal in configure_units() when admin_documents or secrets_documents fails.
+        for fn_name in ('admin_documents', 'secrets_documents'):
+            writes = []
+            with self.subTest(failing_group=fn_name), \
+                    patch.object(install, 'DEST', support.ROOT / 'kit'), \
+                    patch.object(install, fn_name, side_effect=ValueError('Unreplaced template mark(s): @BAD@')), \
+                    patch.object(install, 'managed_write', side_effect=lambda *a, **k: writes.append(a)):
+                with self.assertRaisesRegex(ValueError, r'Unreplaced template mark'):
+                    install.configure_units()
+            self.assertEqual(writes, [])
+
 
 if __name__ == '__main__':
     unittest.main()

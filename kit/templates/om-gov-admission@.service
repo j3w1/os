@@ -27,5 +27,5 @@ ProtectControlGroups=yes
 RestrictNamespaces=yes
 LockPersonality=yes
 # The system bus stays visible: approved work is started as transient executor units.
-InaccessiblePaths=-/run/user -/root -/home/j3w1/.ssh
+InaccessiblePaths=-/run/user -/root -@HOME@/.ssh
 UMask=0077
