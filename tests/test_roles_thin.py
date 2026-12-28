@@ -10614,6 +10614,68 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(replaced[0]['previous']['run'], rec['run'])
         self.assertEqual(replaced[0]['current']['run'], 'run_fresh939')
 
+    def test_364_parked_lead_resume_and_bring_back_name_reestablish_when_run_gone_and_bring_back_when_live(self):
+        rec, _ = self._make_lead_record_923(state='parked', run_generation=6)
+        rec = self.records.change('lead', 'os', lambda row: row.update(orca_runtime='rt-364-old'))
+        native = RunWriterNative(rec, live=False)
+        native.runtime = 'rt-364-new'
+        native.panes.clear()
+
+        # Case 1: Run is positively gone (run_not_found with verified runtime) on another Orca runtime
+        native.overrides[('orchestration', 'run-show')] = lambda words: {
+            'ok': False, 'code': 'run_not_found', '_meta': {'runtimeId': native.runtime},
+        }
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            for action in ('resume', 'bring-back'):
+                res = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                self.assertEqual((res['ok'], res['outcome'], res['code']), (False, 'held', 'run_not_found'), res)
+                self.assertIn('reestablish', res['message'])
+                self.assertIn('not continued', res['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # Case 2: Outage or missing runtime stays unknown and does not name reestablish
+        for bad_reply in (
+            {'ok': False, 'code': 'orca_unavailable', 'outage': True},
+            {'ok': False, 'code': 'run_not_found'},
+        ):
+            native.overrides[('orchestration', 'run-show')] = lambda words, r=bad_reply: dict(r)
+            with contextlib.ExitStack() as stack:
+                for ctx in self.host_patches():
+                    stack.enter_context(ctx)
+                for action in ('resume', 'bring-back'):
+                    res = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                    self.assertEqual((res['ok'], res['outcome']), (False, 'held'), res)
+                    self.assertNotEqual(res['code'], 'run_not_found', res)
+                    self.assertNotIn('reestablish', res['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # Case 3: Run still exists after a new Orca start -> resume distinguishes it and names bring-back
+        native.overrides[('orchestration', 'run-show')] = lambda words: native.reply(
+            run={'id': rec['run'], 'coordinator_handle': None, 'consumer_generation': 6, 'legacy': 0})
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_live = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_live['ok'], res_live['outcome'], res_live['code']),
+                         (False, 'held', 'rebind_operator_recovery_required'), res_live)
+        self.assertIn('bring-back', res_live['message'])
+        self.assertNotIn('reestablish', res_live['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # Case 4: ADMIN.md describes reestablish accurately (parked or retired, fresh session) and its command works
+        admin_doc = (pathlib.Path(__file__).resolve().parents[1] / 'docs' / 'run' / 'ADMIN.md').read_text(encoding='utf-8')
+        self.assertNotIn('A missing retained Run holds the launch, including `reestablish`.', admin_doc)
+        self.assertNotIn('`reestablish` requires explicit retirement', admin_doc)
+        self.assertIn('old conversation is not continued', admin_doc)
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            rc = rt.main(['lead', 'os', 'reestablish', '--json'])
+        self.assertEqual(rc, 0)
+        plan = json.loads(out.getvalue())
+        self.assertEqual((plan['ok'], plan['plan'], plan['role'], plan['project'], plan['action']),
+                         (True, True, 'lead', 'os', 'reestablish'))
+
     def test_939_missing_run_fail_closed_for_occupied_non_reestablish_and_bad_create(self):
         rec, _ = self._make_lead_record_923(state='parked', run_generation=6)
         native = RunWriterNative(rec, live=False)

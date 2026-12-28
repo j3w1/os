@@ -712,6 +712,39 @@ class SeatReportTests(unittest.TestCase):
             self.role_process.side_effect = roles.RoleProblem('held', 'rebind_launch_unverified', 'unreadable')
             self.assertFalse(check()['ok'])
 
+    def test_364_parked_lead_seat_report_shows_run_exists_gone_or_unknown_with_one_read(self):
+        _start_real_role(self.store, 'lead', 'pod', handle='term_pod', inc='inc-pod', run_id='run_pod')
+        roles.RoleRecords(self.store).change('lead', 'pod', lambda row: row.update(state='parked'))
+
+        def report_with(run_reply):
+            transport = MockTransport(terminals=[], runs={'run_pod': run_reply})
+            rep = sr.seat_report(store=self.store, native=pod_fam.Native('os', run=transport),
+                                 analyst_status_root=self.analyst_root)
+            run_reads = [a for a in transport.calls if 'run-show' in a and 'run_pod' in a]
+            self.assertEqual(len(run_reads), 1, run_reads)
+            return next(s for s in rep['seats'] if s['seat'] == 'lead:pod')
+
+        # Run still exists
+        live_seat = report_with(_run_reply('run_pod', None))
+        self.assertEqual((live_seat['status'], live_seat['reason'], live_seat['run_state']),
+                         ('HELD', 'role_parked', 'live'), live_seat)
+
+        # Run positively gone (run_not_found with verified runtime)
+        gone_seat = report_with((1, _error_envelope('run_not_found', runtime=RT1), b''))
+        self.assertEqual((gone_seat['status'], gone_seat['reason'], gone_seat['run_state']),
+                         ('HELD', 'role_parked', 'ended'), gone_seat)
+        self.assertIn('gone', gone_seat.get('detail') or '')
+        self.assertIn('reestablish', gone_seat.get('next_step') or '')
+        self.assertIn('not continued', gone_seat.get('next_step') or '')
+
+        # Failed read -> unknown, never gone, never names reestablish
+        err_seat = report_with((1, _error_envelope('orca_unavailable'), b''))
+        self.assertEqual((err_seat['status'], err_seat['reason'], err_seat['run_state']),
+                         ('HELD', 'role_parked', 'unreadable'), err_seat)
+        self.assertIn('unknown', err_seat.get('detail') or '')
+        self.assertNotIn('gone', err_seat.get('detail') or '')
+        self.assertNotIn('reestablish', err_seat.get('next_step') or '')
+
     def _card_check(self, transport, *, snapshot=None):
         tabs = transport.terminals if snapshot is None else snapshot
         rows = [dict(handle=t['handle'], incarnation=t['incarnationId'], sleeping=False, conversation=None,
