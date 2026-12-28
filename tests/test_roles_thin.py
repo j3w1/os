@@ -11953,5 +11953,292 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
             self.assertEqual(self.records.get('director'), before)
 
 
+class ProjectDirectorSidebarParentTests(unittest.TestCase):
+    """#329: a project with its own registered, protected director worktree holds its lead in the sidebar."""
+
+    OS_REPO = '11111111-1111-4111-8111-111111111111'
+    ACME_REPO = '22222222-2222-4222-8222-222222222222'
+    BETA_REPO = '33333333-3333-4333-8333-333333333333'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = pathlib.Path(self.tmp.name)
+        self.store = st.Store(self.home / 'admin')
+        self.repos = {'os': {}, 'acme': {}, 'beta': {}, 'pod': {}}
+        self.global_dir = self.home / 'worktrees/os/director'
+        self.acme_dir = self.home / 'worktrees/acme/director'
+        self.acme_lead = self.home / 'worktrees/acme/lead'
+        self.beta_lead = self.home / 'worktrees/beta/lead'
+        self.global_dir_row = {
+            'id': self.OS_REPO + '::' + str(self.global_dir),
+            'worktreeId': self.OS_REPO + '::' + str(self.global_dir),
+            'instanceId': 'inst-os-dir', 'worktreeInstanceId': 'inst-os-dir',
+            'path': str(self.global_dir), 'hostId': 'local', 'isMainWorktree': False,
+            'isArchived': False, 'displayName': '★ Director', 'parentWorktreeId': None,
+        }
+        self.acme_dir_row = {
+            'id': self.ACME_REPO + '::' + str(self.acme_dir),
+            'worktreeId': self.ACME_REPO + '::' + str(self.acme_dir),
+            'instanceId': 'inst-acme-dir', 'worktreeInstanceId': 'inst-acme-dir',
+            'path': str(self.acme_dir), 'hostId': 'local', 'isMainWorktree': False,
+            'isArchived': False, 'displayName': 'Custom Project Boss', 'parentWorktreeId': None,
+        }
+        self.acme_lead_row = {
+            'id': self.ACME_REPO + '::' + str(self.acme_lead),
+            'worktreeId': self.ACME_REPO + '::' + str(self.acme_lead),
+            'instanceId': 'inst-acme-lead', 'worktreeInstanceId': 'inst-acme-lead',
+            'path': str(self.acme_lead), 'hostId': 'local', 'isMainWorktree': False,
+            'isArchived': False, 'displayName': '◆ Lead · acme', 'parentWorktreeId': None,
+            'address': {'worktree': 'identity:acme-lead'},
+        }
+        self.beta_lead_row = {
+            'id': self.BETA_REPO + '::' + str(self.beta_lead),
+            'worktreeId': self.BETA_REPO + '::' + str(self.beta_lead),
+            'instanceId': 'inst-beta-lead', 'worktreeInstanceId': 'inst-beta-lead',
+            'path': str(self.beta_lead), 'hostId': 'local', 'isMainWorktree': False,
+            'isArchived': False, 'displayName': '◆ Lead · beta', 'parentWorktreeId': None,
+            'address': {'worktree': 'identity:beta-lead'},
+        }
+
+    def _make_linked_worktree(self, wt_path: pathlib.Path, branch: str):
+        wt_path.mkdir(parents=True, exist_ok=True)
+        git_dir = self.home / '.git-common' / (wt_path.parent.name + '-' + wt_path.name)
+        git_dir.mkdir(parents=True, exist_ok=True)
+        (git_dir / 'HEAD').write_text(f'ref: refs/heads/{branch}\n', encoding='utf-8')
+        (wt_path / '.git').write_text(f'gitdir: {git_dir}\n', encoding='utf-8')
+
+    def _set_parent(self, child_row, parent_row):
+        child_row.update(
+            parentWorktreeId=parent_row['id'],
+            parentWorktreeInstanceId=parent_row['instanceId'],
+            lineage={
+                'worktreeId': child_row['id'], 'worktreeInstanceId': child_row['instanceId'],
+                'parentWorktreeId': parent_row['id'], 'parentWorktreeInstanceId': parent_row['instanceId'],
+            },
+            workspaceLineage={
+                'childWorkspaceKey': 'worktree:' + child_row['id'], 'childInstanceId': child_row['instanceId'],
+                'parentWorkspaceKey': 'worktree:' + parent_row['id'], 'parentInstanceId': parent_row['instanceId'],
+            },
+        )
+
+    def _native(self, project, rows_by_path):
+        test = self
+
+        class Parenting(FakeNative):
+            apply_sidebar_name = rt.Native.apply_sidebar_name
+
+            def orca(self, *words, write=False, timeout=30):
+                if words[:2] == ('worktree', 'show'):
+                    self.calls.append((words, write))
+                    sel = words[-1]
+                    row = None
+                    for item in rows_by_path.values():
+                        if item is not None and sel in ('path:' + item['path'], 'id:' + item['id']):
+                            row = item
+                            break
+                    return {'ok': row is not None, 'result': {'worktree': dict(row)} if row else {}}
+                if words[:2] == ('worktree', 'set') and '--parent-worktree' in words:
+                    self.calls.append((words, write))
+                    child_sel = words[words.index('--worktree') + 1]
+                    parent_sel = words[words.index('--parent-worktree') + 1]
+                    child = next((r for r in rows_by_path.values() if r and child_sel == 'id:' + r['id']), None)
+                    parent = next((r for r in rows_by_path.values() if r and parent_sel == 'id:' + r['id']), None)
+                    if child and parent:
+                        test._set_parent(child, parent)
+                    return {'ok': True, 'result': {}}
+                return FakeNative.orca(self, *words, write=write, timeout=timeout)
+
+        return Parenting(project=project, live=False)
+
+    def _cfg_patch(self):
+        return (
+            patch.object(rt.c, 'HOME', self.home),
+            patch.object(rt.c, 'config', return_value={'repos': self.repos}),
+        )
+
+    def test_every_project_without_own_director_matches_global_director_exactly(self):
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            expected = 'path:' + str(self.global_dir)
+            self.assertEqual(rt.lead_parent(), expected)
+            for project in ('os', 'beta', 'pod'):
+                self.assertEqual(rt.lead_parent(project), expected)
+                self.assertEqual(rt.placement('lead', project)['parent'], expected)
+
+    def test_lead_start_reconcile_sweep_presentation_worktree_and_projects_check_use_project_director(self):
+        import ce_cleanup_state as cs
+        import ce_project_contract as contract
+        import ce_worktree as wt
+
+        self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_dir): self.acme_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            expected_sel = 'path:' + str(self.acme_dir)
+            self.assertEqual(rt.lead_parent('acme'), expected_sel)
+            self.assertEqual(rt.placement('lead', 'acme')['parent'], expected_sel)
+
+            # Lead start parents under acme's own Director (not os/director)
+            native = self._native('acme', rows)
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+
+            # ce_cleanup_state.presentation_records uses the same answer
+            with patch.object(cs.c, 'config', return_value={'repos': self.repos}):
+                pres = cs.presentation_records('acme', store=self.store)['records']
+            lead_rec = next(r for r in pres if r.get('role') == 'lead')
+            self.assertEqual(lead_rec['parent'], expected_sel)
+
+            # omctl tasks add (standing_lead=True) uses lead_parent('acme')
+            with (patch.object(wt, 'caller_context', return_value='owner shell'),
+                  patch('ce_orca_names.validate_parent',
+                        side_effect=lambda proj, sel, expected_path=None: 'id:' + expected_path) as vp):
+                parent_sel, _ = wt.default_parent('acme', standing_lead=True)
+            self.assertEqual(parent_sel, 'id:' + str(self.acme_dir))
+            vp.assert_called_once_with('acme', expected_sel, expected_path=str(self.acme_dir))
+
+            # New tasks of acme still sit under acme/lead
+            with (patch.object(wt, 'caller_context', return_value='owner shell'),
+                  patch.object(wt, 'project_lead', return_value=str(self.acme_lead)),
+                  patch('ce_orca_names.validate_parent',
+                        side_effect=lambda proj, sel, expected_path=None: 'id:' + expected_path)):
+                task_parent, _ = wt.default_parent('acme', standing_lead=False)
+            self.assertEqual(task_parent, 'id:' + str(self.acme_lead))
+
+            # Monitoring sweep repairs a missing lead parent to acme/director
+            self.acme_lead_row.update(parentWorktreeId=None, parentWorktreeInstanceId=None, lineage={}, workspaceLineage={})
+            inv = [{'path': str(self.acme_lead), 'host_id': 'local', 'is_main': False,
+                    'is_archived': False, 'parent_worktree_id': None}]
+            with patch('ce_admin_fam_pod.worktree_inventory_snapshot', return_value=(inv, 'runtime', None)):
+                repaired = rt.repair_missing_sidebar_parents(self.store, native=native)
+            self.assertEqual(repaired, ['acme lead parent set to acme Director.'])
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+
+            # omctl projects check (sidebar_placement): accepts alternate Director title, clean for acme + beta + task
+            self._set_parent(self.beta_lead_row, self.global_dir_row)
+            acme_task = {
+                'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/issue-1'),
+                'worktreeId': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/issue-1'),
+                'instanceId': 'inst-acme-task', 'worktreeInstanceId': 'inst-acme-task',
+                'path': str(self.home / 'worktrees/acme/issue-1'), 'hostId': 'local',
+                'isMainWorktree': False, 'isArchived': False, 'displayName': 'Short job #1',
+                'parentWorktreeId': self.acme_lead_row['id'], 'parentWorktreeInstanceId': 'inst-acme-lead',
+            }
+            trees = [self.global_dir_row, self.acme_dir_row, self.acme_lead_row, acme_task, self.beta_lead_row]
+            self.assertEqual(list(contract.sidebar_placement(trees, self.repos, home=self.home)), [])
+
+    def test_reconcile_moves_lead_both_ways_between_directors_only_and_keeps_other_parents(self):
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_dir): self.acme_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            # Start acme lead while no project Director exists -> parented under os/director
+            native = self._native('acme', rows)
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Now create acme's protected Director -> reconcile moves lead from os/director to acme/director
+            self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+            rec1 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec1['sidebar_parent'], 'set to acme Director')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+
+            # Cleanly remove acme's Director (disk + Orca) -> reconcile moves lead back to os/director
+            shutil.rmtree(self.acme_dir)
+            rows[str(self.acme_dir)] = None
+            rec2 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec2['sidebar_parent'], 'set to ★ Director')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Arbitrary other parent is reported and NOT replaced by reconcile
+            other_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/other'),
+                         'instanceId': 'inst-other', 'path': str(self.home / 'worktrees/acme/other')}
+            self._set_parent(self.acme_lead_row, other_row)
+            with patch('sys.stderr', new_callable=io.StringIO) as err:
+                rec3 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec3)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], other_row['id'])
+            self.assertIn('The worktree has another Orca parent', err.getvalue())
+
+    def test_doubtful_or_unprotected_project_director_is_reported_and_lead_is_not_moved(self):
+        import ce_project_contract as contract
+
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        self._set_parent(self.acme_lead_row, self.global_dir_row)
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            # Case 1: wrong branch on acme/director
+            self._make_linked_worktree(self.acme_dir, 'main')
+            info = rt.resolve_lead_parent('acme', home=self.home, repos=self.repos)
+            self.assertIsNotNone(info['problem'])
+            trees = [self.global_dir_row, self.acme_dir_row, self.acme_lead_row]
+            findings = list(contract.sidebar_placement(trees, self.repos, home=self.home))
+            lead_warns = [f for f in findings if f.subject == str(self.acme_lead)]
+            self.assertEqual(len(lead_warns), 1)
+            self.assertEqual(lead_warns[0].repairable_by, '')
+            self.assertIn('not moved', lead_warns[0].detail.lower())
+
+            # Reconcile does not move the lead when project Director is doubtful
+            rows = {str(self.global_dir): self.global_dir_row, str(self.acme_dir): self.acme_dir_row,
+                    str(self.acme_lead): self.acme_lead_row}
+            native = self._native('acme', rows)
+            rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                         agent='claude', model='claude-sonnet-5-6', effort='medium')
+            with patch('sys.stderr', new_callable=io.StringIO) as err:
+                rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+            self.assertIn('reserved Director branch', err.getvalue())
+
+            # Case 2: symlink at acme/director
+            shutil.rmtree(self.acme_dir)
+            target = self.home / 'outside'
+            target.mkdir()
+            self.acme_dir.symlink_to(target)
+            self.assertIsNotNone(rt.resolve_lead_parent('acme', home=self.home, repos=self.repos)['problem'])
+            self.acme_dir.unlink()
+
+            # Case 3: missing in Orca inventory while present on disk
+            self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+            missing_info = rt.resolve_lead_parent('acme', home=self.home,
+                                                  trees=[self.global_dir_row, self.acme_lead_row], repos=self.repos)
+            self.assertIsNotNone(missing_info['problem'])
+
+    def test_roles_mail_routes_rights_and_orca_guide_sentence(self):
+        import ce_coordinator_launch as launch
+
+        self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            place = rt.placement('lead', 'acme')
+            self.assertEqual((place['role'], place['project'], place['branch']), ('lead', 'acme', 'orca/ce-lead'))
+            self.assertEqual(rt.default_route('lead', 'acme'), rt.SMALL_REPO_LEAD_ROUTE)
+            # _verify_standing_parent still proves the lead regardless of sidebar parent
+            fake_rows = [{'role': 'lead', 'project': 'acme', 'worktree': str(self.acme_lead),
+                          'state': 'running', 'terminal': 'term_11111111-1111-4111-8111-111111111111',
+                          'parent': 'path:' + str(self.acme_dir)}]
+            fake_term = {'handle': 'term_11111111-1111-4111-8111-111111111111',
+                         'worktreePath': str(self.acme_lead), 'worktreeId': self.acme_lead_row['id'],
+                         'executionHostId': 'local', 'connected': True, 'orphaned': False,
+                         'tabId': 'tab-1', 'leafId': 'leaf-1', 'incarnationId': 'inc-1'}
+            with patch.object(launch, '_local_call', return_value={'terminal': fake_term}):
+                matched = launch._verify_standing_parent(
+                    place, object(), self.acme_lead_row['id'], standing_reader=lambda _p: fake_rows)
+            self.assertEqual(matched['terminal'], fake_term['handle'])
+
+        orca_guide = ' '.join((pathlib.Path(__file__).resolve().parents[1] / 'docs/agents/ORCA.md').read_text().split())
+        self.assertIn('When a registered project has its own registered, protected `director` worktree, '
+                      'its lead sits under that Director instead of ★ Director; '
+                      'roles, mail routes and rights stay unchanged.', orca_guide)
+
+
 if __name__ == '__main__':
     unittest.main()
