@@ -1352,6 +1352,236 @@ class ParallelSuiteTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             asyncio.run(never())
 
+    def test_idle_clock_wait_for_uses_cpu_progress_and_fresh_samples_on_issue_232_trace(self):
+        import asyncio
+        import idle_clock
+
+        def run_trace(alones, busies, totals, *, own_totals=None, timeout=0.4, resolve_at_tick=None):
+            async def body():
+                done = asyncio.get_running_loop().create_future()
+                alone_it = iter(alones)
+                busy_it = iter(busies)
+                total_it = iter(totals)
+                own_it = iter(own_totals) if own_totals is not None else None
+                last_total = [totals[-1]]
+                last_own = [own_totals[-1] if own_totals else 0.0]
+                ticks = {'n': 0}
+
+                class FakeClock:
+                    def waited(self):
+                        ticks['n'] += 1
+                        if resolve_at_tick is not None and ticks['n'] == resolve_at_tick and not done.done():
+                            done.set_result('done')
+                        return next(alone_it, alones[-1])
+
+                def fake_working(pids, skip=None):
+                    return next(busy_it, busies[-1])
+
+                def fake_stat(path, *, children=True):
+                    if '/task/' in str(path):
+                        if own_it is not None:
+                            last_own[0] = next(own_it, last_own[0])
+                        return b'R', last_own[0]
+                    last_total[0] = next(total_it, last_total[0])
+                    return b'S', last_total[0]
+
+                with patch.object(idle_clock, 'TICK', 0.001), \
+                     patch.object(idle_clock, '_ThreadClock', FakeClock), \
+                     patch.object(idle_clock, 'working', side_effect=fake_working), \
+                     patch.object(idle_clock, 'tree', return_value=[os.getpid()]), \
+                     patch.object(idle_clock, '_stat', side_effect=fake_stat):
+                    return await idle_clock.wait_for(done, timeout), ticks['n']
+
+            return asyncio.run(body())
+
+        # Exact issue #232 intervals (0.126, 0.379, 0.434) with busy=(True, True, False):
+        # other-work CPU grew during interval 3 (0.79 -> 1.00), so one False look must not end active work.
+        with self.subTest('issue-232-exact-trace'):
+            value, tick_count = run_trace(
+                [0.126, 0.379, 0.434, 0.01],
+                [True, True, False, False],
+                [0.0, 0.40, 0.79, 1.00, 1.00],
+                resolve_at_tick=4,
+            )
+            self.assertEqual(value, 'done')
+            self.assertEqual(tick_count, 4)
+
+        # When idle limit IS reached on sample 3, spent CPU must be freshly sampled (0.81, not stale 0.79).
+        with self.subTest('fresh-cpu-sample-on-timeout'):
+            with self.assertRaises(TimeoutError) as ctx:
+                run_trace(
+                    [0.126, 0.379, 0.434],
+                    [True, True, False],
+                    [0.0, 0.40, 0.79, 0.81],
+                )
+            note = ' '.join(getattr(ctx.exception, '__notes__', ()))
+            self.assertIn('0.810/120 s', note)
+            self.assertIn('(0.434, False, 0.81)', note)
+
+        # Edge 1: a hanging task with a polling helper using a little CPU (0.005s per 0.05s tick) still times out.
+        with self.subTest('polling-helper-still-ends'):
+            poll_totals = [round(0.005 * i, 6) for i in range(30)]
+            with self.assertRaises(TimeoutError) as ctx:
+                run_trace([0.05] * 25, [False] * 25, poll_totals)
+            note = ' '.join(getattr(ctx.exception, '__notes__', ()))
+            self.assertIn('Idle clock reached its idle limit.', note)
+
+        # Edge 2: a reaped child cutime jump (+2.0s in one 0.05s tick) must never carry surplus into later ticks.
+        with self.subTest('cutime-jump-carries-no-surplus'):
+            jump_totals = [0.0, 2.0] + [2.0] * 15
+            with self.assertRaises(TimeoutError) as ctx:
+                run_trace([0.05] * 12, [False] * 12, jump_totals)
+            note = ' '.join(getattr(ctx.exception, '__notes__', ()))
+            self.assertIn('Idle clock reached its idle limit.', note)
+
+        # Own event-loop thread CPU must never excuse an idle wait.
+        with self.subTest('own-thread-cpu-never-excuses-idle'):
+            own_series = [round(0.05 * i, 6) for i in range(15)]
+            with self.assertRaises(TimeoutError) as ctx:
+                run_trace([0.05] * 12, [False] * 12, own_series, own_totals=own_series)
+            note = ' '.join(getattr(ctx.exception, '__notes__', ()))
+            self.assertIn('Idle clock reached its idle limit.', note)
+
+    def test_idle_clock_run_and_when_stalled_use_cpu_progress_and_still_end_idle_work(self):
+        import types
+        import idle_clock
+
+        def run_fake_process(totals, *, busy=False, max_timeouts=10, idle=0.4, cpu=60):
+            total_it = iter(totals)
+            last_total = [totals[-1]]
+            ticks = {'n': 0}
+
+            class FakePopen:
+                pid = 424242
+                returncode = 0
+
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def communicate(self, input=None, timeout=None):
+                    if ticks['n'] < max_timeouts:
+                        ticks['n'] += 1
+                        raise subprocess.TimeoutExpired(['fake'], timeout)
+                    return b'ok', b''
+
+                def kill(self):
+                    pass
+
+            def fake_stat(path, *, children=True):
+                last_total[0] = next(total_it, last_total[0])
+                return b'S', last_total[0]
+
+            with patch.object(idle_clock.subprocess, 'Popen', FakePopen), \
+                 patch.object(idle_clock, 'working', return_value=busy), \
+                 patch.object(idle_clock, 'tree', return_value=[424242]), \
+                 patch.object(idle_clock, '_stat', side_effect=fake_stat):
+                return idle_clock.run(['fake'], idle=idle, cpu=cpu), ticks['n']
+
+        # run(): growing child CPU is not charged as idle even when working() sees False on every tick.
+        with self.subTest('run-active-cpu-survives-false-looks'):
+            result, n = run_fake_process([round(0.05 * i, 6) for i in range(15)], max_timeouts=10)
+            self.assertEqual(result.stdout, b'ok')
+            self.assertEqual(n, 10)
+
+        # run(): truly idle child still ends at the same 0.4s limit.
+        with self.subTest('run-truly-idle-ends'):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_fake_process([0.0] * 15, max_timeouts=12)
+
+        # run(): hanging child with tiny polling helper (0.005s/tick) still ends at idle limit.
+        with self.subTest('run-polling-helper-ends'):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_fake_process([round(0.005 * i, 6) for i in range(20)], max_timeouts=15)
+
+        # run(): reaped child cutime jump (+2.0s in one tick) carries no surplus into later idle ticks.
+        with self.subTest('run-cutime-jump-no-surplus'):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_fake_process([0.0, 2.0] + [2.0] * 15, max_timeouts=12)
+
+        def run_when_stalled(totals, *, own_totals=None, max_ticks=15, idle=0.4, cpu=60):
+            total_it = iter(totals)
+            own_it = iter(own_totals) if own_totals is not None else None
+            last_total = [totals[-1]]
+            last_own = [own_totals[-1] if own_totals else 0.0]
+            fired = []
+            holder = {}
+            finished = threading.Event()
+
+            class FakeEvent:
+                def __init__(self):
+                    self.stopped = threading.Event()
+                    self.ticks = 0
+                    holder['event'] = self
+
+                def set(self):
+                    self.stopped.set()
+
+                def wait(self, timeout):
+                    if self.stopped.is_set():
+                        return True
+                    self.ticks += 1
+                    if self.ticks > max_ticks:
+                        self.stopped.set()
+                        finished.set()
+                        return True
+                    return False
+
+            def fake_stat(path, *, children=True):
+                if '/task/' in str(path):
+                    if own_it is not None:
+                        last_own[0] = next(own_it, last_own[0])
+                    return b'R', last_own[0]
+                last_total[0] = next(total_it, last_total[0])
+                return b'S', last_total[0]
+
+            def on_stalled():
+                fired.append(True)
+                finished.set()
+
+            fake_threading = types.SimpleNamespace(
+                Event=FakeEvent,
+                Thread=threading.Thread,
+                get_native_id=threading.get_native_id,
+            )
+            with patch.object(idle_clock, 'threading', fake_threading), \
+                 patch.object(idle_clock, 'working', return_value=False), \
+                 patch.object(idle_clock, 'tree', return_value=[os.getpid()]), \
+                 patch.object(idle_clock, '_stat', side_effect=fake_stat):
+                end = idle_clock.when_stalled(idle, on_stalled, cpu=cpu)
+                self.assertTrue(finished.wait(5))
+                end()
+            return bool(fired), holder['event'].ticks
+
+        # when_stalled(): growing other-thread CPU must not trigger stall even when working() sees False.
+        with self.subTest('when-stalled-active-cpu-survives-false-looks'):
+            did_fire, _ = run_when_stalled([round(0.05 * i, 6) for i in range(15)], max_ticks=10)
+            self.assertFalse(did_fire)
+
+        # when_stalled(): watchdog's own thread CPU never excuses an idle process.
+        with self.subTest('when-stalled-own-thread-cpu-still-ends'):
+            own_series = [round(0.05 * i, 6) for i in range(15)]
+            did_fire, ticks = run_when_stalled(own_series, own_totals=own_series, max_ticks=12)
+            self.assertTrue(did_fire)
+            self.assertIn(ticks, (8, 9))
+
+        # when_stalled(): polling helper (+0.005s/tick) still ends at idle limit.
+        with self.subTest('when-stalled-polling-helper-ends'):
+            did_fire, ticks = run_when_stalled([round(0.005 * i, 6) for i in range(20)], max_ticks=15)
+            self.assertTrue(did_fire)
+            self.assertIn(ticks, (9, 10))
+
+        # when_stalled(): reaped child cutime jump (+2.0s on tick 1) carries no surplus into later idle ticks.
+        with self.subTest('when-stalled-cutime-jump-no-surplus'):
+            did_fire, ticks = run_when_stalled([0.0, 2.0] + [2.0] * 15, max_ticks=12)
+            self.assertTrue(did_fire)
+            self.assertIn(ticks, (9, 10))
+
     def test_class_and_module_fixture_failures_are_named_like_tests(self):
         """Fixture setup failures are named for both classes and modules."""
         runner = tool('run-tests')
