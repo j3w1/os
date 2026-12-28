@@ -999,20 +999,24 @@ class TransactionTests(unittest.TestCase):
         self.mocks['stop'].side_effect = self.real_stop
         self.mocks['rollback'].side_effect = self.real_rollback
         self.mocks['start_and_validate'].side_effect = start
-        with (budget.scope(), patch.object(u, 'capture', side_effect=systemctl),
-              patch.object(u, 'service', side_effect=state.copy), patch.object(window, '_service', side_effect=state.copy),
-              patch.object(u, '_no_stop_active', return_value=None), patch.object(u, 'restore_profiles'),
-              patch.object(u, 'validate_release'), patch.object(u, 'replace_link'), patch.object(u, 'atomic'),
-              patch.object(u, 'fsync_directory'), patch.object(u, '_note_lock'),
-              patch.object(window, '_processes', return_value={}), patch.object(window, 'cgroup_pids', return_value=set()),
-              patch.object(window, '_read', return_value={'old_runtime': census['runtime'],
-                                                         'invocation': 'old', 'live_handles': []}),
-              patch('ce_orca_resume.load', return_value={'entries': []}), patch.object(window, '_write_once'),
-              patch.object(window, 'sealed', return_value=True), patch.object(window, 'stopped', return_value=True),
-              patch.object(window, 'after_ready'), patch.object(window, 'ready_owed'),
-              patch.object(window, 'prune_stopped_status') as prune,
-              self.assertRaisesRegex(ValueError, 'previous release restored and validated')):
-            u._transact(u.plan, Mock(), window=gate)
+        with contextlib.ExitStack() as held:     # one `with` allows at most 20 of these
+            held.enter_context(budget.scope())
+            for target, name, how in (
+                    (u, 'capture', {'side_effect': systemctl}), (u, 'service', {'side_effect': state.copy}),
+                    (u, '_no_stop_active', {'return_value': None}), (u, 'restore_profiles', {}),
+                    (u, 'validate_release', {}), (u, 'replace_link', {}), (u, 'atomic', {}),
+                    (u, 'fsync_directory', {}), (u, '_note_lock', {}),
+                    (window, '_service', {'side_effect': state.copy}), (window, '_processes', {'return_value': {}}),
+                    (window, 'cgroup_pids', {'return_value': set()}), (window, '_write_once', {}),
+                    (window, '_read', {'return_value': {'old_runtime': census['runtime'], 'invocation': 'old',
+                                                        'live_handles': []}}),
+                    (window, 'sealed', {'return_value': True}), (window, 'stopped', {'return_value': True}),
+                    (window, 'after_ready', {}), (window, 'ready_owed', {})):
+                held.enter_context(patch.object(target, name, **how))
+            held.enter_context(patch('ce_orca_resume.load', return_value={'entries': []}))
+            prune = held.enter_context(patch.object(window, 'prune_stopped_status'))
+            with self.assertRaisesRegex(ValueError, 'previous release restored and validated'):
+                u._transact(u.plan, Mock(), window=gate)
         self.assertTrue(grant.crossed)
         self.assertNotIn(call(handle), prune.mock_calls)
         self.mocks['promote'].assert_not_called()
