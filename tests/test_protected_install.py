@@ -453,9 +453,6 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.net = self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=self.read))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
-        self._real_settings_preflight = inst.settings_preflight
-        self.enterContext(patch.object(inst, 'settings_preflight'))
-        self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.dict(os.environ))
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 

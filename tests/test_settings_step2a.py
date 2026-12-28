@@ -834,8 +834,9 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                         return subprocess.CompletedProcess(argv, 0, fixture.health_output())
                     if len(commands) <= 2:
                         self.assertEqual(list(fixture.systemd.rglob('*.conf')), [dropin])
+                        overlay = 'TemporaryFileSystem=/etc/om:ro\n' if kind == 'missing' else ''
                         self.assertEqual(dropin.read_text(),
-                                         f'[Service]\nBindReadOnlyPaths={source}:/etc/om/settings.toml\n')
+                                         f'[Service]\n{overlay}BindReadOnlyPaths={source}:/etc/om/settings.toml\n')
                         self.assertEqual(stat.S_IMODE(source.parent.stat().st_mode), 0o755)
                         self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o644)
                         self.assertEqual(source.stat().st_uid, lane.ROOT_UID)
@@ -922,6 +923,72 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), original)
             self.assertFalse(dropin.exists())
             self.assertEqual(reload_units.call_count, 2)
+
+    def test_return_mounts_preserve_siblings_without_following_or_replacing_settings(self):
+        import om_release_lane as lane
+
+        data = self._valid_settings()
+        etc = self.folder / 'etc'
+        etc.mkdir()
+        target = etc / 'settings.toml'
+        (etc / 'config.json').write_text('{}')
+        (etc / 'secrets').mkdir()
+        (etc / 'link').symlink_to('config.json')
+        for name in ('bad name', 'bad:bind', 'bad%N', 'bad\nExecStart=other'):
+            (etc / name).touch()
+        self.enterContext(patch.object(settings, 'SETTINGS_PATH', target))
+        self.enterContext(patch.object(lane, 'ROOT_UID', os.getuid()))
+        self.enterContext(patch.object(lane, 'RETURN_RUNTIME', self.folder / 'return'))
+        self.enterContext(patch.object(lane, 'SYSTEMD_RUNTIME', self.folder / 'systemd'))
+        lane.SYSTEMD_RUNTIME.mkdir(mode=0o755)
+        self.enterContext(patch.object(lane, '_reload_units'))
+        record = dict(transaction_id='1' * 32, settings_snapshot=data, restore={'units': ['worker.service']})
+        source = lane.RETURN_RUNTIME / (record['transaction_id'] + '.toml')
+        dropin = lane.SYSTEMD_RUNTIME / 'worker.service.d/90-om-lane-return.conf'
+        for kind in ('directory', 'symlink', 'dangling'):
+            with self.subTest(kind=kind), patch.object(settings, '_RETURN_SNAPSHOT', data):
+                if kind == 'directory':
+                    target.mkdir()
+                else:
+                    target.symlink_to('secrets' if kind == 'symlink' else 'missing')
+                before = target.lstat()
+                with lane._unit_return_settings(record):
+                    self.assertTrue(os.path.samestat(target.lstat(), before))
+                    directive = dropin.read_text()
+                    self.assertEqual(directive.splitlines(), [
+                        '[Service]',
+                        'TemporaryFileSystem=/etc/om:ro',
+                        'BindReadOnlyPaths=/etc/om/config.json:/etc/om/config.json',
+                        'BindReadOnlyPaths=/etc/om/secrets:/etc/om/secrets',
+                        f'BindReadOnlyPaths={source}:/etc/om/settings.toml',
+                    ])
+                    saved = source.read_text()
+                self.assertTrue(os.path.samestat(target.lstat(), before))
+                self.assertFalse(dropin.exists())
+                self.assertFalse(source.exists())
+                if kind == 'directory':
+                    target.rmdir()
+                else:
+                    target.unlink()
+
+        # Interrupted with an overlay, then repaired before the return resumes.
+        target.write_text(saved)
+        lane._runtime_file(source, saved)
+        lane._runtime_file(dropin, directive)
+        with patch.object(settings, '_RETURN_SNAPSHOT', None), lane._unit_return_settings(record):
+            self.assertFalse(dropin.exists())
+            self.assertFalse(source.exists())
+            self.assertEqual(target.read_text(), saved)
+
+    def test_return_host_mismatch_names_only_the_field(self):
+        import om_release_lane as lane
+
+        record = dict(settings_snapshot=self._valid_settings())
+        with patch.object(os, 'geteuid', return_value=0), patch.object(om_core.socket, 'gethostname', return_value='other'):
+            with self.assertRaises(ValueError) as refusal:
+                lane._require_return_host(record)
+        self.assertIn('machine_name', str(refusal.exception))
+        self.assertNotIn(record['settings_snapshot']['machine_name'], str(refusal.exception))
 
     def test_return_host_probe_bootstraps_settings_in_its_own_interpreter(self):
         import om_release_lane as lane

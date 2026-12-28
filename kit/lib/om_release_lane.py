@@ -815,7 +815,7 @@ def _aliases(record):
         _fsync_dir(alias.parent)
 
 
-def _runtime_file(path, text, *, create=True):
+def _runtime_file(path, text, *, create=True, alternate=None):
     """Publish under a protected runtime directory, allowing an interrupted retry."""
     if create:
         try:
@@ -837,14 +837,41 @@ def _runtime_file(path, text, *, create=True):
         return
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != ROOT_UID or stat.S_IMODE(info.st_mode) != 0o644
-                or stream.read(om_settings.MAX_BYTES + 1) != text.encode()):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != ROOT_UID or stat.S_IMODE(info.st_mode) != 0o644:
             raise Unreadable('unsafe_return_file')
+        existing = stream.read(om_settings.MAX_BYTES + 1)
+        if existing != text.encode():
+            # A repair during an interruption can change which mount layout is needed.
+            if alternate is None or existing != alternate().encode():
+                raise Unreadable('unsafe_return_file')
+            if create:
+                atomic(path, text, 0o644)
 
 
 def _reload_units():
     subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=UNIT_OBSERVATION_TIMEOUT,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _return_dropin(source, overlay):
+    lines = ['[Service]']
+    if overlay:
+        # A file bind cannot cover a directory, and a symlink must never redirect it.
+        # Give the unit fresh mount points and retain its other configuration read-only.
+        lines.append('TemporaryFileSystem=/etc/om:ro')
+        try:
+            siblings = sorted(om_settings.SETTINGS_PATH.parent.iterdir())
+        except FileNotFoundError:
+            siblings = []
+        for child in siblings:
+            if child.name == 'settings.toml' or not re.fullmatch(r'[A-Za-z0-9_.@-]+', child.name):
+                continue
+            mode = child.lstat().st_mode
+            if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+                path = f'/etc/om/{child.name}'
+                lines.append(f'BindReadOnlyPaths={path}:{path}')
+    lines.append(f'BindReadOnlyPaths={source}:/etc/om/settings.toml')
+    return '\n'.join(lines) + '\n'
 
 
 @contextlib.contextmanager
@@ -857,7 +884,14 @@ def _unit_return_settings(record):
         return
     if not stat.S_ISDIR(_protected(SYSTEMD_RUNTIME).st_mode):
         raise Unreadable('unsafe_return_directory')
-    directive = f'[Service]\nBindReadOnlyPaths={source}:/etc/om/settings.toml\n'
+    try:
+        mode = os.lstat(om_settings.SETTINGS_PATH).st_mode
+    except FileNotFoundError:
+        # Keep systemd's creation of the missing mount point off the host filesystem.
+        overlay = True
+    else:
+        overlay = stat.S_ISDIR(mode) or stat.S_ISLNK(mode)
+    directive = _return_dropin(source, overlay)
     with contextlib.ExitStack() as cleanup:
         if active:
             _runtime_file(source, om_settings.render_return_settings(record.get('settings_snapshot')))
@@ -871,7 +905,7 @@ def _unit_return_settings(record):
             path = SYSTEMD_RUNTIME / (unit + '.d') / '90-om-lane-return.conf'
             if not active and not path.exists():
                 continue
-            _runtime_file(path, directive, create=active)
+            _runtime_file(path, directive, create=active, alternate=lambda: _return_dropin(source, not overlay))
             cleanup.callback(path.unlink, missing_ok=True)
         if active:
             _reload_units()
@@ -1138,7 +1172,12 @@ def _return_settings():
 def _require_return_host(record):
     from om_core import HOSTS, require_host
     snapshot = (record or {}).get('settings_snapshot')
-    require_host(snapshot['machine_name'] if snapshot is not None else HOSTS['dev'])
+    if snapshot is None:
+        return require_host(HOSTS['dev'])
+    try:
+        require_host(snapshot['machine_name'])
+    except ValueError:
+        raise ValueError('Current host does not match the recorded machine_name for this return.') from None
 
 
 def accept(action, *, json_output=False):
