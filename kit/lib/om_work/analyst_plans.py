@@ -539,7 +539,7 @@ def _github_issues(refs, call, issue_fields):
             if alias in failed:
                 continue
             result = data.get(alias)
-            if not isinstance(result, dict) or str(result.get('nameWithOwner')).lower() != repo:
+            if not isinstance(result, dict) or str(result.get('nameWithOwner')).lower() != repo.lower():
                 continue
             issue = result.get('issue')
             if (isinstance(issue, dict) and type(issue.get('number')) is int and issue['number'] == number
