@@ -1609,14 +1609,14 @@ class PublishAndPromoteTests(unittest.TestCase):
             )
         self.assertFalse(st_first_race['patch_called'])
 
-        # 7. Release list API failure (page 1 or page 2) fails closed before PATCH.
+        # 7. Release list API failure (page 1 or page 2) fails closed before PATCH with recovery guidance.
         for case_name, pages_in, err_map in (
             ('page 1', [], {1: (500, {'message': 'boom'})}),
             ('page 2', [page1], {2: (500, {'message': 'boom'})}),
         ):
             with self.subTest(case_name):
                 api_err, st_err = make_api(pages=pages_in, list_status_by_page=err_map)
-                with self.assertRaisesRegex(build_release.ReleaseError, 'HTTP 500'):
+                with self.assertRaisesRegex(build_release.ReleaseError, 'HTTP 500.*prepare again'):
                     build_release.promote_ship_release(
                         repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
                         asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
@@ -1637,6 +1637,61 @@ class PublishAndPromoteTests(unittest.TestCase):
                 notes='notes', prev_tag='v0.6.630', api_request=api_swap,
             )
         self.assertFalse(st_swap['patch_called'])
+
+        # 9. Malformed release rows alongside valid 630/632 rows must stop before PATCH with prepare-again guidance.
+        for case_name, bad_row in (
+            ('missing tag_name', {'id': 103, 'draft': False, 'prerelease': False, 'assets': []}),
+            ('blank tag_name', {'id': 103, 'tag_name': '   ', 'draft': False, 'prerelease': False, 'assets': []}),
+            ('string prerelease', {'id': 103, 'tag_name': 'v0.6.633', 'draft': False, 'prerelease': 'false', 'assets': []}),
+            ('string draft', {'id': 103, 'tag_name': 'v0.6.633', 'draft': 'false', 'prerelease': False, 'assets': []}),
+            ('non-dict entry', 'not-a-dict'),
+        ):
+            with self.subTest(f'malformed:{case_name}'):
+                api_bad, st_bad = make_api(pages=[[rel_630, rel_632_pre, bad_row]])
+                with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+                    build_release.promote_ship_release(
+                        repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                        asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                        notes='notes', prev_tag='v0.6.630', api_request=api_bad,
+                    )
+                self.assertFalse(st_bad['patch_called'])
+
+        # 10. Exhausting the page cap fails closed before PATCH with prepare-again guidance.
+        page2_full = [rel_row(2000 + i, f'v0.6.{100 + i}', prerelease=False) for i in range(100)]
+        self.assertEqual(len(page2_full), 100)
+        api_cap, st_cap = make_api(pages=[page1, page2_full])
+        with patch.object(build_release, 'SHIP_RELEASE_LIST_MAX_PAGES', 2):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'exceeded 2 pages.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630', api_request=api_cap,
+                )
+        self.assertFalse(st_cap['patch_called'])
+
+        # 11. Live default path uses gh api --paginate --slurp (Link headers), handling short multi-page lists and errors.
+        api_live, st_live = make_api(pages=[])
+        with patch.object(build_release, '_gh_api_request', side_effect=api_live), \
+             patch.object(build_release, '_gh_api_json', return_value=[[rel_630, rel_632_pre], [rel_633]]) as mock_json:
+            with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.633.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630',
+                )
+        self.assertFalse(st_live['patch_called'])
+        mock_json.assert_called_once_with('repos/j3w1/os/releases?per_page=100', paginate=True)
+
+        api_live_err, st_live_err = make_api(pages=[])
+        with patch.object(build_release, '_gh_api_request', side_effect=api_live_err), \
+             patch.object(build_release, '_gh_api_json', side_effect=build_release.ReleaseError('api boom')):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'api boom.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630',
+                )
+        self.assertFalse(st_live_err['patch_called'])
 
 
 class InstallerFilesAndPublishGateTests(unittest.TestCase):

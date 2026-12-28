@@ -2317,24 +2317,60 @@ def publish_prerelease(
     }
 
 
+SHIP_RELEASE_LIST_MAX_PAGES = 200
+
+
+def _validate_live_release_rows(rows: Any, *, context: str) -> list[dict]:
+    """Validate that a live GitHub release page is a list of well-formed release dicts."""
+    if not isinstance(rows, list):
+        raise ReleaseError(f'Unexpected release list payload ({context}).')
+    validated: list[dict] = []
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or type(row.get('draft')) is not bool
+            or type(row.get('prerelease')) is not bool
+        ):
+            raise ReleaseError(f'Unexpected release entry ({context}).')
+        tag_name = row.get('tag_name')
+        if not row['draft']:
+            if not isinstance(tag_name, str) or not tag_name.strip() or tag_name != tag_name.strip():
+                raise ReleaseError(f'Release entry is missing a valid tag_name ({context}).')
+        elif tag_name is not None and not isinstance(tag_name, str):
+            raise ReleaseError(f'Draft release entry has an invalid tag_name ({context}).')
+        validated.append(row)
+    return validated
+
+
+def _gh_paginated_releases_strict(repo: str) -> list[dict]:
+    """Fetch every release page via `gh api --paginate --slurp` (honoring Link headers) with strict row validation."""
+    endpoint = f'repos/{repo}/releases?per_page=100'
+    pages = _gh_api_json(endpoint, paginate=True)
+    if not isinstance(pages, list):
+        raise ReleaseError(f'Unexpected paginated GitHub API payload for {endpoint}.')
+    items: list[dict] = []
+    for idx, page in enumerate(pages, 1):
+        items.extend(_validate_live_release_rows(page, context=f'page {idx}'))
+    return items
+
+
 def _list_live_releases(
     repo: str,
     api_request: Callable[..., tuple[int, Any]],
     *,
-    max_pages: int = 200,
+    max_pages: int | None = None,
 ) -> list[dict]:
     """Read the complete paginated GitHub releases list via `api_request`, failing closed on errors or truncation."""
+    limit = SHIP_RELEASE_LIST_MAX_PAGES if max_pages is None else max_pages
     items: list[dict] = []
-    for page in range(1, max_pages + 1):
+    for page in range(1, limit + 1):
         status, data = api_request(f'repos/{repo}/releases?per_page=100&page={page}', method='GET')
         if status != 200 or not isinstance(data, list):
             raise ReleaseError(f'Could not read release list page {page} (HTTP {status}).')
-        if any(not isinstance(row, dict) for row in data):
-            raise ReleaseError(f'Unexpected release entry on page {page}.')
-        items.extend(data)
+        items.extend(_validate_live_release_rows(data, context=f'page {page}'))
         if len(data) < 100:
             return items
-    raise ReleaseError(f'Release list exceeded {max_pages} pages; refusing incomplete Ship check.')
+    raise ReleaseError(f'Release list exceeded {limit} pages; refusing incomplete Ship check.')
 
 
 def promote_ship_release(
@@ -2348,12 +2384,16 @@ def promote_ship_release(
     commit: str,
     notes: str,
     prev_tag: str = '',
-    api_request: Callable[..., tuple[int, Any]] = _gh_api_request,
+    api_request: Callable[..., tuple[int, Any]] | None = None,
+    list_releases: Callable[[str], list[dict]] | None = None,
 ) -> dict[str, Any]:
     """Re-verify the exact pre-release, single asset digest, Latest==prev_tag, full release list, and tag commit, then promote by ID.
 
     Reads back the release by ID, `releases/latest` (never unsupported `isLatest`), the paginated release list, and the public tag ref.
     """
+    use_default_api = api_request is None
+    if api_request is None:
+        api_request = _gh_api_request
     if parse_tag_number(tag) is None:
         raise ReleaseError(f'Invalid tag {tag!r}.')
     if prev_tag and parse_tag_number(prev_tag) is None:
@@ -2394,8 +2434,16 @@ def promote_ship_release(
             raise ReleaseError(f'Latest release is {got!r}, expected {prev_tag!r}; prepare again.')
 
     # 3. Directly before the final ref check: re-read the complete live release list and re-run selection.
-    live_releases = _list_live_releases(repo, api_request)
     try:
+        if list_releases is not None:
+            live_releases = _validate_live_release_rows(
+                list_releases(f'repos/{repo}/releases?per_page=100'),
+                context='release list',
+            )
+        elif use_default_api:
+            live_releases = _gh_paginated_releases_strict(repo)
+        else:
+            live_releases = _list_live_releases(repo, api_request)
         selected = select_ship_release(live_releases, requested_tag=tag)
     except ReleaseError as exc:
         msg = str(exc).rstrip('.')
