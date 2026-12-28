@@ -16,8 +16,17 @@ DROP=ORCA_DROPINS
 PENDING=VAR/'orca-pending.json'
 
 
-SCOPE=('Orca runs as j3w1 with trusted-owner authority and sudo; agents run remains explicitly confined. '
-       'Orca callers retain agent Password Manager Default-confirmation policy; root can bypass local policy.')
+def _linux_user() -> str:
+    import om_settings
+    return om_settings.core_snapshot()['linux_user']
+
+
+def _scope() -> str:
+    return (f'Orca runs as {_linux_user()} with trusted-owner authority and sudo; agents run remains explicitly confined. '
+            'Orca callers retain agent Password Manager Default-confirmation policy; root can bypass local policy.')
+
+
+SCOPE = _scope()
 
 # Orca keeps settings.workspaceDir in profile-state.db and gives OS no supported writer: the CLI has no
 # settings verb, and the `settings.update` RPC refuses this key from the local CLI and from agents
@@ -225,7 +234,7 @@ def status(check_running=True, allow_pending=True):
     if rc!=0 or not out:
         # A failed read proves nothing about the service; never grade policy from an empty mapping.
         return {'service':{},'errors':[],'context':None,'inspected':False,'pending_activation':pending_view(),
-                'detail':'systemctl show failed ('+str(rc)+'): '+((out.splitlines() or ['no output'])[0]),'scope':SCOPE}
+                'detail':'systemctl show failed ('+str(rc)+'): '+((out.splitlines() or ['no output'])[0]),'scope':_scope()}
     props=unit_properties(out);errors=orca_runtime_violations(props);limitations=[]
     pid=props.get('MainPID','0')
     init=init_problem=None
@@ -251,11 +260,11 @@ def status(check_running=True, allow_pending=True):
                 marker=pending_view()
                 if allow_pending and marker and marker.get('state')!='unknown':limitations.append('ACTIVATION PENDING: the running Orca process is still confined (NNP=1).')
                 else:errors.append('Running Orca process is still confined; trusted-owner execution requires NNP=0.')
-            if ctx.get('euid')!=uidgid()[0]:errors.append('Running Orca process is not j3w1.')
+            if ctx.get('euid')!=uidgid()[0]:errors.append(f'Running Orca process is not {_linux_user()}.')
     else:ctx=None
     return {'service':props,'errors':errors,'limitations':limitations,'context':ctx,'inspected':True,'detail':'',
             'namespace_init':init,'namespace_problem':init_problem,
-            'pending_activation':pending_view(),'workspace_roots':workspace_roots(),'scope':SCOPE}
+            'pending_activation':pending_view(),'workspace_roots':workspace_roots(),'scope':_scope()}
 
 
 def maintenance_hold():
@@ -1058,7 +1067,7 @@ CLAUDE_FIRST_START = 'Claude will ask once at the first start.'
 def repos_apply():
     """The one apply of `host orca repos`: add every cloned registered project Orca does not list, then set the
     never-set worktree bases. Shared by the command and by `projects clone`/`create` (#404); as j3w1 only."""
-    if os.geteuid()==0:raise ValueError('Add repositories to Orca as j3w1, not root.')
+    if os.geteuid()==0:raise ValueError(f'Add repositories to Orca as {_linux_user()}, not root.')
     plan=repos_plan()
     notices = {}
     for path in plan['add']:
@@ -1076,7 +1085,7 @@ def repos_apply():
 
 
 def repos(apply=False,as_json=False):
-    if os.geteuid()==0:raise ValueError('Add repositories to Orca as j3w1, not root.')
+    if os.geteuid()==0:raise ValueError(f'Add repositories to Orca as {_linux_user()}, not root.')
     plan=repos_apply() if apply else repos_plan()
     if as_json:print(json.dumps(plan,indent=2));return 0
     lines=[]
@@ -1208,7 +1217,7 @@ def main(argv=None):
         return 2 if d['errors'] else (1 if not d['inspected'] else 0)
     if a.action=='repos':return repos(a.apply,a.json)
     if a.action=='skills':
-        if os.geteuid()==0:raise ValueError('Install skills as j3w1, not root.')
+        if os.geteuid()==0:raise ValueError(f'Install skills as {_linux_user()}, not root.')
         cmd=['orca-ide','skills','install','--skill','orca-cli','--skill','orchestration']
         if not a.apply:cmd+=['--dry-run']
         return run(cmd,check=False,timeout=None).returncode

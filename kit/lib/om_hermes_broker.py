@@ -278,7 +278,6 @@ def _unit_request(argv, timeout, started, unit, resolved, environment, *, cwd, b
 
 def owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe', cwd=None, bounded_read=False,
                task_deadline_ns=None, unit=None, read_deadline_monotonic=None, require_result_summary=False):
-    require_result_summary = bool(require_result_summary or (bounded_read and _REQUIRE_RESULT_SUMMARY.get()))
     """(rc, stdout, stderr) of argv as j3w1 in a transient confined unit.
 
     A discovery read can spend only its remaining deadline, including caller/startup time.
@@ -296,6 +295,7 @@ def owner_unit(argv, props, env=None, *, stdin=None, timeout=300, kind='observe'
       via _pod_holds() readback after confirmed stop, or preserves the intent receipt and
       uncertainty on task_cleanup_unknown.
     """
+    require_result_summary = bool(require_result_summary or (bounded_read and _REQUIRE_RESULT_SUMMARY.get()))
     if bounded_read and (kind != 'observe' or type(timeout) not in (int, float) or not 0.001 <= timeout <= 300):
         raise Refusal('observe_timeout', 'Strict timeouts need an observation and a finite 0.001..300 second budget.')
     if task_deadline_ns is not None:

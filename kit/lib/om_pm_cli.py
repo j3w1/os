@@ -1542,10 +1542,11 @@ def cmd_adopt(args, apply):
                     '_SYSTEMD_INVOCATION_ID=' + state['InvocationID']]) if state.get('InvocationID') else []
     ok = started.returncode == 0 and state.get('Result') == 'success'
     said = [] if ok else ['  ' + line for line in started.stderr.splitlines()[:20]]
+    import om_settings
     print('\n'.join(['Adoption ' + ('finished' if ok else 'FAILED') + ': result ' + state.get('Result', 'unknown')
                      + ', exit status ' + state.get('ExecMainStatus', 'unknown') + '.'] + said
                     + (['Its report:'] + ['  ' + line for line in report] if report else [])
-                    + ['See it with: omctl secrets tree password-manager (as j3w1).']))
+                    + [f"See it with: omctl secrets tree password-manager (as {om_settings.core_snapshot()['linux_user']})."]))
     return 0 if ok else 1
 
 

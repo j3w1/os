@@ -236,7 +236,8 @@ class AuthWaits:
         if not isinstance(expires_in_s, int) or isinstance(expires_in_s, bool) or not 30 <= expires_in_s <= MAX_EXPIRY:
             raise AuthRefused('invalid', 'expires_in_s is from 30 to ' + str(MAX_EXPIRY) + ' seconds.')
         if fold_setup and self.has_pending_fold_setup():
-            raise AuthRefused('fold_setup_open', 'A phone setup request for j3w1 is already open.')
+            import om_settings
+            raise AuthRefused('fold_setup_open', f"A phone setup request for {om_settings.core_snapshot()['owner_name']} is already open.")
         now = self.wall()
         wait = Wait(request_id or secrets.token_urlsafe(18), kind, account, task_label, service_label, account_label, session.id,
                     session.principal.kind, target_id, loader_id, now, now + expires_in_s,

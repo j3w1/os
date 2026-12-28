@@ -311,8 +311,10 @@ def _hermes(rel):
 
 def _browser_profile():
     import om_browser
+    import om_settings
     state = om_browser.profile_state()
-    return (DONE, 'the j3w1 profile carries the OS marker') if state == 'ce' else (PENDING, 'profile ' + state)
+    user = om_settings.core_snapshot()['linux_user']
+    return (DONE, f'the {user} profile carries the OS marker') if state == 'ce' else (PENDING, 'profile ' + state)
 
 
 def _auth_setup(provider):

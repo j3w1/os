@@ -66,7 +66,7 @@ GROUPS = {
         test_password_manager test_pins test_pm_api test_pm_certs test_pm_cli test_pm_csv test_pm_integration
         test_pm_integration_admin test_pm_preserve test_pm_store test_pm_sync test_policy test_polkit
         test_redact test_request_retirement test_secrets test_secrets_access_289 test_secrets_admission
-        test_secrets_broker test_secrets_setup test_send_guard test_settings test_settings_a_compared test_settings_b1_help_caps test_settings_b2_cards_cli test_settings_e2_e3 test_settings_nonrisk_names test_settings_step2a test_tasks_ask
+        test_secrets_broker test_secrets_setup test_send_guard test_settings test_settings_a_compared test_settings_b1_help_caps test_settings_b2_cards_cli test_settings_e2_e3 test_settings_nonrisk_names test_settings_step2a test_settings_texts_1 test_settings_texts_2 test_settings_texts_3 test_settings_texts_4 test_settings_texts_5 test_tasks_ask
         test_telegram_relay test_two_messages_1302 test_vault test_vault_cli
     """.split(),
     'Install, Windows & tools': """
