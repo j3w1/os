@@ -1144,6 +1144,25 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         with patch.object(settings, 'core_snapshot', return_value=snap):
             self.assertIn('from Alex on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
 
+    def test_e1_risk_broker_relay_and_download_cap_follow_settings_owner_and_home(self):
+        import om_browser_download_cap as dl_cap
+        import om_secrets_broker as broker
+        import om_telegram_relay as relay
+
+        self.assertEqual(broker.OWNER, om_core.OWNER)
+        self.assertEqual(relay.BROWSER_OWNER, om_core.OWNER)
+        self.assertEqual(dl_cap.MOUNT_UNIT, 'home-j3w1-Downloads-om\\x2dbrowser.mount')
+        self.assertEqual(
+            dl_cap._systemd_mount_unit(Path('/srv/alex/Downloads/om-browser')),
+            'srv-alex-Downloads-om\\x2dbrowser.mount',
+        )
+        self.assertEqual(
+            dl_cap._systemd_mount_unit(Path('/home/alex-2/Downloads/om-browser')),
+            'home-alex\\x2d2-Downloads-om\\x2dbrowser.mount',
+        )
+        with self.assertRaises(ValueError):
+            dl_cap._systemd_mount_unit(Path('/'))
+
 
 if __name__ == '__main__':
     unittest.main()
