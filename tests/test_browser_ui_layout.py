@@ -184,7 +184,8 @@ def browser_drawer_html():
         body,
     )
     return (
-        '<!doctype html><html><head><meta name="om-csrf" content="CSRF-TOKEN-1"></head><body>'
+        '<!doctype html><html><head><meta name="om-csrf" content="CSRF-TOKEN-1">'
+        """<meta name="om-deployment" content='{"timeZone":"Asia/Shanghai"}'></head><body>"""
         f'<section id="passwords-drawer" class="browser-drawer" hidden><h2>{title}</h2>{sub}{body}</section>'
         '</body></html>'
     )
@@ -4835,9 +4836,9 @@ RFB.prototype.addEventListener = function(...args) {
 """
 
 
-# ---------- #765 (D15): every time the pages show is China time, whatever the device's zone ----------
+# ---------- #765 (D15): every time the pages show uses the deployment zone, whatever the device's zone ----------
 
-CHINA_ZONE = 'Asia/Shanghai'
+PAGE_ZONE = "timeZone: zone"
 #: Date methods that read the device's zone (the UTC ones are zone-free and not listed).
 LOCAL_DATE_METHODS = ('getHours', 'getMinutes', 'getSeconds', 'getDate', 'getDay', 'getMonth', 'getFullYear',
                       'toTimeString', 'toDateString', 'getTimezoneOffset')
@@ -4920,19 +4921,15 @@ def call_arguments(source, open_paren):
     return split_top_level(source[open_paren + 1:])
 
 
-def sets_china_zone(options):
-    """True when an options argument is an object literal that names China's zone as a string literal and nothing after
-    that can change it: no later spread, computed key, shorthand, method or second timeZone. Everything before it may be
-    anything (a spread of the caller's options); anything else (a name, a call, another zone) is not proven."""
+def sets_page_zone(options):
+    """Require the resolved deployment zone with no possible override after it."""
     options = options.strip()
     if not (options.startswith('{') and options.endswith('}')):
         return False
     props = split_top_level(options[1:-1])
-    china = [i for i, prop in enumerate(props)
-             if re.fullmatch(r"""['"]?timeZone['"]?\s*:\s*(['"])%s\1""" % re.escape(CHINA_ZONE), prop)]
-    if not china:
+    if PAGE_ZONE not in props:
         return False
-    for prop in props[china[-1] + 1:]:
+    for prop in props[props.index(PAGE_ZONE) + 1:]:
         key = re.match(r"""\s*(?:([A-Za-z_$][\w$]*)|'([^'\\]*)'|"([^"\\]*)")\s*:""", prop)
         if not key or 'timeZone' in key.groups():
             return False
@@ -4940,8 +4937,7 @@ def sets_china_zone(options):
 
 
 def find_zone_leaks(name, source):
-    """The date and time formatting calls of one rendered script that do not name China's zone. No types, scopes or
-    other files are consulted: a call is China's only by its own literal, so a number is formatted with Intl.NumberFormat."""
+    """Only common.js may construct date formatters, and only with the configured zone."""
     code = strip_js_comments(source)
     leaks = []
     line = lambda at: code.count('\n', 0, at) + 1  # noqa: E731
@@ -4949,22 +4945,21 @@ def find_zone_leaks(name, source):
         before, after = code[:m.start()], code[m.end():]
         call = re.search(r"\bIntl\s*\.\s*$", before) and re.match(r"\s*\(", after)
         args = call_arguments(code, m.end() + re.match(r"\s*", after).end()) if call else []
-        if not (call and len(args) > 1 and sets_china_zone(args[1])):
-            leaks.append((name, line(m.start()), 'DateTimeFormat without a final literal timeZone ' + CHINA_ZONE))
+        if not (name == "common.js" and call and len(args) > 1 and sets_page_zone(args[1])):
+            leaks.append((name, line(m.start()), 'DateTimeFormat without the deployment zone'))
     for m in re.finditer(r"\btoLocale(?:Date|Time)?String\b", code):
         before, after = code[:m.start()], code[m.end():]
         call = re.search(r"\.\s*$", before) and re.match(r"\s*\(", after)
         args = call_arguments(code, m.end() + re.match(r"\s*", after).end()) if call else []
-        if not (call and len(args) > 1 and sets_china_zone(args[1])):
-            leaks.append((name, line(m.start()), m.group(0) + ' without a final literal timeZone ' + CHINA_ZONE))
+        if not (name == "common.js" and call and len(args) > 1 and sets_page_zone(args[1])):
+            leaks.append((name, line(m.start()), m.group(0) + ' without the deployment zone'))
     for m in re.finditer(r"\.\s*(%s)\s*\(" % '|'.join(LOCAL_DATE_METHODS), code):
         leaks.append((name, line(m.start()), m.group(1) + ' reads the device zone'))
     return leaks
 
 
-class ChinaTimeStaticTests(unittest.TestCase):
-    """#765 (D15, display all times in China time): the check over
-    every page script, and the check itself against the leaks it exists to catch."""
+class PageTimeStaticTests(unittest.TestCase):
+    """Guard against reading the device zone or overriding the configured zone."""
 
     @classmethod
     def setUpClass(cls):
@@ -4973,9 +4968,31 @@ class ChinaTimeStaticTests(unittest.TestCase):
     def leaks(self, source):
         return [what for _, _, what in find_zone_leaks('t.js', source)]
 
-    def test_every_date_or_time_the_page_scripts_format_names_chinas_zone(self):
+    def test_page_scripts_use_only_the_shared_configured_zone(self):
         found = [leak for name, text in self.files.items() for leak in find_zone_leaks(name, text)]
-        self.assertEqual(found, [], 'every date or time shown is formatted in ' + CHINA_ZONE)
+        self.assertEqual(found, [])
+        for name, text in self.files.items():
+            self.assertNotRegex(text, r"Asia/Shanghai|\+08:00|CHINA_OFFSET_MS", name)
+
+    def test_deployment_contains_the_configured_zone_once(self):
+        from unittest.mock import patch
+        from om_browser_ui import server
+
+        assets = Assets()
+        with patch.object(server.om_core, 'TIME_ZONE', 'Europe/Berlin'):
+            for page_name in (server.DASHBOARD_PAGE, server.BROWSER_PAGE, server.PASSWORDS_PAGE):
+                with self.subTest(page=page_name):
+                    parser = Tree()
+                    parser.feed(assets.page(page_name, 'fixture', 'owner').decode())
+                    html = next(n for n in parser.root[2] if isinstance(n, list) and n[0] == 'html')
+                    head = next(n for n in html[2] if isinstance(n, list) and n[0] == 'head')
+                    meta, = [n[1] for n in head[2] if isinstance(n, list) and n[1].get('name') == 'om-deployment']
+                    self.assertEqual(json.loads(meta['content'])['timeZone'], 'Europe/Berlin')
+
+    def test_page_time_across_zones_and_clock_changes(self):
+        proc = subprocess.run(['node', 'tests/ui/page-time.mjs'], cwd=ROOT, text=True, capture_output=True,
+                              env={**os.environ, 'TZ': 'America/Lima'}, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_the_check_reads_the_whole_static_folder(self):
         for name in ('common.js', 'om-files.js', 'om-passwords.js', 'om-page-agents.js'):
@@ -5000,7 +5017,7 @@ class ChinaTimeStaticTests(unittest.TestCase):
                 "d.toLocaleTimeString()",
                 "d.toLocaleDateString('en-US', { timeZone: 'America/Bogota' })",
                 "d.getHours()", "d.getDate()", "d.getMonth()", "d.getFullYear()", "d.toDateString()",
-                # A named zone or options object is never trusted, whatever the file declares: only the literal counts.
+                # Page-local zones and options objects are never trusted.
                 "const TZ = 'UTC'; new Intl.DateTimeFormat('en-US', { timeZone: TZ })",
                 "const TZ = 'Asia/Shanghai'; new Intl.DateTimeFormat('en-US', { timeZone: TZ })",
                 "const CHINA = { timeZone: 'America/Bogota' }; new Intl.DateTimeFormat('en-US', { ...CHINA })",
@@ -5023,7 +5040,7 @@ class ChinaTimeStaticTests(unittest.TestCase):
                 "new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', 'timeZone': tz })",
                 "const z = (o) => new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', ...o }); z({ timeZone: 'America/Bogota' })",
                 "d.toLocaleString('en-US', { timeZone: 'Asia/Shanghai', ...options })",
-                # Every toLocale*String call needs China's literal, whatever its receiver: none is proven a number.
+                # No toLocale*String receiver is proven to be a number.
                 'function render(d) { return d.toLocaleString("en-US"); }',
                 "const render = (d) => d.toLocaleString('en-US', { maximumFractionDigits: 1 })",
                 "x.y.toLocaleString('en-US')", "f(x).toLocaleString('en-US')", "items[0].toLocaleString('en-US')",
@@ -5046,24 +5063,18 @@ class ChinaTimeStaticTests(unittest.TestCase):
                 "const f = d.toLocaleString; f.call(d, 'en-US')", "d?.toLocaleString?.('en-US')", "d['toLocaleString']('en-US')"):
             with self.subTest(source=source):
                 self.assertGreaterEqual(len(self.leaks(source)), 1, source)
+                self.assertTrue(find_zone_leaks('common.js', source), source)
 
-    def test_it_recognizes_the_final_literal_and_ignores_comments(self):
+    def test_only_common_can_use_the_resolved_zone(self):
+        call = "new Intl.DateTimeFormat(locale, { ...options, timeZone: zone })"
+        self.assertEqual(find_zone_leaks("common.js", call), [])
+        self.assertTrue(self.leaks(call))
+        for suffix in ("...options", "timeZone: other", "[key]: value", "timeZone"):
+            with self.subTest(suffix=suffix):
+                self.assertTrue(find_zone_leaks("common.js", call.replace(" }", ", " + suffix + " }")))
+
+    def test_it_ignores_numbers_and_comments(self):
         for source in (
-                "new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai' })",
-                'new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Shanghai", hour: "numeric" })',
-                "new Intl.DateTimeFormat('en-US', { hour: 'numeric', timeZone: 'Asia/Shanghai' })",
-                "new Intl.DateTimeFormat('en-US', { hour: 'numeric', 'timeZone': 'Asia/Shanghai', })",
-                "Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai' })",
-                "new Intl\n  .DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai' })",
-                # Whatever came before the final literal is overridden by it.
-                "new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'Asia/Shanghai' })",
-                "new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', ...{ a: 1 }, timeZone: 'Asia/Shanghai' })",
-                "new Intl.DateTimeFormat('en-US', { ...x, [key]: 1, month: 'short', ...(a ? {} : { year: 'numeric' }), timeZone: 'Asia/Shanghai' })",
-                "const z = (o) => new Intl.DateTimeFormat('en-US', { ...o, timeZone: 'Asia/Shanghai' }); z({ hour: 'numeric' })",
-                "d.toLocaleString('en-US', { ...options, timeZone: 'Asia/Shanghai' })",
-                "d.toLocaleDateString('en-US', { month: 'short', timeZone: 'Asia/Shanghai' })",
-                "d.toLocaleTimeString('en-US', { timeZone: 'Asia/Shanghai', hour: '2-digit' })",
-                "d\n  .toLocaleString('en-US', { timeZone: 'Asia/Shanghai' })",
                 # A number is formatted with Intl.NumberFormat, which is not a date formatter.
                 "new Intl.NumberFormat('en-US').format(1234)", "const COUNT = new Intl.NumberFormat('en-US'); COUNT.format(n)",
                 "// new Intl.DateTimeFormat('en-US'); d.toLocaleString(); d.getHours()",

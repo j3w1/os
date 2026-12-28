@@ -30,6 +30,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - &python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -191,3 +192,59 @@ jobs:
             --settings-file "tools/trial-settings-${{ matrix.variant }}.toml" \
             --audit-second-owner \
             --lift-step1-lock
+
+  second_settings:
+    name: Second settings (${{ matrix.variant }})
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    needs: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [no-gateway, with-gateway]
+    steps:
+      - *checkout
+      - *python
+      - *node
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-inventory
+          path: ${{ runner.temp }}/inventory
+      - name: Prepare shell and browser fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends zsh age zstd git-lfs
+          if [[ ! -x /usr/lib/chromium/chromium ]]; then
+            sudo mkdir -p /usr/lib/chromium
+            sudo ln -s "$(command -v google-chrome)" /usr/lib/chromium/chromium
+          fi
+          test -x /usr/lib/chromium/chromium
+          mkdir "$RUNNER_TEMP/engine"
+          cp kit/browser/engine/{package.json,package-lock.json} "$RUNNER_TEMP/engine/"
+          npm --prefix "$RUNNER_TEMP/engine" ci --ignore-scripts --omit=dev --no-audit --no-fund
+      - *dependencies
+      - name: Run grow-only c1 module list under second settings (${{ matrix.variant }})
+        timeout-minutes: 18
+        env:
+          OM_BROWSER_ENGINE_REQUIRED: '1'
+          OM_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
+        run: >-
+          python3 tools/c1-second-settings.py run
+          --variant "${{ matrix.variant }}"
+          --jobs 4
+          --baseline-planned "$RUNNER_TEMP/inventory/tests-planned.txt"
+          --baseline-skipped "$RUNNER_TEMP/inventory/tests-skipped.json"
+          --timings-out "$RUNNER_TEMP/c1-${{ matrix.variant }}.json"
+      - name: Show failures, skips and the ten slowest tests
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci-groups.py "$RUNNER_TEMP/c1-${{ matrix.variant }}.json"
+      - name: Save second-settings timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: c1-${{ matrix.variant }}-${{ github.run_id }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/c1-${{ matrix.variant }}.json
+          if-no-files-found: error
+          retention-days: 14

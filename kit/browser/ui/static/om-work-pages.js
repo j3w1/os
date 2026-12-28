@@ -25,6 +25,7 @@ import {
   validateOwnerCards,
   validateRecentAnswers,
   validateTypedParts,
+  zoneLabel,
 } from './om-work-read.js';
 
 const PLACE_LINKS = Object.freeze([
@@ -511,7 +512,7 @@ export function renderTaskBrief(task) {
 
 // ---- Task page /steps/<task> and live "Where work gets stuck" rows from the Workboard timeline (#855) ----
 // Sources, read-only: the work row and build.timeline.work[<that row's exact id>] (Pod assignment chronology and the
-// proved state segments of today, China time).
+// proved state segments of today in the deployment zone).
 
 const ISSUE_ROW_ID_RE = /^([A-Za-z0-9_.-]{1,100})#([1-9][0-9]{0,6})$/;
 const TASK_REPO_SLUG_RE = /^[a-z0-9][a-z0-9_.-]{0,55}$/;
@@ -884,7 +885,7 @@ function renderTaskCost(task) {
     ...bucketRows([['unmatched', 'Unmatched'], ['ambiguous', 'Ambiguous']]),
   ];
   return `<div class="task-col" data-task-cost="ok"><h3 class="sk-h tc-head"><span>Cost so far <span class="hd-n">${amount(cost.usd, true)}</span></span><span class="hd-n">≈ estimates at API list prices</span></h3>
-    <p class="task-note">Usage for this worktree from ${C.esc(chinaWhen(parseMs(cost.window_start), task.nowMs))} through ${C.esc(chinaWhen(parseMs(cost.window_end), task.nowMs))}, within the rolling 7-day China window.${cost.partial || cost.unpriced_tokens > 0 ? ' Coverage, pricing or breakdown is partial.' : ''}</p>
+    <p class="task-note">Usage for this worktree from ${C.esc(chinaWhen(parseMs(cost.window_start), task.nowMs))} through ${C.esc(chinaWhen(parseMs(cost.window_end), task.nowMs))}, within the rolling 7-day ${C.esc(zoneLabel)} window.${cost.partial || cost.unpriced_tokens > 0 ? ' Coverage, pricing or breakdown is partial.' : ''}</p>
     ${section('By model', models)}
     ${section('By review round', attribution)}</div>`;
 }

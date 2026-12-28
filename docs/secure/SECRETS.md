@@ -1424,7 +1424,7 @@ nothing and does not run.
 
 | Placement id | `kind` and path | Rows that need it |
 |---|---|---|
-| `github-native` | `gh-hosts`, `<home>/.config/gh/hosts.yml` | Family G: `github.identity`, `github.read`, `github.issue.comment`, `github.issue.create`, `github.issue.edit`, `github.pr.create`, `github.pr.merge`, `github.labels.delete`, `github.actions.rerun_failed`, `github.attribution`. Family git: `git.push`. Family D: `dev.pins.publish` |
+| `github-native` | `gh-hosts`, `<home>/.config/gh/hosts.yml` | Family G: `github.identity`, `github.main`, `github.read`, `github.issue.comment`, `github.issue.create`, `github.issue.edit`, `github.pr.create`, `github.pr.merge`, `github.labels.delete`, `github.actions.rerun_failed`, `github.attribution`. Family git: `git.push`. |
 | `gateway-key` | `ssh-key`, explicitly configured restricted identity with a verified fingerprint | Gateway observations and preview closure |
 
 No other row receives one: Pod starts, the other rows of this machine and task

@@ -23,13 +23,6 @@ import {
   syncWorkTopBar,
 } from './om-work-pages.js';
 
-const CHINA_CLOCK = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Shanghai',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
-
 // Match is_agents_path and the 4096-byte HTTP request-target limit.
 const AGENT_ROUTE = '/agents';
 const MAX_ENCODED_SEGMENT = 4096 - (AGENT_ROUTE.length + 1);
@@ -159,7 +152,7 @@ const formatChinaTime = (value, fallback = '--:--') => {
   if (typeof value === 'string' && HHMM_RE.test(value.trim())) return value.trim();
   const ms = parseEpoch(value);
   if (!Number.isFinite(ms)) return fallback;
-  const out = CHINA_CLOCK.format(new Date(ms));
+  const out = chinaClock(ms);
   return HHMM_RE.test(out) ? out : fallback;
 };
 

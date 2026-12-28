@@ -42,7 +42,7 @@ sudo omctl projects add ce-preview-smoke
 sudo omctl projects add ce-preview-smoke apply
 cd ~/dev/ce-preview-smoke
 git init -b main
-mkdir -p .ce public
+mkdir -p .om public
 printf 'forge preview OK\n' > public/index.html
 vim .om/deploy.yaml
 ```

@@ -120,34 +120,77 @@ export function bytes(n) {
     return (i === 0 ? String(n) : n.toFixed(n < 10 ? 1 : 0)) + ' ' + units[i];
 }
 
-// China time, short, whatever the device's zone (D15): 19:02 on today's China day, Wed 19:02 on one of the six days
-// before it, Nov 3 before that or ahead. The Workboard's om-base.js re-exports these, so every page reads alike.
-// `year` adds the year to a date outside this China year (a certificate expiry a year ahead).
+// All page clocks use the deployment zone, including when the device is elsewhere.
+function pageZone() {
+    try {
+        const meta = globalThis.document?.querySelector('meta[name="om-deployment"]');
+        const zone = JSON.parse(meta?.content || '{}').timeZone;
+        if (typeof zone !== 'string' || !/^[A-Za-z]/.test(zone)) throw new RangeError();
+        new Intl.DateTimeFormat('en', { timeZone: zone });
+        return zone;
+    } catch {
+        const message = 'The deployment time zone is missing or invalid. Check time_zone in Settings.';
+        if (globalThis.document?.body) document.body.textContent = message;
+        throw new Error(message);
+    }
+}
+const zone = pageZone();
+const format = (locale, options) => new Intl.DateTimeFormat(locale, { ...options, timeZone: zone });
+export const zoneLabel = format('en-US', { timeZoneName: 'longGeneric' }).formatToParts()
+    .find(part => part.type === 'timeZoneName').value.replace(/ (?:Standard )?Time$/, '');
+const clock = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+const seconds = format('en-GB', { ...clock, second: '2-digit' });
+export const fmtClock = format('en-GB', clock);
+export const fmtDay = format('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' });
+export const fmtWeekday = format('en-US', { weekday: 'short' });
+export const fmtShortDate = format('en-US', { month: 'short', day: 'numeric' });
+export const fmtMonth = format('en-US', { month: 'short' });
+export const fmtDayNum = format('en-US', { day: 'numeric' });
+export const fmtDayMonth = format('en-GB', { day: 'numeric', month: 'short' });
+export const fmtYear = format('en-US', { year: 'numeric' });
 export const DAY_MS = 86400000;
-const CLOCK = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' });
-const DAY = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Shanghai' });
-const WEEKDAY = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'Asia/Shanghai' });
-const DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'Asia/Shanghai' });
-const YEAR = new Intl.DateTimeFormat('en-US', { year: 'numeric', timeZone: 'Asia/Shanghai' });
-const MAX_MS = 8.64e15;
-export const inRange = (ms) => (Number.isFinite(ms) && Math.abs(ms) <= MAX_MS ? ms : NaN);
-export const chinaDay = (ms) => (Number.isFinite(inRange(ms)) ? DAY.format(ms) : '');
-export const dayStart = (ms) => (Number.isFinite(ms) ? Date.parse(chinaDay(ms) + 'T00:00:00+08:00') : NaN);
-export const chinaClock = (ms) => (Number.isFinite(inRange(ms)) ? CLOCK.format(ms) : '');
-export const chinaDate = (ms) => (Number.isFinite(inRange(ms)) ? DATE.format(ms) : '');
-export const chinaWeekday = (ms) => (Number.isFinite(inRange(ms)) ? WEEKDAY.format(ms) : '');
-export function chinaWhen(ms, now = Date.now(), { year = false } = {}) {
-    if (!Number.isFinite(inRange(ms))) { return ''; }
-    const days = Math.round((dayStart(now) - dayStart(ms)) / DAY_MS);
-    if (days === 0) { return CLOCK.format(ms); }
-    if (days > 0 && days < 7) { return WEEKDAY.format(ms) + ' ' + CLOCK.format(ms); }
-    return DATE.format(ms) + (year && YEAR.format(ms) !== YEAR.format(now) ? ', ' + YEAR.format(ms) : '');
+export const inRange = ms => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? ms : NaN;
+export const chinaDay = ms => Number.isFinite(inRange(ms)) ? fmtDay.format(ms) : '';
+export const chinaClock = ms => Number.isFinite(inRange(ms)) ? fmtClock.format(ms) : '';
+export const chinaDate = ms => Number.isFinite(inRange(ms)) ? fmtShortDate.format(ms) : '';
+export const chinaWeekday = ms => Number.isFinite(inRange(ms)) ? fmtWeekday.format(ms) : '';
+
+// UTC here numbers calendar labels, so consecutive dates always differ by one.
+export const dayDelta = (a, b) => (Date.parse(chinaDay(a)) - Date.parse(chinaDay(b))) / DAY_MS;
+const wallTime = ms => Date.parse(chinaDay(ms) + 'T' + seconds.format(ms) + 'Z') + new Date(ms).getUTCMilliseconds();
+export const wallDelta = (a, b) => wallTime(a) - wallTime(b);
+
+export function calendarTime(date, hour = 12, shift = 0) {
+    const target = Date.parse(date) + shift * DAY_MS + hour * 3600000;
+    if (!Number.isFinite(target)) return NaN;
+    // Start with the preceding offset (first occurrence in a fold), then correct at
+    // the requested hour. In a gap, keep the forward adjustment to the first valid time.
+    const offset = ms => wallTime(ms) - ms;
+    const first = target - offset(target - DAY_MS);
+    const corrected = target - offset(first);
+    return corrected < first && wallTime(corrected) < target ? first : corrected;
+}
+export const dayStart = (ms, shift = 0) => calendarTime(chinaDay(ms), 0, shift);
+export function dayElapsed(ms) {
+    const start = dayStart(ms);
+    return (ms - start) / (dayStart(ms, 1) - start);
 }
 
-export function when(value) {
+// Files and Passwords count six previous dates. Work and Previews use a rolling six-day window.
+export function chinaWhen(ms, now = Date.now(), { year = false, rolling = false, future = false } = {}) {
+    if (!Number.isFinite(inRange(ms))) return '';
+    const days = dayDelta(now, ms);
+    if (days === 0) return chinaClock(ms);
+    if ((days > 0 || future) && (rolling ? Math.abs(wallDelta(now, ms)) < 6 * DAY_MS : days < 7)) {
+        return chinaWeekday(ms) + ' ' + chinaClock(ms);
+    }
+    return chinaDate(ms) + (year && fmtYear.format(ms) !== fmtYear.format(now) ? ', ' + fmtYear.format(ms) : '');
+}
+
+export function when(value, options = { year: true }) {
     if (value === undefined || value === null || value === '') { return '—'; }
     const d = typeof value === 'number' ? new Date(value > 1e12 ? value : value * 1000) : new Date(value);
-    return isNaN(d.getTime()) ? String(value) : chinaWhen(d.getTime(), Date.now(), { year: true });
+    return isNaN(d.getTime()) ? String(value) : chinaWhen(d.getTime(), Date.now(), options);
 }
 
 // The first defined value among dotted paths of an object.

@@ -2805,8 +2805,9 @@ class SuiteHygieneTests(unittest.TestCase):
             health = om_monitor.collect_preview_health(systemctl_runner=lambda argv, timeout: (1, ''))
             print(health['status'], sorted(health['items']))
         """)
+        import om_core
         record = {'id': 'made-up', 'project': 'example', 'port': 20001, 'access': 'public', 'health_path': '/',
-                  'type': 'ephemeral', 'ttl_minutes': 60, 'hostname': 'made-up.dev.example.com',
+                  'type': 'ephemeral', 'ttl_minutes': 60, 'hostname': f'made-up.{om_core.PREVIEW_DOMAIN}',
                   'expires_at': '2099-01-01T00:00:00+00:00'}
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'made-up.json'

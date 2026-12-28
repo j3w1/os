@@ -52,8 +52,9 @@ is a `omctl` command.
    Set-Location (Join-Path $Downloads "os-$Commit")
    ```
 
-4. Create the VM as [ESXI-ARCH.md](ESXI-ARCH.md#create-the-vms) describes: 24 vCPU, 64 GiB of
-   memory all reserved, an 80 GiB system disk and a 620 GiB home disk, both thin on `example-ds`.
+4. Create the VM as [ESXI-ARCH.md](ESXI-ARCH.md#create-the-vms) describes. Match the CPU count
+   to `dev_vcpu` and reserve all guest memory. For example, a tested machine had 24 vCPU, 64 GiB
+   of memory, an 80 GiB system disk and a 620 GiB data disk for `/home`, both thin on `example-ds`.
 
 ## 2. Install Arch Linux
 
@@ -190,7 +191,9 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
 
 ## 5. Prepare the 620 GiB /home disk
 
-Nothing else may be running.
+Nothing else may be running. Foundation requires a dedicated ext4 mount at `/home`. When preparing
+a new data disk for that mount, the installer accepts only a blank disk of exactly 620 GiB.
+This example uses `/dev/sdb`. Use the actual device name throughout, including in the confirmation.
 
 1. Find the empty disk by its size, then format and mount it:
 
@@ -200,8 +203,8 @@ Nothing else may be running.
    sudo bash /root/om-bootstrap/os/install.sh dev home /dev/sdb
    ```
 
-   The confirmation is exactly `FORMAT /dev/sdb 620GiB`; anything else cancels. A wrong size, a
-   disk with data on it or an unexpected `/home` stops the script.
+   For `/dev/sdb` the confirmation is exactly `FORMAT /dev/sdb 620GiB`. Anything else cancels.
+   A wrong size, a disk with data on it or an unexpected `/home` stops the script.
 
 2. Open a **new** workstation session before closing the old one, and check the mount:
 
@@ -209,7 +212,7 @@ Nothing else may be running.
    ssh YOUR_MACHINE_NAME 'hostname; findmnt /home; df -h /home; ls -ld "$HOME/.ssh"'
    ```
 
-   `/home` must come from `/dev/sdb1`.
+   `/home` must come from the new disk's first partition (`/dev/sdb1` in this example).
 
 3. Reboot dev, reconnect and check again. The old home stays as a rollback copy until step 6.
 
