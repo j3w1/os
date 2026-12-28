@@ -1828,31 +1828,10 @@ def collect_disk_usage(paths=DISK_PATHS, *, warn_percent: float = 80.0, fail_per
             }
         detail = f'{shown_pct:.1f}% used ({free_gib:.2f} GiB free)'
         findings.append(finding('dev', 'disk:' + path, level, detail, source='disk-statvfs'))
-
-    # A home below another mount needs its own -x walk. Keep the disk alert/forecast
-    # set fixed and observe at most one additional filesystem for the owner scan.
-    extra = {}
-    if paths == DISK_PATHS and mountinfo_entries:
-        candidate = _space_home_mount(entry['mount_point'] for entry in mountinfo_entries)
-        if candidate not in DISK_PATHS or not c.HOME.is_relative_to('/home'):
-            stat_fn = os.stat if stat is None else stat
-            try:
-                dev = stat_fn(str(c.HOME)).st_dev
-                ident = _resolve_mount_identity(str(c.HOME), dev, boot_id=eff_boot,
-                                                mountinfo_entries=mountinfo_entries)
-                if not ident or ident['mount_point'] != candidate or stat_fn(candidate).st_dev != dev:
-                    extra['space_home'] = None
-                elif candidate not in DISK_PATHS and not any(
-                    devices.get(_disk_key(m)) == dev and (identities.get(m) or {}).get('mount_id') == ident['mount_id']
-                    for m in DISK_PATHS if m not in aliases
-                ):
-                    extra['space_home'] = {'mount': candidate, 'dev': dev, 'identity': ident}
-            except OSError:
-                extra['space_home'] = None
     return {
         'findings': findings, 'covers': [], 'readings': readings,
         'aliases': aliases, 'devices': devices, 'identities': identities,
-        'boot_id': eff_boot, **extra,
+        'boot_id': eff_boot,
     }
 
 
@@ -2302,7 +2281,6 @@ def _scan_single_mount(
     *,
     mount_label: str = '/home',
     owner_home_rel: str | None = '',
-    expected_dev: int | None = None,
     max_group_depth: int = SPACE_SCAN_MAX_DEPTH,
     max_walk_depth: int = SPACE_SCAN_MAX_WALK_DEPTH,
     deadline: float,
@@ -2350,13 +2328,12 @@ def _scan_single_mount(
             'folders': [],
             'files': [],
         }
-    changed = expected_dev is not None and root_st.st_dev != expected_dev
-    if changed or not stat_mod.S_ISDIR(root_st.st_mode):
+    if not stat_mod.S_ISDIR(root_st.st_mode):
         os.close(root_fd)
         return {
             'available': False,
             'status': 'unavailable',
-            'reason': 'filesystem_changed' if changed else 'not_a_directory',
+            'reason': 'not_a_directory',
             'partial': False,
             'reasons': [],
             'mount': mount_label,
@@ -2742,7 +2719,6 @@ def collect_space_scan(
             m_path,
             mount_label=m_label,
             owner_home_rel=owner_rel,
-            expected_dev=spec.get('expected_dev'),
             max_group_depth=max_depth,
             deadline=m_deadline,
             entry_cap=per_mount_entries,
@@ -2751,8 +2727,6 @@ def collect_space_scan(
             enforce_owner=enforce_owner,
         )
         mounts_out[m_label] = res
-        if res.get('reason') == 'filesystem_changed':
-            return res
         remaining_specs -= 1
         remaining_entries = max(1, remaining_entries - int(res.get('entries_scanned') or 0))
 
@@ -11983,19 +11957,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
 
         # Build trusted identity map for every distinct primary mount we observe.
         distinct_mounts = [m for m in DISK_PATHS if m not in aliases]
-        extra = None
-        if isinstance(disk_out, dict) and 'space_home' in disk_out:
-            home = disk_out['space_home'] or {}
-            extra = home.get('mount')
-            ident = home.get('identity')
-            if (not isinstance(extra, str) or extra in DISK_PATHS or not c.HOME.is_relative_to(extra)
-                    or not isinstance(ident, dict) or ident.get('mount_point') != extra
-                    or not _valid_mount_identity(ident, dev_id=home.get('dev'), boot_id=eff_boot)):
-                return {'available': False, 'status': 'unavailable', 'reason': 'unknown_identity',
-                        'mount': _space_home_mount(distinct_mounts), 'part_of_root': part_of_root}
-            distinct_mounts.append(extra)
-            devices[_disk_key(extra)] = home['dev']
-            identities[extra] = ident
         home_mount = _space_home_mount(distinct_mounts)
         current_ident_keys: dict[str, str] = {}
         identity_known = bool(isinstance(eff_boot, str) and eff_boot.strip())
@@ -12007,13 +11968,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 break
             current_ident_keys[m] = ikey
 
-        # The additional mount shares the same global time and entry budgets.
+        # Build mount_specs covering distinct /, /home, /boot (deduplicating shared filesystems).
         mount_specs: list[dict] = []
         for m in distinct_mounts:
             owner_rel = str(c.HOME.relative_to(m)) if m == home_mount else None
             mount_specs.append({'mount': m, 'path': m, 'owner_home_rel': owner_rel})
-            if m == extra:
-                mount_specs[-1]['expected_dev'] = devices.get(_disk_key(m))
 
         if (self._space_scan_runner is not None or self.collectors is None) and should_run_space_scan(state, now):
             if not identity_known and self._space_scan_runner is None:
