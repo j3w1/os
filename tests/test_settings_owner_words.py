@@ -127,6 +127,20 @@ class CoordinatorLaunchConfiguredSettingsTextsTests(unittest.TestCase):
             self.assertNotIn('j3w1', ws_hint)
             self.assertEqual(launch._refusal_hint('coordinator_active'), launch.REFUSAL_HINTS['coordinator_active'])
 
+            keys = list(launch.REFUSAL_HINTS)
+            self.assertEqual(
+                keys[keys.index('coordinator_owner_evidence_required'):keys.index('analyst_workspace_invalid') + 1],
+                [
+                    'coordinator_owner_evidence_required',
+                    'coordinator_owner_evidence_invalid',
+                    'coordinator_run_standing',
+                    'coordinator_owner_card_unverified',
+                    'seat_browser_scope_fixed',
+                    'analyst_root_invalid',
+                    'analyst_workspace_invalid',
+                ],
+            )
+
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 launch._print_refusal('analyst_root_invalid')

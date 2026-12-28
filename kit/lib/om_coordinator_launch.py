@@ -326,6 +326,7 @@ def _refusal_hint(code):
 
 
 DESIGNER_PERMANENT_BRIEF_HEADER = _designer_permanent_brief_header()
+_INITIAL_DYNAMIC_REFUSAL_HINTS = _dynamic_refusal_hints()
 REFUSAL_HINTS = {
     'coordinator_mcp_scope_unenforceable': 'OS could not prove isolated zero-MCP/no-browser Antigravity coordinator launch.',
     'coordinator_exception_required': 'Coordinator launches need no owner card; --exception was supplied with an unapproved or malformed card ID.',
@@ -350,11 +351,13 @@ REFUSAL_HINTS = {
     'lead_authority_required': 'Only the verified live repository lead may order a coordinator route switch.',
     'coordinator_route_invalid': 'Provide a valid canonical AGENT/MODEL/EFFORT coordinator route (Haiku and Luna are refused).',
     'coordinator_route_disabled': 'The requested route is disabled, unknown, or unreadable in Pod config/registry.',
-    **_dynamic_refusal_hints(),
+    'coordinator_owner_evidence_required': _INITIAL_DYNAMIC_REFUSAL_HINTS['coordinator_owner_evidence_required'],
     'coordinator_owner_evidence_invalid': 'Supply either one valid --owner-card oq-<24 hex> or bounded non-empty, non-secret --words (not both).',
     'coordinator_run_standing': "This objective's Orca Run belongs to a Director, lead or Analyst seat; a coordinator start would take it from that seat.",
     'coordinator_owner_card_unverified': 'The supplied --owner-card could not be verified as answered/approved in OS.',
     'seat_browser_scope_fixed': 'Coordinator and Analyst launches use the declared browser scope for their seat.',
+    'analyst_root_invalid': _INITIAL_DYNAMIC_REFUSAL_HINTS['analyst_root_invalid'],
+    'analyst_workspace_invalid': _INITIAL_DYNAMIC_REFUSAL_HINTS['analyst_workspace_invalid'],
     'pod_folder_support_missing': (
         'Installed Pod lacks non-Git folder no-delivery support (`pod config --json` must emit literal '
         '`capabilities.folder_no_delivery: true`). Upgrade Pod before launching or dispatching in an '
