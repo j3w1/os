@@ -14,7 +14,6 @@ import unittest
 from unittest.mock import patch
 
 import om_browser
-import om_browser_instances as I
 import om_install as install
 import om_orca
 import om_settings as settings
@@ -78,9 +77,10 @@ def _valid_machine(data: dict) -> dict:
 class TwoSettingsFilesProofTests(unittest.TestCase):
     """os#2 c1: two complete synthetic settings files (with and without gateway) render valid outputs."""
 
+    maxDiff = None
+
     def test_two_complete_settings_files_render_all_templates_and_pass_tool_checks(self):
         templates_dir = support.ROOT / 'kit/templates'
-        default_owner = settings.fallback_values()['owner_name']
         default_home = settings.fallback_values()['home']
 
         for label, with_gw in (('with-gateway', True), ('without-gateway', False)):
@@ -130,7 +130,7 @@ class TwoSettingsFilesProofTests(unittest.TestCase):
                     self.assertIn(f"SocketGroup={loaded['linux_user']}\n", unit_docs['om-owner-requests.socket'])
                     self.assertIn(f"-{loaded['home']}/.ssh", unit_docs['om-gov-admission@.service'])
 
-                    # 2. Shell template (zshrc) + syntax check.
+                    # 2. Shell template (zshrc) + explicit syntax check (never silently skipped).
                     zshrc = settings.render_shell_template((templates_dir / 'zshrc').read_text(encoding='utf-8'))
                     self.assertNotRegex(zshrc, r'@[A-Z][A-Z0-9_]*@')
                     self.assertIn(f"DEFAULT_USER={loaded['linux_user']}\n", zshrc)
@@ -140,6 +140,8 @@ class TwoSettingsFilesProofTests(unittest.TestCase):
                     if zsh_bin:
                         res = subprocess.run([zsh_bin, '-n', str(zsh_file)], capture_output=True, text=True, timeout=15)
                         self.assertEqual(res.returncode, 0, res.stderr)
+                    else:
+                        self.fail('zsh is not installed on this runner; cannot syntax-check rendered zshrc')
 
                     # 3. Chromium managed JSON policy + JSON parse.
                     pol_raw = (templates_dir / 'chromium-policy-om-browser.json').read_text(encoding='utf-8')
@@ -182,9 +184,11 @@ try {{
 
 
 class FixedNameStaticCheckTests(unittest.TestCase):
-    """os#2 c3: no personal/machine names from om_settings defaults leak into non-allowlisted code."""
+    """os#2 c3: exact (path, name, count, reason) allowlist for default identity/machine names."""
 
-    def test_no_unlisted_default_identity_or_machine_names_in_runtime_code(self):
+    maxDiff = None
+
+    def test_no_unlisted_default_identity_or_machine_names_in_shipped_files(self):
         defaults = settings.fallback_values()
         # Derive names strictly from om_settings defaults (no private names spelled in public tests).
         raw_names = {
@@ -208,62 +212,51 @@ class FixedNameStaticCheckTests(unittest.TestCase):
         names = sorted((n for n in raw_names if isinstance(n, str) and len(n) >= 3), key=len, reverse=True)
         pattern = re.compile(r'(?<![A-Za-z0-9_])(?:' + '|'.join(map(re.escape, names)) + r')(?![A-Za-z0-9_])')
 
-        # Exact allowlist of intentional occurrences in tracked runtime/tool files (path, name): count.
-        # Files rendered at install time by render_policy_identity() or carrying upstream repo/theme names
-        # are listed explicitly; anything else fails so E1 fixes every remaining runtime leak.
-        allowed_files = {
-            'kit/lib/om_settings.py',                  # Step-1 fallback defaults (lifted in final PR)
-            'kit/templates/AGENTS.md',                 # Rendered at install by render_policy_identity()
-            'kit/templates/PROFILES.md',               # Rendered at install by render_policy_identity()
-            'kit/templates/roles/analyst.md',          # Rendered at install by render_policy_identity()
-            'kit/templates/roles/coordinator.md',      # Rendered at install by render_policy_identity()
-            'kit/templates/roles/director.md',         # Rendered at install by render_policy_identity()
-            'kit/templates/roles/lead.md',             # Rendered at install by render_policy_identity()
-            'kit/templates/roles/worker.md',           # Rendered at install by render_policy_identity()
-            'kit/templates/toolchain.json',            # Upstream j3w1/pod.git pin
-            'kit/templates/hermes-seed/skins/j3w1.yaml',  # Generated upstream j3w1/theme skin
-            'kit/templates/hermes-managed.yaml',       # Upstream j3w1 skin selection
-            'kit/templates/om-theme.sh',               # Generated upstream j3w1/theme palette
-            'kit/templates/zshrc',                     # Comments citing upstream j3w1/theme
-            'tools/build-release.py',                  # Upstream j3w1/os release builder
-            'tools/gen-theme.py',                      # Upstream j3w1/theme generator
-        }
+        # Upstream product/repo/theme spans exempt at match level only (never freeing the rest of the line).
+        upstream_span = re.compile(
+            r'https://github\.com/j3w1/(?:os|pod|theme)(?:\.git)?'
+            r"|['\"]j3w1/(?:os|pod|theme)['\"]"
+            r'|\bj3w1-theme\b'
+            r'|\bj3w1 [Tt]heme\b'
+        )
+
+        # Exact (path, name, count, reason) allowlist — no whole-file free passes.
+        # Populated with exact counts after E1 fixes every runtime leak from the red list.
+        retained: tuple[tuple[str, str, int, str], ...] = ()
+        expected = Counter({(path, name): count for path, name, count, _ in retained})
+
         files = subprocess.check_output(
-            ['git', 'ls-files', 'kit/00-prepare-home.sh', 'kit/bin/', 'kit/lib/', 'kit/templates/', 'tools/', 'install.sh'],
+            ['git', 'ls-files', 'kit/', 'tools/', 'machines/', 'install.sh'],
             cwd=support.ROOT,
             text=True,
         ).splitlines()
-        leaks: Counter[tuple[str, str]] = Counter()
+        found: Counter[tuple[str, str]] = Counter()
         for rel in files:
-            if not rel or rel in allowed_files or rel.endswith('.md'):
+            if not rel:
+                continue
+            if re.match(r'^kit/browser/[^/]+/test/', rel) or rel.startswith('kit/browser/ui/vendor/'):
                 continue
             raw_bytes = (support.ROOT / rel).read_bytes()
             if b'\0' in raw_bytes:
                 continue
             for line in raw_bytes.decode('utf-8', errors='replace').splitlines():
                 stripped = line.strip()
-                if stripped.startswith(('#', '//', '*', '"""', "'''")):
+                if not rel.endswith('.md') and stripped.startswith(('#', '//', '*', '"""', "'''")):
                     continue
-                # Strip inline comments so prose comments do not mask runtime code leaks.
-                code_part = line.split('  #', 1)[0]
+                code_part = line if rel.endswith('.md') else line.split('  #', 1)[0]
+                exempt_ranges = [m.span() for m in upstream_span.finditer(code_part)]
                 for m in pattern.finditer(code_part):
-                    tok = m.group(0)
-                    # Allow explicit upstream repo/theme URLs and User-Agent strings.
-                    if tok == defaults['owner_name'] and (
-                        'github.com/j3w1/os' in code_part
-                        or 'github.com/j3w1/pod' in code_part
-                        or 'github.com/j3w1/theme' in code_part
-                        or "'j3w1/os'" in code_part
-                        or '"j3w1/os"' in code_part
-                        or 'j3w1-theme' in code_part
-                    ):
+                    ms, me = m.span()
+                    if any(es <= ms and me <= ee for es, ee in exempt_ranges):
                         continue
-                    leaks[(rel, tok)] += 1
-        self.assertEqual(
-            dict(sorted(leaks.items())),
-            {},
-            f'Unlisted default identity/machine names in runtime code ({len(leaks)} file/name pairs)',
-        )
+                    found[(rel, m.group(0))] += 1
+
+        if found != expected:
+            lines = [f'  ({path!r}, {name!r}, {count})' for (path, name), count in sorted(found.items())]
+            self.fail(
+                f'Unlisted or mismatched default identity/machine names ({len(found)} pairs):\n'
+                + '\n'.join(lines)
+            )
 
 
 if __name__ == '__main__':
