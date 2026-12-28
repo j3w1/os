@@ -1423,6 +1423,29 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(got['guard_hits'], 1, got['output'])
                 self.assertIn(target, got['output'])
 
+    def test_a_native_guard_without_install_fails_with_module_diagnostics(self):
+        body = '# incomplete native_guard fixture\nMARKER = "secret-value-must-not-appear"\n'
+        got = self.unit({
+            'native_guard.py': body,
+            'test_probe.py': '''
+                import unittest
+                import support
+                class T(unittest.TestCase):
+                    def test_ok(self):
+                        self.assertTrue(True)
+            ''',
+        })
+        self.assertNotEqual(got['code'], 0, got['output'])
+        self.assertIn('ImportError: native_guard missing install:', got['output'])
+        self.assertIn('native_guard.py', got['output'])
+        self.assertIn('spec=', got['output'])
+        self.assertIn('cached=', got['output'])
+        self.assertIn(f'size={len(body.encode())}', got['output'])
+        self.assertIn(f'sha256={support.sha256(body.encode()).hexdigest()}', got['output'])
+        self.assertIn("'MARKER'", got['output'])
+        self.assertIn('sys_path=', got['output'])
+        self.assertNotIn('secret-value-must-not-appear', got['output'])
+
 
 class PodHostStateGuardTests(unittest.TestCase):
     def test_inherited_pod_state_roots_are_protected_after_fixture_env_changes(self):
