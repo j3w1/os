@@ -411,7 +411,7 @@ class PlainTests(RecoveryRepoCase):
         real_git, real_atomic = pr.git, pr.atomic
 
         def interrupt_before_add(repo, cwd, *args, **kwargs):
-            if args == ('add', '-A'):
+            if args == ('add', '-u'):
                 raise KeyboardInterrupt
             return real_git(repo, cwd, *args, **kwargs)
 
@@ -1178,9 +1178,11 @@ class ParserTests(unittest.TestCase):
         return ap.parse_args(argv), do_apply
 
     def dispatch(self, *words):
+        import ce_hermes_update as upd
         a, do_apply = self.parse(*words)
         calls = []
-        with patch.object(pr, 'import_prepare', side_effect=lambda: calls.append('prepare') or 0), \
+        with patch.object(upd, 'management', side_effect=contextlib.nullcontext), \
+             patch.object(pr, 'import_prepare', side_effect=lambda: calls.append('prepare') or 0), \
              patch.object(pr, 'restore_import', side_effect=lambda *x: calls.append(('import',) + x) or 0), \
              patch.object(pr, 'restore_main', side_effect=lambda *x: calls.append(('main',) + x) or 0):
             pr.restore_dispatch(a, do_apply)
