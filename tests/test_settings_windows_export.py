@@ -27,7 +27,7 @@ class WindowsExportStaticTests(unittest.TestCase):
         for label, path in SCRIPTS:
             with self.subTest(script=label):
                 text = path.read_text(encoding='utf-8')
-                self.assertNotIn('^j3w1/', text)
+                self.assertFalse('^j3w1/' in text, label)
 
     def test_guides_document_windows_settings_file_in_advance(self):
         for rel in (
@@ -150,6 +150,9 @@ class WindowsExportPwshTests(unittest.TestCase):
                 with self.subTest(script=label, repo=repo):
                     res = self._run_script(label, path, repository=repo)
                     self._assert_refused(res, 'does not match configured github_user', f'{label}:{repo}')
+            with self.subTest(script=label, repo='trailing_newline'):
+                res = self._run_script(label, path, repository='alex-dev/private-state\n')
+                self._assert_refused(res, 'Unexpected repository', f'{label}:trailing_newline')
 
     def test_missing_settings_file_refused_with_create_command(self):
         self._write_settings(None)
