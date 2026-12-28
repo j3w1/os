@@ -997,8 +997,10 @@ class SmallBackupTests(CopyCase):
         self.assertEqual(self.apply(), 0)
         note, env = self.base / 'note', dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_LFS_SKIP_SMUDGE='1')
         subprocess.run(['git', 'clone', '-q', str(self.bare), str(note)], check=True, env=env)
-        (note / 'payload/personal.tar.zst.age').write_text(first)
-        for args in (['-c', 'filter.lfs.process=', '-c', 'filter.lfs.clean=cat', 'add', '-A'],
+        # Straight into the index: Git LFS would make a new pointer of the text of an older one.
+        blob = subprocess.run(['git', '-C', str(note), 'hash-object', '-w', '--stdin'], input=first, text=True, check=True,
+                              env=env, capture_output=True).stdout.strip()
+        for args in (['update-index', '--cacheinfo', '100644,' + blob + ',payload/personal.tar.zst.age'],
                      ['-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-qm', 'an older part'], ['push', '-q', 'origin', 'main']):
             subprocess.run(['git', '-C', str(note), *args], check=True, env=env)
         self.assertEqual(self.remote('show', 'main:payload/personal.tar.zst.age'), first)
