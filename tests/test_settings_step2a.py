@@ -1144,6 +1144,39 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         with patch.object(settings, 'core_snapshot', return_value=snap):
             self.assertIn('from Alex on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
 
+    def test_e1_browser_access_control_follows_configured_owner_and_refuses_builtin_and_other(self):
+        import om_browser_ctl as ctl
+        import om_browser_ctl.peers as peers
+        import om_peer
+
+        self.assertEqual(ctl.OWNER, om_core.OWNER)
+        self.assertEqual(ctl.HOME, om_core.HOME)
+        self.assertEqual(launch.OWNER, om_core.OWNER)
+        self.assertEqual(launch.HOME, om_core.HOME)
+        self.assertEqual(peers.OWNER, om_core.OWNER)
+
+        uids = {'alex': 2000, 'j3w1': 1000, 'other': 3000, 'om-hermes': 900, 'om-telegram': 901, 'root': 0}
+        cases = (
+            ('owner', '0::/user.slice/user-2000.slice/session-1.scope', 0),
+            ('orca_agent', '0::/om.slice/om-workloads.slice/orca-serve.service', 1),
+            ('coding_worker', '0::/om.slice/om-workloads.slice/om-agent-demo.scope', 1),
+            ('native_host', '0::/om.slice/om-browser.slice/om-browser.service', 1),
+        )
+        with patch.object(peers, 'OWNER', 'alex'):
+            for expected_kind, cgroup, nnp in cases:
+                with self.subTest(kind=expected_kind):
+                    self.assertEqual(
+                        peers.principal_of({'uids': [2000, 2000, 2000, 2000], 'no_new_privileges': nnp, 'cgroup': cgroup}, uids),
+                        expected_kind,
+                    )
+                    # Built-in 'j3w1' (uid 1000) and any other user (uid 3000) must be refused.
+                    for bad_uid in (1000, 3000):
+                        with self.assertRaises(om_peer.Refusal):
+                            peers.principal_of(
+                                {'uids': [bad_uid, bad_uid, bad_uid, bad_uid], 'no_new_privileges': nnp, 'cgroup': cgroup},
+                                uids,
+                            )
+
 
 if __name__ == '__main__':
     unittest.main()
