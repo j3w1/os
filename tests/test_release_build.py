@@ -3895,6 +3895,33 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             '${{ steps.select.outputs.urgent_reason }}',
         )
 
+    def test_unclosed_markdown_link_in_release_notes_does_not_hang(self):
+        probe = '\n'.join((
+            'import sys',
+            'sys.path.insert(0, sys.argv[1])',
+            'from support import tool',
+            'br = tool("build-release")',
+            'unclosed = "[x](https://example.org/" + "a" * 200',
+            'notes = br.render_notes(repo="j3w1/os", tag="v0.6.631", commit="b" * 40, prs=[], release_text=unclosed)',
+            'assert br.extract_urgent_reason(notes, strict=True) == ""',
+            'assert br.extract_urgent_reason(f"Previous\\n\\n{unclosed}\\n\\n## Pull requests", strict=True) == ""',
+            'nested_ok = "[See notes](https://en.wikipedia.org/wiki/Foo_(bar)): routine"',
+            'ok = br.render_notes(repo="j3w1/os", tag="v0.6.631", commit="b" * 40, prs=[], release_text=nested_ok)',
+            'assert br.extract_urgent_reason(ok, strict=True) == ""',
+            'nested_forged = "[Urgent](https://en.wikipedia.org/wiki/Foo_(bar)): Repair"',
+            'try:',
+            '    br.extract_urgent_reason(f"Previous\\n\\n{nested_forged}\\n\\n## Pull requests", strict=True)',
+            'except br.ReleaseError:',
+            '    pass',
+            'else:',
+            '    raise AssertionError("Expected ReleaseError for nested-paren Urgent link")',
+        ))
+        proc = subprocess.run(
+            [sys.executable, '-c', probe, str(ROOT / 'tests')],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
