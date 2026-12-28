@@ -4893,6 +4893,9 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         return env, calls, launcher
 
     def _write_raw_record(self, path: pathlib.Path, data: dict | str) -> pathlib.Path:
+        if path.is_relative_to(self.state_dir):
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(self.state_dir, 0o700)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(path.parent, 0o700)
         text = data if isinstance(data, str) else json.dumps(data, sort_keys=True) + '\n'
