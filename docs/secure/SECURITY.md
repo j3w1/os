@@ -1,7 +1,7 @@
 # Security rules
 
-This kit serves one trusted owner account, `j3w1`. It keeps four kinds of authority apart, and
-none of them implies another:
+This kit serves one trusted owner account, the configured Linux user (`linux_user`).
+It keeps four kinds of authority apart, and none of them implies another:
 
 - **Local privilege**: whether a process can use `sudo`.
 - **Where a process may write**: which folders are writable to it.
@@ -16,9 +16,9 @@ cloud database if its API key allows it.
 The working modes and what each may touch are in [PROJECTS.md](../run/PROJECTS.md#working-modes). The
 security facts behind them ([OM Hermes](#om-hermes) has its own section):
 
-- **Owner shell.** An SSH login as `j3w1` with deliberately approved passwordless `sudo` and its
+- **Owner shell.** An SSH login as the configured owner user with deliberately approved passwordless `sudo` and its
   own SSH keys.
-- **Orca terminals and agents.** Trusted-owner execution as `j3w1`, never root as the service
+- **Orca terminals and agents.** Trusted-owner execution as the configured owner user, never root as the service
   identity. Coordinators, implementers and reviewers have working owner sudo, the real HOME, owner
   tools, SSH keys, user processes and D-Bus. The service retains firewall admission, the shared
   `om-workloads.slice`, restart and kill settings. Its former security, runtime and project
@@ -129,7 +129,7 @@ what the owner runs next.
   - A fixed root helper prepares them under root-only `/run/om-owner-pts` before the payload starts
     and removes them after the unit ends. Its only inputs are `prepare` or `cleanup` and one
     validated service name. It runs as a `+` lifecycle command in PID1's mount namespace; the main
-    command still runs as `j3w1` with every confinement property. Transient builders pass literal
+    command still runs as the configured owner user with every confinement property. Transient builders pass literal
     unit names, because D-Bus properties do not expand unit-file `%n` specifiers.
   - Interactive workers keep their own passed terminal descriptors, and programs may allocate new
     PTYs in their unit. Trusted Orca uses the owner's host terminal view.
@@ -185,16 +185,16 @@ hook revalidates exact inputs. No checkout code or owner-writable Pod module is 
 
 **Its own account.** `om-hermes.service` runs as the system user `om-hermes`, never in `wheel`,
 with "no new privileges"; the owner is never in its group. `/home` is an empty mount except for
-`/home/om-hermes`, so none of `j3w1`'s files, SSH keys or cloud logins exist for it. Its program is
+`/home/om-hermes`, so none of the owner's files, SSH keys or cloud logins exist for it. Its program is
 root-owned under `/opt/om-hermes`. Its own Codex login lives in its home and is never copied from
-`j3w1`'s.
+the owner's home.
 
 **One root helper, the new privileged surface.** `om-hermes-broker@.service` answers one JSON
 request from a fixed action table.
 - It keeps only `CAP_DAC_READ_SEARCH` and writes only `/var/lib/om/hermes`. It can reach the
   system bus, which `systemd-run --wait` needs; as root it already reaches PID1 through
   `/run/systemd/private`, so the bus gives it nothing new.
-- Observations run one fixed command each as `j3w1` under the worker invariants, with the PATH cut
+- Observations run one fixed command each as the configured owner user under the worker invariants, with the PATH cut
   to `/usr/local/bin:/usr/bin`. Pod alone is invoked by its explicit owner launcher
   `~/.local/bin/pod`, inside the bus-hidden confinement, from the recorded worktree or requested
   registered repository; privileged commands never gain an owner PATH lookup.
@@ -217,7 +217,7 @@ request from a fixed action table.
     its name as the subject, so polkit resolves the actual process across the private PID
     namespace; a namespace-local PID never identifies a host process. A connection or check error
     refuses the observation and fails the probe.
-  - logind still lets `j3w1` take inhibitors, turn on its own linger and end its own sessions.
+  - logind still lets the configured owner user take inhibitors, turn on its own linger and end its own sessions.
 - `host update status` and `net status` run git in worktrees that workers can configure, and `pod`
   is code workers can write, so those observations keep the bus hidden.
 - The Hermes service, its chats and its task units cannot open the bus socket at its path, and the
@@ -241,7 +241,7 @@ request from a fixed action table.
   tool is an administrator request too: recorded, held by a stop, and a change names the owner
   instruction it acts on.
 
-**Scoped edits.** Everything the broker runs as `j3w1` runs in a transient confined unit, never
+**Scoped edits.** Everything the broker runs as the configured owner user runs in a transient confined unit, never
 through `runuser`.
 - The broker reserves `pod-coord-*` for OS-started coordinators and refuses its task actions for
   that namespace, even if a matching Hermes branch or ledger entry already exists. A new coordinator
@@ -266,7 +266,7 @@ access and the owner's configured logins. The administrator no longer starts or 
 - Only `telegram_user_id` is answered. Other direct messages are ignored without a pairing code,
   group chats are refused, and the start guard refuses a managed configuration that says otherwise.
 - A Director chat answer (#643) carries no new authority. The handover to the Director adds only the
-  message ID of j3w1's own message, and only the running Director can record `omctl tasks result ... --reply-to N --chat`
+  message ID of the owner's own message, and only the running Director can record `omctl tasks result ... --reply-to N --chat`
   (a Lead or a missing `--reply-to` is refused). The relay sends it as the same escaped text, plain and
   threaded to that message, and the quick lane touches only results flagged `chat`. The typing indicator
   is `sendChatAction` to the owner chat only, at most every 4 seconds and for at most 120 seconds per
@@ -512,7 +512,7 @@ The OM Hermes holds no typed execution lane. Existing root/owner executors remai
 through OS's verified native caller/duty binding and the owner's own supported interfaces.
 
 **Owner-level authority, not a sandbox.** Admitted native callers may request `owner.exec`, which
-runs as `j3w1` in a `om-admin-HEX` unit with passwordless sudo, native logins and the vault through
+runs as the configured owner user in an `om-admin-HEX` unit with passwordless sudo, native logins and the vault through
 `omctl secrets`. Trusted-owner Orca already holds this authority independently of OS.
 The capability table describes reliable operations; its caller allowlists and source/scope checks
 remain admission boundaries. A role label, a board display or copied sender dictionary grants nothing.
@@ -544,8 +544,8 @@ remain admission boundaries. A role label, a board display or copied sender dict
   command. Records and notices make the work visible; they do not limit it.
 - **Provenance proves who wrote an instruction, not that it was interpreted correctly.** It proves
   the account, not the person: anything that holds the owner's GitHub login, Orca terminals and
-  coding workers included, can write text GitHub attributes to `j3w1`, and OS takes it as the
-  owner's. Whoever controls the owner's Telegram account can supply a verified instruction.
+  coding workers included, can write text that GitHub attributes to the configured GitHub account.
+  OS takes it as the owner's. Whoever controls the owner's Telegram account can supply a verified instruction.
 - **The destructive check is not exhaustive.** Its patterns catch common irreversible commands. A
   script can do more than they see, and a command that matches none runs without a notice.
 - **Output redaction cannot recognise every secret value.** A command that prints a value the
@@ -605,7 +605,7 @@ reference.
 **The lead quota fallback, removed (#403).** `dev.quota.continue`, its request-bound owner Telegram lane and the
 Hermes Director's `director-quota-conserve` duty are gone: no code path exits, launches or returns a provider
 for quota. A lead's provider changes only
-on j3w1's explicit route choice, admitted through the owner SSH terminal or j3w1's confirmation card
+on the owner's explicit route choice, admitted through the owner SSH terminal or the owner's confirmation card
 (generic delivered WorkRecords handover requests were retired in R3). Stored quota operations are retired records:
 they load, show and settle, and nothing admits, plans or resumes one.
 
@@ -627,16 +627,16 @@ The active authorities that admit a Director row are:
   `dev.roles.reestablish` that carries `model`, `effort` or `agent`.
   `dev.roles.reconcile` and typed idle Orca updates remain available to the duty. The Orca busy gate
   rechecks for working sessions before the stop. Outside `dev.release.install`, a listed
-  operation needs j3w1's tap on an ordinary confirmation card (the `owner-card` principal, below; generic delivered
+  operation needs the owner's tap on an ordinary confirmation card (the `owner-card` principal, below; generic delivered
   WorkRecords handover requests refuse). `dev.release.install` likewise refuses standing duty and generic delivered
   handover requests and is admitted only through its root-sealed `Ship it` / `Decline` confirmation
   card (`oq-…`, `owner-card` principal below) followed by one post-merge typed request with the exact merged
   SHA and the sealed request reference. Leads and Analysts never hold this duty.
 
 Director calls normally recheck the native actor at effect boundaries. `dev.roles.switch` is on the
-confirmation list (its earlier delivered-owner-request route was retired in R3) and runs through j3w1's
-confirmation card (`owner-card`, which does not depend on a live Director after approval) or j3w1's owner
-SSH CLI (`sudo omctl tasks roles … switch … apply`). A claimed Director self-park (`dev.roles.park` under
+confirmation list (its earlier delivered-owner-request route was retired in R3) and runs through the owner's
+confirmation card (`owner-card`, which does not depend on a live Director after approval) or the
+owner SSH CLI (`sudo omctl tasks roles … switch … apply`). A claimed Director self-park (`dev.roles.park` under
 `director-standing-delegation`) can finish after exit while rechecking its standing-duty authority, exact
 saved Director binding, cancellation and administration epoch.
 The role claim excludes other OS mutations for that role. Orca slot and Run witnesses bracket native
@@ -653,7 +653,7 @@ What typed operations add is the record: each call is an operation with its plan
 (routing a request on, binding a programme requirement) was the Hermes Director's. Its record is retired and no
 record can hold it; its code is still installed and refuses.
 
-**Settling an unknown operation.** One pure classifier owns preview and consuming-leaf policy: j3w1's
+**Settling an unknown operation.** One pure classifier owns preview and consuming-leaf policy: the owner's
 outcome for an UNKNOWN operation, recorded with no role restored and no provider effect. A changed preview/apply
 class, action or target refuses with no mutation; the CLI cannot dispatch a second resolver from an earlier
 preview. Every outcome uses the same typed result and total renderer. A complete bounded, acyclic report
@@ -675,7 +675,7 @@ application error or claiming no change.
 - **The monitor** runs as root in `om-monitor.service` and calls admission in process. It is
   identified from its own process, and the table lets it observe, run routine repair and stop
   administration, nothing else.
-- **Ordinary owner requests** use `/run/om-admin/owner-requests.sock` (0660 root:j3w1), served by
+- **Ordinary owner requests** use `/run/om-admin/owner-requests.sock` (`0660 root:<linux_user>`), served by
   `om-owner-requests@.service`: the root admission program in the admission unit's sandbox.
   Orca agents may ask questions and acknowledge or close their own requests;
   a non-Orca owner process may read Needs you for ordinary questions and the generated `work.status`
@@ -687,8 +687,9 @@ application error or claiming no change.
   The Workboard serves answer text in that live JSON response with `Cache-Control: private, no-store`. The response
   uses identity encoding and has no ETag. For this response, `om.json` supplies only snapshot freshness.
   The published snapshot, ordinary projections and initial HTML omit stored answer text. Over this socket
-  the Workboard's steps are written only by the Director's verified role sender; j3w1 writes them in process with sudo as the owner SSH
-  principal, so a confined owner unit outside Orca (a Hermes task) reads but never writes. They grant no authority.
+  the Workboard's steps are written only by the Director's verified role sender; the owner writes them
+  in process with sudo as the owner SSH principal, so a confined owner unit outside Orca (a Hermes task)
+  reads but never writes. They grant no authority.
   Admission verifies the native terminal handle,
   incarnation, agent identity, local host and worktree. For standing role seats (`director` and
   repository `lead`), `owner.ask` durably binds `source.role_seat` only when verified against the
@@ -699,20 +700,21 @@ application error or claiming no change.
   read its own answered ordinary requests without exposing decisions, ship confirmations, protected
   input, strict follow-ups, Telegram nonces/owner IDs, or raw delivery/native details, failing closed on
   missing, stale, corrupt, ambiguous or mismatched identities. This is cooperative same-UID attribution:
-  another process running as j3w1 can claim that terminal's identity, so it is not isolation between
+  another process running as the configured owner user can claim that terminal's identity, so it is not isolation between
   the owner's processes and grants no administrator authority.
   `omctl tasks wake` uses the same socket and the same attribution: a process that claims an
   agent's terminal can set, or use up the four, waiting wakes of that agent's Run, and the only effect
   of a wake is one mail to that Run.
 - **The owner's terminal** (`setup apply`, `resume apply`, `resolve`) is `sudo omctl host
   admin …` in process, accepted only as root through sudo with `SUDO_UID` and loginuid equal to
-  j3w1, from the owner's active SSH login session, on a terminal. Every system service has an unset
-  loginuid, so Orca, Hermes, the executors, `owner.exec` units and admin agents cannot satisfy it.
-- **The confirmation card** (`owner-card`) is the one other principal that is j3w1's own decision.
+  the configured owner user's UID, from the owner's active SSH login session, on a terminal.
+  Every system service has an unset loginuid, so Orca, Hermes, the executors, `owner.exec` units
+  and admin agents cannot satisfy it.
+- **The confirmation card** (`owner-card`) is the one other principal that represents the owner's own decision.
   The Director can propose a card. A lead may request settlement within its own repository. The broker rechecks the proposer
   under the store lock when it writes the card. Asking admits nothing.
   Root makes the principal in one place only (`Admin.admit_card`): for ordinary confirmation
-  cards when the relay delivers j3w1's `Approve` tap, and for a `dev.release.install` ship confirmation
+  cards when the relay delivers the owner's `Approve` tap, and for a `dev.release.install` ship confirmation
   card (`kind=question`, `Ship it` / `Decline`) only after merge when the verified Director requests
   `dev.release.install` with the exact merged SHA and `"authority":{"request":"oq-…"}` (tapping `Ship it`
   admits nothing by itself). No other socket, request field or typed caller reaches `Admin.admit_card`.
@@ -726,7 +728,7 @@ application error or claiming no change.
     preview selects `resolve_without_role` for `ordinary_unknown` or `cancelled_or_advanced`. Nothing else, and
     never another `owner.exec` command: the match is on every
     element. `dev.roles.reconcile` stays outside the card list.
-  - **What root checks at admission:** the row is sealed and unchanged, the answer is j3w1's authenticated
+  - **What root checks at admission:** the row is sealed and unchanged, the answer is the owner's authenticated
     button tap (`Approve` on an ordinary card, `Ship it` on a ship card) on the card message the relay bound
     to the configured owner account, the epoch is current and administration runs, the tap is within its
     window (15 minutes for ordinary cards; 24 hours for a ship card), the card is unused and was not
@@ -753,7 +755,7 @@ application error or claiming no change.
     historical receipt authenticity with new-effect eligibility. Fresh admissions are checked before planning
     and again, with the store lock held, at the write that records and spends the operation (or settlement);
     the operation takes the card's epoch. One card admits one operation, once.
-  - **A tap on j3w1's Telegram account suffices for these operations.** There is no second factor and no
+  - **A tap on the owner's Telegram account suffices for these operations.** There is no second factor and no
     SSH step. Whoever controls that account, or the relay process that reports its taps, can approve a card
     that is waiting: at most three wait, each for a listed operation that a verified role agent asked for,
     with text root wrote. They cannot create a card, change one, or approve anything that is not on the
@@ -773,7 +775,7 @@ application error or claiming no change.
   - **Not covered:** every person-only boundary (money, production deploys, Default passwords,
     restores, Pod-repository merges, first setup, resume after Stop), `projects rename` and
     `migrate`. A settlement card requires `resolve_without_role` in the preview. The card and the
-    owner SSH command record the outcome without restoring a role. j3w1 may still give `DRAINED`
+    owner SSH command record the outcome without restoring a role. The owner may still give `DRAINED`
     (including `--activate`) and `REPLACE` through their interactive terminal paths.
 - **Residual.** Software the owner runs unconfined in that same SSH session has the owner's
   authority by definition. That is documented, not prevented.
@@ -791,9 +793,9 @@ even if Telegram did not take it, and the record says whether it was sent.
 
 **Owner-level execution (`owner.exec`).** It is not a sandbox, and OS adds reliability, not
 permission:
-- The internal unit builder is retained after retirement of the public admin launcher: as j3w1, with sudo (`sudo -n` when the
-  request asks for root), outside the requester's cgroup and lifetime. A script reaches it on stdin
-  from a root-only file; its output goes to a root-only log.
+- The internal unit builder is retained after retirement of the public admin launcher: as the configured
+  owner user, with sudo (`sudo -n` when the request asks for root), outside the requester's cgroup and
+  lifetime. A script reaches it on stdin from a root-only file; its output goes to a root-only log.
 - When the unit ends, root keeps the whole output through the same redactor in a root-owned 0600
   file beside the operation records. Its path and saved byte size stay in the private operation;
   agents still receive only the existing redacted tail. At 16 MiB the saved file keeps the first
@@ -1361,18 +1363,21 @@ for settlement; unknown process state never proves exit or grants new authority.
 trusted-owner authority, the owner's gh and cloud logins, and the assigned workspace convention. OS adds no sandbox inside it.
 
 **Messages to a Pod objective (4.3.29).** OS's source-bound messages and returned results reach a
-coordinator through its Orca Run mailbox. A short-lived OS relay terminal posts each one under that
-terminal's own handle, never `--from`. Its request waits in `/var/lib/om/admin/relay`, the one
-part of the admin store that is not root's alone:
-- The folder is 2750 root:j3w1 and each file 0640, bound to the boot. The setgid bit gives each request the
-  owner's group, so the broker that writes it needs no CAP_CHOWN (it has none). A request expires two minutes after
-  it is written, and OS removes it once its relay is done; tmpfiles empties anything older than a day.
-- Any process running as j3w1 (Orca terminals and their agents) can read a pending request: the same
-  text Orca's mailbox then holds for every Orca process. None of them can write one.
+coordinator through its Orca Run mailbox. R3 replaced the terminal relay with direct sends from root
+to the Run. The following describes the retired relay.
+
+- A short-lived OS relay terminal posted each message under that terminal's own handle, never `--from`.
+  Its request waited in `/var/lib/om/admin/relay`. The tmpfiles rule still sets the folder to
+  `2750 root:<linux_user>` and cleans up entries older than a day.
+- Each request file was `0640`, bound to the boot. The setgid bit gave each request the group named
+  by `linux_user`, so the broker needed no CAP_CHOWN (it had none). A request expired two minutes after
+  it was written, and OS removed it once its relay was done.
+- Any process running as the configured owner user (Orca terminals and their agents) could read a
+  pending request, the same text Orca's mailbox then held for every Orca process. None could write one.
 - In that window such a process could run `om-hermes-relay send <operation>` itself. Orca would then
-  record exactly OS's text from that process's terminal. OS settles the operation `unknown` (or delivered,
+  record exactly OS's text from that process's terminal. OS settled the operation `unknown` (or delivered,
   when its own create reply was lost and that process ran in a new terminal in OS's canonical checkout)
-  and never sends it again.
+  and never sent it again.
 
 Orca's sender identity is attribution, not a boundary between the owner's own processes. A
 coordinator treats a mailbox message as data, never as the owner's authority.
@@ -1395,7 +1400,7 @@ OS relays no merge consent and no yolo scope to Pod. The owner-request socket re
 retired `owner.decision.verify` operation and the retired merge and yolo-scope card operations.
 While AFK is active, Watch can answer an ordinary question with a progress option its asker typed.
 The courier record carries no Telegram source, so it never passes as owner evidence, and the open
-card still takes j3w1's tap. Protected flags, untyped options and stopping options keep a card waiting.
+card still takes the owner's tap. Protected flags, untyped options and stopping options keep a card waiting.
 The owner-request store can also bind a question to a Pod objective, typed progress choice,
 exact option and protected exclusions.
 Watch asks a verified standing seat to select the exact open card's recommendation.
@@ -1424,14 +1429,14 @@ actions and choices, including merge and Park, receive a refusal.
 OS validates the optional `pending_decisions` and `decisions` arrays in single-objective
 status as record data. Pod omits routine person decisions and bounds each delegated or
 superseding row in that projection.
-A merge follows j3w1's `merge_authorization` in Pod. A `consent` or `standing` row that an earlier
+A merge follows the owner's `merge_authorization` in Pod. A `consent` or `standing` row that an earlier
 release stored is a record only. It loads and shows; the service closes it as superseded at the
 relay's next read when it still waited for a tap or a delivery; a tap on its card is refused because
 the question is no longer open; nothing verifies, delivers or cites it. This store supplies no
 deployment consent, release consent or session authority.
 
 The old `tasks yolo` / `yolo.json` policy store is retired: Pod 0.22 reads none of it, and OS
-applies none of it to an objective. Agents cannot set, widen or renew merge defaults; j3w1 sets
+applies none of it to an objective. Agents cannot set, widen or renew merge defaults; the owner sets
 `merge_authorization` directly in Pod or per objective tab. OS relays no revoke to Pod.
 
 Lead answers of Pod 0.21 questions that an earlier release recorded are records only: OS no longer
@@ -1439,8 +1444,8 @@ delivers them, nor any other answer to a Pod 0.21 objective. A delivery due on o
 superseded, once, and sends nothing new. Pod 0.22 keeps no questions.
 
 These are cooperative controls. Existing same-UID native attribution still allows another
-trusted `j3w1` Orca process to claim a coordinator/lead identity; trusted-owner sudo can alter
-the root store. Root ownership and attribution are not
+trusted Orca process running as the configured owner user to claim a coordinator/lead identity;
+trusted-owner sudo can alter the root store. Root ownership and attribution are not
 hostile same-UID/root isolation or independent proof of human authorship.
 Exclusion forwarding is also cooperative: the lead must forward the new risky acts and
 owner-only blockers in [Owner defaults](../agents/ROLES.md#owner-defaults), with scope growth and
@@ -1451,7 +1456,7 @@ completed-objective disposal need no new confirmation.
 
 The dev phone runs as a privileged Android guest on dev's kernel. It may open host loop and
 device-mapper minors in the allowed device classes, including minors allocated outside the guest.
-j3w1 accepted that shared-kernel exposure under option A so apps can run
+The owner accepted that shared-kernel exposure under option A so apps can run
 on the dev phone and agents can test them.
 
 The owner's live Phone picture uses the Browser viewer's same-origin WebSocket session checks.
@@ -1906,9 +1911,9 @@ the same writable tree, so it proves nothing about that tree. So on dev,
 1. **Escalation is closed.** Owner-side commands that root runs, git among them, first enter a
    private PID namespace with a new `/proc` mount and a private mount namespace that hides
    `/run/user`, `/run/dbus` and `~/.ssh`, as every coding worker has them hidden. They then drop to
-   j3w1 with `setpriv --no-new-privs`, clearing inheritable and ambient capabilities explicitly,
+   the configured owner user with `setpriv --no-new-privs`, clearing inheritable and ambient capabilities explicitly,
    because changing uid alone leaves an inherited capability set intact. A planted hook or filter
-   therefore runs as j3w1 without sudo, and cannot reach the owner's systemd user manager, which
+   therefore runs as the configured owner user without sudo, and cannot reach the owner's systemd user manager, which
    starts processes without NoNewPrivileges and would hand it a sudo-capable one. A folder that
    exists and cannot be hidden refuses the command. The helper also mounts a private devpts
    instance, masks host tty devices, detaches its session and relays terminal output through root,
@@ -1938,7 +1943,7 @@ release install under the Standing Orders). Raw `sudo omctl host update apply` c
 OS and the exact protected checkout copy on legacy hosts. The `host admin` SSH principal guard applies separately.
 `sudo omctl host admin` has no `dev.release.install` subcommand (a typed planner contract in
 `om_admin_fam_dev.py` does not create an owner CLI subcommand). Separate from the Director's post-merge
-`main` flow, j3w1's own owner SSH apply is `omctl host update plan` and
+`main` flow, the owner applies an update in their own SSH terminal with `omctl host update plan` and
 `sudo omctl host update apply --commit FULL_COMMIT`. Hermes cannot start `dev.release.install`.
 
 For the Director's ship confirmation card (`dev.release.install`) on a host that installs published OS
@@ -1969,7 +1974,7 @@ checked atomically with Stop/epoch and tap freshness before candidate verificati
 verification and conveying no finish policy), and separately rechecks all conditions under the store lock to
 record the updater-dispatch claim (`dispatching`) right before the updater runs (so Stop, withdrawal or expiry
 during verification prevents the updater, while Stop, withdrawal or expiry after the updater claim preserves
-the existing finish policy), with `INSTALL`-only pre-answers (`REPLACE` and `DRAINED` stay with j3w1).
+the existing finish policy), with `INSTALL`-only pre-answers (`REPLACE` and `DRAINED` stay with the owner).
 Exact spent-card retries are strictly read-only (never mutating the card or operation or
 rearming Watch) and return the original operation to the authorized Director across retirement, Stop and expiry
 without resurrecting retired authority for any new effect.
@@ -2066,7 +2071,8 @@ systemd starts that unit, the pinned peer), never from what a request says
   note and TOTP seed, synced or not, except the Default (OD4, OD5). That includes code that runs there
   incidentally, such as a dependency's install script.
 - A value that reaches Hermes or a coding agent stays in that agent's session history, the old and new values
-  of a Default proposal included. Hermes's history is preserved, age-encrypted, in `j3w1/private-state`;
+  of a Default proposal included. Hermes's history is preserved, age-encrypted, in the private GitHub repository
+  named by `state_repo` in `/etc/om/hermes.json`;
   Claude and Codex keep transcripts on dev; the model provider keeps its own records.
 - Telegram messages, reveals and Default proposals included, are ordinary cloud messages: OS cannot erase what
   Telegram or a device keeps.
@@ -2079,7 +2085,7 @@ systemd starts that unit, the pinned peer), never from what a request says
 - Removed-account protection is cooperative under the approved reuse/purge authority: an agent may remove
   and purge an account, reuse its slot, and then log in there. Purging also clears its browser ambiguity hold;
   an SSO account whose provider is gone may be repointed. Direct Default changes on live accounts still require
-  j3w1's confirmation; this does not prevent the approved removal and replacement of whole accounts.
+  the owner's confirmation; this does not prevent the approved removal and replacement of whole accounts.
 - Plain http on the LAN and its limits are under [OM Browser](#om-browser).
 - The store has the bootstrap's protection: whoever has root on dev reads it. Its backups, made only when the
   owner runs `sudo omctl secrets backup apply`, are age-encrypted to the owner's recovery recipient and
