@@ -17813,8 +17813,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         })
         proc = subprocess.run(
             ['/usr/bin/python3', '-I', '-B', '-c', mon.WATCH_QUOTA_RESUME_CODE, kit_lib, bad_req],
-            env={'PATH': '/usr/local/bin:/usr/bin',
-                 **{key: value for key, value in os.environ.items() if 'SETTINGS' in key}},
+            env={'PATH': '/usr/local/bin:/usr/bin'},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, timeout=10, check=False,
         )

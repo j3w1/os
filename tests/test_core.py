@@ -109,12 +109,16 @@ class ValidationTests(unittest.TestCase):
     def test_the_private_viewer_name_is_reserved_on_dev(self):
         # No preview may claim the private viewer's own name.
         self.assertEqual(c.VIEWER_NAME,c._DEPLOY['web_address'])
-        self.raw['deployment']['hostname']=c.VIEWER_NAME
-        with self.assertRaisesRegex(ValueError,'reserved for the private OM Browser viewer'): self.val()
-        for label in ('browsers','browser-1','my-browser'):
-            other=f'{label}.{c.PREVIEW_DOMAIN}'
-            self.raw['deployment']['hostname']=other
-            self.assertEqual(self.val()['hostname'],other)
+        viewer=c.VIEWER_NAME or f'browser.{c.PREVIEW_DOMAIN}'
+        viewer_names=c.VIEWER_NAMES or frozenset({viewer})
+        with patch.object(c,'VIEWER_NAME',viewer), patch.object(c,'VIEWER_NAMES',viewer_names):
+            self.raw['deployment']['hostname']=viewer
+            with self.assertRaisesRegex(ValueError,'reserved for the private OM Browser viewer'): self.val()
+            for label in ('browsers','browser-1','my-browser'):
+                other=f'{label}.{c.PREVIEW_DOMAIN}'
+                if other in viewer_names: continue
+                self.raw['deployment']['hostname']=other
+                self.assertEqual(self.val()['hostname'],other)
     def test_atomic_file(self):
         p=self.home/'test/file'; c.atomic(p,'one',0o600); c.atomic(p,'two',0o600)
         self.assertEqual(p.read_text(),'two'); self.assertEqual(p.stat().st_mode&0o777,0o600)

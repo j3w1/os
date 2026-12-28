@@ -1303,7 +1303,14 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         self.assertEqual(broker.OWNER, om_core.OWNER)
         self.assertEqual(relay.BROWSER_OWNER, om_core.OWNER)
         self.assertEqual(dl_cap.MOUNTPOINT, om_core.HOME / 'Downloads/om-browser')
-        unit_home = str(om_core.HOME).strip('/').replace('-', r'\x2d').replace('/', '-')
+        raw_home = str(om_core.HOME).strip('/')
+        unit_home = ''.join(
+            '-' if ch == '/' else (
+                ch if (ch.isascii() and (ch.isalnum() or ch in ':_') or (ch == '.' and idx > 0))
+                else ''.join(f'\\x{b:02x}' for b in ch.encode('utf-8'))
+            )
+            for idx, ch in enumerate(raw_home)
+        )
         self.assertEqual(dl_cap.MOUNT_UNIT, unit_home + '-Downloads-om\\x2dbrowser.mount')
         self.assertEqual(
             dl_cap._systemd_mount_unit(Path('/srv/alex/Downloads/om-browser')),
