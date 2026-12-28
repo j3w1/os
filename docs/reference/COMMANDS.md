@@ -2550,7 +2550,7 @@ Hermes home at a time); systemd restarts it when the chat ends.
 
 **ACTION=telegram** — Store the Telegram bot token root-only, from a hidden prompt. Plan, then apply. Needs sudo, also for the plan. Apply asks for the bot token without showing it and writes it root-only to /etc/ce-dev/hermes/telegram.env; set telegram_enabled and telegram_user_id in /etc/ce-dev/hermes.json, then restart apply.
 
-**ACTION=preserve** — Publish readable and encrypted Hermes state to the private state repository. Plan, then apply. Needs sudo, also for the plan. Manual only; pauses only ce-hermes.service while capturing.
+**ACTION=preserve** — Publish encrypted Hermes state to the private state repository. Plan, then apply. Needs sudo, also for the plan. Manual only; pauses only ce-hermes.service while capturing.
 
 **ACTION=restore** — Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported. Plan, then apply. Options: `--import-prepare`, `--import <dir>`, `--target <where>`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-HermesRestore.ps1 re-encrypts to it on your workstation, and --import DIR --target scratch apply imports into an isolated home; --target live apply (version 2 copies only) asks RESTORE-HERMES.
 

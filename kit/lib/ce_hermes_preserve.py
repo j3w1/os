@@ -57,8 +57,7 @@ import (docs/agents/HERMES.md, "Preservation and restore"):
     Use state_repo in /etc/ce-dev/hermes.json for the repository.
     sudo omctl host hermes restore --import <dir> --target scratch apply
 
-That ends in a new folder. Putting it into the running Hermes is done by hand: docs/agents/HERMES.md,
-"Put a restored copy in place".
+That ends in a new folder and stays there. Putting it into the running Hermes is a case for the OS lead.
 
 Credentials and the Telegram bot token are never preserved: sign in and store the token again
 afterwards (`sudo omctl host hermes telegram apply`).
@@ -646,7 +645,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
     import ce_hermes_state as state
     previous, parts = capture_previous(repo, head), result.get('components')
     recipient_sha256, payload = hp.recipient_sha256(settings['age_recipient']), {}
-    if not isinstance(parts, dict) or not all(isinstance(c, dict) for c in parts.values()):
+    if not isinstance(parts, dict) or set(parts) != set(state.PARTS) or not all(isinstance(c, dict) for c in parts.values()):
         raise Refused('The capture sent a malformed answer; nothing was published.')
     for name, c in parts.items():
         if c.get('reused'):
@@ -686,7 +685,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                 (REPO_DIR / rel).write_bytes(data)
             for rel, text in texts.items():
                 atomic(REPO_DIR / rel, text, 0o644)
-            git(repo, REPO_DIR, 'add', '-A')
+            git(repo, REPO_DIR, 'add', '-u')        # never a file that only lies here: a commit shows it to GitHub
             git(repo, REPO_DIR, 'add', '-f', '--', *texts, 'payload')       # an ignore rule never drops a part
             index = {rel: git(repo, REPO_DIR, 'show', ':' + rel, check=False).stdout for rel in [*texts, *keep]}
             pointers = {rel: POINTER.fullmatch(index[rel]) for rel in keep}
@@ -798,6 +797,10 @@ def reconcile(repo, branch, local, remote, recipient, cap):
         raise Refused('Unpublished preservation ' + local[:12] + ' cannot be proved to use the configured recovery '
                       'recipient. Nothing was pushed. Keep ' + str(REPO_DIR) + ' and any ' + str(pending_path())
                       + ' together for inspection.')
+    for commit in git(repo, REPO_DIR, 'rev-list', local, *(['^' + str(remote)] if remote else [])).stdout.split():
+        if previous_manifest(repo, commit).get('schema_version') != 3:
+            raise Refused('Unpublished backup ' + commit[:12] + ' is in the old form, which GitHub could read in part. Nothing '
+                          'was pushed. This is a case for the OS lead; keep ' + str(REPO_DIR) + ' as it is.')
     require_lfs_headroom(repo, cap, commit_objects(repo, local))
     echo('Reconciling unpublished preservation commit ' + local[:12] + ' ...')
     deliver(repo, branch, local, remote, {'result': 'published', 'commit': local, 'repo': repo, 'reconciled': True})
@@ -1005,12 +1008,12 @@ def import_steps(revision='COMMIT', *, repo=None) -> str:
             + hp.restore_repository_option(repo)
             + '  3. Copy <folder> here, then: sudo omctl host hermes restore --import <folder> --target scratch apply\n'
             '  4. Only for a copy of version 2, to replace the live state: steps 1 and 2 again, then the same import with --target live apply '
-            '(RESTORE-HERMES). ' + BY_HAND)
+            '(RESTORE-HERMES). ' + LEAD_ONLY)
 
 
 #: Said wherever a restore is explained: a version 3 copy never replaces the live Hermes by a command.
-BY_HAND = ('A backup of version 3 ends in a new folder; no command puts it into the live Hermes. That is done by hand: '
-           'docs/agents/HERMES.md, "Put a restored copy in place".')
+LEAD_ONLY = ('A backup of version 3 ends in a new folder and stays there; no command puts it into the live Hermes. '
+             'That is a case for the OS lead.')
 
 
 def restore_main(revision, do_apply) -> int:
@@ -1171,7 +1174,7 @@ def stage_import(folder: pathlib.Path, doc: dict, clone: pathlib.Path, manifest:
                 tmp.unlink()
 
 
-#: Marks a scratch import of version 3: the only plain copy there is until it is put in place by hand.
+#: Marks a scratch import of version 3: the only plain copy there is until it is put in place.
 KEPT = 'KEEP-UNTIL-IN-PLACE'
 
 
@@ -1284,7 +1287,7 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
         if why:
             raise Refused(revision[:12] + ' is not an OM Hermes preservation (' + why + '); nothing was imported.')
         if target == 'live' and json.loads((clone / 'manifest.json').read_text())['schema_version'] == 3:
-            raise Refused('Nothing was changed. ' + BY_HAND + ' Import it with --target scratch first.')
+            raise Refused('Nothing was changed. ' + LEAD_ONLY + ' Import it with --target scratch first.')
         if hashlib.sha256((clone / 'manifest.json').read_bytes()).hexdigest() != doc['manifest_sha256']:
             raise Refused('The export was made from another manifest than ' + revision[:12] + ' holds; nothing was imported.')
     clone, used = fetch_revision(repo, revision, check=shape, lfs=False), False
@@ -1339,6 +1342,8 @@ def import_scratch(clone, identity, revision, newer=False) -> int:
     if root.is_symlink():
         raise Refused(str(root) + ' is a link; inspect it. Nothing was imported.')
     for old in sorted(root.iterdir()) if root.is_dir() else []:
+        if (old / KEPT).exists():
+            raise Refused('A restored copy is still in ' + str(old) + '. Nothing was imported.')
         shutil.rmtree(old)
         echo('Removed the earlier scratch import ' + str(old) + '.')
     base = root / uuid.uuid4().hex[:12]
@@ -1363,7 +1368,7 @@ def import_scratch(clone, identity, revision, newer=False) -> int:
             'probe': bool((result if newer else result.get('verified') or {}).get('probe'))})
     echo('✓ Imported ' + revision[:12] + ' into the scratch home ' + str(base / 'home') + '.')
     if newer:
-        echo('\n'.join([*copy_lines(result), 'The live home and Hermes were not touched. ' + BY_HAND]))
+        echo('\n'.join([*copy_lines(result), 'The live home and Hermes were not touched. ' + LEAD_ONLY]))
         return 0
     for line in restored_lines(result) + rebuild_lines(result.get('rebuild') or {}):
         echo(line)
@@ -1391,7 +1396,10 @@ def restore_dispatch(a, do_apply) -> int:
         if not a.target:
             raise Refused('--import needs --target scratch (an isolated scratch home) or --target live (replaces the '
                           'live state).')
-        return restore_import(a.import_dir, a.target, do_apply, a.revision)
+        import ce_hermes_update as upd
+        # One scratch import at a time: a second one must see the copy the first has restored.
+        with upd.management() if do_apply and a.target == 'scratch' else contextlib.nullcontext():
+            return restore_import(a.import_dir, a.target, do_apply, a.revision)
     if a.target:
         raise Refused('--target belongs to --import DIR.')
     if not a.revision:
@@ -1443,7 +1451,7 @@ def recover_main(do_apply) -> int:
         echo('No changes made. sudo omctl host hermes recover apply prepares the transport key (step 1) and prints '
              'the workstation export for this revision.\n' + import_steps(commit, repo=repo))
         return 0
-    echo(BY_HAND)
+    echo(LEAD_ONLY)
     return import_prepare(commit, repo=repo)
 
 

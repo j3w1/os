@@ -185,9 +185,6 @@ def inventory(root: pathlib.Path | None = None) -> dict:
         except OSError as e:
             errors.append(rel + ': ' + type(e).__name__)
             continue
-        if under(rel, (LINKS + '/',)):
-            errors.append(rel + ': the backup needs this name for itself')
-            continue
         cls, why = classify(rel)
         if stat.S_ISSOCK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
             cls, why = 'excluded', 'runtime socket'
@@ -253,19 +250,19 @@ def tar_bytes(members) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w', format=tarfile.GNU_FORMAT) as tar:
         for name, path in sorted(members):
-            st = path.lstat()
             info = tarfile.TarInfo(name)
             info.mtime, info.uid, info.gid, info.uname, info.gname = 0, 0, 0, '', ''
-            if stat.S_ISLNK(st.st_mode):
-                info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(path), 0o777
-                tar.addfile(info)
-            else:
-                info.size, info.mode = st.st_size, 0o755 if st.st_mode & 0o100 else 0o644
-                try:
+            try:
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(path), 0o777
+                    tar.addfile(info)
+                else:
+                    info.size, info.mode = st.st_size, 0o755 if st.st_mode & 0o100 else 0o644
                     with open(path, 'rb') as f:
                         tar.addfile(info, f)
-                except OSError as e:
-                    raise unfit([name + ': ' + type(e).__name__]) from None
+            except OSError as e:
+                raise unfit([name + ': ' + type(e).__name__]) from None
     return buf.getvalue()
 
 
@@ -1013,6 +1010,12 @@ def backup(dest: pathlib.Path) -> dict:
 CAPTURE_TMP = pathlib.Path('/tmp/ce-hermes-capture')
 
 
+#: The longest path a backup takes, in bytes: a restore puts its folder before it, and Linux ends a path at 4096.
+LONGEST = 3800
+#: The only entries a restore writes below INERT_DIR.
+INERT_ENTRY = re.compile(r'cron/restored-inert/[1-9][0-9]{0,8}/(jobs\.json|deliveries\.db)')
+
+
 def clean(rel) -> bool:
     """A path a version 3 copy may hold: relative, normal, below the home and no credential."""
     return (isinstance(rel, str) and '\0' not in rel and rel not in ('', '.') and not rel.startswith('/')
@@ -1022,18 +1025,22 @@ def clean(rel) -> bool:
 
 def check_shape(held, links):
     """What the four parts hold together, before a backup is sealed and before a restore makes a link: every path has
-    one place, none lies below a file or a link, and the folders Hermes and env protection need stay folders."""
+    one place, none lies below a file or a link, the folders Hermes and env protection need stay folders, and nothing
+    is in the way of what the restore itself writes. Nothing is repaired: what does not fit is refused."""
     if not isinstance(links, list) or not all(
             isinstance(row, dict) and set(row) == {'path', 'target'} and clean(row['path'])
             and isinstance(row['target'], str) and row['target'] and '\0' not in row['target'] for row in links):
         raise Said('The list of links is malformed')
     linked = [row['path'] for row in links]
     paths = {*held, *linked}
-    odd = {rel for rel in paths if any(str(parent) in paths for parent in pathlib.PurePosixPath(rel).parents)}
-    odd |= paths & {'cron', 'profiles', INERT_DIR} | set(linked) & {'.op.env', *RESTORED_INERT} | set(linked) & set(held)
+    files = {*paths, LINKS, 'cron/jobs.json'}
+    odd = {rel for rel in paths if len(os.fsencode(rel)) > LONGEST
+           or any(str(parent) in files for parent in pathlib.PurePosixPath(rel).parents)
+           or rel.startswith(INERT_DIR + '/') and (rel in linked or not INERT_ENTRY.fullmatch(rel))}
+    odd |= paths & {'cron', 'profiles', INERT_DIR, LINKS} | set(linked) & {'.op.env', *RESTORED_INERT} | set(linked) & set(held)
     odd |= {rel for rel in linked if linked.count(rel) > 1}
     if odd:
-        raise unfit([rel + ': another entry or a needed folder has this place' for rel in sorted(odd)])
+        raise unfit([rel + ': its place or its name is one a restore cannot give back' for rel in sorted(odd)])
 
 
 def search_check(db):
@@ -1041,7 +1048,7 @@ def search_check(db):
     its search index from the messages, which are all kept, and can build it again."""
     try:
         return search_probe(db)
-    except (ValueError, sqlite3.Error):
+    except (OSError, ValueError, sqlite3.Error):
         return False
 
 
@@ -1070,11 +1077,16 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
     CAPTURE_TMP.mkdir(mode=0o700)
     members: dict[str, list] = {name: [] for name in PARTS}
     links, failed, components, search = [], [], {}, True
+    captured = {row['path'] for row in inv['rows'] if row['class'] == 'db' and not row['link']}
     try:
         for number, row in enumerate(inv['rows']):
             rel, source = row['path'], HERMES_HOME / row['path']
             if row['class'] == 'excluded':
-                continue
+                # SQLite's copy covers the side files of a database it copied. Any other file of such a name is data.
+                if (row['component'] != 'runtime side file' or not rel.endswith(SIDE_FILES)
+                        or rel.rpartition('-')[0] in captured):
+                    continue
+                row['component'] = 'supporting'
             if row['link']:
                 try:
                     links.append({'path': rel, 'target': os.readlink(source)})
@@ -1620,7 +1632,7 @@ def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = 
     if os.path.lexists(home) and (home.is_symlink() or not home.is_dir() or any(home.iterdir())):
         raise Said('The folder to restore into is not new and empty; nothing was written')
     home.mkdir(mode=0o700, exist_ok=True)
-    written, databases = {}, []
+    written, databases, links = {}, [], None
     try:
         for name, entry in sorted(manifest['components'].items()):
             try:
@@ -1632,15 +1644,16 @@ def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = 
             with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
                 for m in members:
                     data, mode, path = tar.extractfile(m).read(), 0o700 if m.mode & 0o100 else 0o600, home / m.name
+                    if (name, m.name) == ('supporting', LINKS):
+                        links = json.loads(data)         # from the checked bytes; it never lies on the disk
+                        continue
                     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     with open(path, 'xb') as f:          # a second place for one path stops here
                         f.write(data)
                     os.chmod(path, mode)
                     written[m.name] = (hashlib.sha256(data).hexdigest(), mode)
-        if written.pop(LINKS, None) is None:
+        if links is None:
             raise Said('The copy has no list of links')
-        links = json.loads((home / LINKS).read_text())
-        (home / LINKS).unlink()
         check_shape(written, links)
         for rel in databases:
             con = sqlite3.connect((home / rel).as_uri() + '?mode=ro', uri=True)

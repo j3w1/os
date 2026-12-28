@@ -338,12 +338,14 @@ a sandbox, and no API key replaces a subscription login.
    ([HERMES.md](../agents/HERMES.md#set-it-up)):
 
    ```bash
-   sudo omctl host hermes start apply
+   sudo omctl host hermes start apply          # creates /etc/ce-dev/hermes.json
+   sudo vim /etc/ce-dev/hermes.json            # set state_repo and branch before recover
    sudo omctl host hermes recover apply        # first run: creates the deploy key and prints the gh steps
    sudo omctl host hermes recover apply        # then: prints how to export and import the latest copy
    ```
 
-   The import ends in a new folder; [put it in place](../agents/HERMES.md#put-a-restored-copy-in-place) by hand.
+   A version 3 copy ends in a new folder; [the next step](../agents/HERMES.md#put-a-restored-copy-in-place) is a case
+   for the OS lead. An older copy of version 2 goes in with `--target live`, after preparing and exporting again.
 
    Its Codex sign-in and Telegram bot token are never preserved; redo them as [HERMES.md](../agents/HERMES.md#set-it-up) describes.
 

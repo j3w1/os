@@ -13,7 +13,7 @@ Foundation ([REBUILD.md](../build/REBUILD.md)) creates the account and units and
 a sandbox; nothing starts. Each step below is yours, and nothing is scripted with your credentials.
 
 1. **Start it once**, so the settings file exists: `sudo omctl host hermes start apply`. If the
-   state repository already holds a preservation, bring it back now with
+   state repository already holds a preservation, set `state_repo` now (step 7) and bring it back with
    [`recover`](#on-a-rebuilt-machine-recover).
 2. **Settings.** Edit `/etc/ce-dev/hermes.json` with `sudo vim` (no secrets go in it), then
    apply it with `sudo omctl host hermes restart apply`:
@@ -1016,7 +1016,7 @@ sudo omctl host hermes restore --import ~/hermes-export --target scratch apply  
 Once an import `apply` has decrypted with the transport key, the key is destroyed, whatever happens
 next; a further import needs `--import-prepare` and a new export.
 
-**Replacing the live state with a version 3 copy** is done by hand:
+**Replacing the live state with a version 3 copy** is a case for the OS lead:
 [Put a restored copy in place](#put-a-restored-copy-in-place). `--target live` refuses it before anything changes.
 
 **Replacing the live state with a version 2 copy:** prepare and export again, then
@@ -1039,38 +1039,9 @@ can do it; `Export-HermesRestore.ps1` is the reviewed form.
 
 ### Put a restored copy in place
 
-A version 3 copy is restored only into a new folder. These steps put it into the live Hermes by hand. **The whole
-way has not been carried out yet**; one safe command follows with [#337](https://github.com/j3w1/os/issues/337).
-Stop at the first check that does not hold; until step 7 nothing is lost, and "Way back" undoes it.
-
-1. Import with `--target scratch apply` (above). Check: it prints `Read back` with the number of files. Put the
-   folder it names into a variable: `NEW=/home/ce-hermes-preserve/scratch/ID`
-2. `sudo omctl host hermes stop apply`. Check: `systemctl is-active ce-hermes.service` prints `inactive`.
-3. Only with the administrator set up: `sudo omctl host admin stop apply`, so that nothing requested before runs
-   afterwards. Check: `sudo omctl host admin status` says stopped.
-4. `sudo mv -nT /home/ce-hermes/.hermes /home/ce-hermes/.hermes-before`. Check:
-   `sudo test ! -e /home/ce-hermes/.hermes && echo moved` prints `moved`.
-5. `sudo mv -nT "${NEW:?}/home" /home/ce-hermes/.hermes`. In a new window set `NEW` again first. Check:
-   `sudo stat -c '%U %a' /home/ce-hermes/.hermes` prints `ce-hermes 700`.
-6. Take the logins and pairings of the old home, which are never in a backup:
-
-   ```bash
-   sudo -u ce-hermes sh -c 'cd /home/ce-hermes/.hermes-before && for p in .env user.env auth.json \
-     .anthropic_oauth.json mcp-tokens auth vault browser-profile state-snapshots platforms/whatsapp/session \
-     platforms/pairing pairing; do if [ -e "$p" ]; then cp -a --parents "$p" /home/ce-hermes/.hermes/ || exit 1; fi; done; echo copied'
-   ```
-
-   Check: it prints `copied`. On a rebuilt machine there may be none; sign in and pair again after step 7.
-7. `sudo omctl host hermes start apply`. It creates the protected mount points itself. Check: it reports the
-   boundary probe as passed, and `sudo omctl host hermes status` shows Hermes running.
-8. Only after step 3: `sudo omctl host admin resume apply`. Check: `sudo omctl host admin status`.
-9. Open a chat and ask for something from an old session. When all is right, set `NEW` again if this
-   is a new window, then `sudo rm -r "${NEW:?}"`, and later
-   `sudo rm -r /home/ce-hermes/.hermes-before`.
-
-**Way back**, at any point after step 4: `sudo omctl host hermes stop apply`, move `/home/ce-hermes/.hermes` aside
-if it is there (`sudo mv -nT /home/ce-hermes/.hermes /home/ce-hermes/.hermes-failed`), then
-`sudo mv -nT /home/ce-hermes/.hermes-before /home/ce-hermes/.hermes` and go on at step 7.
+A version 3 copy stays in its new folder. Putting it into the live Hermes is a case for the OS lead until the safe
+command of [#337](https://github.com/j3w1/os/issues/337) is here. Do not move folders by hand: logins and pairings
+are in no backup, and a wrong order of steps can lose them.
 
 <a id="what-a-restore-proves-before-it-replaces-anything"></a>
 
@@ -1150,7 +1121,7 @@ so a Hermes preservation still fits. [BROWSER.md](../site/BROWSER.md) covers the
 A new machine has no deploy key, so `restore` refuses there. `recover` covers the whole way back:
 
 ```bash
-sudo omctl host hermes start apply
+sudo omctl host hermes start apply        # creates /etc/ce-dev/hermes.json: set state_repo and branch in it
 sudo omctl host hermes recover            # plan: what is missing, the latest revision
 sudo omctl host hermes recover apply      # no key yet: creates it, prints the two gh steps, exits 1
 sudo omctl host hermes recover apply      # with the key: the transport key and the workstation export
@@ -1163,7 +1134,7 @@ sudo omctl host hermes recover apply      # with the key: the transport key and 
 2. Run `recover apply` again. It finds the latest preservation on `main`, prepares the transport key
    and prints the `Export-HermesRestore.ps1` command for that revision. Export on your workstation, copy the
    folder here and [import it](#restore-decrypt-on-laptop-1-import-here) with `--target scratch`. `recover` ends
-   there: [put the copy in place](#put-a-restored-copy-in-place) by hand. An older copy of version 2 goes in with
+   there; [the next step](#put-a-restored-copy-in-place) is a case for the OS lead. An older copy of version 2 goes in with
    `--target live`, after preparing and exporting again.
 3. Sign Codex in again and store the Telegram bot token with `telegram apply`: they are never
    preserved.
