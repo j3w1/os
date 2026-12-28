@@ -87,25 +87,7 @@ def is_role_guide(rel):
     return path.parent == pathlib.PurePath('templates/roles') and path.suffix == '.md'
 
 
-def render_policy_identity(text):
-    """Resolve the owner references in a shipped policy document."""
-    import om_settings
-    settings = om_settings.core_snapshot()
-    defaults = om_settings.fallback_values()
-    source_home = re.escape(defaults['home'])
-    source_owner = re.escape(defaults['owner_name'])
-    # Older guide sources spell out the default identity. Product names,
-    # workboard labels and link anchors use the same spelling as identifiers.
-    identity = (
-        rf'(?P<home>{source_home}(?=/))'
-        rf'|(?P<waiting_on>waiting-on-{source_owner}(?![\w-]))'
-        rf'|(?P<owner_name>(?<![\w-]){source_owner}(?![\w-]| [Tt]heme\b))'
-    )
-    def _sub(match):
-        if match.lastgroup == 'waiting_on':
-            return 'waiting-on-' + settings['owner_name'].lower()
-        return settings[match.lastgroup]
-    return re.sub(identity, _sub, text)
+from om_settings import render_policy_identity
 
 
 def render_agent_policy(text):

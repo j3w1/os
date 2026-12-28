@@ -672,6 +672,8 @@ def guide_index(text: str) -> str:
 
 def render_guide(text: str, topic: str | None = None) -> str:
     """Return the compact topic index (topic omitted), full guide ('all'), or one matching section."""
+    import om_settings
+    text = om_settings.render_policy_identity(text)
     if topic is None or not topic.strip():
         return guide_index(text)
     norm = topic.strip().lower()
