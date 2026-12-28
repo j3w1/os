@@ -62,7 +62,7 @@ URGENT_ALLOWED_PUNCT = frozenset(".,;:!?'\"()/#+-")
 URGENT_IGNORABLE_LETTERS = frozenset('\u115f\u1160\u3164\uffa0\U00013441\U00013442')
 URGENT_HTML_COMMENT_RE = re.compile(r'<!--(?:>|->|.*?-->)', re.DOTALL)
 URGENT_HTML_TAG_RE = re.compile(r'</?[A-Za-z](?:[^>"\']|"[^"]*"|\'[^\']*\')*>', re.DOTALL)
-URGENT_LINK_TARGET_RE = re.compile(r'\]\((?:[^()]*|\([^()]*\))*\)|\]\[[^\]]*\]')
+URGENT_LINK_TARGET_RE = re.compile(r'\]\((?:[^()]|\([^()]*\))*\)|\]\[[^\]]*\]')
 URGENT_REASON_RULE = (
     f"Urgent reason must be one plain line (up to {MAX_URGENT_REASON_LEN} characters) "
     "using only letters, digits, spaces, and . , ; : ! ? ' \" ( ) / # + -, "
