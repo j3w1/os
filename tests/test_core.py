@@ -458,6 +458,33 @@ class PreserveHelpersTests(unittest.TestCase):
         over = {'total': 900, 'cap': 1000, 'reserve': 256, 'hermes': 0, 'allowed': 744}
         self.assertIn('; 0B left for backups', c.preserve_room_line(over, fmt, label='backups'))
 
+    def test_preserve_headroom_counts_whole_backups_after_shared_usage_and_reserve(self):
+        # 475 browser bytes and 100 Hermes bytes used, plus a separate 200-byte reserve.
+        room = dict(cap=1100, reserve=200, allowed=900, hermes=100, total=475 + 100)
+        for size, fits, words in (
+            (100, 3, 'about 3 more browser backups of the last size (100B) fit'),
+            (200, 1, '1 more browser backup of the last size (200B) fits'),
+            (326, 0, 'no more browser backups of the last size (326B) fit'),
+        ):
+            with self.subTest(size=size):
+                self.assertEqual(c.preserve_headroom(room, size), fits)
+                self.assertEqual(c.preserve_headroom_text(room, size, lambda n: f'{n}B',
+                                                          label='browser backups', singular='browser backup'), words)
+        over = dict(room, total=901)
+        self.assertEqual(c.preserve_headroom(over, 100), 0)
+        self.assertEqual(c.preserve_headroom_text(over, 100, str), 'no more backups of the last size (100) fit')
+
+    def test_preserve_headroom_unknown_without_a_cap_or_a_positive_integer_size(self):
+        for size in (None, 0, -1, True, '20', 2.5):
+            with self.subTest(size=size):
+                room = dict(allowed=900, total=500)
+                self.assertIsNone(c.preserve_headroom(room, size))
+                self.assertEqual(c.preserve_headroom_text(room, size, str), 'unknown (no prior backup size yet)')
+        for size in (None, 100):
+            self.assertIsNone(c.preserve_headroom({'allowed': None}, size))
+            self.assertEqual(c.preserve_headroom_text({'allowed': None}, size, str),
+                             'unknown (lfs_cap_bytes is not set)')
+
     def test_preserve_read_transport_path_identity_missing_unreadable_malformed_and_expired(self):
         recipient = 'age1' + 'q' * 58
         secret = 'AGE-SECRET-KEY-1' + 'Q' * 58
