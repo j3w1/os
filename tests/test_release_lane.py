@@ -395,6 +395,19 @@ class LaneTests(unittest.TestCase):
 
     actual_exchange = staticmethod(lane._exchange)
 
+    def test_restore_post_exchange_flush_error_settles_failed_not_unavailable(self):
+        import om_install
+        self.forward()
+        before_installed, before_snapshot = lane._inode(self.installed), lane._inode(self.snapshot)
+        with patch.object(lane, '_exchange', side_effect=self.actual_exchange), \
+             patch.object(om_install, 'fsync_directory', side_effect=OSError(errno.EIO, 'flush failed')), \
+             patch.object(lane, '_fsync_dir', side_effect=OSError(errno.EIO, 'flush failed')), \
+             patch.object(lane, 'acceptance', return_value=self.failed_checks()):
+            result = lane.accept('apply')
+        self.assertEqual((result['status'], result['code']), ('FAILED', 'restore_failed'))
+        self.assertEqual(lane._inode(self.installed), before_snapshot)
+        self.assertEqual(lane._inode(self.snapshot), before_installed)
+
     def test_settled_replay_all_outcomes_never_reads_checks_or_swaps(self):
         record = self.forward()
         for status in lane.SETTLED:

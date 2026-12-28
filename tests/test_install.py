@@ -2943,6 +2943,8 @@ class AtomicSwapTests(unittest.TestCase):
                     def rec_rename(self_p, target):
                         if self_p == dest:
                             raise AssertionError('DEST must not be renamed away before exchange')
+                        if self_p.name.startswith('.om-stage-') and target.name.startswith('.om-old-'):
+                            events.append(('rename_to_old', self_p.name, target.name))
                         return real_rename(self_p, target)
 
                     before = set(rollback.glob('kit-*'))
@@ -2952,9 +2954,12 @@ class AtomicSwapTests(unittest.TestCase):
                          patch.object(pathlib.Path, 'rename', rec_rename):
                         self._run_sync(kit, dest, rollback, bindir, version, identity_only=identity_only)
 
-                    exch_idx = next(i for i, e in enumerate(events) if e[0] == 'exchange')
+                    exch_indices = [i for i, e in enumerate(events) if e[0] == 'exchange']
+                    self.assertEqual(len(exch_indices), 1)
+                    exch_idx = exch_indices[0]
+                    retire_idx = next(i for i, e in enumerate(events) if e[0] == 'rename_to_old')
                     self.assertTrue(any(e[0] == 'fsync_tree' for e in events[:exch_idx]))
-                    self.assertIn(('fsync_dir', dest.parent), events[exch_idx + 1:])
+                    self.assertIn(('fsync_dir', dest.parent), events[exch_idx + 1:retire_idx])
                     self.assertEqual((dest / 'VERSION').read_text().strip(), version)
                     added = sorted(set(rollback.glob('kit-*')) - before)
                     self.assertEqual(len(added), 1)
@@ -3082,9 +3087,16 @@ class AtomicSwapTests(unittest.TestCase):
             self.assertEqual(list(rollback.glob('.kit-copy-*')), [])
 
             kit3 = self._make_kit(base, 'v3', 'three')
+            real_copytree = shutil.copytree
+
+            def corrupt_copy(src, dst, **kw):
+                res = real_copytree(src, dst, **kw)
+                (pathlib.Path(dst) / 'lib/om_install.py').write_text('CORRUPTED\n')
+                return res
+
             with patch.object(pathlib.Path, 'lstat', diff_rollback_dev), \
-                 patch.object(inst, '_verify_retained_copy', side_effect=ValueError('copy corrupt')):
-                with self.assertRaisesRegex(ValueError, 'copy corrupt'):
+                 patch.object(shutil, 'copytree', side_effect=corrupt_copy):
+                with self.assertRaisesRegex(ValueError, 'digest mismatch'):
                     self._run_sync(kit3, dest, rollback, bindir, '3.0.0')
             self.assertEqual((dest / 'VERSION').read_text().strip(), '3.0.0')
             self.assertEqual(len(list(rollback.glob('kit-*'))), 1)
@@ -3093,7 +3105,7 @@ class AtomicSwapTests(unittest.TestCase):
             self.assertEqual(len(old_left), 1)
             self.assertEqual((old_left[0] / 'VERSION').read_text().strip(), '2.0.0')
 
-    def test_release_lane_exchange_uses_shared_exchange_and_flushes(self):
+    def test_release_lane_exchange_delegates_without_post_swap_flush(self):
         import om_release_lane as lane
         with tempfile.TemporaryDirectory() as d:
             base = pathlib.Path(d)
@@ -3107,9 +3119,94 @@ class AtomicSwapTests(unittest.TestCase):
                  patch.object(inst, 'fsync_directory', side_effect=flushed.append):
                 lane._exchange(left, right)
             exch.assert_called_once_with(left, right)
-            self.assertIn(base, flushed)
+            self.assertEqual(flushed, [])
             self.assertEqual((left / 'v').read_text(), 'R')
             self.assertEqual((right / 'v').read_text(), 'L')
+
+    def test_interrupt_between_swap_and_flag_preserves_old_program_by_inode(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+
+            real_exch = inst.exchange_dirs
+
+            def swap_then_sigint(left, right):
+                real_exch(left, right)
+                raise KeyboardInterrupt('SIGINT immediately after renameat2')
+
+            with patch.object(inst, 'exchange_dirs', side_effect=swap_then_sigint):
+                with self.assertRaises(KeyboardInterrupt):
+                    self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+
+            self.assertEqual((dest / 'VERSION').read_text().strip(), '2.0.0')
+            kept = list(dest.parent.glob('.om-stage-*'))
+            self.assertEqual(len(kept), 1)
+            self.assertEqual((kept[0] / 'VERSION').read_text().strip(), '1.0.0')
+
+    def test_first_retention_flushes_absent_rollback_parent_before_removing_prior(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, bindir = base / 'installed', base / 'bin'
+            rollback_parent = base / 'new_var'
+            rollback = rollback_parent / 'sub' / 'rollback'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+
+            real_dir = inst.fsync_directory
+
+            def fail_parent_flush(p):
+                if pathlib.Path(p) == rollback_parent:
+                    raise OSError('parent dir flush failed')
+                return real_dir(p)
+
+            with patch.object(inst, 'fsync_directory', side_effect=fail_parent_flush):
+                with self.assertRaisesRegex(OSError, 'parent dir flush failed'):
+                    self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+            old_left = list(dest.parent.glob('.om-old-*'))
+            self.assertEqual(len(old_left), 1)
+            self.assertEqual((old_left[0] / 'VERSION').read_text().strip(), '1.0.0')
+
+    def test_cross_fs_damaged_or_manifestless_prior_kept_and_recovery_repairs_alias(self):
+        for kind in ('missing_manifest', 'missing_file'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as d:
+                base = pathlib.Path(d)
+                dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+                bindir.mkdir()
+                kit1 = self._make_kit(base, 'v1', 'one')
+                kit2 = self._make_kit(base, 'v2', 'two')
+                self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+                if kind == 'missing_manifest':
+                    (dest / inst.MANIFEST_FILE).unlink()
+                else:
+                    (dest / 'lib/om_install.py').unlink()
+                (bindir / 'omctl').unlink()
+
+                real_lstat = pathlib.Path.lstat
+
+                def diff_rollback_dev(self_p):
+                    st = real_lstat(self_p)
+                    if self_p == rollback:
+                        vals = list(st)
+                        vals[stat.ST_DEV] = st.st_dev + 77
+                        return os.stat_result(vals)
+                    return st
+
+                with patch.object(pathlib.Path, 'lstat', diff_rollback_dev):
+                    self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+
+                self.assertEqual((dest / 'VERSION').read_text().strip(), '2.0.0')
+                self.assertTrue((bindir / 'omctl').is_symlink())
+                self.assertEqual(os.readlink(bindir / 'omctl'), str(dest / 'bin/omctl'))
+                self.assertEqual(list(rollback.glob('kit-*')), [])
+                old_left = list(dest.parent.glob('.om-old-*'))
+                self.assertEqual(len(old_left), 1)
+                self.assertEqual((old_left[0] / 'VERSION').read_text().strip(), '1.0.0')
 
     def test_first_install_into_absent_dest_uses_flushed_plain_rename(self):
         with tempfile.TemporaryDirectory() as d:

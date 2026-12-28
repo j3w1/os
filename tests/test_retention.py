@@ -2854,10 +2854,11 @@ class RollbackKernelThreadRetentionTests(unittest.TestCase):
     def test_prune_rollbacks_holds_kits_while_unretained_old_sibling_or_copy_exists(self):
         old_copy = self.backup('kit', 60)
         newer_copy = self.backup('kit', 59)
-        for kind in ('om_old', 'om_copy'):
+        for kind in ('om_old', 'om_stage', 'om_copy'):
             with self.subTest(kind=kind):
-                marker = (self.installed.parent / '.om-old-1234567890123456789'
-                          if kind == 'om_old' else self.base / '.kit-copy-kit-1234567890123456789')
+                marker = (self.installed.parent / '.om-old-1234567890123456789' if kind == 'om_old'
+                          else self.installed.parent / '.om-stage-1234567890123456789' if kind == 'om_stage'
+                          else self.base / '.kit-copy-kit-1234567890123456789')
                 marker.mkdir(exist_ok=True)
                 try:
                     result = self.prune()
@@ -2866,6 +2867,23 @@ class RollbackKernelThreadRetentionTests(unittest.TestCase):
                 self.assertTrue(old_copy.exists())
                 self.assertTrue(newer_copy.exists())
                 self.assertNotIn(str(old_copy), {row['path'] for row in result['removed']})
+
+    def test_prune_rollbacks_holds_when_marker_directory_scan_fails(self):
+        old_copy = self.backup('kit', 60)
+        newer_copy = self.backup('kit', 59)
+        real_scandir = os.scandir
+
+        def fail_parent_scan(path='.'):
+            if pathlib.Path(path) == self.installed.parent:
+                raise OSError(errno.EIO, 'unreadable installed parent')
+            return real_scandir(path)
+
+        with patch.object(os, 'scandir', side_effect=fail_parent_scan):
+            result = self.prune()
+        self.assertTrue(old_copy.exists())
+        self.assertTrue(newer_copy.exists())
+        self.assertEqual(result['removed'], [])
+        self.assertTrue(result['blocked'])
 
 
 if __name__ == '__main__':
