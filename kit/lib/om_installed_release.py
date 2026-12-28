@@ -33,7 +33,7 @@ class SweepRefused(Exception):
 @dataclasses.dataclass
 class SweepEnv:
     """Injectable runtime boundary for git, pod, orca and the release records."""
-    repo_slug: str = f'{c.OWNER}/{DEFAULT_PROJECT}'
+    repo_slug: str = dataclasses.field(default_factory=lambda: c.owner_repo(DEFAULT_PROJECT))
     release_status_file: pathlib.Path | None = None
     release_completion_file: pathlib.Path | None = None
     run_cmd: Callable[..., tuple[int, Any, Any]] | None = None

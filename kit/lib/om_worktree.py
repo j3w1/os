@@ -934,12 +934,12 @@ CREATED_METADATA_PENDING = 4
 def _check_issue_overlap(project, task):
     import om_priority
     import om_work_overlap as overlap
-    from om_core import OWNER
+    from om_core import owner_repo
 
     issue = overlap.task_issue(task) if project == overlap.PROJECT else None
     if issue is None:
         return
-    repo = f'{OWNER}/{project}'
+    repo = owner_repo(project)
     row = om_priority.read_issue(repo, issue)
     if row is None or row.get('state') != 'OPEN':
         raise ValueError(f'Could not verify #{issue} is open. Use the surviving issue for folded work.')
