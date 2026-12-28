@@ -894,10 +894,12 @@ def default_parent(project, *, standing_lead=False, native=None) -> tuple:
         if standing_lead:
             if role not in ('owner shell', 'director'):
                 raise ValueError('The caller cannot prepare a standing lead worktree.')
+            import ce_core as core
             from ce_roles_thin import lead_parent
             trees = None
-            proj_dir = HOME / 'worktrees' / project / 'director'
-            if project != 'os' and not os.path.lexists(proj_dir):
+            proj_dir = core.HOME / 'worktrees' / project / 'director'
+            if (project != 'os' and not os.path.lexists(proj_dir)
+                    and (native is not None or getattr(metadata.validate_parent, '__module__', '') == 'ce_orca_names')):
                 try:
                     shown = metadata._call_local(native or metadata.orca, ('worktree', 'show', '--worktree', 'path:' + str(proj_dir)))
                     wt = shown.get('worktree') if isinstance(shown, dict) else None
