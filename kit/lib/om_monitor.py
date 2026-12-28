@@ -5101,6 +5101,17 @@ def profile(admin_state) -> dict | None:
     return dict(PROFILE, **{k: v for k, v in m.items() if k in PROFILE and k != 'interval_s'}) if m.get('state') == 'active' else None
 
 
+def watch_new_release(admin_state, state, now):
+    """Look once for a newer release while the owner lets OS install by itself. Anything but on is off."""
+    installs = admin_state.get('installs')
+    if not isinstance(installs, dict) or installs.get('state') != 'on':
+        state.pop('found_release', None)
+        return
+    import om_kit
+    with contextlib.suppress(Exception):   # The round goes on. The next one looks again.
+        state['found_release'] = om_kit.find_release(state.get('found_release'), now)
+
+
 def monitor_peer():
     """The monitor as admission sees it: the kernel's facts of this process (om_admin.internal_caller).
     Run anywhere but om-monitor.service as root, it is refused."""
@@ -10891,6 +10902,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             current_boot = st.boot_id()
             findings, covers, extra = self.collect(state)
             step_done('checks')
+            watch_new_release(admin_state, state, now)
             disk_out = None
             disk_forecasts: dict[str, dict] = {}
             if self._disk_check is not None or self.collectors is None:

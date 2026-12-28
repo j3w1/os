@@ -316,6 +316,7 @@ SHA1 = re.compile(r'[0-9a-f]{40}\Z')
 TREE_NAME = re.compile(r'([0-9a-f]{12})-([0-9]+)\Z')
 RELEASE_REPO = 'j3w1/os'
 RELEASE_WORKFLOW = RELEASE_REPO + '/.github/workflows/cut-release.yml'
+RELEASE_TAGS = 'refs/tags/v0.6.*'
 RELEASE_TAG_RE = re.compile(r'v(0\.6\.(?:0|[1-9][0-9]{0,3}))\Z')
 ASSET_DIGEST_RE = re.compile(r'sha256:([0-9a-f]{64})\Z')
 
@@ -350,8 +351,8 @@ def commit_subject(data: bytes) -> str:
     return ''.join(ch for ch in message if ch.isprintable())[:100]
 
 
-def github_argv(as_root: bool) -> list[str]:
-    """`git ls-remote` of GitHub's main with nothing a worker can write in the way: no system
+def github_argv(as_root: bool, ref: str = UPSTREAM_REF) -> list[str]:
+    """`git ls-remote` of one GitHub ref (main unless named) with nothing a worker can write in the way: no system
     or global git configuration, no repository, https only, no redirects, and the owner's
     gh login as the only credential. As root it runs as the owner in a confined unit: no new
     privileges, nothing writable, no route to local networks. The answer comes over TLS
@@ -361,7 +362,7 @@ def github_argv(as_root: bool) -> list[str]:
            'PATH=/usr/bin', 'LC_ALL=C']
     git = ['/usr/bin/git', '-c', 'credential.helper=', '-c', 'credential.helper=!/usr/bin/gh auth git-credential',
            '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'http.followRedirects=false',
-           'ls-remote', '--exit-code', UPSTREAM, UPSTREAM_REF]
+           'ls-remote', '--exit-code', UPSTREAM, ref]
     if not as_root:
         return ['/usr/bin/env', '-i', *env, *git]
     props = ['NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=read-only', 'PrivateTmp=yes',
@@ -433,14 +434,18 @@ def fetch_argv(checkout, *, as_root=None) -> list[str]:
                           writable=(pathlib.Path(checkout) / '.git',), as_root=as_root)
 
 
-def github_main(*, run=None, as_root=None) -> str:
-    """GitHub's own answer for main (40 hex), or ValueError naming why there is none."""
+def _ask_github(ref, run, as_root):
     as_root = _reader_root() if as_root is None else as_root
     try:
-        p = (run or _run_bytes)(github_argv(as_root), b'', 90)
+        p = (run or _run_bytes)(github_argv(as_root, ref), b'', 90)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ValueError('GitHub could not be asked (' + type(e).__name__ + ')')
-    lines = [line for line in p.stdout.decode('ascii', 'replace').splitlines() if line.strip()]
+    return p, [line for line in p.stdout.decode('ascii', 'replace').splitlines() if line.strip()]
+
+
+def github_main(*, run=None, as_root=None) -> str:
+    """GitHub's own answer for main (40 hex), or ValueError naming why there is none."""
+    p, lines = _ask_github(UPSTREAM_REF, run, as_root)
     if p.returncode != 0 or len(lines) != 1:
         from om_redact import sanitize
         err = (p.stderr or b'').decode('utf-8', 'replace').strip().splitlines()
@@ -710,6 +715,70 @@ def _select_github_release(tag=None):
         raise ValueError('Missing or invalid release SHA-256 for ' + name)
     return dict(tag=tag, version=tag[1:], commit=release_ref('tags/' + tag), archive_name=name,
                 archive_sha256=digest[1])
+
+
+def release_tags(*, run=None, as_root=None) -> list[str]:
+    """Release tags on GitHub, newest first. Only a hint: a tag can be there before its release."""
+    from om_core import os_version_key
+    p, lines = _ask_github(RELEASE_TAGS, run, as_root)
+    if p.returncode != 0 or not lines:
+        raise ValueError('GitHub gave no release tags (exit ' + str(p.returncode) + ')')
+    tags = set()
+    for line in lines:
+        sha, _, ref = line.partition('\t')
+        if not SHA1.fullmatch(sha) or not ref.startswith('refs/tags/'):
+            raise ValueError("GitHub's answer for the release tags is malformed")
+        if RELEASE_TAG_RE.fullmatch(tag := ref.removeprefix('refs/tags/')):
+            tags.add(tag)
+    return sorted(tags, key=os_version_key, reverse=True)
+
+
+#: Unfinished tags read in one look before giving up, and the longest wait after repeated errors.
+LOOK_TAGS = 3
+LOOK_WAIT_S = 3600
+
+
+def find_release(seen, now) -> dict:
+    """One look for a finished release above the installed one. `seen` is the previous answer.
+
+    What it offers is a hint: verified_release checks tag, archive and proof again before any use."""
+    from om_core import os_version_key
+    seen = seen if isinstance(seen, dict) else {}
+    failures = seen.get('failures')
+    failures = failures if type(failures) is int and failures > 0 else 0
+    since = seen.get('failing_since') if failures else None
+    kept, error = seen.get('release'), None
+    installed = installed_release()
+    have = os_version_key(installed.get('version')) if installed.get('state') == 'ok' else ()
+    if (not have or not isinstance(kept, dict) or not RELEASE_TAG_RE.fullmatch(str(kept.get('tag')))
+            or kept.get('version') != kept['tag'][1:] or os_version_key(kept['version']) <= have):
+        kept = None
+    due = seen.get('next_look')
+    # A later clock or a damaged note can never postpone a look beyond the longest wait.
+    if type(due) in (int, float) and now < due <= now + LOOK_WAIT_S:
+        return dict(seen, release=kept)
+    try:
+        if not have:
+            raise ValueError('Cannot identify the installed release')
+        tags = [tag for tag in release_tags() if os_version_key(tag) > have]
+        if kept and kept['tag'] not in tags:
+            kept = None
+        for tag in tags[:LOOK_TAGS]:
+            if kept and tag == kept['tag']:
+                break
+            try:
+                kept = _select_github_release(tag)
+                break
+            except ValueError as exc:
+                error = error or f'{tag}: {exc}'[:300]
+    except ValueError as exc:
+        error = str(exc)[:300]
+    if error is None:
+        return dict(release=kept, error=None, failures=0, failing_since=None, next_look=now)
+    failures += 1
+    wait = 0 if failures == 1 else min(LOOK_WAIT_S, 300 * 2 ** min(failures - 1, 10))
+    return dict(release=kept, error=error, failures=failures, failing_since=now if since is None else since,
+                next_look=now + wait)
 
 
 def _verify_provenance(archive, release):
