@@ -4169,6 +4169,10 @@ class ScheduledOnlyCutAndUrgentTests(unittest.TestCase):
             10, 'v0.6.630', published_at='2026-12-28T02:00:00Z',
             body='Previous release: ...\n\nUrgent: Fix lock\n\nSummary\n\n## Pull requests\n',
         )
+        today_first_urgent = self._rel(
+            10, 'v0.6.630', published_at='2026-12-28T02:00:00Z',
+            body='First public release of OS · Commit `' + SHA_A + '`\n\nUrgent: Fix first\n\nSummary\n\n## Pull requests\n',
+        )
         yesterday_lower_urgent = self._rel(
             10, 'v0.6.630', published_at='2026-12-27T11:10:00Z',
             body='Previous release: ...\n\nurgent: lower headline\n\n## Pull requests\n',
@@ -4177,7 +4181,16 @@ class ScheduledOnlyCutAndUrgentTests(unittest.TestCase):
         cases = (
             ('manual dry_run free', dict(event_name='workflow_dispatch', dry_run=True), 'cut'),
             ('manual urgent after routine', dict(event_name='workflow_dispatch', urgent_reason='Fix lock', releases=[today_rel]), 'cut'),
+            ('manual urgent allowed punctuation', dict(
+                event_name='workflow_dispatch',
+                urgent_reason="Fix #341: v0.6.631 (retry + 'ok' / \"yes\" - now!?;.)",
+                releases=[today_rel],
+            ), 'cut'),
             ('manual blank refused', dict(event_name='workflow_dispatch', urgent_reason=''), None),
+            ('manual urgent odd markdown refused', dict(event_name='workflow_dispatch', urgent_reason='Fix *bold*'), None),
+            ('manual urgent invisible filler refused', dict(event_name='workflow_dispatch', urgent_reason='\u3164'), None),
+            ('manual urgent comment refused', dict(event_name='workflow_dispatch', urgent_reason='Fix <!-- x -->'), None),
+            ('manual urgent newline refused', dict(event_name='workflow_dispatch', urgent_reason='line1\nline2'), None),
             ('schedule urgent refused', dict(event_name='schedule', urgent_reason='Fix lock'), None),
             ('routine evening today', dict(releases=[today_rel]), 'already_released_today'),
             ('routine late post-midnight', dict(releases=[late_rel]), 'already_released_today'),
@@ -4185,17 +4198,33 @@ class ScheduledOnlyCutAndUrgentTests(unittest.TestCase):
             ('routine today missing archive (a4.3)', dict(releases=[self._rel(10, 'v0.6.630'), today_missing_asset]), 'already_released_today'),
             ('unchanged main after late routine', dict(target_sha=SHA_A, releases=[late_rel]), 'already_released_today'),
             ('urgent today allows evening routine', dict(releases=[today_urgent]), 'cut'),
+            ('first-release urgent today allows evening routine', dict(releases=[today_first_urgent]), 'cut'),
             ('yesterday lowercase urgent ignored', dict(releases=[yesterday_lower_urgent]), 'cut'),
             ('older commit behind yesterday release', dict(target_sha=SHA_A, tags={'v0.6.631': SHA_B},
                                                            releases=[self._rel(11, 'v0.6.631')], ancestors=[(SHA_A, SHA_B)]), 'nothing_new'),
             ('incomplete target fails red', dict(target_sha=SHA_A, releases=[self._rel(10, 'v0.6.630', has_asset=False)]), None),
+            # Fixed-place safe side: malformed or non-slot Urgent: today counts as ordinary routine (already_released_today).
+            ('malformed urgent no-space today counts as routine', dict(releases=[
+                self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='Previous release: ...\n\nUrgent:Fix lock\n\n## Pull requests\n'),
+            ]), 'already_released_today'),
+            ('malformed urgent filler today counts as routine', dict(releases=[
+                self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='Previous release: ...\n\nUrgent: \u3164\n\n## Pull requests\n'),
+            ]), 'already_released_today'),
+            ('malformed urgent missing blank line 3 today counts as routine', dict(releases=[
+                self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='Previous release: ...\n\nUrgent: Fix lock\nNo blank line\n'),
+            ]), 'already_released_today'),
+            ('hidden comment urgent today counts as routine', dict(releases=[
+                self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='Previous release: ...\n\nUr<!--\nUrgent: Old\n-->gent: New\n\n## Pull requests\n'),
+            ]), 'already_released_today'),
+            ('body text urgent today counts as routine', dict(releases=[
+                self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='Previous release: ...\n\nNormal headline\n\nUrgent: fake\n\n## Pull requests\n'),
+            ]), 'already_released_today'),
             ('bad releases not list', dict(releases='not-a-list'), None),
             ('bad releases non-dict', dict(releases=['not-a-dict']), None),
             ('bad releases empty dict', dict(releases=[{}]), None),
             ('bad releases string draft', dict(releases=[{'tag_name': 'v0.6.630', 'draft': 'false'}]), None),
             ('bad releases blank tag', dict(releases=[{'tag_name': '', 'draft': False}]), None),
             ('bad releases blank body today', dict(releases=[self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='')]), None),
-            ('bad releases malformed urgent today', dict(releases=[self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='Previous\n\nUrgent:Fix lock\n')]), None),
         )
         for label, kw, expected in cases:
             with self.subTest(case=label):
@@ -4204,6 +4233,12 @@ class ScheduledOnlyCutAndUrgentTests(unittest.TestCase):
                         self._resolve(**kw)
                 else:
                     self.assertEqual(self._resolve(**kw)['outcome'], expected)
+
+        with self.assertRaises(build_release.ReleaseError):
+            build_release.render_notes(
+                repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[],
+                headline='urgent: duplicate headline', urgent_reason='Fix lock',
+            )
 
         for bad_ts in ('bad-date', '20261228T111000Z', '2026-12-28T11:10:00+0800',
                        '2026-12-28X11:10:00Z', '2026-12-28T00:30:00+08:60',
