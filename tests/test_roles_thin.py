@@ -10703,16 +10703,13 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         prior_boot = '11111111-1111-4111-8111-111111111111'
         self.records.change('lead', 'os', lambda row: row.update(boot_id=prior_boot, orca_runtime='rt-364-old'))
         # 3c-i: Cross-boot surviving active Run -> resume names bring-back, and bring-back succeeds in that exact state
-        run_state = {'id': rec['run'], 'coordinator_handle': None, 'consumer_generation': 6, 'legacy': 0}
-        native.overrides[('orchestration', 'run-show')] = lambda words: native.reply(run=dict(run_state))
+        # run-use, run-show and run-current must all see the same change of holder.
+        del native.overrides[('orchestration', 'run-show')]
+        native.run.update(coordinator_handle=None, consumer_generation=rec['run_generation'])
         native.overrides[('terminal', 'show')] = lambda words: (
             {'ok': False, 'code': 'terminal_handle_stale', 'outage': False, '_meta': {'runtimeId': native.runtime}}
             if words[words.index('--terminal') + 1] == rec['terminal']
             else native.reply(terminal=dict(native.panes[words[words.index('--terminal') + 1]]))
-        )
-        native.overrides[('orchestration', 'run-use')] = lambda words: (
-            run_state.update(coordinator_handle=words[words.index('--from') + 1], consumer_generation=7)
-            or native.reply(run=dict(run_state))
         )
         with contextlib.ExitStack() as stack:
             for ctx in self.host_patches():
@@ -10725,11 +10722,10 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             res_bb = rt.lifecycle('bring-back', 'lead', 'os', store=self.store, native=native)
             self.assertTrue(res_bb['ok'], res_bb)
         # 3c-ii: Cross-boot missing Run -> resume names reestablish, and reestablish succeeds in that exact state
-        self.records.change('lead', 'os', lambda row: row.update(
-            state='parked', boot_id=prior_boot, orca_runtime='rt-364-old', run=rec['run'],
-            terminal=rec['terminal'], run_generation=6, pending=None))
-        native.panes.clear()
-        native.calls.clear()
+        # Start from the parked record again, without the pane and session from bring-back.
+        parked = self.records.change('lead', 'os', lambda row: (row.clear(), row.update(rec, boot_id=prior_boot)))
+        native = RunWriterNative(parked, live=False)
+        native.runtime = 'rt-364-new'
         created_runs = {}
         native.overrides[('orchestration', 'run-show')] = lambda words: (
             native.reply(run=dict(created_runs[words[words.index('--id') + 1]]))
