@@ -6841,6 +6841,40 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 broker.standing_role_read({}, timeout=4)
             self.assertEqual(br.exception.conflict, max_detail)
 
+    def test_348_refusal_drops_names_when_process_disappears_or_pid_is_reused_during_read(self):
+        from om_admin_fam_pod import LauncherScan
+
+        denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['helper'], environ=[], tty=0)
+        original = (denied / 'stat').read_text()
+        read_text = pathlib.Path.read_text
+        readlink = os.readlink
+
+        def deny_cwd(path, *args, **kwargs):
+            if path == denied / 'cwd':
+                raise PermissionError('denied')
+            return readlink(path, *args, **kwargs)
+
+        def change_process(path, *args, **kwargs):
+            if path == denied / 'comm':
+                if gone:
+                    (denied / 'stat').unlink()
+                    raise FileNotFoundError()
+                (denied / 'stat').write_text(original.rsplit(' ', 1)[0] + ' 551')
+                return 'replacement\n'
+            return read_text(path, *args, **kwargs)
+
+        for gone in (True, False):
+            (denied / 'stat').write_text(original)
+            with self.subTest(gone=gone):
+                with (patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
+                      patch.object(os, 'readlink', side_effect=deny_cwd),
+                      patch.object(pathlib.Path, 'read_text', change_process),
+                      self.assertRaises(rt.RecordError) as held):
+                    rt._scan_owner_processes(proc=self.proc, budget=LauncherScan(), session=self.SESSION,
+                                             session_identities=set())
+                self.assertEqual(held.exception.census,
+                                 'pid=231 comm=unknown unit=unknown field=cwd cause=permission_denied')
+
     def test_348_standing_path_reference_allows_own_shell_jsonl_and_refuses_suffix_outside_or_second_agent(self):
         jsonl_arg = f'/home/j3w1/.claude/projects/x/{self.SESSION}.jsonl'
 
