@@ -7686,6 +7686,117 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             self.assertEqual(held.exception.conflict, 'pid=222 field=argv cause=unreadable')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
+    def test_standing_census_root_retries_once_for_ended_and_skips_provably_foreign_process(self):
+        self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
+        expected = {'pid': 222, 'start_ticks': '550'}
+        owner_uid = os.getuid()
+        foreign_uid = 0 if owner_uid != 0 else 65534
+        readlink = os.readlink
+
+        # 1. Ended process: as non-owner/root (euid != owner_uid), one bounded pause lets a short process finish.
+        short_lived = self.add_proc(271, 100, exe=self.shell_bin, cmdline=['short-lived'],
+                                    environ=[], cwd=self.root, tty=0)
+        (short_lived / 'status').write_text(f'Name:\tshort\nUid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n')
+
+        def deny_short_cwd(path, *args, **kwargs):
+            if path == short_lived / 'cwd':
+                raise PermissionError(errno.EACCES, 'Short-lived unreadable cwd')
+            return readlink(path, *args, **kwargs)
+
+        def finish_short(_delay):
+            shutil.rmtree(short_lived, ignore_errors=True)
+
+        with contextlib.ExitStack() as stack:
+            for fixture in self.host_patches():
+                stack.enter_context(fixture)
+            stack.enter_context(patch.object(rt.os, 'geteuid', return_value=foreign_uid))
+            stack.enter_context(patch.object(rt.os, 'readlink', side_effect=deny_short_cwd))
+            with patch.object(rt.time, 'sleep', side_effect=finish_short) as sleeps:
+                proof = rt.standing_role_process(self.record, proc=self.proc)
+        self.assertEqual(proof['process'], expected)
+        self.assertEqual(sleeps.call_count, 1)
+
+        # 2. Provably foreign process: all four UIDs (real, effective, saved, fs) differ from owner and not seat child.
+        foreign = self.add_proc(272, 100, exe=self.shell_bin, cmdline=['foreign-helper'],
+                                environ=[], cwd=self.root, tty=0)
+        (foreign / 'status').write_text(
+            f'Name:\tforeign\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
+        )
+
+        def deny_foreign_cwd(path, *args, **kwargs):
+            if path == foreign / 'cwd':
+                raise PermissionError(errno.EACCES, 'Foreign unreadable cwd')
+            return readlink(path, *args, **kwargs)
+
+        with contextlib.ExitStack() as stack:
+            for fixture in self.host_patches():
+                stack.enter_context(fixture)
+            stack.enter_context(patch.object(rt.os, 'geteuid', return_value=foreign_uid))
+            stack.enter_context(patch.object(rt.os, 'readlink', side_effect=deny_foreign_cwd))
+            with patch.object(rt.time, 'sleep') as sleeps:
+                proof = rt.standing_role_process(self.record, proc=self.proc)
+        self.assertEqual(proof['process'], expected)
+        sleeps.assert_not_called()
+        shutil.rmtree(foreign)
+
+        # 3. Unreadable processes that could belong to the seat still refuse (at most one pause for the whole scan):
+        #    (a) non-dumpable owner process, (b) sudo started by seat (real UID == owner),
+        #    (c) root child of the seat (descendant of recorded_pid 222).
+        cases = (
+            ('owner_nondumpable', 273, 100, f'{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}'),
+            ('seat_sudo', 274, 222, f'{owner_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}'),
+            ('seat_sudo_child', 275, 222, f'{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}'),
+        )
+        for label, pid, parent, uid_line in cases:
+            with self.subTest(case=label):
+                held_proc = self.add_proc(pid, parent, exe=self.shell_bin, cmdline=[label],
+                                          environ=[], cwd=self.root, tty=0)
+                (held_proc / 'status').write_text(f'Name:\t{label}\nUid:\t{uid_line}\n')
+                try:
+                    def deny_held_cwd(path, *args, **kwargs):
+                        if path == held_proc / 'cwd':
+                            raise PermissionError(errno.EACCES, f'{label} unreadable cwd')
+                        return readlink(path, *args, **kwargs)
+
+                    with contextlib.ExitStack() as stack:
+                        for fixture in self.host_patches():
+                            stack.enter_context(fixture)
+                        stack.enter_context(patch.object(rt.os, 'geteuid', return_value=foreign_uid))
+                        stack.enter_context(patch.object(rt.os, 'readlink', side_effect=deny_held_cwd))
+                        with (patch.object(rt.time, 'sleep') as sleeps,
+                              self.assertRaises(rt.RoleProblem) as held):
+                            rt.standing_role_process(self.record, proc=self.proc)
+                    self.assertEqual(held.exception.code, 'rebind_process_unverified')
+                    self.assertEqual(held.exception.conflict, f'pid={pid} field=cwd cause=permission_denied')
+                    self.assertEqual(sleeps.call_count, 1)
+                finally:
+                    shutil.rmtree(held_proc, ignore_errors=True)
+
+        # 4. Two unreadable owner processes still trigger at most one pause for the whole scan (not one per process).
+        p1 = self.add_proc(276, 100, exe=self.shell_bin, cmdline=['u1'], environ=[], cwd=self.root, tty=0)
+        p2 = self.add_proc(277, 100, exe=self.shell_bin, cmdline=['u2'], environ=[], cwd=self.root, tty=0)
+        for p in (p1, p2):
+            (p / 'status').write_text(f'Name:\tu\nUid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n')
+        try:
+            def deny_both_cwd(path, *args, **kwargs):
+                if path in (p1 / 'cwd', p2 / 'cwd'):
+                    raise PermissionError(errno.EACCES, 'unreadable cwd')
+                return readlink(path, *args, **kwargs)
+
+            with contextlib.ExitStack() as stack:
+                for fixture in self.host_patches():
+                    stack.enter_context(fixture)
+                stack.enter_context(patch.object(rt.os, 'geteuid', return_value=foreign_uid))
+                stack.enter_context(patch.object(rt.os, 'readlink', side_effect=deny_both_cwd))
+                with (patch.object(rt.time, 'sleep') as sleeps,
+                      self.assertRaises(rt.RoleProblem) as held):
+                    rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held.exception.code, 'rebind_process_unverified')
+            self.assertEqual(sleeps.call_count, 1)
+        finally:
+            shutil.rmtree(p1, ignore_errors=True)
+            shutil.rmtree(p2, ignore_errors=True)
+
     def test_standing_census_still_refuses_persistent_and_target_role_failures(self):
         native = RunWriterNative(self.record)
         target = self.add_fenced_role(self.record, 222, native.old)
