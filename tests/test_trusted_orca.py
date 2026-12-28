@@ -70,6 +70,11 @@ class RetainedBoundaryTests(unittest.TestCase):
             (support.ROOT / 'kit/templates/om-project-audit.service').read_text()
         )
         self.assertIn(f'User={c.OWNER}', active_audit)
+        active_relay = om_settings.render_unit_template(
+            (support.ROOT / 'kit/templates/om-telegram-relay.service').read_text()
+        )
+        self.assertIn('User=om-telegram', active_relay)
+        self.assertNotIn(f'User={c.OWNER}', active_relay)
 
     def test_old_and_new_orca_are_agents_without_owner_default_or_audience_shortcuts(self):
         cgroup='0::/om.slice/om-workloads.slice/orca-serve.service'
