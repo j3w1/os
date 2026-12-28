@@ -226,6 +226,28 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
                 cap.validate({'repo': 'j3w1/os', 'names': ['wait:release'], 'reason': 'cleanup'}, CTX)
             self.assertEqual(err.exception.code, 'protected_label')
 
+    def test_work_references_pattern_built_on_read_from_active_github_user(self):
+        import om_settings
+
+        alt = dict(om_settings.fallback_values(), linux_user='alex', github_user='alex-dev', owner_name='Alex')
+        with patch.object(om_settings, 'core_snapshot', return_value=alt):
+            for cap_id in ('work.handover', 'work.how_decided'):
+                with self.subTest(cap_id=cap_id):
+                    cap = caps.get(cap_id)
+                    desc = cap.describe()
+                    pat = desc['inputs']['references']['pattern']
+                    self.assertIn('alex-dev', pat)
+                    self.assertNotIn('j3w1', pat)
+                    pub_pat = cap.describe(public_defaults=True)['inputs']['references']['pattern']
+                    self.assertIn('j3w1', pub_pat)
+                    args = {'summary': 'check', 'project': 'os', 'references': ['https://github.com/alex-dev/os/issues/2']}
+                    self.assertEqual(cap.validate(args, CTX)['references'], args['references'])
+                    with self.assertRaises(caps.Invalid):
+                        cap.validate(
+                            {'summary': 'check', 'project': 'os', 'references': ['https://github.com/j3w1/os/issues/2']},
+                            CTX,
+                        )
+
 
 if __name__ == '__main__':
     unittest.main()
