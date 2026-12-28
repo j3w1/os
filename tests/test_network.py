@@ -358,5 +358,83 @@ class TailnetTests(unittest.TestCase):
                 self.assertEqual(ui_server.client_class('ce-edge', owner=True), 'tailnet-owner')
 
 
+class AccessAndPolicyOwnerTests(unittest.TestCase):
+    """os#2: ce_access and ce_policy derive owner and home from settings while preserving defaults."""
+
+    def test_access_ssh_text_and_policy_follow_configured_owner_and_home(self):
+        import contextlib
+        import ce_policy as policy
+
+        # Default settings remain identical.
+        default_ssh = access.ssh_text('dev')
+        self.assertIn('AllowUsers j3w1\n', default_ssh)
+        self.assertEqual(policy.sshd_violations(default_ssh), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            alex_home = pathlib.Path(tmp) / 'alex'
+            state_dir = pathlib.Path(tmp) / 'state'
+            ts_dir = pathlib.Path(tmp) / 'tailscale0'
+            ts_dir.mkdir()
+            with patch.object(c, 'OWNER', 'alex'), \
+                    patch.object(c, 'HOME', alex_home), \
+                    patch.object(access, 'OWNER', 'alex'), \
+                    patch.object(access, 'HOME', alex_home), \
+                    patch.object(access, 'STATE', state_dir), \
+                    patch.object(access, 'TAILSCALE_IF', ts_dir), \
+                    patch.object(access, 'require_host'), \
+                    patch.object(access, 'lock', lambda _path: contextlib.nullcontext()):
+                alex_ssh = access.ssh_text('dev')
+                self.assertIn('AllowUsers alex\n', alex_ssh)
+                self.assertNotIn('AllowUsers j3w1', alex_ssh)
+                self.assertEqual(policy.sshd_violations(alex_ssh), [])
+                self.assertTrue(any('alex' in e for e in policy.sshd_violations(default_ssh)))
+
+                # authorized_keys lookup checks configured HOME/.ssh/authorized_keys.
+                with self.assertRaisesRegex(ValueError, 'authorized_keys|public key'):
+                    access.main(['dev', 'apply'])
+                (alex_home / '.ssh').mkdir(parents=True)
+                (alex_home / '.ssh' / 'authorized_keys').write_text('ssh-ed25519 AAAA alex@workstation\n', encoding='utf-8')
+                class _PastKeyCheck(RuntimeError):
+                    pass
+                with patch.object(access, 'paths', return_value=[]), \
+                        patch.object(access, 'capture', return_value=(0, '')), \
+                        patch.object(access, 'confirm', side_effect=_PastKeyCheck):
+                    with self.assertRaises(_PastKeyCheck):
+                        access.main(['dev', 'apply'])
+
+                # ce_policy isolation and orca runtime checks follow configured HOME/OWNER.
+                inv = policy.invariant_props()
+                self.assertIn(f'InaccessiblePaths=-{alex_home}/.ssh -/run/user -/run/dbus -/root', inv)
+                iso_props = {
+                    'NoNewPrivileges': 'yes', 'ProtectSystem': 'strict', 'ProtectHome': 'read-only',
+                    'PrivateTmp': 'yes', 'PrivatePIDs': 'yes', 'PrivateDevices': 'yes',
+                    'ProtectControlGroups': 'yes', 'RestrictSUIDSGID': 'yes',
+                    'InaccessiblePaths': f'-{alex_home}/.ssh -/run/user -/run/dbus -/root',
+                }
+                self.assertEqual(policy.isolation_violations(iso_props), [])
+                wrong_iso = dict(iso_props, InaccessiblePaths='-/home/j3w1/.ssh -/run/user -/run/dbus -/root')
+                self.assertIn(f'not hidden: {alex_home}/.ssh', policy.isolation_violations(wrong_iso))
+
+                orca_props = {
+                    'User': 'alex', 'Group': 'alex', 'Slice': 'ce-workloads.slice',
+                    'NoNewPrivileges': 'no', 'RestrictSUIDSGID': 'no',
+                    'ProtectProc': 'default', 'ProcSubset': 'all',
+                    'Restart': 'on-failure', 'KillMode': 'process', 'TimeoutStopUSec': '1min',
+                    'ProtectSystem': 'no', 'ProtectHome': 'no', 'PrivateTmp': 'no',
+                    'PrivatePIDs': 'no', 'PrivateDevices': 'no', 'ProtectKernelTunables': 'no',
+                    'ProtectKernelModules': 'no', 'ProtectControlGroups': 'no',
+                    'ProtectHostname': 'no', 'ProtectClock': 'no', 'ProtectKernelLogs': 'no',
+                    'PrivateUsers': 'no', 'PrivateNetwork': 'no', 'PrivateIPC': 'no',
+                    'PrivateMounts': 'no', 'RestrictNamespaces': 'no',
+                    'CapabilityBoundingSet': ' '.join('cap_' + cap for cap in sorted(policy.OWNER_CAPABILITIES)),
+                    'ExecStartPre': '/usr/local/lib/ce-dev/bin/ce-firewall-check dev',
+                }
+                self.assertEqual(policy.orca_runtime_violations(orca_props), [])
+                wrong_orca = dict(orca_props, User='j3w1', Group='j3w1')
+                errs = policy.orca_runtime_violations(wrong_orca)
+                self.assertIn('User=j3w1', errs)
+                self.assertIn('Group=j3w1', errs)
+
+
 if __name__ == '__main__':
     unittest.main()

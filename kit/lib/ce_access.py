@@ -1,22 +1,22 @@
 """Two-phase SSH/nftables policy changes, with bounded automatic rollback."""
 import argparse,json,pathlib,socket,time,uuid
-from ce_core import EDGE_LAN,ENTRY,HOSTS,INSTALLED,ROLES,VAR,WORKSTATIONS,_DEPLOY,atomic,capture,run,lock,require_host
+from ce_core import EDGE_LAN,ENTRY,HOME,HOSTS,INSTALLED,OWNER,ROLES,VAR,WORKSTATIONS,_DEPLOY,atomic,capture,run,lock,require_host
 from ce_dev.style import echo
 from ce_manage import confirm
 from ce_policy import sshd_violations
 GATEWAY_ENABLED=bool(_DEPLOY['gateway']['enabled'])
 STATE=VAR/'access-transaction'
-SSH=pathlib.Path('/etc/ssh/sshd_config');DROP=pathlib.Path('/etc/ssh/sshd_config.d/00-ce-dev.conf');NFT=pathlib.Path('/etc/nftables.conf')
+SSH=pathlib.Path('/etc/ssh/sshd_config');DROP=pathlib.Path('/etc/ssh/sshd_config.d/00-ce-dev.conf');NFT=pathlib.Path('/etc/nftables.conf');TAILSCALE_IF=pathlib.Path('/sys/class/net/tailscale0')
 
 from ce_firewall import table as role_table
 
 def ssh_text(role):
-    return '''PermitRootLogin no
+    return f'''PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 AuthenticationMethods publickey
-AllowUsers j3w1
+AllowUsers {OWNER}
 X11Forwarding no
 AllowAgentForwarding no
 AllowTcpForwarding local
@@ -87,15 +87,15 @@ def main(argv=None):
             if a.action=='rollback':restore(rec);return 0
             if a.nonce!=rec['nonce']:raise ValueError('Commit requires the nonce printed when this transaction was armed.')
             rc,out=capture(['sudo','-n','/usr/bin/sshd','-T'])
-            if rc or sshd_violations(out):raise ValueError('Effective SSH policy is not the intended policy; do not commit.')
+            if rc or sshd_violations(out, owner=OWNER):raise ValueError('Effective SSH policy is not the intended policy; do not commit.')
             run([str(INSTALLED/'bin/ce-firewall-check'),a.role])
             run(['systemctl','stop','ce-access-rollback.timer'])
             rec['state']='COMMITTED';atomic(p,json.dumps(rec),0o600)
             run(['systemctl','enable','nftables','sshd'])
             echo('Access policy committed. Keep independent ESXi console recovery available.');return 0
         if rec and rec['state']=='ARMED':raise ValueError('Another access test is armed; commit it or wait for rollback.')
-        if not pathlib.Path('/sys/class/net/tailscale0').exists():raise ValueError('Tailscale is not enrolled.')
-        keys=pathlib.Path('/home/j3w1/.ssh/authorized_keys')
+        if not TAILSCALE_IF.exists():raise ValueError('Tailscale is not enrolled.')
+        keys=HOME/'.ssh'/'authorized_keys'
         if not keys.is_file() or not keys.stat().st_size:raise ValueError('Install and TEST an owner workstation public key first ('+', '.join(WORKSTATIONS)+').')
         for f in paths():
             if f.is_symlink():raise ValueError('Unexpected configuration symlink: '+str(f))
@@ -115,7 +115,7 @@ def main(argv=None):
             atomic(DROP,ssh_text(a.role));atomic(NFT,nft_text(a.role))
             run(['/usr/bin/sshd','-t']);run(['nft','-c','-f',str(NFT)]);run(['nft','-f',str(NFT)]);run(['systemctl','reload','sshd'])
             rc,out=capture(['/usr/bin/sshd','-T'])
-            if rc or sshd_violations(out):raise ValueError('An existing SSH directive/Match block conflicts; restored rather than weakening policy.')
+            if rc or sshd_violations(out, owner=OWNER):raise ValueError('An existing SSH directive/Match block conflicts; restored rather than weakening policy.')
         except BaseException:
             restore(rec);raise
         echo('Open a NEW workstation SSH connection; test key access and denied password login. Repeat from other registered workstations when online ('+', '.join(WORKSTATIONS)+'). Then, within FIVE minutes:')
