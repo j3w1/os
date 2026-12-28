@@ -1019,6 +1019,21 @@ class ApplyCase(PreserveRepoCase):
         return patch.object(pr, 'git', side_effect=fake)
 
 
+class StagingTests(ApplyCase):
+    """The captured text lies readable in a root-only folder for a moment, and no longer."""
+
+    def test_nothing_stays_after_a_success_a_refusal_or_a_killed_run(self):
+        left = pr.STAGING / 'killed/notes/0'
+        left.parent.mkdir(parents=True)
+        left.write_text('text of a run that was killed')
+        self.assertEqual(self.apply(), 0)
+        self.assertEqual(list(pr.STAGING.iterdir()), [])
+        self.change()
+        with patch.object(pr, 'reading_copy', side_effect=pr.Refused('stop')), self.assertRaisesRegex(pr.Refused, 'stop'):
+            self.apply()
+        self.assertEqual(list(pr.STAGING.iterdir()), [])
+
+
 class DestinationTests(ApplyCase):
     def test_an_unchanged_legacy_checkout_can_be_bound_without_republishing(self):
         self.assertEqual(self.apply(), 0)
