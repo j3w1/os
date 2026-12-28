@@ -634,7 +634,7 @@ class SuiteRunnerTests(unittest.TestCase):
     def git_tree(self):
         """The tree of a commit holding the test modules written so far (made once per test)."""
         if not hasattr(self, 'tree'):
-            support.git_repo(RT.ROOT, {p.relative_to(RT.ROOT).as_posix(): p.read_text() for p in self.tests.glob('*.py')})
+            support.git_repo(RT.ROOT, {})
             self.tree = support.git(RT.ROOT, 'rev-parse', 'HEAD^{tree}').stdout.strip()
         return self.tree
 
@@ -803,6 +803,89 @@ class SuiteRunnerTests(unittest.TestCase):
             code, out = self.main()
         self.assertIn(f'on {3 * RT.OVERSUBSCRIBE} processes', out)
 
+    def test_git_tree_commits_helper_symlinks_without_modifying_checkout_files(self):
+        """#139: SuiteRunnerTests.git_tree() must commit helper symlinks as links, never rewriting ROOT/tests/*."""
+        import time
+
+        helpers = ('support.py', 'native_guard.py', 'celive.py', 'idle_clock.py', 'landlock.py')
+        before = {
+            name: (st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+            for name in helpers
+            for st in ((ROOT / 'tests' / name).stat(),)
+        }
+        time.sleep(0.02)
+        self.passing('test_probe')
+        tree = self.git_tree()
+        after = {
+            name: (st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+            for name in helpers
+            for st in ((ROOT / 'tests' / name).stat(),)
+        }
+        mutated = [name for name in helpers if before[name] != after[name]]
+        self.assertEqual(mutated, [], f'git_tree() modified live checkout files: {mutated}')
+
+        committed = {}
+        for line in support.git(RT.ROOT, 'ls-tree', '-r', tree, 'tests').stdout.splitlines():
+            meta, rel = line.split('\t', 1)
+            committed[rel] = meta.split()[0]
+        for name in helpers:
+            self.assertEqual(committed.get('tests/' + name), '120000', committed)
+        self.assertEqual(committed.get('tests/test_probe.py'), '100644', committed)
+
+    def test_git_repo_refuses_to_write_through_a_symlink_file_or_folder(self):
+        """#139: support.git_repo() refuses any write through a symlinked file, symlinked folder, or escaping path."""
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            outside = base / 'outside'
+            outside.mkdir()
+            target = outside / 'target.py'
+            target.write_text('original\n')
+            before_mtime = target.stat().st_mtime_ns
+            time.sleep(0.02)
+
+            with self.subTest('symlinked file'):
+                repo = base / 'repo_file'
+                (repo / 'tests').mkdir(parents=True)
+                (repo / 'tests' / 'linked.py').symlink_to(target)
+                with self.assertRaises(AssertionError):
+                    support.git_repo(repo, {'tests/linked.py': 'overwritten\n'})
+                self.assertEqual(target.read_text(), 'original\n')
+                self.assertEqual(target.stat().st_mtime_ns, before_mtime)
+
+            with self.subTest('symlinked folder'):
+                repo = base / 'repo_dir'
+                repo.mkdir()
+                (repo / 'linked_dir').symlink_to(outside, target_is_directory=True)
+                with self.assertRaises(AssertionError):
+                    support.git_repo(repo, {'linked_dir/sub/new.py': 'escaped\n'})
+                self.assertFalse((outside / 'sub').exists())
+
+            with self.subTest('parent traversal'):
+                repo = base / 'repo_dotdot'
+                repo.mkdir()
+                with self.assertRaises(AssertionError):
+                    support.git_repo(repo, {'../escape.py': 'escaped\n'})
+                self.assertFalse((base / 'escape.py').exists())
+
+            with self.subTest('internal symlink'):
+                repo = base / 'repo_internal'
+                repo.mkdir()
+                real = repo / 'real.py'
+                real.write_text('original\n')
+                (repo / 'alias.py').symlink_to(real)
+                with self.assertRaises(AssertionError):
+                    support.git_repo(repo, {'alias.py': 'overwritten\n'})
+                self.assertEqual(real.read_text(), 'original\n')
+
+            with self.subTest('absent root with escaping path'):
+                missing_parent = base / 'missing_parent'
+                repo = missing_parent / 'repo_absent'
+                with self.assertRaises(AssertionError):
+                    support.git_repo(repo, {'../escape.py': 'escaped\n'})
+                self.assertFalse(missing_parent.exists())
+                self.assertFalse(repo.exists())
 
 
 if __name__ == '__main__':

@@ -1549,7 +1549,7 @@ Run a backup only when the owner asks ([Owner defaults](../agents/ROLES.md#owner
 commands document that requested operation; they are not a prerequisite for ordinary work.
 
 ```bash
-sudo omctl host browser backup                # the plan; changes nothing
+sudo omctl host browser backup                # plan only, may send a low-space notice
 sudo omctl host browser backup apply          # publish to the configured repository, branch ce-browser
 sudo omctl host browser backup DEST apply     # or one encrypted file DEST
 ```
@@ -1584,6 +1584,37 @@ and never frees storage; every backup adds its whole encrypted size for good. Th
 LFS use; apply shows the encrypted size before it pushes, and refuses when the repository would pass
 `lfs_cap_bytes` less a reserve of twice OM Hermes's payload (256 MiB before Hermes has published), so Hermes
 always fits. Without `lfs_cap_bytes` nothing is published.
+
+**How many more backups fit?** Once the plan can read the repository's LFS usage, **Headroom**
+estimates how many more browser backups would fit at the last published backup's encrypted size.
+The estimate is unknown until there is a published size and a cap. After publishing, `apply` shows
+the estimate again using the new backup's size and the space left after it. Browser and OM Hermes
+backups share the cap. The estimate counts usage across all branches and keeps the Hermes reserve
+free. The plan looks for the current Hermes commit in both local checkouts. If neither has it,
+**Headroom** stays unknown until `backup apply` fetches the repository. Actual backup sizes can change.
+
+When fewer than two more fit, the command prints a warning and sends the owner a Telegram notice.
+The warning stays visible on every run. OS repeats the notice only if the repository, cap or number
+that fit changes, and retries on the next low-space check if the relay did not accept it.
+
+1. **Raise the cap** if the budget allows. Check the account's remaining GitHub LFS allowance and
+   confirm that the budget blocks overages. In `/etc/ce-dev/hermes.json`, increase `lfs_cap_bytes`
+   while keeping it well below the GitHub plan limit. OS never raises it automatically.
+2. **Switch to a new, empty private repository.** Finish any pending uploads to the old repository.
+   Keep the old checkouts and their records together as described in
+   [Hermes preservation](../agents/HERMES.md#preservation-and-restore). Create the private repository
+   and give its own deploy key write access. Configure the matching root-only key on the host.
+   In `/etc/ce-dev/hermes.json`, set `state_repo` to the new `OWNER/REPO`.
+
+   Switching repositories does not reset the cap calculation. OS records object sizes before each
+   LFS upload attempt in the shared local ledger, `lfs-uploads.json`. Even for an empty repository,
+   `lfs_usage` counts those objects against `lfs_cap_bytes`. Subtract that carryover and the Hermes
+   reserve from the current cap to see whether another browser backup fits. Old uploads also count
+   against GitHub's account-wide LFS budget. If the cap still leaves too little room, raise it only
+   if the remaining account budget covers the additional uploads.
+
+After either change, run `sudo omctl host browser backup` and check the destination and any warnings.
+Then run `sudo omctl host browser backup apply` and check the updated **Headroom**.
 
 **To a file.** `DEST` is a new file in a folder that is root's or yours, reached without a link and writable by
 nobody else. It is refused inside the browser's own folders, downloads, `/tmp`, `/run`, and any folder coding

@@ -223,6 +223,7 @@
  "test_version_order": 0.5,
  "test_viewer_contract": 1.0,
  "test_viewer_name_integration": 3.1,
+ "test_watch_search_reason": 2.0,
  "test_windows": 120.0,
  "test_workstation_key_recovery": 9.1,
  "test_worktree": 1.0,
