@@ -6917,7 +6917,7 @@ class WatchWakeTests(WatchCase):
             self.operation(run)
         sent, journal = self.service_round(before=110, tabs=5)
         self.assertEqual(sent, [])
-        self.assertIn('ce-monitor: Watch left 2 owed mail(s) for the next round, 35 s left', journal)
+        self.assertIn('om-monitor: Watch left 2 owed mail(s) for the next round, 35 s left', journal)
         self.assertEqual([row.get('reads', 0) for row in self.record()['rows'].values()], [0, 0])     # no try spent
         sent, journal = self.service_round(before=5, tabs=5)
         self.assertEqual(len(sent), 2)
@@ -15423,7 +15423,7 @@ class PublishMonitorFindingsR4Tests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), previous)
         self.assertEqual(list(root.glob('.monitor-findings.json.tmp.*')), [])
         self.assertEqual(stderr.getvalue(),
-                         f'ce-monitor: findings publication failed (NotADirectoryError, errno {errno.ENOTDIR})\n')
+                         f'om-monitor: findings publication failed (NotADirectoryError, errno {errno.ENOTDIR})\n')
 
     def test_root_publish_sets_root_j3w1_ownership_and_0640_mode(self):
         from types import SimpleNamespace

@@ -223,7 +223,9 @@ installation run `python3 -I /usr/local/lib/om/lib/om_review_risk.py BASE CANDID
 once on a change of an `om_admin` file and verify that it exits `1` and demands
 the card. The registered Analysts project keeps its existing real folder and conversation
 IDs. If any check fails, stop the return to service and follow the rollback
-procedure. Reboot and restart seats only in the approved window.
+procedure. Reboot and restart seats only in the approved window. After the move is
+accepted, update the private copy of the settings through the lead who keeps it; its
+README names the new path.
 
 ### Install a verified release on OS
 

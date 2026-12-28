@@ -83,7 +83,12 @@ class TemplateIsolationTests(unittest.TestCase):
                         'InaccessiblePaths=-/run/dbus -/run/user\n',
                         'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports\n'
                         'InaccessiblePaths=-/run/dbus -/run/user\n',
+                    ).replace(
+                        '.npm-global/om-browser-engine',
+                        '.npm-global/ce-browser-engine',
                     )
+                if name == 'om-browser-cert-window.service':
+                    expected = expected.replace('om-cert-window.json', 'ce-cert-window.json')
                 if name == 'om-browser.service':
                     condition = ('# The fixed root entry proves the manager PID view before dropping privileges. Only namespace\n'
                                  '# kernel facts are read as root; the profile reader runs after permanent owner/capability drop.\n'

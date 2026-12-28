@@ -1294,7 +1294,7 @@ class ExportScriptTests(unittest.TestCase):
         self.assertIn("$Branch='" + X.BRANCH + "'", block)
         self.assertIn("$Payloads='" + X.PAYLOADS + "/'", block)
         self.assertIn("$ImportCommand='" + X.RESTORE + "'", block)
-        self.assertLess(self.script.index("$Branch='om-browser'"), self.script.index("if ($Store -ceq"))
+        self.assertLess(self.script.index("$Branch='ce-browser'"), self.script.index("if ($Store -ceq"))
 
     def test_the_branch_lookup_follows_the_store(self):
         self.assertIn("'ls-tree','--name-only',$Commit,$Payloads)", self.script)

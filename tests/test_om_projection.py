@@ -261,10 +261,10 @@ class ModelChipAndPoolTests(unittest.TestCase):
             cfg = pathlib.Path(tmp) / 'config.yaml'
             cfg.write_text(
                 'paused_agents:\n'
-                f'  agy-gemini: owner=om-quota agy 5-hour window empty ttl=1800 until={active_until}\n'
-                f'  agy-claude: owner=om-quota agy 5-hour window empty ttl=600 until={expired_until}\n'
+                f'  agy-gemini: owner=ce-quota agy 5-hour window empty ttl=1800 until={active_until}\n'
+                f'  agy-claude: owner=ce-quota agy 5-hour window empty ttl=600 until={expired_until}\n'
                 'soft_drained_agents:\n'
-                '  codex: owner=om-quota quota drain\n',
+                '  codex: owner=ce-quota quota drain\n',
                 encoding='utf-8',
             )
             holds = proj.read_pod_holds(cfg, now=now)

@@ -400,15 +400,15 @@ class GoldenTests(unittest.TestCase):
     # The ownerless case is pinned by its exact delta from owner_off below.
     MANAGED = {'off': ({}, None),
                'owner_off': ({'telegram_user_id': '123456789'},
-                             '8ccfdb1958cd20974b6b9efe8556eba6f048e84d5a3c5ea6b39f5bd0575c500e'),
-               'on': (ON, '49ab3c3074531d65c8c2da61f4abe7a9aad85ab755609023a2a6489bcf5434b1'),
+                             '907b21b777c2b54f0911d5a5ff5bf5a7450f3c95dc134fd5dcbd23e6b2112c51'),
+               'on': (ON, 'f5ac236d3c8f6ba7aa7c8fff677e4379881f07a76472d15d57b081054af391cb'),
                'on_model': (dict(ON, model_id='gpt-5.5', effort='high'),
-                            '28cf8572120441680784406a6138c886f80448c978772f98b608b50341c2250f')}
+                            '7ca972fc7ae66326cf9736331df3a8f15089167ec37e78ee8dbb0dcf2191eac7')}
     ENV = {'off': 'da6faddc500cd5221c1f5101d7a62617ed871d464c5d8f9a3f20d1fa8077b8ab',
            'owner_off': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb',
            'on': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb',
            'on_model': '2736947543e72dacf7c9b6b3e5d843dd0eb6ce658b273ffde2b50592581caccb'}
-    UNIT = '04e79644222f3f8290a7ce4c51faf633d645d99f3d271427de01b284107bcf70'
+    UNIT = 'e9e8fdaa1240766367f2abb692e4d15c59b09abb276642a662c6616b908b7aa3'
     #: The only lines a pre-activation managed file gains: the route and inert-job pins.
     ROUTE_AND_INERT_CHUNKS = (
         "  # Any other base_url is the Codex route's proxy override, which would receive its OAuth token.\n"

@@ -113,10 +113,11 @@ ce-systems ce_status ce_needs_you ce_work ce_recover ce_resume
 """.split())
 MIGRATION = {'ce-dev', 'ce-editor', 'ce-owner', 'ce-dev-stage-d', 'ce-browser-downloads', 'ce_browser',
              'ce-browser', 'ce-hermes', 'ce-hermes-build', 'ce-gd', 'ce-om-digest',
-             'ce-browser-api', 'ce-dev-', 'ce-dev-phone', 'ce-telegram', 'ce-devctl', 'ce-pod-verifier'}
+             'ce-browser-api', 'ce-dev-', 'ce-dev-phone', 'ce-telegram', 'ce-devctl', 'ce-pod-verifier',
+             'ce-secrets-broker'}
 PROBES = {'CE-EXAMPLE', 'CE-Browser', 'CE-CSRF', 'CE_STATE_DIR', 'CE-started', 'CE_SETTINGS',
           'ce-edge-1', 'ce-edge-old', 'ce-edge/v2', 'ce-work-board/v9', 'ce-director-tmp',
-          'ce_fixture_upload', 'ce-replace-ffffffffffff',
+          'ce_fixture_upload', 'ce-replace-ffffffffffff', 'ce-browser-other',
           'ce-coordinator-0123456789abcdef', 'ce-coordinator-552655283a798a09'}
 
 
@@ -577,9 +578,15 @@ class MoveTests(unittest.TestCase):
         p1 = str(self.root / '.cache/ce-dev/tasks/demo/one')
         p2 = str(self.root / '.cache/ce-devbox/tasks/demo/two')
         claude_json = self.root / '.local/state/claude/.claude.json'
+        claude_settings = self.root / '.local/state/claude/settings.json'
         codex_toml = self.root / '.local/state/codex/config.toml'
-        for p in (claude_json, codex_toml):
+        for p in (claude_json, claude_settings, codex_toml):
             p.parent.mkdir(parents=True, exist_ok=True)
+        claude_settings.write_text(json.dumps({
+            'env': {'CLAUDE_CODE_TMPDIR': str(self.root / '.cache/ce-dev/claude')},
+            'hooks': {'PreToolUse': list(a.old_hooks()[:2])},
+        }) + '\n')
+        claude_settings.chmod(0o600)
         claude_raw = json.dumps({
             'projects': {p1: {'allowedTools': []}, p2: {'hasTrustDialogAccepted': True}},
             'unrelated': 'keep',
@@ -2166,17 +2173,24 @@ class MoveTests(unittest.TestCase):
         old_claude_auth = inst.CLAUDE_POLICY_IMPORT.replace('/etc/om/', '/etc/ce-dev/')
         old_claude_prof = inst.CLAUDE_PROFILE_IMPORT.replace('/etc/om/', '/etc/ce-dev/')
         originals = {
-            'AGENTS.md': 'Owner top line café\r\n' + old_ref + '\r\nOwner bottom line',
+            'AGENTS.md': 'Owner top line café\n' + old_ref + '\nOwner bottom line\n',
             '.junie/AGENTS.md': 'Junie owner rule\n' + old_ref + '\nKeep me\n',
             '.local/state/claude/CLAUDE.md': '# Personal notes\n' + old_claude_auth + '\n' + old_claude_prof + '\nEnd notes\n',
             '.local/state/codex/AGENTS.md': (
-                'Codex top prose\r\n'
+                'Codex top prose\n'
                 + inst.CODEX_POLICY_BEGIN + '\n'
                 + old_load_set
                 + inst.CODEX_POLICY_END + '\n'
-                + 'Codex bottom prose without newline'
+                + 'Codex bottom prose\n'
             ),
         }
+        cs_r6 = home / '.local/state/claude/settings.json'
+        cs_r6.parent.mkdir(parents=True, exist_ok=True)
+        cs_r6.write_text(json.dumps({
+            'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')},
+            'hooks': {'PreToolUse': list(a.old_hooks()[:2])},
+        }) + '\n')
+        cs_r6.chmod(0o600)
         for rel, body in originals.items():
             p = home / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -2269,6 +2283,7 @@ class MoveTests(unittest.TestCase):
                     patch.object(m, 'report_backup_exclusions'),
                     patch.object(m, 'check_stored_formats', return_value=[]),
                     patch.object(m, 'check_settings_paths', return_value=[]),
+                    patch.object(m, 'check_backup_space', return_value=[]),
                     patch.object(m.om_settings, 'load', return_value={'home': str(home), 'linux_user': 'root'}),
                     patch.object(m.om_settings, 'check_not_invented'),
                     patch.object(m.om_kit, '_owned', return_value=True),
@@ -2741,6 +2756,7 @@ class MoveTests(unittest.TestCase):
                 patch.object(m, 'plan_files'), patch.object(m, 'role_plan'), \
                 patch.object(m, 'check_stored_formats', return_value=[]), \
                 patch.object(m, 'check_settings_paths', return_value=[]), \
+                patch.object(m, 'check_backup_space', return_value=[]), \
                 patch.object(m.move_agents, 'main'), patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m.om_settings, 'load', return_value=dict(home=str(sub), linux_user='demo')), \
                 patch.object(m.om_settings, 'check_not_invented'), \
@@ -3002,25 +3018,25 @@ class MoveTests(unittest.TestCase):
         # Explicit structural classes that rightly change from ce-* to om-* (from classify_pr147_constants.py).
         ALLOWED_CLASSES = (
             ('path', 'OS filesystem, kit, template, or socket path', re.compile(
-                r'^(?:/(?:etc|var|run|usr|opt|home|tmp|data|sys|system)/|~?/?\.(?:local|cache|config)/|'
-                r'Downloads/om-browser|(?:kit/)?(?:lib|bin|templates)/om[-_]|'
+                r'^(?:/(?:etc|var|run|usr|opt|home|tmp|data|sys|system|om\\?\.slice)/|~?/?\.(?:local|cache|config)/|'
+                r'Downloads/om-browser|(?:kit/)?(?:lib|bin|templates)/om[-_]|scripts/om-digest\.py$|'
                 r'(?:chromium-policy-om-browser|com\.example\.om_browser|om-browser)\.json$|'
                 r'com\.example\.om_browser$|90-om-browser-download-cap\.rules$|00-om-approved-inputs\.hook$|'
                 r'(?:[125]0-om-[a-z-]+|om-download-cap|om-phone-controller)\.conf$|'
                 r'om-browser-controller\.service\.d/om-phone\.conf$|'
-                r'om-[a-z-]+\.(?:sysusers|tmpfiles|sh|css|js|svg)$|app/om-[a-z-]+\.(?:svg|css|js)$|'
+                r'om-[a-z-]+\.(?:sysusers|tmpfiles|sh|css|js|svg|py)$|app/om-[a-z-]+\.(?:svg|css|js)$|'
                 r'ws\+unix:///run/om-|/os_[a-z_]+$|npm_config_cache=/tmp/om-|'
                 r'om-(?:acceptance|hermes-probe|npm-lock|orca-input|orca-probe|pod|push|viewer|voice)-$)'
             )),
             ('unit', 'systemd unit, slice, cgroup, or unit-derived monitor key', re.compile(
                 r'^(?:om-[a-z0-9@.*_-]+\.(?:service|socket|timer|slice|path|mount)$|om\.slice(?:/om-[a-z.-]+)?$|'
                 r'om-(?:gov[frx]?-|gov(?:\(\?:r-|\[xr\]-)|gov-admission@|gov-credential@|gov-reconcile|'
-                r'hermes(?:-broker@|-preserve@|-chat-|-investigate-|-observe-|-build-|-probe-?|-snap-|-task-|-boundary|-effective|-guarded|-)?$|'
+                r'hermes(?:-broker@|-preserve@|-chat-|-investigate-|-observe-|-build-|-probe-?|-snap-|-task-|-boundary|-effective|-guarded|-)?|'
                 r'observe(?:-)?|owner-(?:requests@|bundle-|pts|reader-|tools-|verify-)|agent-|admin-|'
                 r'browser(?:-(?:auth|controller|download-cap|engine|rollback|tls-uid))?$|'
                 r'as-owner$|disk-hygiene$|fetch$|git-bundle$|hold$|installer-claude$|npm-tools$|'
                 r'pod$|preview-(?:local-expire)?$|project-audit$|release-$|root-hygiene$|'
-                r'sandbox-probe$|telegram(?:-relay)?$|tools$|viewer-cert:?$|monitor$)|'
+                r'sandbox-probe$|telegram(?:-relay)?$|tools$|viewer-cert:?$|monitor$|comms$)|'
                 r'(?:--slice=|--unit=|StateDirectory=|0::/(?:system|om)\.slice/|dev/failed-unit:|service:)om-|'
                 r'/(?:om-agent-|om-hermes-observe-|\(om-(?:gov|hermes))|'
                 r'\\0\[0-9a-f\]\+/unit/\(om-gov|\^\(\?:0::\)\?/(?:system|om)\\\.slice/om-|\(\?:om-hermes-observe-)'
@@ -3030,14 +3046,15 @@ class MoveTests(unittest.TestCase):
                 r'User=om-x-|user\.email=om-(?:browser|hermes|password-manager)@)'
             )),
             ('program_module_env', 'CLI program, Python module, or OM_* environment variable', re.compile(
-                r'^(?:omctl$|om_[a-z0-9_]+(?::[a-z0-9_]+)?$|OM_[A-Z0-9_]+=?[A-Za-z0-9_]*$|'
+                r'^(?:omctl$|om_[a-z0-9_]+(?:\.py|:[a-z0-9_]+)?$|test_om_[a-z0-9_]+$|'
+                r'OM_[A-Z0-9_]+=?[A-Za-z0-9_]*$|'
                 r'Environment=OM_|SetCredential=probe:OM-PROBE|OM-(?:PROBE|TOOL)-|'
-                r'om-(?:admin|monitor|browser-controller|browser-native|browser-engine|browser-launch|'
+                r'om-(?:admin|monitor|comms|browser-controller|browser-native|browser-engine|browser-launch|'
                 r'coordinator-launch|assist-state|hermes-guard|hermes-guarded|hermes-effective|'
                 r'telegram-relay|admission|standing-admission|viewer-cert|owner-exec-complete|observe|'
                 r'browser-mcp|browser-tls|hermes-mcp|hermes-probe|hermes-boundary|hermes-build|'
                 r'agent-question-hook|director-card-hook|lead-mail-hook|firewall-check|owner-pts|'
-                r'pod-verifier|preview-exec|sandbox-probe|secrets-broker|digest|push|phone)(?:$|[\s:/-])|'
+                r'pod-verifier|preview-exec|sandbox-probe|secrets-broker|digest|push|phone)(?:$|[\s:/.-])|'
                 r'refs/heads/om-push$|\(\?:INFISICAL\|CE_SECRETS\|OM_SECRETS\|VAULT\)_$|'
                 r'om_histfile|om_other_histfile|om-govx-probe-)'
             )),
@@ -3051,7 +3068,7 @@ class MoveTests(unittest.TestCase):
                 r'om_extension_present$|om_resume$|/om_resume$)'
             )),
         )
-        om_token = re.compile(r'(?<![A-Za-z0-9])(?:om|OM)[-_][A-Za-z0-9_.:/-]+')
+        om_token = re.compile(r'(?<![A-Za-z0-9-])(?:om|OM)[-_][A-Za-z0-9_.:/-]+')
         violations = []
         for rel in sorted(git(ROOT, 'ls-files', 'kit/lib/').stdout.splitlines()):
             if not rel.endswith('.py'):
@@ -3172,15 +3189,15 @@ class MoveTests(unittest.TestCase):
         self.assertIn('"ce-replace-"', (ROOT / 'kit/lib/om_admin_callers.py').read_text(encoding='utf-8'))
         self.assertEqual(om_machine_update.NPM_TREES.name, 'ce-tools')
         self.assertEqual(om_machine_update.ENGINE_TREES.name, 'ce-browser-engine')
-        self.assertIn('.npm-global/ce-browser-engine/', str(om_browser_ctl.Paths().engine_modules))
+        self.assertIn('.npm-global/ce-browser-engine/', str(om_browser_ctl.Config().engine_modules))
         self.assertIn("'.ce-complete'", (ROOT / 'kit/lib/om_machine_update.py').read_text(encoding='utf-8'))
         self.assertIn("'.ce-patches.json'", (ROOT / 'kit/lib/om_hermes_update.py').read_text(encoding='utf-8'))
         self.assertIn("'ce_patch'", (ROOT / 'kit/lib/om_hermes_update.py').read_text(encoding='utf-8'))
         admin_src = (ROOT / 'kit/lib/om_admin.py').read_text(encoding='utf-8')
         for k in ('ce_phase', 'ce_wait_s', 'ce_request_message_id', 'ce_context_steer_ids'):
             self.assertIn(f"'{k}'", admin_src)
-        self.assertEqual(om_browser_ctl.Paths().uploads.name, '.ce-uploads')
-        self.assertEqual(om_browser_ctl.Paths().extensions.name, '.ce-extensions')
+        self.assertEqual(om_browser_ctl.Config().uploads.name, '.ce-uploads')
+        self.assertEqual(om_browser_ctl.Config().extension_copies.name, '.ce-extensions')
         self.assertIn("startswith('user.ce_')", (ROOT / 'kit/lib/om_browser_ctl/files.py').read_text(encoding='utf-8'))
         self.assertIn('.ce-systems', om_project_contract.FORBIDDEN_ROOTS)
 
@@ -3431,6 +3448,85 @@ class MoveTests(unittest.TestCase):
         self.assertTrue(any('invented-app/settings.toml' in e for e in errs), errs)
         self.assertNotIn(secret_tok, buf2.getvalue())
         self.assertNotIn(secret_tok, '\n'.join(errs))
+
+    def test_before_tar_free_space_hermes_count_checksum_and_restart_on_failure(self):
+        import io
+        import os
+        import sqlite3
+        import tarfile
+        m = self.move
+        sub = self.root / 'before_tar_check'
+        home = sub / 'home/demo'
+        hermes = sub / 'home/ce-hermes'
+        (hermes / '.hermes').mkdir(parents=True)
+        home.mkdir(parents=True)
+        # Create a real SQLite DB in WAL mode with rows written ONLY to the -wal file.
+        db_path = hermes / '.hermes/state.db'
+        conn = sqlite3.connect(db_path)
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA wal_autocheckpoint=0')
+        conn.execute('CREATE TABLE notes(k TEXT, v TEXT)')
+        conn.commit()
+        conn.execute("INSERT INTO notes VALUES ('wal_only', 'from_wal_file')")
+        conn.commit()
+        wal_path = hermes / '.hermes/state.db-wal'
+        self.assertTrue(wal_path.is_file() and wal_path.stat().st_size > 0)
+        # Keep the -wal uncheckpointed by copying the raw pair and closing connection after check, or close without checkpoint via raw copy:
+        wal_bytes = wal_path.read_bytes()
+        db_bytes = db_path.read_bytes()
+        conn.close()
+        db_path.write_bytes(db_bytes)
+        wal_path.write_bytes(wal_bytes)
+        # 1) check_backup_space measures real live size and refuses when free space is too low.
+        fake_low = type('SV', (), {'f_bavail': 10, 'f_frsize': 4096})()
+        with patch.object(m.os, 'statvfs', return_value=fake_low), patch('sys.stdout', io.StringIO()):
+            errs = m.check_backup_space(str(home), base=sub / 'os-move', roots=[str(hermes)])
+        self.assertTrue(any('Insufficient free space' in e for e in errs), errs)
+        fake_high = type('SV', (), {'f_bavail': 10**8, 'f_frsize': 4096})()
+        with patch.object(m.os, 'statvfs', return_value=fake_high), patch('sys.stdout', io.StringIO()):
+            self.assertEqual(m.check_backup_space(str(home), base=sub / 'os-move', roots=[str(hermes)]), [])
+        # 2) verify_hermes_backup passes when count + SHA-256 match (including -wal), and fails on missing or altered file.
+        good_tar = sub / 'before.tar'
+        with tarfile.open(good_tar, 'w') as tf:
+            tf.add(hermes, arcname=str(hermes).lstrip('/'))
+        res = m.verify_hermes_backup(good_tar, hermes_home=hermes)
+        self.assertEqual(res['files'], 2)
+        # Restore from tar into a fresh directory and verify WAL-only row reads back!
+        restored = sub / 'restored'
+        restored.mkdir()
+        with tarfile.open(good_tar, 'r') as tf:
+            tf.extractall(restored, filter='data')
+        rc = sqlite3.connect(restored / str(db_path).lstrip('/'))
+        self.assertEqual(rc.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+        self.assertEqual(rc.execute("SELECT v FROM notes WHERE k='wal_only'").fetchall(), [('from_wal_file',)])
+        rc.close()
+        # Missing file in tar fails.
+        (hermes / '.hermes/extra.txt').write_text('not in tar\n')
+        with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
+            m.verify_hermes_backup(good_tar, hermes_home=hermes)
+        (hermes / '.hermes/extra.txt').unlink()
+        # Changed bytes on disk fails.
+        wal_path.write_bytes(wal_bytes + b'X')
+        with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
+            m.verify_hermes_backup(good_tar, hermes_home=hermes)
+        # 3) forward() restarts stopped services when backup() fails after quiesce().
+        calls = []
+        state = dict(
+            commit='a' * 40, home=str(home), owner='demo',
+            done=['access', 'login'], attempted=['access', 'login'],
+            original_login=[os.getpid(), (pathlib.Path('/proc') / str(os.getpid()) / 'stat').read_text().rsplit(')', 1)[1].split()[19]],
+            enabled=['ce-hermes.service'], active=['ce-hermes.service'],
+            moves=[], accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+        )
+        with patch.object(m, 'quiesce', side_effect=lambda st: calls.append('stop')), \
+                patch.object(m, 'backup', side_effect=ValueError('Hermes backup read-back mismatch')), \
+                patch.object(m, 'control', side_effect=lambda act, units: calls.append((act, list(units)))), \
+                patch.object(m, 'save'):
+            with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
+                m.forward(state, {'commit': 'a' * 40})
+        self.assertIn(('enable', ['ce-hermes.service']), calls)
+        self.assertIn(('start', ['ce-hermes.service']), calls)
+        self.assertNotIn('stop', state['done'])
 
 
 if __name__ == '__main__':

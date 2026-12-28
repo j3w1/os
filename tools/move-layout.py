@@ -16,6 +16,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 from zoneinfo import ZoneInfo
 
@@ -539,6 +540,8 @@ def preflight(proof):
         check(False, fmt_err)
     for set_err in check_settings_paths(home):
         check(False, set_err)
+    for sp_err in check_backup_space(home):
+        check(False, sp_err)
     previous = om_kit.installed_release(Path('/usr/local/lib/ce-dev'))
     check(previous['state'] == 'ok' and re.fullmatch(r'0\.6\.\d+', previous['version']) and
             int(previous['version'].split('.')[-1]) >= 632, 'Unrecognized starting release.')
@@ -750,8 +753,108 @@ def report_backup_exclusions(home):
         print('The phone loads its image again at the first start (about 1.2 GB)', flush=True)
 
 
+def check_backup_space(home, *, base=BASE, roots=None):
+    """Read-only free-space check: measure real live bytes of backup roots and require headroom."""
+    excluded = set(backup_excludes(home))
+    subtrees = set(backup_subtree_excludes(home))
+    if roots is None:
+        roots = sorted({
+            '/home/ce-hermes', '/var/lib/ce-dev/hermes', '/etc/hermes',
+            *(str(old) for old, _ in paths(home) if not str(old).startswith('/run/') and str(old) not in excluded),
+        })
+    total = 0
+    seen_roots = []
+    for key in sorted(roots):
+        p = Path(key)
+        if not exists(p) or any(str(par) in seen_roots for par in p.parents):
+            continue
+        seen_roots.append(key)
+        if p.is_file() and not p.is_symlink():
+            total += p.lstat().st_size
+            continue
+        if not p.is_dir() or p.is_symlink():
+            continue
+        root_dev = p.lstat().st_dev
+        for dp, dns, fns in os.walk(p, followlinks=False):
+            if dp in excluded or dp in subtrees:
+                dns[:] = []
+                continue
+            kept = []
+            for d in dns:
+                full = os.path.join(dp, d)
+                if full in excluded or full in subtrees:
+                    continue
+                try:
+                    st = os.lstat(full)
+                    if not stat.S_ISLNK(st.st_mode) and st.st_dev == root_dev:
+                        kept.append(d)
+                except OSError:
+                    pass
+            dns[:] = kept
+            for fn in fns:
+                full = os.path.join(dp, fn)
+                if full in excluded or full in subtrees:
+                    continue
+                try:
+                    st = os.lstat(full)
+                    if stat.S_ISREG(st.st_mode):
+                        total += st.st_size
+                except OSError:
+                    pass
+    probe = base if exists(base) else base.parent
+    while not exists(probe) and probe != probe.parent:
+        probe = probe.parent
+    stv = os.statvfs(probe)
+    free = stv.f_bavail * stv.f_frsize
+    need = int(total * 1.25) + 256 * 1024 * 1024
+    print(f'Backup space check: measured={total // (1024 * 1024)} MiB, need={need // (1024 * 1024)} MiB, '
+          f'free={free // (1024 * 1024)} MiB on {probe}', flush=True)
+    if free < need:
+        return [f'Insufficient free space for before.tar on {probe}: measured {total} B, need {need} B, free {free} B.']
+    return []
+
+
+def verify_hermes_backup(archive, *, hermes_home=Path('/home/ce-hermes')):
+    """Compare live stopped Hermes regular-file count and SHA-256 digests against before.tar."""
+    if not exists(hermes_home) or not hermes_home.is_dir():
+        return {'files': 0, 'bytes': 0}
+    prefix = str(hermes_home).lstrip('/')
+    live = {}
+    total_bytes = 0
+    for dp, dns, fns in os.walk(hermes_home, followlinks=False):
+        dns[:] = [d for d in sorted(dns) if not Path(dp, d).is_symlink()]
+        for fn in sorted(fns):
+            fp = Path(dp, fn)
+            st = fp.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rel = str(fp).lstrip('/')
+            with fp.open('rb') as stream:
+                live[rel] = hashlib.file_digest(stream, 'sha256').hexdigest()
+            total_bytes += st.st_size
+    archived = {}
+    with tarfile.open(archive, 'r') as tf:
+        for member in tf.getmembers():
+            name = member.name.lstrip('./')
+            if member.isfile() and (name == prefix or name.startswith(prefix + '/')):
+                src = tf.extractfile(member)
+                require(src is not None, f'Unreadable Hermes member in before.tar: {name}')
+                archived[name] = hashlib.file_digest(src, 'sha256').hexdigest()
+    if len(live) != len(archived) or live != archived:
+        missing = sorted(set(live) - set(archived))[:5]
+        extra = sorted(set(archived) - set(live))[:5]
+        changed = sorted(k for k in (set(live) & set(archived)) if live[k] != archived[k])[:5]
+        raise ValueError(
+            f'Hermes backup read-back mismatch (live={len(live)}, archived={len(archived)}, '
+            f'missing={missing}, extra={extra}, changed={changed}).'
+        )
+    return {'files': len(live), 'bytes': total_bytes}
+
+
 def backup(state):
     started = time.monotonic()
+    sp_errs = check_backup_space(state['home'])
+    require(not sp_errs, '\n'.join(sp_errs))
     excluded = backup_excludes(state['home'])
     subtrees = backup_subtree_excludes(state['home'])
     state['backup_excluded'] = sorted(p for p in (*excluded, *subtrees) if exists(Path(p)))
@@ -768,6 +871,7 @@ def backup(state):
     excl = tar_exclude_args(state['home'])
     run('tar', '--acls', '--xattrs', '--one-file-system', '--sparse', *excl, '-cpf', archive, '-C', '/', '--', *roots)
     run('tar', '--acls', '--xattrs', '--compare', *excl, '-f', archive, '-C', '/')
+    state['hermes_backup_verified'] = verify_hermes_backup(archive)
     with archive.open('rb') as stream:
         os.fsync(stream.fileno())
         state['backup'] = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -999,7 +1103,16 @@ def forward(state, proof):
             current_start = None
         require(current_start == start, 'Original SSH connection lost. Return with --back.')
     once(state, 'stop', lambda: quiesce(state))
-    once(state, 'backup', lambda: backup(state))
+    try:
+        once(state, 'backup', lambda: backup(state))
+    except Exception:
+        with contextlib.suppress(Exception):
+            control('enable', state['enabled'])
+            control('start', state['active'])
+            if 'stop' in state['done']:
+                state['done'].remove('stop')
+            save(state, 'forward', 'backup-failed')
+        raise
     if state.get('agent_fields'):
         once(state, 'agents', lambda: move_agents.main(state, 'forward'))
     for kind, old, new, number in state['accounts']:
@@ -1371,7 +1484,7 @@ def back_preflight(state, attempted):
         extra_units = ([str(UNITS / new) for _, new in (*state['units'], *unit_pairs(state['home']))
                         if '@.' not in new and not new.endswith('.mount')] if 'install' in attempted else [])
         targets = (list(state['targets']) + extra_units + ['/etc/om/browser-policies/om-browser.json',
-                                                           '/etc/om/browser-policies/om-cert-window.json']
+                                                           '/etc/om/browser-policies/ce-cert-window.json']
                    if 'files' in attempted or 'install' in attempted else [b for _, b in state['access']])
         for dest in dict.fromkeys(targets):
             path = Path(dest)
@@ -1522,8 +1635,7 @@ def back(state):
         if loaded is not None:
             om_manage.atomic(SSH, loaded[0].decode(), loaded[1])
         else:
-            ssh_text = SSH.read_text() if exists(SSH) else ''
-            ssh_mutated = 'Include /etc/ssh/sshd_config.d/*.conf' not in ssh_text.splitlines()
+            ssh_mutated = exists(SSH) and 'Include /etc/ssh/sshd_config.d/*.conf' not in SSH.read_text().splitlines()
             require(not ssh_mutated,
                     'Cannot restore mutated /etc/ssh/sshd_config: saved SSH backup missing or digest mismatch; '
                     'leaving /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/00-om.conf untouched.')

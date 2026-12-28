@@ -1848,7 +1848,7 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertEqual(window[0][3], {'force': True})
         self.assertEqual(window[0][2], (), 'the default mode: root 0644, Chromium reads it as the owner')
         self.assertEqual(sorted(c[0] for c in calls if c[0].startswith(str(inst.BROWSER_POLICIES))),
-                         [str(inst.BROWSER_POLICY), str(inst.CERT_WINDOW)])
+                         sorted([str(inst.BROWSER_POLICY), str(inst.CERT_WINDOW)]))
         browser = [i for i, c in enumerate(calls) if c[0] == str(inst.BROWSER_POLICY)]
         self.assertLess(browser[0], calls.index(window[0]))
         import om_release

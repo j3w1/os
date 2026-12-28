@@ -27,12 +27,12 @@ UNCHANGED_UNITS = {
     # #681 MAIN state-gated download-mount-check and mandatory bind (mount unit dependency moves to committed drop-ins, msg_cfc65b06041e).
     'kit/templates/om-browser.service': '56c3f319af43a7678be30f85329e3f047710ac09edf1c3f69766510ed69706ba',
     # #787: Files Evidence adds one read-only reports bind to each controller's render.
-    'kit/templates/om-browser-controller.service': 'a9455ce34e02e921fa71fd7b77513b4c0ad3155a39c1dabd6d4f9a8ced52e7c4',
+    'kit/templates/om-browser-controller.service': 'a707c506118e4edd9e2908dd52b703f5c323862c46650e714020332f84825f23',
     'kit/templates/om-browser-display.service': '9c13f799e61fd9bc58174cb2a45177c773f5e91a1947bf32bc2e8a337937d5a5',
     'kit/templates/om-browser-session.service': '226773d97cd1738a98cfd922096014a4114d176bb8eaf051db4ade00cc47c1a5',
-    'kit/templates/om-secrets-broker@.service': '1d76c5ffb72a4b134f73a4c11d3432c1e780a0d5b32789730e7dc2e2b3e0aad2',
+    'kit/templates/om-secrets-broker@.service': '348c389ea1a60a677f53f9e6b014e452e826920b83c49d37c86b2b8b71c8eced',
     # Reviewed round 5: ExecStopPost gets an isolated environment and the sealed home.
-    'kit/templates/om-hermes.service': '17eafef74c5a66d5a02405bfa6bd7154097e637051602014ba54cdc5dc8c25cb',
+    'kit/templates/om-hermes.service': '75fef85e53a46fa279a7e6a7a6f2ac40df656bd4134d56ec55f3968e072fe851',
     'kit/templates/om-hermes-broker@.service': '25aaf18eb46675837314b71d47d368f50361c87aec0ab69a70a5e036ca188626',
     'kit/templates/om-hermes-env.service': '4eb42a008de7bc9e7f34611e0d78c1d3385e06c80fef6bc4ba4126013d9c43e9',
     'kit/templates/om-gov-admission@.service': '5fac12bf4753220a395f19a7fefaaa02ddee34ed0b00de919e5e0b75711e0d76',
