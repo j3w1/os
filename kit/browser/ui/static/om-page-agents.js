@@ -95,7 +95,6 @@ const STATE_MAP = Object.freeze({
   you: 'you',
   waiting: 'you',
   'needs-you': 'you',
-  [`waiting-on-${(window.CEUI?.deployment?.owner || 'owner').toLowerCase()}`]: 'you',
   'waiting-on-owner': 'you',
   finished: 'finished',
   done: 'finished',
@@ -255,10 +254,15 @@ export function validateRole(raw) {
   return VALID_ROLES.has(mapped) ? mapped : 'builder';
 }
 
+function ownerName() {
+  return globalThis.window?.CEUI?.deployment?.owner || 'owner';
+}
+
 export function validateState(raw, { lab = false } = {}) {
   const key = plainText(raw, 40).toLowerCase();
   if (!key || key === 'unknown') return { st: 'unknown', words: '' };
   if (lab && key === 'quiet') return { st: 'unknown', words: '' };
+  if (key === `waiting-on-${ownerName().toLowerCase()}`) return { st: 'you', words: '' };
   if (Object.hasOwn(STATE_MAP, key)) return { st: STATE_MAP[key], words: '' };
   return { st: 'unknown', words: 'state not recognised' };
 }
@@ -491,7 +495,7 @@ export function adaptBoardToMap(payload, opts = {}) {
       kids: [],
     };
     if (words) node.words = words;
-    const ownerCardReason = `${(window.CEUI?.deployment?.owner || 'owner')} card`;
+    const ownerCardReason = `${ownerName()} card`;
     if (current && role === 'coordinator' && ['gate', 'review', ownerCardReason, 'owner card'].includes(a.wait_reason)) {
       node.waitReason = a.wait_reason;
       node.st = (a.wait_reason === ownerCardReason || a.wait_reason === 'owner card') ? 'you' : 'waiting';
@@ -940,7 +944,7 @@ function observedTerminalHandle(raw) {
   const h = plainText(raw, 128);
   if (!h || h.startsWith('run:') || h.startsWith('dispatch:')) return '';
   const low = h.toLowerCase();
-  const ownerLow = (window.CEUI?.deployment?.owner || 'owner').toLowerCase();
+  const ownerLow = ownerName().toLowerCase();
   if (low === 'owner' || low === ownerLow || low === 'concierge' || low === 'director') return '';
   return h;
 }
@@ -1270,7 +1274,7 @@ export function buildLegendMarkup(C, A, M = null) {
     + `<span class="kr">${C.sg('review')}in review</span>`
     + `<span class="kr">${C.sg('ok')}finished</span>`
     + `<span class="kr">${C.sg('danger')}failed</span>`
-    + `<span class="kr">${C.sg('warn')}waiting on ${C.esc(window.CEUI?.deployment?.owner || 'owner')}</span>`
+    + `<span class="kr">${C.sg('warn')}waiting on ${C.esc(ownerName())}</span>`
     + (M?.data.complete ? `<span class="kr">${C.sg('queued')}waiting</span>` : '')
     + `<span class="kr">${C.sg('neutral')}idle</span>`
     + `<span class="kr">${C.sg('queued').replace('t-queued', 't-neutral')}queued</span>`

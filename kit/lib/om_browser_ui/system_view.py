@@ -40,9 +40,12 @@ DISK_FAIL_PERCENT = 95
 def _home_own_fs_root(home=None) -> str:
     h = om_core.validated_home() if home is None else om_core.validated_home(home)
     try:
-        return '/' + str(h.relative_to('/home') / 'dev')
+        rel = h.relative_to('/home')
     except ValueError:
-        return str(h / 'dev')
+        return ''
+    if rel == pathlib.Path('.'):
+        return ''
+    return '/' + str(rel / 'dev')
 
 
 HOME_BIND_PATH = om_core.HOME / 'dev'
@@ -273,7 +276,7 @@ def classify_home_bind(
     root = mounts.get('/')
     if bind is None or bind['fstype'] == 'tmpfs':
         return 'not_collected'
-    if bind['root'] == own_root:
+    if own_root and bind['root'] == own_root:
         return 'own_fs'
     if bind['root'] == on_root and root is not None and bind['dev'] == root['dev']:
         return 'part_of_root'

@@ -49,7 +49,15 @@ def validated_home(home=_UNSET) -> pathlib.Path:
     err = _settings._check_value(_settings._BY_SECTION['']['home'], home_str)
     if err:
         raise ValueError(err)
-    return pathlib.Path(home_str.rstrip('/'))
+    if home_str.startswith('//'):
+        raise ValueError('home: must not start with //')
+    normalized = os.path.normpath(home_str)
+    if normalized.startswith('//'):
+        raise ValueError('home: must not start with //')
+    err = _settings._check_value(_settings._BY_SECTION['']['home'], normalized)
+    if err:
+        raise ValueError(err)
+    return pathlib.Path(normalized)
 # Paths under HOME are derived where they are used (HOME / 'dev', ...), so a test that points
 # HOME at a temporary directory moves them all. These names are for the fixed, real layout.
 

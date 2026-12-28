@@ -23,7 +23,6 @@ import socket
 import stat
 import struct
 import subprocess
-from om_core import OWNER
 import sys
 import time
 import uuid
@@ -73,7 +72,7 @@ _STATUS_MAP = {
     'completed': 'completed', 'done': 'completed', 'merged': 'completed', 'closed': 'completed',
     'retired': 'completed', 'installed edge': 'completed',
 }
-_BRANCH_PREFIX = re.compile(r'^(?:refs/heads/|om/|orca/|' + re.escape(OWNER) + r'/|feat/|fix/|chore/|bugfix/|hotfix/)', re.I)
+_BRANCH_PREFIX = re.compile(r'^(?:refs/heads/|om/|orca/|feat/|fix/|chore/|bugfix/|hotfix/)', re.I)
 _VERSION = re.compile(r'[0-9]{1,4}(?:\.[0-9]{1,4}){2}(?:[-+][0-9A-Za-z.-]{1,32})?\Z')
 _PROFILE = re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
 _TAB_BRACKET_RE = re.compile(r'\[[^\]]*\]')
@@ -138,12 +137,24 @@ def route_label(model: str, effort: str) -> str:
     return f'{m}/{e}'
 
 
+def _owner_branch_prefix() -> str:
+    # Lazy import keeps `python3 -I om_orca_names.py dev-lead-place ...` stdlib-only.
+    try:
+        from om_core import OWNER
+    except ModuleNotFoundError:
+        return ''
+    return str(OWNER or '').strip()
+
+
 def is_branch_slug(value: str) -> bool:
     """Return True if ``value`` looks like a raw git branch slug."""
     text = str(value or '').strip()
     if not text:
         return False
     if _BRANCH_PREFIX.match(text):
+        return True
+    owner = _owner_branch_prefix()
+    if owner and text.lower().startswith(owner.lower() + '/'):
         return True
     if ' ' not in text and ('/' in text or (text == text.lower() and text.count('-') >= 2)):
         return True

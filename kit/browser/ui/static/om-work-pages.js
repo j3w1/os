@@ -519,7 +519,14 @@ export const TASK_SLUG_RE = /^(?:([a-z0-9][a-z0-9_.-]{0,55})\.)?([1-9][0-9]{0,6}
 const ROUND_ASSIGNMENT_RE = /^a[1-9][0-9]*$/;
 const WORK_OMITTED_GAP_RE = /^Board(?: page)?: \d+ work omitted to fit the reply$/;
 const TASK_SEGMENT_STAGES = Object.freeze({ queued: 'queued', working: 'working', 'in-review': 'in review', 'on-train': 'awaiting publication' });
-const TASK_OTHER_WORDS = Object.freeze({ 'needs-you': `waiting on ${C.deployment?.owner || 'owner'}`, 'cancel-requested': 'cancel requested' });
+const TASK_OTHER_WORDS = Object.freeze({ 'cancel-requested': 'cancel requested' });
+function ownerName() {
+  return globalThis.window?.CEUI?.deployment?.owner || 'owner';
+}
+function taskOtherWord(state) {
+  if (state === 'needs-you') return `waiting on ${ownerName()}`;
+  return TASK_OTHER_WORDS[state] || state.replaceAll('-', ' ');
+}
 const TASK_SEG_SPAN_MS = 2 * 86_400_000;
 const TASK_ROW_STATUS = new Map(Object.entries({
   'waiting on you': 'you', 'needs you': 'you', 'needs-you': 'you',
@@ -560,7 +567,7 @@ function taskRowTone(state) {
 
 function taskRowWord(state) {
   if (state === 'review') return 'in review';
-  if (state === 'you') return `waiting on ${C.deployment?.owner || 'owner'}`;
+  if (state === 'you') return `waiting on ${ownerName()}`;
   if (state === 'done' || state === 'superseded') return 'closed';
   return state || 'unknown';
 }
@@ -605,7 +612,7 @@ function projectTaskSegments(entry, nowMs) {
     } else if (stage) {
       groups.push({ stage, startMs: seg.startMs, endMs: seg.endMs, open: seg.open, beforeDay: seg.beforeDay });
     } else {
-      const word = TASK_OTHER_WORDS[seg.state] || seg.state.replaceAll('-', ' ');
+      const word = taskOtherWord(seg.state);
       other.set(word, (other.get(word) || 0) + (seg.endMs - seg.startMs));
     }
   }

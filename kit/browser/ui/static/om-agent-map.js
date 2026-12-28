@@ -3,8 +3,8 @@
   const { PROV_PATH, provIc, ic, GLYPH, toneCls, sgName, sg, sgPlain, RM, RM_RE, rm, rmR, st, badge, kindInline, gitSym, diff, esc, raw, url, useSink, setMarkup, LANES, laneOf, repo, iss, DEFAULTS, tierOf, isTouch, PLACES, INBOX_KIND_WORD, inboxKindWord, inboxCount, inboxName, inboxList, topBar, utbStatusTips, tabStrip, wbTabs, pwTabs, filesTabs, tSelect, MON, DOW, dShort, dateCal, datePicker, listRow, listRows, timeline, stackBar, toolbar, btnIc, KEEP_WORD, SEND_WORD, SEND_QUIET, copyBtn, copyFeedback, copyRun, scrollArea, scrollMount, money, moneyFmt, moneyBars, choice, choicePick, choiceLayout, thumb, lightbox, range2, range2Text, range2Sync, docEditor, docCount, docEdSync, WAIT_CAP_MIN, waitCap, HIT_PX, hitLayout, hitCells, kitOn, versionRow, barChart, LAT, LAT_LINKS, LAT_STREAM, LAT_RUN, latSample, latNext, latStats, latMax, latMiniMax, latPath, latNow, latMeter, latStrip, latChip, latDraw, latTick, latMount } = window.CEUI;
   const AM_ROLES = { director: ['Director', '★', 'std'], concierge: ['OM Hermes', '◈', 'std'], lead: ['Lead', '◆', 'std'], coordinator: ['Coordinator', '◎', 'obj'], analyst: ['Analyst', '△', 'obj'], designer: ['Designer', '✎', 'dsp'], scout: ['Scout', '⌕', 'dsp'], builder: ['Builder', '⚒', 'dsp'], reviewer: ['Reviewer', '✓', 'dsp'] };
   // v3.2.3 (item 11, #797): unknown, a seat that reports no live state (a Lab seat) or a status word the map does not know; never idle
-  const OWNER_NAME = (window.CEUI?.deployment?.owner) || 'owner';
-  const AM_STATES = { working: 'working', review: 'in review', you: `waiting on ${OWNER_NAME}`, waiting: 'waiting', idle: 'idle', finished: 'finished', queued: 'queued', failed: 'failed', unknown: 'state not reported' };
+  const ownerName = () => globalThis.window?.CEUI?.deployment?.owner || 'owner';
+  const AM_STATES = { working: 'working', review: 'in review', get you() { return `waiting on ${ownerName()}`; }, waiting: 'waiting', idle: 'idle', finished: 'finished', queued: 'queued', failed: 'failed', unknown: 'state not reported' };
   // D74: each state has its own glyph, drawn as the shape of that name (see sg in the helpers)
   const AM_SGK = { working: 'working', review: 'review', you: 'warn', waiting: 'queued', idle: 'neutral', finished: 'ok', queued: 'queued', failed: 'danger', unknown: 'unknown' };
   const amSg = k => sgPlain(AM_SGK[k] || 'neutral', 'is-ch');
@@ -556,7 +556,7 @@
      ========================================================================== */
   const amRcls = n => 'r-' + (AM_RCLS[n.role] || 'worker');
   const amGlyph = n => (AM_ROLES[n.role] || ['', '▪'])[1];
-  const amCounts = (s, words = true) => ['you', 'failed', 'working', 'review', 'finished'].filter(k => s[k]).map(k => `<span class="${{ you: 'y', failed: 'f', working: 'w', review: 'r', finished: 'k' }[k]}">${amSg(k)}${esc(s[k])}${words ? ' ' + AM_STATES[k] : ''}</span>`).join('');
+  const amCounts = (s, words = true) => ['you', 'failed', 'working', 'review', 'finished'].filter(k => s[k]).map(k => `<span class="${{ you: 'y', failed: 'f', working: 'w', review: 'r', finished: 'k' }[k]}">${amSg(k)}${esc(s[k])}${words ? ' ' + esc(AM_STATES[k]) : ''}</span>`).join('');
   function amPath(pts, cut = 4) {
     const p = pts.filter((q, i) => !i || Math.abs(q[0] - pts[i - 1][0]) + Math.abs(q[1] - pts[i - 1][1]) > 0.5);
     if (p.length < 2) return '';
@@ -596,7 +596,7 @@
         const cWords = it.w > 330, ks = ['you', 'failed', 'working', 'review', 'finished'].filter(k => it.sum[k]);
         for (const k of ks) {
           const kw = glyphW + String(it.sum[k]).length * CW + (cWords ? (AM_STATES[k].length + 1) * CW : 0);
-          if (used2 + 8 + kw <= avail) { used2 += 8 + kw; cntHtml += `<span class="${{ you: 'y', failed: 'f', working: 'w', review: 'r', finished: 'k' }[k]}">${amSg(k)}${esc(it.sum[k])}${cWords ? ' ' + AM_STATES[k] : ''}</span>`; }
+          if (used2 + 8 + kw <= avail) { used2 += 8 + kw; cntHtml += `<span class="${{ you: 'y', failed: 'f', working: 'w', review: 'r', finished: 'k' }[k]}">${amSg(k)}${esc(it.sum[k])}${cWords ? ' ' + esc(AM_STATES[k]) : ''}</span>`; }
         }
       }
     }
@@ -641,7 +641,7 @@
         return;
       }
       const M = amModel(this.data), all = [...M.byId.values()].filter(n => !n.more && n.role !== 'director'), cnt = k => all.filter(n => n.st === k).length;
-      setMarkup(this.root.querySelector('[data-am-sum]'), `<b>${all.length} agents</b><span>+ Director</span>${cnt('you') ? `<span class="y">${amSg('you')} ${cnt('you')} waiting on ${esc(OWNER_NAME)}</span>` : ''}${cnt('failed') ? `<span class="f">${amSg('failed')} ${cnt('failed')} failed</span>` : ''}${all.filter(n => n.silent).length ? `<span class="y" data-am-silent>${sgPlain('silent', 'is-ch')} ${all.filter(n => n.silent).length} silent</span>` : ''}`);
+      setMarkup(this.root.querySelector('[data-am-sum]'), `<b>${all.length} agents</b><span>+ Director</span>${cnt('you') ? `<span class="y">${amSg('you')} ${cnt('you')} waiting on ${esc(ownerName())}</span>` : ''}${cnt('failed') ? `<span class="f">${amSg('failed')} ${cnt('failed')} failed</span>` : ''}${all.filter(n => n.silent).length ? `<span class="y" data-am-silent>${sgPlain('silent', 'is-ch')} ${all.filter(n => n.silent).length} silent</span>` : ''}`);
     }
     layout(first = false) {
       const c = this.cfg, stageEl = this.root.querySelector('.am3-stage'), main = this.root.parentElement, vpW0 = this.root.closest('.vp')?.offsetWidth || 0;

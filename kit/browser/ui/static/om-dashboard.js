@@ -323,7 +323,7 @@ function uiTone(state) {
 }
 
 function ownerName() {
-  return C.deployment?.owner || 'owner';
+  return globalThis.window?.CEUI?.deployment?.owner || 'owner';
 }
 
 function stateWord(state) {

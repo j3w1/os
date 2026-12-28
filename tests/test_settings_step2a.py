@@ -748,6 +748,21 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         # HOME_OWN_FS_ROOT and ROLLBACK key path derive from HOME, not OWNER (e.g. home=/home/alex, owner=sam).
         with patch.object(om_core, 'OWNER', 'sam'):
             self.assertEqual(system_view._home_own_fs_root(Path('/home/alex')), '/alex/dev')
+            self.assertEqual(system_view._home_own_fs_root(Path('/srv/alex')), '')
+            self.assertEqual(system_view._home_own_fs_root(Path('/home')), '')
+            srv_mountinfo = (
+                '1 0 8:1 / / rw - ext4 /dev/sda1 rw\n'
+                '2 1 8:1 /srv/alex/dev /srv/alex/dev rw - ext4 /dev/sda1 rw\n'
+            )
+            self.assertEqual(
+                system_view.classify_home_bind(
+                    srv_mountinfo,
+                    bind_point='/srv/alex/dev',
+                    own_root=system_view._home_own_fs_root(Path('/srv/alex')),
+                    on_root='/srv/alex/dev',
+                ),
+                'part_of_root',
+            )
             self.assertEqual(
                 om_system._rollback_authorized_keys(Path('/home/alex')),
                 (om_system.ROLLBACK / 'alex/.ssh/authorized_keys', Path('/home/alex/.ssh/authorized_keys')),
@@ -799,17 +814,34 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
     def test_folder_protecting_guards_refuse_empty_relative_or_root_home(self):
         import om_context
         import om_hold
+        import om_orca_names
 
         mcp = self._load_browser_mcp()
-        for bad_home in ('', None, '/', '//', 'relative/home', '/home/alex/../other', '/root'):
-            with self.subTest(bad_home=bad_home):
-                with self.assertRaisesRegex(ValueError, r'^home: '):
-                    om_core.validated_home(bad_home)
-                with patch.object(om_hold, 'RECORDS_HOME', bad_home), self.assertRaises(om_hold.StageDHoldError) as hold_err:
-                    om_hold.assert_records_endpoints_custody(None, None)
-                self.assertTrue(hold_err.exception.reason.startswith('home: '))
-                with patch.object(mcp, 'HOME', bad_home), self.assertRaisesRegex(ValueError, r'^home: '):
-                    mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/dev/os', 'displayName': 'os'})
+        bad_homes = (
+            '', None, '/', '//', 'relative/home', '/home/alex/../other',
+            '/root', '/root/', '/root/.', '/./root', '///root', '//root', '//home/alex',
+            '/home/alex smith', '/home/alex:1',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            pdir = proc / '42'
+            pdir.mkdir()
+            (pdir / 'status').write_text('Name:\tbash\nNoNewPrivs:\t0\nUid:\t1000\t1000\t1000\t1000\nSeccomp:\t0\n', encoding='utf-8')
+            (pdir / 'cgroup').write_text('0::/user.slice/user-1000.slice/session-1.scope\n', encoding='utf-8')
+            (pdir / 'mountinfo').write_text('1 0 8:1 / /home/j3w1/.ssh rw - ext4 /dev/sda1 rw\n', encoding='utf-8')
+            for bad_home in bad_homes:
+                with self.subTest(bad_home=bad_home):
+                    with self.assertRaisesRegex(ValueError, r'^home: '):
+                        om_core.validated_home(bad_home)
+                    with patch.object(os, 'readlink', return_value='/'), \
+                            patch.object(om_core, 'HOME', bad_home), \
+                            self.assertRaisesRegex(ValueError, r'^home: '):
+                        om_context.inspect(42, proc_root=proc)
+                    with patch.object(om_hold, 'RECORDS_HOME', bad_home), self.assertRaises(om_hold.StageDHoldError) as hold_err:
+                        om_hold.assert_records_endpoints_custody(None, None)
+                    self.assertTrue(hold_err.exception.reason.startswith('home: '))
+                    with patch.object(mcp, 'HOME', bad_home), self.assertRaisesRegex(ValueError, r'^home: '):
+                        mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/dev/os', 'displayName': 'os'})
 
         # om_hold imports cleanly under python3 -I without raising on import.
         res = subprocess.run(
@@ -818,6 +850,16 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.strip(), '/home/j3w1')
+
+        # om_orca_names stays stdlib-only for `python3 -I __file__ dev-lead-place ...` and tracks OWNER in is_branch_slug.
+        orca_res = subprocess.run(
+            [sys.executable, '-I', str(support.ROOT / 'kit/lib/om_orca_names.py'), 'dev-lead-place', 'rt-1', 'all', '5'],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        self.assertEqual(orca_res.returncode, 0, orca_res.stderr)
+        self.assertEqual(json.loads(orca_res.stdout)['code'], 'WitnessRefused')
+        with patch.object(om_core, 'OWNER', 'alex'):
+            self.assertTrue(om_orca_names.is_branch_slug('alex/feature'))
 
 
 if __name__ == '__main__':
