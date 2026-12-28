@@ -16,7 +16,7 @@ import threading
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
-from unittest.mock import ANY, patch, Mock
+from unittest.mock import ANY, call, patch, Mock
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 import om_orca_update as u
@@ -916,6 +916,129 @@ class TransactionTests(unittest.TestCase):
         self.mocks['launchers'].return_value = {}
         self.mocks['prepare'].return_value = pathlib.Path('/stage')
         self.mocks['start_and_validate'].return_value = {'server': 'PASS', 'client_reconnect': 'NOT_TESTED'}
+
+    def forced_stop(self, forced):
+        """Run the update with the real stop() and rollback(); `forced` names the stops systemd ends by force."""
+        import om_orca_window as window
+        state = {'ActiveState': 'active', 'MainPID': '42', 'InvocationID': 'old', 'ControlGroup': '', 'Result': 'success'}
+        effects = []
+
+        def unit(action, *, runner, observe, timeout):
+            runner(['systemctl', action, window.UNIT], timeout=timeout)
+            return {'changed': True, 'window': None}
+
+        def command(argv, **_kwargs):
+            effects.append(argv[1])
+            if argv[1] == 'reset-failed':
+                state.update(ActiveState='inactive', Result='success')
+            elif state['ActiveState'] == 'active':
+                hung = effects.count('stop') in forced
+                state.update(ActiveState='failed' if hung else 'inactive', MainPID='0',
+                             Result='timeout' if hung else 'success')
+
+        def start(j, version):
+            effects.append('start ' + version)
+            state.update(ActiveState='active', MainPID='43', Result='success')
+            if version == self.report['latest']['version'] and 2 in forced:
+                raise ValueError('The new Orca is not healthy.')
+            return {'server': 'PASS'}
+
+        self.mocks['stop'].side_effect = self.real_stop
+        self.mocks['rollback'].side_effect = self.real_rollback
+        self.mocks['start_and_validate'].side_effect = start
+        with (patch.object(window, 'unit', side_effect=unit), patch.object(u, 'checked_command', side_effect=command),
+              patch.object(u, 'service', side_effect=lambda: dict(state)), patch.object(u, '_live_processes', return_value=False),
+              patch.object(u, '_no_stop_active', return_value=None), patch.object(u, 'restore_profiles'),
+              patch.object(u, 'validate_release'), patch.object(u, 'replace_link'), patch.object(u, 'atomic'),
+              patch.object(u, 'fsync_directory'), patch.object(u, '_note_lock'),
+              patch.object(window, 'ready_owed'), patch.object(window, 'after_ready'),
+              self.assertRaisesRegex(ValueError, 'previous release restored and validated')):
+            u._transact(u.plan, Mock())
+        return effects
+
+    def test_an_orca_ended_by_force_is_no_clean_stop_and_the_running_release_comes_back_212(self):
+        effects = self.forced_stop({1})
+        self.mocks['backup_profiles'].assert_not_called()
+        self.mocks['promote'].assert_not_called()
+        self.assertEqual(effects[:3], ['stop', 'stop', 'reset-failed'], 'only the way back resets the state')
+        self.assertEqual([e for e in effects if e.startswith('start')], ['start ' + self.current['version']])
+        self.assertIn('did not stop in time', self.journal['update_error'])
+        self.assertEqual(self.journal['phase'], 'rolled-back')
+
+    def governed_forced_stop(self, *, drained):
+        """A forced first stop in a governed update: real stop, unit port, command check and way back."""
+        from om_orca_maintenance import WaitBudget
+        import om_orca_window as window
+        previous = self.current['version']
+        group = '/system.slice/orca-serve.service'
+        state = {'ActiveState': 'active', 'MainPID': '42', 'InvocationID': 'old', 'ControlGroup': group, 'Result': 'success'}
+        effects, now = [], [0]
+        budget = WaitBudget(60, lambda: now[0], Mock())
+        grant = Mock(crossed=False, active=[], local_dispatch=True)
+        grant.state.return_value = None
+        grant.cross.side_effect = lambda handle: setattr(grant, 'crossed', True)
+        grant.effect.side_effect = lambda name: patch.object(grant, 'active', [name])
+        census = {'runtime': 'old-runtime', 'invocation': 'old', 'live_handles': []}
+        handle = {'id': 'window', 'path': '/fixture/intent.json', 'invocation': 'old'}
+        gate = Mock(drain=drained, lifecycle=grant, expected_snapshot=census if drained else None, return_value=handle)
+
+        def systemctl(argv, *, timeout):
+            effects.append((argv[1], list(grant.active)))
+            if argv[1] == 'stop' and state['ActiveState'] == 'active':
+                now[0] = 61
+                state.update(ActiveState='failed', Result='timeout', MainPID='0', ControlGroup='')
+            elif argv[1] == 'reset-failed':
+                state.update(ActiveState='inactive', Result='success')
+            return 0, ''
+
+        def start(_j, version):
+            effects.append(('start ' + version, list(grant.active)))
+            state.update(ActiveState='active', MainPID='43', ControlGroup=group)
+            return {'server': 'PASS'}
+
+        self.mocks['stop'].side_effect = self.real_stop
+        self.mocks['rollback'].side_effect = self.real_rollback
+        self.mocks['start_and_validate'].side_effect = start
+        with contextlib.ExitStack() as held:     # one `with` allows at most 20 of these
+            held.enter_context(budget.scope())
+            for target, name, how in (
+                    (u, 'capture', {'side_effect': systemctl}), (u, 'service', {'side_effect': state.copy}),
+                    (u, '_no_stop_active', {'return_value': None}), (u, 'restore_profiles', {}),
+                    (u, 'validate_release', {}), (u, 'replace_link', {}), (u, 'atomic', {}),
+                    (u, 'fsync_directory', {}), (u, '_note_lock', {}),
+                    (window, '_service', {'side_effect': state.copy}), (window, '_processes', {'return_value': {}}),
+                    (window, 'cgroup_pids', {'return_value': set()}), (window, '_write_once', {}),
+                    (window, '_read', {'return_value': {'old_runtime': census['runtime'], 'invocation': 'old',
+                                                        'live_handles': []}}),
+                    (window, 'sealed', {'return_value': True}), (window, 'stopped', {'return_value': True}),
+                    (window, 'after_ready', {}), (window, 'ready_owed', {})):
+                held.enter_context(patch.object(target, name, **how))
+            held.enter_context(patch('om_orca_resume.load', return_value={'entries': []}))
+            prune = held.enter_context(patch.object(window, 'prune_stopped_status'))
+            with self.assertRaisesRegex(ValueError, 'previous release restored and validated'):
+                u._transact(u.plan, Mock(), window=gate)
+        self.assertTrue(grant.crossed)
+        self.assertNotIn(call(handle), prune.mock_calls)
+        self.mocks['promote'].assert_not_called()
+        self.assertIn('did not stop in time', self.journal['update_error'])
+        self.assertEqual(self.journal['phase'], 'rolled-back')
+        self.assertEqual(effects[0], ('stop', []))
+        self.assertEqual([e for e in effects if e[0] == 'reset-failed'], [('reset-failed', ['rollback'])])
+        self.assertEqual(effects[-1], ('start ' + previous, ['prior-release-restore']))
+
+    def test_a_governed_update_refuses_a_forced_stop_with_its_reason_212(self):
+        self.governed_forced_stop(drained=False)
+
+    def test_a_drained_update_refuses_a_forced_stop_with_its_reason_212(self):
+        self.governed_forced_stop(drained=True)
+
+    def test_the_way_back_accepts_a_hanging_new_release_212(self):
+        effects = self.forced_stop({2})
+        self.mocks['promote'].assert_called_once()
+        self.assertEqual(effects, ['stop', 'start ' + self.report['latest']['version'], 'stop', 'reset-failed',
+                                   'start ' + self.current['version']])
+        self.assertIn('not healthy', self.journal['update_error'])
+        self.assertEqual(self.journal['phase'], 'rolled-back')
 
     def test_crossed_drain_compensation_verifies_absence_without_another_stop(self):
         import om_orca_window as window

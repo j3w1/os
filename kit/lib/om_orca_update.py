@@ -509,7 +509,7 @@ def inventory(root):
 
 def service():
     required = ('ActiveState', 'MainPID', 'InvocationID', 'ControlGroup')
-    fields = [*required, 'KillMode']
+    fields = [*required, 'KillMode', 'Result']
     rc, out = _probe_capture(['systemctl', 'show', 'orca-serve.service', *['-p' + f for f in fields]])
     props = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
     if rc or any(f not in props for f in required):
@@ -1484,8 +1484,15 @@ def stop():
     """Orca stopped, verified. A start that failed (the start guard refused, acceptance timed out) leaves the
     unit 'failed' with nothing running, which `systemctl stop` does not change: when no main process and no
     live process remain, its failed state is reset, so a rollback or recovery can go on (2026-10-06: a live
-    update stayed rollback-failed on exactly this)."""
+    update stayed rollback-failed on exactly this).
+
+    The first stop of an update (its mark is used up here, so no later stop sees it) refuses an Orca that hung
+    until systemd ended it by force: that is no clean stop. It refuses before the reset, which would clear the
+    reason and belongs to the way back. The way back, the final stop and recovery accept a forced end, or a
+    hanging new release could never be left (#212)."""
     import om_orca_window
+    attempt = _STOP_ATTEMPT.get()
+    first = isinstance(attempt, dict) and attempt.pop('first', False) is True
     drain = om_orca_window.drain_stop_port()
     grant = om_orca_window.lifecycle()
     # A rollback can find the replacement already down and still need to clear its failed state.
@@ -1494,6 +1501,9 @@ def stop():
         runner = _run_checked if drain else checked_command
         effect = om_orca_window.unit('stop', runner=runner, observe=service, timeout=90)
     props = service()
+    if first and props['ActiveState'] == 'failed' and props.get('Result') == 'timeout':
+        # `systemctl stop` itself reports success here.
+        raise ValueError('Orca did not stop in time and systemd ended it by force; the update does not go on.')
     if props['ActiveState'] == 'failed' and props['MainPID'] == '0' and not _live_processes(props):
         checked_command(['systemctl', 'reset-failed', 'orca-serve.service'], timeout=30)
     stopped()
@@ -2125,7 +2135,7 @@ def _transaction(make_report, drained, allow_pending, boundary):
         # The final read before the stop: an owner-authorized window records what this stop ends.
         budget = pre_stop_budget()
         saved = False
-        token = _STOP_ATTEMPT.set({'journal': j, 'attempted': False, 'previous': previous_journal})
+        token = _STOP_ATTEMPT.set({'journal': j, 'attempted': False, 'previous': previous_journal, 'first': True})
         try:
             save(j, 'stopping')
             saved = True

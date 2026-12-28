@@ -5,7 +5,8 @@ The stand-in is called orca-serve.service, because stop() names that unit. It ta
 kit/templates/orca-serve.service, with a short time limit. It is never a real Orca: this refuses to run outside
 a GitHub runner, or where such a unit already exists.
 
-Real: systemd, systemctl and om_orca_update.stop() with its command check, state reads, reset and final proof.
+Real: systemd, systemctl and the first stop of an update in om_orca_update, with its command check, state reads,
+reset, final proof and refusal of a forced end.
 Replaced: the sealed Orca window around the stop, and the place of the profile database.
 """
 from __future__ import annotations
@@ -106,10 +107,20 @@ def trial(mode: str, folder: pathlib.Path) -> dict:
     try:
         with (patch.object(om_orca_window, 'unit', unit),
               patch.object(om_orca_proc, 'profile_database_paths', lambda: [folder / 'profile-state.db'])):
-            update.stop()
-        seen['stop'] = 'accepted'
+            token = update._STOP_ATTEMPT.set({'first': True})       # as an update marks its first stop
+            try:
+                try:
+                    update.stop()
+                    seen['stop'] = 'accepted'
+                except ValueError as error:
+                    seen['stop'] = 'refused: ' + str(error)
+                first = dict(seen)
+                update.stop()                                       # the stop on the way back
+                seen.update(first, way_back='accepted')
+            finally:
+                update._STOP_ATTEMPT.reset(token)
     except ValueError as error:
-        seen['stop'] = 'refused: ' + str(error)
+        seen['way_back'] = 'refused: ' + str(error)
     seen.update(after=facts(), agent_alive=alive(agent))
     if seen['agent_alive']:
         os.kill(agent, signal.SIGKILL)
@@ -119,8 +130,7 @@ def trial(mode: str, folder: pathlib.Path) -> dict:
 
 
 def problems(results: dict) -> list[str]:
-    """What differs from the facts OS relies on. What stop() makes of a forced end is printed, not required yet:
-    today it accepts it, which is the fault of #212."""
+    """What differs from the facts OS relies on. A forced end must refuse the update (#212)."""
     ended = {'stops': ('inactive', 'success'), 'hangs': ('failed', 'timeout')}
     found = []
     for mode, expected in ended.items():
@@ -134,6 +144,9 @@ def problems(results: dict) -> list[str]:
             found.append(mode + ': the agent did not survive')
     if results['stops']['stop'] != 'accepted':
         found.append('stops: a clean stop was refused')
+    if 'did not stop in time' not in results['hangs']['stop']:
+        found.append('hangs: an update would go on after a forced end')
+    found += [mode + ': the way back was refused' for mode in ended if results[mode]['way_back'] != 'accepted']
     return found
 
 
