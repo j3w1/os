@@ -963,7 +963,13 @@ class CommandTreeTests(unittest.TestCase):
                 rows = [line for line in tree.splitlines() if line.startswith(f'| `{spec.name}` | ')]
                 self.assertEqual(len(rows), 1)
                 row, = rows
-                self.assertIn(spec.summary.rstrip('.').replace('|', r'\|'), row)
+                expected_summary = spec.rendered('summary', public_defaults=True).rstrip('.').replace('|', r'\|')
+                self.assertIn(expected_summary, row)
+                if spec.path == ('tasks', 'afk'):
+                    tampered = row.replace('the owner', 'wrong owner', 1)
+                    self.assertNotEqual(tampered, row)
+                    with self.assertRaises(AssertionError):
+                        self.assertIn(expected_summary, tampered)
                 arguments = cli.help_data(spec.path, spec, spec.roles[0])['arguments']
                 for arg in arguments:
                     if arg['choices']:

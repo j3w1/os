@@ -14,6 +14,7 @@ phrases stay at the mutation site; the table only describes them.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 DEV = 'dev'
 PINS_UNAVAILABLE = 'Publishing tool versions is not set up yet; it comes with a pull request in part 6.'
@@ -1879,17 +1880,61 @@ HELP_PLACEHOLDERS = ('{owner}', '{linux_user}', '{github_user}', '{home}', '{dom
 
 def public_help_values(*, example_domain=None) -> dict:
     import om_settings
-    defaults = om_settings.fallback_values()
-    domain = example_domain if example_domain is not None else next(
-        setting.default for setting in om_settings.SETTINGS if not setting.section and setting.key == 'domain'
-    )
+    defaults = om_settings.public_example_values()
+    domain = example_domain if example_domain is not None else defaults['domain']
     return {
-        'owner': str(defaults['owner_name']),
+        'owner': 'the owner',
         'linux_user': str(defaults['linux_user']),
         'github_user': str(defaults['github_user']),
         'home': str(defaults['home']),
         'domain': str(domain),
     }
+
+
+def _render_public_help_text(text: str, values: dict) -> str:
+    """Render help placeholders for public guides: 'the owner' in prose, example values in code/commands."""
+    stripped = text.lstrip()
+    is_command = stripped.startswith(('omctl ', 'sudo omctl '))
+    home_val = values['home'] if stripped.startswith('sudo ') else '~'
+    if is_command:
+        for key, val in (
+            ('owner', values['owner']),
+            ('linux_user', values['linux_user']),
+            ('github_user', values['github_user']),
+            ('home', home_val),
+            ('domain', values['domain']),
+        ):
+            token = '{' + key + '}'
+            if token in text:
+                text = text.replace(token, val)
+        return text
+    parts = re.split(r'(`[^`\n]*`)', text)
+    out = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            for key, val in (
+                ('owner', values['owner']),
+                ('linux_user', values['linux_user']),
+                ('github_user', values['github_user']),
+                ('home', values['home']),
+                ('domain', values['domain']),
+            ):
+                token = '{' + key + '}'
+                if token in part:
+                    part = part.replace(token, val)
+        else:
+            part = part.replace('earlier {owner} answers', 'earlier owner answers')
+            part = part.replace('the {linux_user} profile', 'the owner profile')
+            part = part.replace('under GitHub account {github_user}', "under the owner's GitHub account")
+            if idx == 0 and part.startswith('{owner}'):
+                part = 'The owner' + part[len('{owner}'):]
+            part = part.replace('{owner}', values['owner'])
+            part = part.replace('{linux_user}', 'the owner')
+            part = part.replace('{github_user}', values['github_user'])
+            part = part.replace('{home}', home_val)
+            part = part.replace('{domain}', values['domain'])
+        out.append(part)
+    return ''.join(out)
 
 
 def _help_values(*, example_domain=None, public_defaults=False) -> dict:
@@ -1918,6 +1963,8 @@ def render_help_text(text: str, *, example_domain=None, public_defaults=False) -
     if not isinstance(text, str) or '{' not in text:
         return text
     values = _help_values(example_domain=example_domain, public_defaults=public_defaults)
+    if public_defaults:
+        return _render_public_help_text(text, values)
     for key, val in values.items():
         token = '{' + key + '}'
         if token in text:
