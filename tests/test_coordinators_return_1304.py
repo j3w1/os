@@ -18,6 +18,7 @@ import support  # noqa: E402,F401  (the suite's guard comes before any kit modul
 import om_admin  # noqa: E402
 import om_admin_fam_pod as pod  # noqa: E402
 import om_coordinator_launch as cl  # noqa: E402
+import om_core as c  # noqa: E402
 import om_orca_maintenance as maintenance  # noqa: E402
 import om_orca_restart as restart  # noqa: E402
 import om_pod_reads as pod_reads  # noqa: E402
@@ -418,23 +419,23 @@ class SharedNameWaitTests(CoordinatorDesk):
                         worktree=str(self.home / 'worktrees' / project / name), opened='2026-12-20T00:00:00Z',
                         assignment_records=[], events=[])
 
-        mine = dict(row('issue-1166', 'j3w1/os', RUN), worktree=str(self.worktree), target='train')
+        mine = dict(row('issue-1166', f'{c.GITHUB_USER}/os', RUN), worktree=str(self.worktree), target='train')
         wait = lambda name, kind, value: dict(objective=name, type=kind, value=value, at=1764900000)
         return json.dumps(dict(
             schema='pod-objectives/v1', coordinator_refusals=[],
-            objectives=[mine, row('issue-7', 'j3w1/pod', 'run_000000000007'), row('issue-7', 'j3w1/theme', 'run_000000000008'),
-                        row('issue-8', 'j3w1/os', 'run_000000000009'), *broken],
+            objectives=[mine, row('issue-7', f'{c.GITHUB_USER}/pod', 'run_000000000007'), row('issue-7', f'{c.GITHUB_USER}/theme', 'run_000000000008'),
+                        row('issue-8', f'{c.GITHUB_USER}/os', 'run_000000000009'), *broken],
             waits=[wait('issue-7', 'parked', 'later'), wait('issue-8', 'issue', '#9')]))
 
     def test_a_wait_in_doubt_holds_its_own_name_and_no_other_coordinator(self):
         import om_resume_stopped as stopped
 
-        unreadable = {'objective': 'issue-5', 'repository': 'j3w1--theme', 'problem': 'log_unreadable'}
+        unreadable = {'objective': 'issue-5', 'repository': f'{c.GITHUB_USER.lower()}--theme', 'problem': 'log_unreadable'}
         for broken in ((), (unreadable,)):
             with self.subTest(broken=len(broken)):
                 self.setUp()
                 rows = pod_reads.objectives(0, self.listing(*broken))
-                env = types.SimpleNamespace(repo_slug='j3w1/os', now=1)
+                env = types.SimpleNamespace(repo_slug=f'{c.GITHUB_USER}/os', now=1)
                 states = [stopped._evaluate_waits(row, env, {9: {'state': 'OPEN'}}, {}) for row in rows if not row.problem]
                 self.assertEqual(states, [('no_waits', None), ('unknown', 'unknown_waits'), ('unknown', 'unknown_waits'),
                                           ('unmet', 'wait:issue:#9')])
@@ -447,7 +448,7 @@ class SharedNameWaitTests(CoordinatorDesk):
         whole = json.loads(self.listing())
         first = whole['waits'][0]
         for change in (dict(waits=None), dict(waits=[dict(first, objective='issue-unlisted')]), dict(schema='other'),
-                       dict(waits=[dict(first, repository='j3w1/os')]), dict(waits=[dict(first, repository=None)])):
+                       dict(waits=[dict(first, repository=f'{c.GITHUB_USER}/os')]), dict(waits=[dict(first, repository=None)])):
             with self.subTest(change=list(change)), self.assertRaises(pod_reads.Problem):
                 pod_reads.objectives(0, json.dumps(dict(whole, **change)))
 
@@ -483,7 +484,7 @@ class FourAtOnceTests(CoordinatorDesk):
     """R1.9: at most four coordinators at once, each with its own guard. One failed seat never stops the others."""
 
     def rows(self, count):
-        self.desk.rows = [pod_reads.Row(f'issue-{n}', 'j3w1/os', worktree=f'{self.worktree}-{n}',
+        self.desk.rows = [pod_reads.Row(f'issue-{n}', f'{c.GITHUB_USER}/os', worktree=f'{self.worktree}-{n}',
                                         branch=f'orca/issue-{n}', run=f'run_seat{n:04d}') for n in range(count)]
 
     def test_four_run_at_once_with_their_own_guards_and_a_failure_stops_none(self):
