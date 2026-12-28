@@ -4286,14 +4286,14 @@ class DrainCardTests(CardCase):
         card1, names1, census1 = make_near_limit_card('ok')
         order = []
         orig_publish = om.publish_drain_list
-        orig_claim = self.requests.claim_card
+        orig_claim = owner_requests.Requests.claim_card
 
         def tracked_publish(*pargs, **pkwargs):
             order.append('publish')
             return orig_publish(*pargs, **pkwargs)
 
-        def tracked_claim(*cargs, **ckwargs):
-            result = orig_claim(*cargs, **ckwargs)
+        def tracked_claim(req_self, *cargs, **ckwargs):
+            result = orig_claim(req_self, *cargs, **ckwargs)
             order.append('claim_returned')
             return result
 
@@ -4307,10 +4307,10 @@ class DrainCardTests(CardCase):
 
         with (patch.object(om, 'restart_card_facts', side_effect=once_facts),
               patch.object(om, 'publish_drain_list', side_effect=tracked_publish),
-              patch.object(self.requests, 'claim_card', side_effect=tracked_claim)):
-            sent1, _ = self._deliver_card_via_relay(card1)
+              patch.object(owner_requests.Requests, 'claim_card', tracked_claim)):
+            sent1, row1 = self._deliver_card_via_relay(card1)
         self.assertEqual(fact_calls[0], 1)
-        self.assertEqual(order, ['publish', 'claim_returned'])
+        self.assertEqual(order, ['publish', 'claim_returned'], row1.get('delivery'))
         self.assertEqual(len(sent1), 1)
         self.assertIn('All names: Workboard', sent1[0]['body'])
         self.assertIn('1.4.250', sent1[0]['body'])
@@ -4323,18 +4323,20 @@ class DrainCardTests(CardCase):
         # Part 2: if publishing the drain list fails, claim refuses/closes the card and sends nothing.
         card2, _, _ = make_near_limit_card('fail')
         with (patch.object(om, 'restart_card_facts', return_value=dict(facts)),
-              patch.object(om, 'publish_drain_list', side_effect=OSError('disk full'))):
-            sent2, row2 = self._deliver_card_via_relay(card2)
-        self.assertEqual(sent2, [])
+              patch.object(om, 'publish_drain_list', side_effect=OSError('disk full')),
+              self.assertRaisesRegex(adm.Refusal, 'No DRAINED card was sent')):
+            self.as_relay({'v': 1, 'op': 'owner.card.claim', 'id': card2})
+        row2 = self.requests.get(card2)
         self.assertEqual(row2['state'], 'closed')
         self.assertEqual(row2['card']['status'], 'refused')
 
         # Part 3: unreadable restart_facts does not stop the card; it is measured and sent without them.
-        card3, _, _ = make_near_limit_card('unreadable')
+        card3, names3, _ = make_near_limit_card('unreadable')
         with patch.object(om, 'restart_card_facts', side_effect=OSError('facts unreadable')):
             sent3, _ = self._deliver_card_via_relay(card3)
         self.assertEqual(len(sent3), 1)
         self.assertIn('<blockquote expandable>', sent3[0]['body'])
+        self.assertIn(names3[-1], sent3[0]['body'])
         self.assertNotIn('All names: Workboard', sent3[0]['body'])
         self.assertIsNone(om.read_drain_list(owner_requests.workboard_card_id(card3), directory=self.drain_list_dir))
 
