@@ -192,7 +192,7 @@ class SecondOwnerContainerTrialTests(unittest.TestCase):
         def fake_dexec(cmd, *, check=True, timeout=300):
             if cmd[:1] == ['sha256sum']:
                 return subprocess.CompletedProcess(cmd, 0, stdout=sha_calls.pop(0), stderr='')
-            if cmd[:2] == ['test', '!']:
+            if cmd[:2] == ['bash', '-c'] and 'test ! -L' in cmd[2]:
                 return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
             if cmd[:1] == ['bash']:
                 return subprocess.CompletedProcess(cmd, 1, stdout='', stderr='owner_name differs from the built-in value')
