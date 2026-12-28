@@ -1,23 +1,32 @@
-# OS
+# j3w1/os
 
-OS is a kit for running a development server where people and coding agents work on the same projects.
-Its `omctl` command and web interface let you manage worktrees, follow tasks and open temporary previews.
+`j3w1/os` is an operating model for software delivery: you and your coding agents, working on your own Arch Linux server. It is not an operating system. It asks you before the big decisions.
 
-## Current state
+Full guide: [j3w1.github.io/os](https://j3w1.github.io/os/)
 
-OS runs on one server. **Fresh installation is not ready yet**, and the public test suite has yet to pass on GitHub.
-The examples contain invented hostnames, addresses and account identifiers. Review them before using any configuration.
+## How it works
 
-## What it needs
+1. **Ask** — you write what you want.
+2. **Build** — an agent makes the change in its own worktree.
+3. **Check** — another agent reviews it, and GitHub runs the tests.
+4. **Go live** — you install the release on your server.
 
-The current setup uses Arch Linux, Tailscale for private access and Orca for agent sessions.
-Public previews also need a separate [gateway](https://github.com/j3w1/ce-edge).
-See the [command reference](docs/reference/COMMANDS.md) and [security model](docs/secure/SECURITY.md).
+You get back a change reviewed by an agent that did not write it, green tests, and a record of what you asked and who decided.
 
-## Changes
+## Is it for you?
 
-Work on a branch from `main`. Open a pull request explaining the problem, the change and how to check it.
-Changes need independent review and passing GitHub checks. GitHub runs the full suite on `main`.
+- **Yes**, if the server is yours alone, runs Arch Linux, and agents may have your rights on it.
+- **No**, if you want an operating system (this is not one), or people who do not trust each other share the machine.
 
-Report vulnerabilities [privately](SECURITY.md). OS uses the [MIT license](LICENSE).
-[Third-party notices](NOTICE.md) cover the bundled components.
+## Not ready yet
+
+**Installing on a fresh machine is not ready yet.** Setup changes packages, services, remote login and the firewall. Read the [rebuild guide](docs/build/REBUILD.md) first.
+
+## Links
+
+- [Documentation site](https://j3w1.github.io/os/)
+- [Command reference](docs/reference/COMMANDS.md)
+- [Security model](docs/secure/SECURITY.md)
+- [Rebuild guide](docs/build/REBUILD.md)
+- [Report vulnerabilities privately](SECURITY.md)
+- [MIT license](LICENSE) and [third-party notices](NOTICE.md)
