@@ -324,11 +324,15 @@ def fingerprint() -> dict:
              'om-hermes-broker@.service': templates / 'om-hermes-broker@.service', 'hermes.json': hp.SETTINGS}
     if os.path.lexists(hp.ADMIN_STATE):
         paths['admin-mode.json'] = hp.ADMIN_STATE      # activating or changing the mode needs a new probe
+    import om_settings as _settings
     out = {}
     for key, path in paths.items():
         try:
-            out[key] = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
+            raw = path.read_bytes()
+            if key == 'om-hermes-broker@.service':
+                raw = _settings.render_unit_template(raw.decode('utf-8')).encode('utf-8')
+            out[key] = hashlib.sha256(raw).hexdigest()
+        except (OSError, UnicodeDecodeError, ValueError):
             out[key] = None
     return out
 

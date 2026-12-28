@@ -91,6 +91,10 @@ def _unit_template():
     return _settings.render_unit_template((pathlib.Path(__file__).resolve().parents[1]/'templates/orca-serve.service').read_text())
 
 
+def unit_text():
+    return _unit_template()
+
+
 def expected_generation(cfg=None):
     """The generation this tree would write for `cfg` (default: the installed config)."""
     wanted=orca_dropins(config() if cfg is None else cfg,HOME)

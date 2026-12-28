@@ -917,30 +917,46 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'Unreplaced template mark'):
             settings.render_unit_template('User=@LINUX_USER@\nX=@UNKNOWN_MARK@\n')
 
-        # Missing or unsafe systemd values (% or whitespace or newline) refuse.
+        # Missing or unsafe systemd values (% or whitespace or quotes/backslash/control chars) refuse.
         for bad_patch in (
             {'linux_user': ''},
             {'linux_user': 'al ex'},
             {'linux_user': 'alex%n'},
             {'home': '/home/al ex'},
             {'home': '/home/alex%n'},
+            {'home': '/home/alex"q'},
+            {'home': '/home/alex\\x'},
+            {'home': '/home/alex\x07'},
             {'home': '/root'},
             {'owner_name': ''},
             {'owner_name': 'Alex%n'},
             {'owner_name': 'Alex\nExecStart=/bin/sh'},
+            {'owner_name': 'Alex\x07'},
         ):
             with self.subTest(bad_patch=bad_patch):
                 bad_snap = dict(settings.core_snapshot(), **bad_patch)
                 with self.assertRaises(ValueError):
                     settings.render_unit_template('User=@LINUX_USER@\nHOME=@HOME@\nDesc=@OWNER_NAME@\n', settings=bad_snap)
 
-        # configure_units() refuses before the first managed_write if any template fails rendering.
+        # Hermes boundary fingerprint hashes the rendered om-hermes-broker@.service text.
+        import om_hermes
+        with patch.object(om_hermes, 'INSTALLED', support.ROOT / 'kit'):
+            fp_default = om_hermes.fingerprint()['om-hermes-broker@.service']
+            self.assertEqual(fp_default, f020b990_digests['om-hermes-broker@.service'])
+            with patch.object(settings, 'core_snapshot', return_value=alt):
+                fp_alt = om_hermes.fingerprint()['om-hermes-broker@.service']
+                self.assertIsNotNone(fp_alt)
+                self.assertNotEqual(fp_alt, fp_default)
+            bad_fp_snap = dict(settings.core_snapshot(), home='/home/alex%n')
+            with patch.object(settings, 'core_snapshot', return_value=bad_fp_snap):
+                self.assertIsNone(om_hermes.fingerprint()['om-hermes-broker@.service'])
+
+        # configure_units() refuses before the first managed_write if any template (even a later group) fails.
         writes = []
-        bad_snap = dict(settings.core_snapshot(), linux_user='alex%n')
         with patch.object(install, 'DEST', support.ROOT / 'kit'), \
-                patch.object(settings, 'core_snapshot', return_value=bad_snap), \
+                patch.object(install, 'hermes_documents', side_effect=ValueError('Unreplaced template mark(s): @BAD@')), \
                 patch.object(install, 'managed_write', side_effect=lambda *a, **k: writes.append(a)):
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, r'Unreplaced template mark'):
                 install.configure_units()
         self.assertEqual(writes, [])
 

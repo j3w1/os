@@ -518,17 +518,25 @@ def render_unit_template(
         raise ValueError('linux_user: unsafe character for systemd unit template')
     if _UNIT_UNSAFE_RE.search(home_path):
         raise ValueError('home: unsafe character for systemd unit template')
-    if any(ch in owner_name for ch in ('%', '\n', '\r', '\x00')):
+    if re.search(r'[%\x00-\x1f\x7f]', owner_name):
         raise ValueError('owner_name: unsafe character for systemd unit template')
     values = {
         '@LINUX_USER@': linux_user,
         '@HOME@': home_path,
         '@OWNER_NAME@': owner_name,
     }
-    out = text
-    for mark in TEMPLATE_MARKS:
-        out = out.replace(mark, values[mark])
-    leftover = [m.group(0) for m in _TEMPLATE_MARK_RE.finditer(out) if m.group(0) not in allow_remaining]
+    leftover: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        mark = match.group(0)
+        if mark in values:
+            return values[mark]
+        if mark in allow_remaining:
+            return mark
+        leftover.append(mark)
+        return mark
+
+    out = _TEMPLATE_MARK_RE.sub(_replace, text)
     if leftover:
         raise ValueError('Unreplaced template mark(s): ' + ', '.join(sorted(set(leftover))))
     return out

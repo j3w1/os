@@ -41,7 +41,9 @@ def tearDownModule():
 
 
 def unit_lines(name):
-    return [l for l in (ROOT / 'kit/templates' / name).read_text().splitlines() if l and not l.startswith('#')]
+    import om_settings
+    rendered = om_settings.render_unit_template((ROOT / 'kit/templates' / name).read_text())
+    return [l for l in rendered.splitlines() if l and not l.startswith('#')]
 
 
 class PinTests(unittest.TestCase):
