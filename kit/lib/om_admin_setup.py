@@ -215,8 +215,17 @@ def derive_owner() -> dict:
     token = None
     if status != 200 or not isinstance(value, dict) or type(value.get('id')) is not int:
         raise Skip('GitHub did not answer who the gh login is (HTTP ' + str(status) + ').')
-    if value.get('login') != c.OWNER:
-        raise Skip('The gh login is ' + str(value.get('login')) + ', not ' + c.OWNER + '; setup binds only the owner.')
+    login = value.get('login')
+    if login != c.GITHUB_USER:
+        if isinstance(login, str) and login.casefold() == c.GITHUB_USER.casefold():
+            raise Skip(
+                f'The gh login is {login}, not {c.GITHUB_USER} '
+                f'(exact case required; update github_user in settings to {login}).'
+            )
+        raise Skip(
+            'The gh login is ' + str(login) + ', not ' + c.GITHUB_USER
+            + '; setup binds only the configured GitHub account.'
+        )
     return {'login': value['login'], 'github_id': value['id']}
 
 

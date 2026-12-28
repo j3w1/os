@@ -750,8 +750,8 @@ class AuthRegistryGithubUserTests(unittest.TestCase):
         import importlib
         import om_core as core
 
-        with patch.object(core, 'OWNER', 'alex'), patch.object(core, 'GITHUB_USER', 'alex-dev'):
-            try:
+        try:
+            with patch.object(core, 'OWNER', 'alex'), patch.object(core, 'GITHUB_USER', 'alex-dev'):
                 reloaded = importlib.reload(reg)
                 self.assertEqual(reloaded.GITHUB_OWNER, 'alex-dev')
                 gh_provider = reloaded.by_id('github')
@@ -776,8 +776,8 @@ class AuthRegistryGithubUserTests(unittest.TestCase):
                         patch('pwd.getpwnam', return_value=SimpleNamespace(pw_uid=1234)) as pwnam:
                     self.assertEqual(reloaded._file_owner_uid(), 1234)
                 pwnam.assert_called_once_with('alex')
-            finally:
-                importlib.reload(reg)
+        finally:
+            importlib.reload(reg)
 
 
 if __name__ == '__main__':
