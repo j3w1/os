@@ -3613,34 +3613,62 @@ def _exiting_group_is_unrelated(path, pid, start_ticks, *, budget, session, sess
 def _process_all_uids_foreign(path, owner_uid, *, budget) -> bool:
     """True only when /proc/PID/status proves real, effective, saved and fs UID all differ from owner_uid."""
     try:
-        raw = budget.call((path / 'status').read_text)
-    except OSError:
+        raw = budget.call(_read_bounded_proc_text, path / 'status', _CONTAINER_STATUS_MAX_BYTES, strict_ascii=False)
+    except (OSError, ValueError, UnicodeDecodeError):
         return False
     for line in raw.splitlines():
-        if line.startswith('Uid:'):
-            parts = line.split()[1:]
-            if len(parts) != 4:
+        parts = line.split()
+        if parts and parts[0] == 'Uid:':
+            if len(parts) != 5 or not all(part.isascii() and part.isdigit() for part in parts[1:]):
                 return False
-            try:
-                uids = [int(part) for part in parts]
-            except ValueError:
-                return False
-            return all(uid != owner_uid for uid in uids)
+            return all(int(part) != owner_uid for part in parts[1:])
+    return False
+
+
+def _lineage_proven_foreign(pid, owner_uid, *, recorded_pid, proc, budget) -> bool:
+    """Walk every ancestor up to PID 1; True only if every step is live, readable, not recorded_pid, and all-UID foreign."""
+    try:
+        cur = budget.call(process_stat, int(pid), proc=proc)['parent']
+    except (OSError, ValueError, RecordError):
+        return False
+    seen = {int(pid)}
+    for _ in range(64):
+        if cur == 1:
+            return True
+        if cur <= 0 or cur in seen:
+            return False
+        if recorded_pid is not None and cur == recorded_pid:
+            return False
+        seen.add(cur)
+        ancestor_path = proc / str(cur)
+        if not _process_all_uids_foreign(ancestor_path, owner_uid, budget=budget):
+            return False
+        try:
+            cur = budget.call(process_stat, cur, proc=proc)['parent']
+        except (OSError, ValueError, RecordError):
+            return False
     return False
 
 
 def _provably_foreign_process(path, pid, start_ticks, owner_uid, *, recorded_pid, proc, budget) -> bool:
-    """True only when the same live process (by start_ticks) is all-UID foreign and not a descendant of the seat."""
+    """True only when the exact live process (verified before and after by start_ticks) and its lineage to PID 1 are foreign."""
     if pid == recorded_pid:
         return False
-    current = budget.call(_rebind_live_process, pid, proc=proc)
-    if current is None or current['start_ticks'] != start_ticks:
+    try:
+        before = budget.call(_rebind_live_process, pid, proc=proc)
+    except (OSError, ValueError, RecordError):
+        return False
+    if before is None or before['start_ticks'] != start_ticks:
         return False
     if not _process_all_uids_foreign(path, owner_uid, budget=budget):
         return False
-    if recorded_pid is not None and budget.call(descendant, pid, recorded_pid, proc=proc):
+    if not _lineage_proven_foreign(pid, owner_uid, recorded_pid=recorded_pid, proc=proc, budget=budget):
         return False
-    return True
+    try:
+        after = budget.call(_rebind_live_process, pid, proc=proc)
+    except (OSError, ValueError, RecordError):
+        return False
+    return after is not None and after['start_ticks'] == start_ticks
 
 
 def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
@@ -4755,7 +4783,7 @@ def _standing_census_retry_limit(error, *, is_owner: bool, exiting_slept: bool) 
     is_permission = (isinstance(error, PermissionError)
                      or isinstance(getattr(error, '__context__', None), PermissionError))
     if is_permission or (isinstance(census, str) and census.endswith(' cause=permission_denied')):
-        return _STANDING_CENSUS_RETRIES if is_owner else 1
+        return _STANDING_CENSUS_RETRIES if is_owner else 0
     if isinstance(census, str):
         if census.endswith((' cause=malformed', ' cause=identity_changed', ' cause=timeout')):
             return 0
