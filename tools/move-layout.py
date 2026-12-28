@@ -83,7 +83,9 @@ RELEASE_STATE = (
 ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
 
 
-def run(*args, read=False, check=True):
+def run(*args, read=False, check=True, status=False):
+    if status:
+        return subprocess.run(args, env=ENV, cwd='/', check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     return subprocess.run(args, env=ENV, cwd='/', check=check, text=True, stdout=subprocess.PIPE if read else None).stdout
 
 
@@ -127,10 +129,11 @@ def _same_entry(entry_id, dev, ino, parent_dev, boot_changed):
     return entry_id is not None and entry_id == ((parent_dev, ino) if boot_changed else (dev, ino))
 
 def _etc_needs_update():
-    res = subprocess.run(['systemd-analyze', 'condition', 'ConditionNeedsUpdate=/etc'],
-                         env=ENV, cwd='/', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    require(res.returncode in (0, 1), f'Cannot check ConditionNeedsUpdate=/etc (exit {res.returncode}).')
-    return res.returncode == 0
+    rc = run('systemd-analyze', 'condition', 'ConditionNeedsUpdate=/etc', status=True)
+    if isinstance(rc, int):
+        require(rc in (0, 1), f'Cannot check ConditionNeedsUpdate=/etc (exit {rc}).')
+        return rc == 0
+    return False
 
 def _tmpfiles_dirs(conf_paths, roots):
     dirs, rset = set(), {Path(r) for r in roots}
@@ -1864,10 +1867,10 @@ def back(state):
         _rmdir_tmpfiles(state['om_tmpfiles_dirs'])
     if 'stop' in attempted:
         if boot_changed:
-            ce_tmpf = [p for p in state.get('originals', ())
-                       if Path(p).parent == TMPFILES and p.endswith('.conf') and exists(Path(p))]
-            if ce_tmpf:
-                run('systemd-tmpfiles', '--create', *ce_tmpf)
+            tmpfiles = [p for p in state.get('originals', ())
+                        if Path(p).parent == TMPFILES and p.endswith('.conf') and exists(Path(p))]
+            if tmpfiles:
+                run('systemd-tmpfiles', '--create', *tmpfiles)
         _enable_with_kept(state['enabled'], state.get('keep_enabled', ()))
         control('start', state['active'])
         if 'download_mount' in state:
