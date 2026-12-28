@@ -1351,7 +1351,8 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
             text = om_machine_update.render_only_plan(root, role, a.only)
             print(text)
             return 1 if text.startswith('Cannot look up') else 0
-        from om_core import DEV_HOST, require_host
+        from om_core import DEV_HOST
+        from om_install import require_host
         require_host(DEV_HOST)
         if root != INSTALLED and record.get('origin') == 'github-release':
             import om_release

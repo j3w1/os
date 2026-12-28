@@ -6,6 +6,7 @@ of the exchange ran. Recovery only moves forward to the recorded prior.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import fnmatch
 import hashlib
@@ -22,6 +23,11 @@ import time
 # even when the exact prior at INSTALLED predates the lane command entirely.
 if __name__ == '__main__':
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import om_settings
+
+if __name__ == '__main__':
+    om_settings.activate_return_snapshot()
 
 from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, VAR,
                      atomic, fsync_directory, iso_now)
@@ -190,8 +196,15 @@ def identity(root):
 
 
 def _host_report():
-    done = subprocess.run([sys.executable, '-I', str(INSTALLED / 'bin/omctl'),
-                           'host', 'check', '--json', '--full', '--auth'],
+    argv = [sys.executable, '-I']
+    if om_settings._RETURN_SNAPSHOT is not None:
+        # This isolated probe starts another interpreter. Bootstrap only the settings
+        # reader from the retained runner, then run the installed kit's own checks.
+        argv.extend(['-c', 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); '
+                     'import om_settings; sys.path.pop(0); om_settings.activate_return_snapshot(); '
+                     'sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")',
+                     str(pathlib.Path(__file__).resolve().parent)])
+    done = subprocess.run([*argv, str(INSTALLED / 'bin/omctl'), 'host', 'check', '--json', '--full', '--auth'],
                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
     if done.returncode not in (0, 1, 2) or len(done.stdout) > 1048576:
         raise Unreadable('host_report_unreadable')
@@ -406,6 +419,7 @@ def prepare(tx):
               'checks': {}, 'reason': '', 'restore': None}
     try:
         record['unit_baseline'] = _prepare_units()
+        record['settings_snapshot'] = om_settings.core_snapshot()
     except Unreadable as error:
         _hold(record, str(error))
     try:
@@ -428,6 +442,7 @@ def prepare(tx):
         if str(error) != 'lane_record_bound':
             raise
         record.pop('unit_baseline', None)
+        record.pop('settings_snapshot', None)
         _hold(record, 'lane_record_bound')
     return record, before
 
@@ -470,11 +485,18 @@ def _transaction(record):
     return tx
 
 
-def _kit_backed_units():
+def _kit_backed_units(record=None):
     import om_release
     # The plan uses the installer's own document renderers and unit inventory.
     # No unit-name list is copied here. A new rendered unit is covered automatically.
-    documents = om_release.generated_documents('dev')
+    try:
+        documents = om_release.generated_documents('dev')
+    except ValueError:
+        # SettingsError is a ValueError, as are the template validators' refusals.
+        before = (record or {}).get('unit_baseline')
+        if not isinstance(before, dict):
+            raise
+        return set(before.get('inventory') or before.get('states', ()))
     units = set()
     for path, text in documents.items():
         path = pathlib.PurePosixPath(path)
@@ -592,11 +614,12 @@ def _prepare_units():
         raise Unreadable('boot_id_unreadable') from None
     start = time.monotonic_ns() // 1000
     try:
-        units = _observed_units(_kit_backed_units())
+        inventory = _kit_backed_units()
+        units = _observed_units(inventory)
         states = {unit: _active_state(unit) for unit in units}
     except Exception:
         raise Unreadable('unit_state_unreadable') from None
-    return {'boot_id': boot_id, 'monotonic_us': start, 'states': states}
+    return {'boot_id': boot_id, 'monotonic_us': start, 'inventory': sorted(inventory), 'states': states}
 
 
 def _restore_units(record, inventory, restarted):
@@ -918,7 +941,8 @@ def _accept(record):
         return _finish(record, 'COMPLETE', '')
     tx = _transaction(record)
     try:
-        inventory = _kit_backed_units()
+        # A normal acceptance still requires the forward kit's current inventory.
+        inventory = _kit_backed_units(record) if om_settings._RETURN_SNAPSHOT is not None else _kit_backed_units()
         restarted = _restarted_kit_units(tx, inventory)
     except Unreadable as error:
         return _finish(record, 'HOLD', str(error))
@@ -1004,6 +1028,22 @@ def _accept_locked(action):
     return result
 
 
+@contextlib.contextmanager
+def _return_settings():
+    activated = om_settings.activate_return_snapshot(RECORD)
+    try:
+        yield
+    finally:
+        if activated:
+            om_settings.clear_return_snapshot()
+
+
+def _require_return_host(record):
+    from om_core import HOSTS, require_host
+    snapshot = (record or {}).get('settings_snapshot')
+    require_host(snapshot['machine_name'] if snapshot is not None else HOSTS['dev'])
+
+
 def accept(action, *, json_output=False):
     """Read/act under the existing lock, then hand recovery to one code base."""
     if os.geteuid() != 0:
@@ -1012,17 +1052,17 @@ def accept(action, *, json_output=False):
         previous = load()
         if previous is None or previous['status'] not in SETTLED | {'RESTORE'}:
             return _result(code='lane_disabled')
-    import om_release
-    from om_core import HOSTS, require_host
-    if action == 'apply':
-        require_host(HOSTS['dev'])
-    try:
-        with om_release.transaction_lock('dev'):
-            result = _accept_locked(action)
-    except (BlockingIOError, ValueError) as error:
-        if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):
-            return _result(code='lock_busy')
-        raise
+    with _return_settings():
+        import om_release
+        if action == 'apply':
+            _require_return_host(load())
+        try:
+            with om_release.transaction_lock('dev'):
+                result = _accept_locked(action)
+        except (BlockingIOError, ValueError) as error:
+            if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):
+                return _result(code='lock_busy')
+            raise
     if action == 'apply' and result['recovery'] == 'restored_unaccepted':
         return _resume_from_runner(result['record'], json_output=json_output)
     return result
@@ -1047,6 +1087,11 @@ def recover(transaction, kit=None):
     """The retained runner finishes only an observably post-exchange journal."""
     if os.geteuid() != 0:
         return _result(code='recovery_root_required')
+    with _return_settings():
+        return _recover(transaction, kit)
+
+
+def _recover(transaction, kit):
     kit = pathlib.Path(__file__).resolve().parents[1] if kit is None else pathlib.Path(kit)
     record, code = _runner_record(transaction, kit)
     if code:
@@ -1073,8 +1118,7 @@ def recover(transaction, kit=None):
     except Exception:
         return _result(record, 'recovery_runner_unreadable')
     import om_release
-    from om_core import HOSTS, require_host
-    require_host(HOSTS['dev'])
+    _require_return_host(record)
     try:
         with om_release.transaction_lock('dev'):
             current, code = _runner_record(transaction, kit)

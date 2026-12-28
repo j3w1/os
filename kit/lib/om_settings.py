@@ -1,10 +1,12 @@
 """Single table of user-defined OS settings: schema, validation, loader and example renderer."""
 from __future__ import annotations
 
-import dataclasses, errno, functools, ipaddress, json, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
+import copy, dataclasses, errno, functools, ipaddress, json, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
 from typing import Any
 
 SETTINGS_PATH = pathlib.Path('/etc/om/settings.toml')
+RETURN_RECORD = pathlib.Path('/var/lib/om/release-lane.json')
+_RETURN_SNAPSHOT: dict[str, Any] | None = None
 BROWSER_SETTINGS_PATH = pathlib.Path('/etc/om/browser.json')
 SECRETS_CATALOG_PATH = pathlib.Path('/etc/om/secrets/catalog.json')
 EXAMPLE_PATH = pathlib.Path(__file__).resolve().parents[2] / 'settings.example.toml'
@@ -158,13 +160,13 @@ def _check_value(spec: Setting, value: Any) -> str | None:
         if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
             return f'{key}: expected list of strings ({spec.form})'
         if len(set(value)) != len(value):
-            return f'{key}: contains duplicate entries'
+            return f'{key}: contains duplicate entries, remove repeated names'
         bad = next((item for item in value if not re.fullmatch(spec.pattern, item)), None)
-        return f'{key}: invalid entry {bad!r} ({spec.form})' if bad is not None else None
+        return f'{key}: invalid entry, use a {spec.form}' if bad is not None else None
     if not isinstance(value, str):
         return f'{key}: expected string ({spec.form})'
     if not value:
-        return None if spec.allow_empty else f'{key}: must not be empty ({spec.form})'
+        return None if spec.allow_empty else f'{key}: must not be empty, use {spec.form}'
     if spec.kind == 'choice':
         return None if value in spec.choices else f'{key}: must be one of {", ".join(spec.choices)}'
     if spec.kind == 'path':
@@ -172,27 +174,27 @@ def _check_value(spec: Setting, value: Any) -> str | None:
             return f'{key}: must be an absolute path without ".." or whitespace'
         if key == 'home':
             if value == '/root':
-                return f'{key}: must not be /root'
+                return f'{key}: must not be /root, use the account home directory'
             if ':' in value:
-                return f'{key}: must not contain ":"'
+                return f'{key}: must not contain ":", use the account home directory'
         return None
     if spec.kind == 'address' and not spec.pattern:
         return None if _is_ipv4(value) else f'{key}: must be a valid IPv4 address'
     if spec.pattern and not re.fullmatch(spec.pattern, value):
-        return f'{key}: invalid form ({spec.form})'
+        return f'{key}: invalid form, use {spec.form}'
     if key == 'linux_user' and value == 'root':
-        return f'{key}: must not be root'
+        return f'{key}: must not be root, choose a non-root account'
     if spec.pattern == _FQDN and len(value) > 253:
-        return f'{key}: domain name exceeds 253 characters'
+        return f'{key}: domain name exceeds 253 characters, use a shorter name'
     if key == 'preview.address' and len(value) > 189:
         return f'{key}: preview domain must leave room for a 63-character label and dot (max 189 characters)'
     if key == 'time_zone':
         try:
             zoneinfo.ZoneInfo(value)
         except zoneinfo.ZoneInfoNotFoundError:
-            return f'{key}: unknown IANA time zone {value!r}'
+            return f'{key}: unknown IANA time zone, choose a name from the system zone database'
     if key == 'backups.branch' and not _is_valid_branch(value):
-        return f'{key}: invalid git branch name'
+        return f'{key}: invalid git branch name, use a valid branch such as main'
     return None
 
 
@@ -230,8 +232,15 @@ def _default_machine() -> dict[str, Any]:
             return None
         return [l.split()[0] for l in lines[1:] if l.strip()]
 
+    def home_stat(path: str) -> os.stat_result | None:
+        try:
+            return os.lstat(path)
+        except OSError:
+            return None
+
     return {
         'user_info': user_info,
+        'home_stat': home_stat,
         'is_dir': lambda p: pathlib.Path(p).is_dir(),
         'is_block': lambda p: os.path.exists(p) and stat.S_ISBLK(os.stat(p).st_mode),
         'active_swaps': active_swaps,
@@ -252,50 +261,71 @@ def _check_step1_compatibility(data: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _check_account(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
+def _check_account(data: dict[str, Any], info: tuple[int, str] | None) -> list[str]:
     errors = _check_step1_compatibility(data)
-    user, home = data['linux_user'], data['home']
-    info = machine['user_info'](user)
     if info is None:
-        errors.append(f'linux_user: account {user!r} does not exist on this machine')
+        errors.append('linux_user: account does not exist on this machine, create the account first')
     else:
         uid, actual_home = info
         if uid == 0:
-            errors.append(f'linux_user: account {user!r} has UID 0 (root account is forbidden)')
-        if actual_home != home:
-            errors.append(f'home: {home!r} does not match {user!r} home directory {actual_home!r} on this machine')
+            errors.append('linux_user: account has UID 0, choose a non-root account')
+        if actual_home != data['home']:
+            errors.append('home: path does not match the account, set home to the Linux account home directory')
     return errors
 
 
 def _check_machine(data: dict[str, Any], machine: dict[str, Any]) -> list[str]:
-    errors = _check_account(data, machine)
+    info = machine['user_info'](data['linux_user'])
+    errors = _check_account(data, info)
+    user_uid = info[0] if info is not None else None
     home = data['home']
-    if not machine['is_dir'](home):
-        errors.append(f'home: directory {home!r} does not exist on this machine')
+    missing = ('home: directory for linux_user does not exist on this machine, '
+               'create it or set home to an existing directory')
+    if 'home_stat' in machine:
+        st = machine['home_stat'](home)
+        if st is None:
+            errors.append(missing)
+        elif stat.S_ISLNK(st.st_mode):
+            errors.append('home: must be a real directory (symlink found), replace the symlink or set home to its target')
+        elif not stat.S_ISDIR(st.st_mode):
+            errors.append(missing)
+        elif user_uid is not None and st.st_uid != user_uid:
+            errors.append(f'home: owned by uid {st.st_uid} instead of linux_user (uid {user_uid}), '
+                          'fix ownership with chown or set home to a directory owned by linux_user')
+    elif not machine['is_dir'](home):
+        errors.append(missing)
     device = data['disk']['home_device']
     if device and not machine['is_block'](device):
-        errors.append(f'disk.home_device: {device!r} is not a block device on this machine')
+        errors.append('disk.home_device: path is not a block device on this machine, '
+                      'set it to the home device or leave it empty')
     swaps = machine['active_swaps']()
     if swaps is None:
-        errors.append('disk.swap: cannot read /proc/swaps on this machine')
+        errors.append('disk.swap: cannot read /proc/swaps on this machine, restore read access')
     elif not data['disk']['swap'] and swaps:
-        errors.append(f'disk.swap: swap is false but active swap exists ({", ".join(swaps)})')
+        errors.append('disk.swap: swap is false but active swap exists, disable swap first')
     if read_domains := machine.get('catalog_domains'):
         try:
             domains = read_domains()
         except (OSError, ValueError, RecursionError):
-            errors.append('secrets.main_project: catalog domains not checked because the catalog could not be read.')
+            errors.append('secrets.main_project: catalog domains not checked because the catalog could not be read, '
+                          'restore the catalog')
         else:
             if domains is not None and domains != frozenset(vault_domains(data)):
-                errors.append('secrets.main_project: configured domains do not match the secrets catalog.')
+                errors.append('Please use the catalog project for secrets.main_project: '
+                              'configured domains do not match the secrets catalog.')
     return errors
+
+
+def _unknown_key(key: str) -> str:
+    # Quoted TOML keys can contain arbitrary text, control characters or newlines.
+    return key if re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', key) else '(invalid key name)'
 
 
 def _validate_section(table: dict[str, Any], specs: dict[str, Setting], label: str, errors: list[str]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, spec in specs.items():
         if key not in table:
-            errors.append(f'Missing setting: {spec.full_key}')
+            errors.append(f'Missing setting: {spec.full_key}, add it using settings.example.toml')
         elif (err := _check_value(spec, table[key])) is not None:
             errors.append(err)
         else:
@@ -314,8 +344,8 @@ def validate(
     if not isinstance(raw, dict):
         raise SettingsError('Settings document must be a TOML table.')
     errors: list[str] = []
-    if unknown_top := sorted(set(raw) - set(_BY_SECTION['']) - set(_SECTIONS)):
-        errors.append('Unknown settings: ' + ', '.join(unknown_top))
+    for key in sorted(set(raw) - set(_BY_SECTION['']) - set(_SECTIONS)):
+        errors.append(f'Unknown settings: {_unknown_key(key)}, remove the unknown key')
     out = _validate_section(raw, _BY_SECTION[''], '', errors)
     for section in _SECTIONS:
         if section not in raw:
@@ -323,30 +353,33 @@ def validate(
                 # Step 2a settings files drafted before these names were added retain their built-ins.
                 out[section] = {key: spec.default for key, spec in _BY_SECTION[section].items()}
             else:
-                errors.append(f'Missing section: [{section}]')
+                errors.append(f'Missing section: [{section}], add it using settings.example.toml')
         elif not isinstance(raw[section], dict):
             errors.append(f'[{section}]: expected a table')
         else:
-            if unknown := sorted(set(raw[section]) - set(_BY_SECTION[section])):
-                errors.append(f'Unknown settings in [{section}]: ' + ', '.join(unknown))
+            for key in sorted(set(raw[section]) - set(_BY_SECTION[section])):
+                errors.append(f'Unknown settings in [{section}]: {_unknown_key(key)}, remove the unknown key')
             out[section] = _validate_section(raw[section], _BY_SECTION[section], section, errors)
     if not errors and out['secrets']['main_project'] in (*_FIXED_VAULT_DOMAINS, *_RESERVED_VAULT_DOMAINS):
-        errors.append('secrets.main_project: name is reserved for another vault project.')
+        errors.append('secrets.main_project: name is reserved for another vault project, choose another name')
     if not errors:
         taken = {'dev', 'edge', 'fold', 'phone', 'machine'}
         names = [('machine_name', out['machine_name']), ('gateway.host', out['gateway']['host'])]
         names.extend(('workstations', name) for name in out['workstations'])
         for key, name in names:
             if name and name.casefold() in taken:
-                errors.append(f'{key}: duplicate or reserved name {name!r}')
+                errors.append(f'{key}: duplicate or reserved name, choose a unique name')
             taken.add(name.casefold())
     # Restore Telegram and backup requirements when those settings take effect.
     if not errors and out['gateway']['enabled']:
-        errors.extend(f'gateway.{key}: required when gateway.enabled is true'
+        errors.extend(f'gateway.{key}: required when gateway.enabled is true, set gateway.{key}'
                       for key in ('host', 'lan') if not out['gateway'][key])
     if not errors and (check_machine or check_account):
         probe = _default_machine() if machine is None else machine
-        errors.extend(_check_machine(out, probe) if check_machine else _check_account(out, probe))
+        if check_machine:
+            errors.extend(_check_machine(out, probe))
+        else:
+            errors.extend(_check_account(out, probe['user_info'](out['linux_user'])))
     if errors:
         raise SettingsError('Invalid settings:\n- ' + '\n- '.join(errors), tuple(errors))
     return out
@@ -362,43 +395,44 @@ def fallback_values() -> dict[str, Any]:
     return out
 
 
-def _read_file(path: pathlib.Path, *, allow_missing: bool, owner_uid: int | None, check_mode: bool) -> str | None:
+def _read_file(path: pathlib.Path, *, allow_missing: bool, owner_uid: int | None, check_mode: bool,
+               public: bool = True) -> str | None:
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
         if allow_missing:
             return None
-        raise SettingsError(f'{path}: file not found') from None
+        raise SettingsError(f'{path}: file not found, create it from settings.example.toml') from None
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise SettingsError(f'{path}: must not be a symlink') from None
-        raise SettingsError(f'{path}: cannot be read ({exc.strerror or type(exc).__name__})') from None
+            raise SettingsError(f'{path}: must not be a symlink, replace it with a regular file') from None
+        raise SettingsError(f'{path}: cannot be read, restore read access') from None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            raise SettingsError(f'{path}: must be a regular file')
+            raise SettingsError(f'{path}: must be a regular file, replace it with a settings file')
         if info.st_size > MAX_BYTES:
-            raise SettingsError(f'{path}: exceeds maximum size of {MAX_BYTES} bytes')
+            raise SettingsError(f'{path}: exceeds maximum size of {MAX_BYTES} bytes, remove excess text')
         if owner_uid is not None and info.st_uid != owner_uid:
-            raise SettingsError(f'{path}: must be owned by root (uid {owner_uid}, found uid {info.st_uid})')
+            raise SettingsError(f'{path}: must be owned by root, use chown root')
         if check_mode and (info.st_mode & 0o022):
-            raise SettingsError(f'{path}: must not be writable by group or others (mode {stat.S_IMODE(info.st_mode):04o})')
-        if check_mode and (info.st_mode & 0o444) != 0o444:
-            raise SettingsError(f'{path}: must be readable by owner, group and others (mode {stat.S_IMODE(info.st_mode):04o}, expected 0644)')
+            raise SettingsError(f'{path}: must not be writable by group or others, use chmod 0644')
+        if check_mode and public and (info.st_mode & 0o444) != 0o444:
+            raise SettingsError(f'{path}: must be readable by owner, group and others, use chmod 0644')
         chunks = bytearray()
         while len(chunks) <= MAX_BYTES and (part := os.read(fd, MAX_BYTES + 1 - len(chunks))):
             chunks.extend(part)
         if len(chunks) > MAX_BYTES:
-            raise SettingsError(f'{path}: exceeds maximum size of {MAX_BYTES} bytes')
-    except OSError as exc:
-        raise SettingsError(f'{path}: read failed ({exc.strerror or type(exc).__name__})') from None
+            raise SettingsError(f'{path}: exceeds maximum size of {MAX_BYTES} bytes, remove excess text')
+    except OSError:
+        raise SettingsError(f'{path}: read failed, restore a readable file') from None
     finally:
         os.close(fd)
     try:
         return chunks.decode('utf-8')
-    except UnicodeDecodeError as exc:
-        raise SettingsError(f'{path}: invalid UTF-8 ({exc.reason})') from None
+    except UnicodeDecodeError:
+        raise SettingsError(f'{path}: invalid UTF-8, use UTF-8 encoding') from None
 
 
 def load(
@@ -417,9 +451,16 @@ def load(
         return fallback_values()
     try:
         parsed = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, ValueError, RecursionError) as exc:
-        raise SettingsError(f'{path}: invalid TOML ({exc})') from None
-    return validate(parsed, check_account=check_account, check_machine=check_machine, machine=machine)
+    except (ValueError, RecursionError):
+        raise SettingsError(f'{path}: invalid TOML, fix the syntax using settings.example.toml') from None
+    try:
+        return validate(parsed, check_account=check_account, check_machine=check_machine, machine=machine)
+    except SettingsError as exc:
+        # Report the first correction at the command line, retaining every issue for callers.
+        first = exc.errors[0]
+        if 'differs from the built-in value' in first:
+            first = 'Please restore the built-in setting because ' + first
+        raise SettingsError(f'{path}: {first}', exc.errors) from None
 
 
 def check_not_invented(data: dict[str, Any]) -> None:
@@ -436,11 +477,14 @@ def check_not_invented(data: dict[str, Any]) -> None:
 
     visit(data)
     if errors:
-        raise SettingsError('Invalid settings:\n- ' + '\n- '.join(errors), tuple(errors))
+        raise SettingsError(errors[0], tuple(errors))
 
 
 def _is_installed() -> bool:
-    return pathlib.Path(__file__).resolve().is_relative_to(pathlib.Path('/usr/local/lib/om'))
+    source = pathlib.Path(__file__).resolve()
+    # A retained kit is also installed. It must not treat a deleted settings file as a checkout.
+    return (source.is_relative_to('/usr/local/lib/om') or
+            source.match('/var/lib/om/rollback/kit-*/lib/om_settings.py'))
 
 
 def load_core() -> dict[str, Any]:
@@ -449,6 +493,8 @@ def load_core() -> dict[str, Any]:
     Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
     ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
     """
+    if _RETURN_SNAPSHOT is not None:
+        return copy.deepcopy(_RETURN_SNAPSHOT)
     return load(SETTINGS_PATH, allow_missing=not _is_installed(), owner_uid=0, check_mode=True, check_account=True)
 
 
@@ -460,6 +506,39 @@ def _snapshot(loader, path, installed) -> dict[str, Any]:
 
 def core_snapshot() -> dict[str, Any]:
     return _snapshot(load_core, SETTINGS_PATH, _is_installed())
+
+
+def activate_return_snapshot(record_path: pathlib.Path | None = None) -> bool:
+    """Bootstrap only lane acceptance and recovery, before om_core can be imported."""
+    global _RETURN_SNAPSHOT
+    try:
+        load_core()
+        return False
+    except SettingsError:
+        pass
+
+    path = RETURN_RECORD if record_path is None else record_path
+    try:
+        # The private journal shares the settings reader's 64 KiB bound and descriptor checks.
+        record = json.loads(_read_file(path, allow_missing=False, owner_uid=0, check_mode=True, public=False))
+        if (not isinstance(record, dict) or record.get('schema') != 1
+                or not re.fullmatch(r'[0-9a-f]{32}', record.get('transaction_id', ''))
+                or record.get('status') not in ('PREPARE', 'FORWARD', 'ACCEPT', 'RESTORE',
+                                                'COMPLETE', 'FAILED_RESTORED', 'FAILED', 'HOLD')):
+            raise ValueError
+        # Only a pre-snapshot journal can use the old defaults. Never repair a malformed snapshot.
+        snapshot = validate(record['settings_snapshot']) if 'settings_snapshot' in record else fallback_values()
+    except (OSError, TypeError, ValueError, RecursionError):
+        raise SettingsError(f'{path}: cannot use return record, restore the protected journal or fix {SETTINGS_PATH}') from None
+    _RETURN_SNAPSHOT = snapshot
+    _snapshot.cache_clear()
+    return True
+
+
+def clear_return_snapshot() -> None:
+    global _RETURN_SNAPSHOT
+    _RETURN_SNAPSHOT = None
+    _snapshot.cache_clear()
 
 
 def viewer_name() -> str:

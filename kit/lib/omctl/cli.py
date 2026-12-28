@@ -866,6 +866,18 @@ def interrupted(stream=None) -> str:
 
 def run(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if [word for word in argv if not word.startswith('-')][:3] == ['host', 'update', 'accept']:
+        # Role detection imports om_core. Only acceptance can start from the prior settings.
+        import om_settings
+        if om_settings.activate_return_snapshot():
+            try:
+                return _run(argv)
+            finally:
+                om_settings.clear_return_snapshot()
+    return _run(argv)
+
+
+def _run(argv) -> int:
     role = detect_role()
     # Decided once, for each real stream. Everything below prints through these two.
     from .style import detect, problem
