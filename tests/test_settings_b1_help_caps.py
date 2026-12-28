@@ -572,9 +572,8 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                                 'id': 'op-a1b2c3d4e5f6',
                                 'capability': 'dev.orca.maintain',
                                 'class': 'D',
-                                'state': 'queued',
+                                'state': 'requested',
                                 'args': {},
-                                'created_at': '2026-11-10T01:00:00Z',
                             })
                             admin = om_admin.Admin(
                                 store,
