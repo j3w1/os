@@ -4857,6 +4857,172 @@ class MoveTests(unittest.TestCase):
         self.assertTrue((nonempty_dir / 'real.txt').is_file(), 'non-empty dir must NEVER be removed')
         self.assertIn(str(nonempty_dir), err3_buf.getvalue())
 
+    def test_back_disables_orca_during_undo_and_never_rmdirs_unmoved_or_returned_old_dirs(self):
+        import hashlib
+        import io
+        m = self.move
+        bak_bytes = b'bak'
+        bak_sha = hashlib.sha256(bak_bytes).hexdigest()
+
+        # 1) Finished move -> --back interrupted right after back-disable disables orca-serve (never stops/starts it);
+        #    finishing --back re-enables it; disabled-at-capture stays untouched.
+        sub1 = self.root / 'hole1_orca'
+        sub1.mkdir(parents=True)
+        (self.root / 'before.tar').write_bytes(bak_bytes)
+        sshd1 = sub1 / 'sshd_config'
+        sshd1.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        fake_proc1 = sub1 / 'proc'
+        fake_proc1.mkdir()
+        ctrl_calls = []
+        orig_save = m.save
+
+        def stop_after_back_disable(st, step, outcome):
+            orig_save(st, step, outcome)
+            if (step, outcome) == ('back-disable', 'done'):
+                raise InterruptedError('stop after back-disable')
+
+        def fake_run1(*args, **kw):
+            if args[:2] == ('systemctl', 'show') and 'UnitFileState' in args:
+                return 'enabled\n'
+            return 'inactive\n'
+
+        st1 = dict(
+            commit='a' * 40, home=str(sub1), boot='boot-1',
+            done=['access', 'login', 'stop', 'backup', 'files', 'install', 'enable', 'start'],
+            attempted=['access', 'login', 'stop', 'backup', 'files', 'install', 'enable', 'start'],
+            moves=[], absent_targets=[], accounts=[], branches=[], edits=[],
+            access=[], units=[['ce-monitor.timer', 'om-monitor.timer']], targets=[], originals=[],
+            active=['ce-monitor.timer'], enabled=['ce-monitor.timer'],
+            keep_enabled=['orca-serve.service'], records={}, backup=bak_sha,
+        )
+        with patch.object(m, 'boot_id', return_value='boot-1'), \
+                patch.object(m, 'PROC', fake_proc1), patch.object(m, 'SSH', sshd1), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                patch.object(m, 'control', side_effect=lambda act, us: ctrl_calls.append((act, list(us)))), \
+                patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch.object(m, 'run', side_effect=fake_run1), \
+                patch.object(m, 'save', side_effect=stop_after_back_disable), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaises(InterruptedError):
+                m.back(st1)
+        self.assertTrue(any(act == 'disable' and 'orca-serve.service' in us for act, us in ctrl_calls), ctrl_calls)
+        self.assertFalse(any(act in ('stop', 'start') and 'orca-serve.service' in us for act, us in ctrl_calls), ctrl_calls)
+
+        # Resume --back to completion -> orca-serve re-enabled (never started).
+        ctrl_calls2 = []
+        with patch.object(m, 'boot_id', return_value='boot-1'), \
+                patch.object(m, 'PROC', fake_proc1), patch.object(m, 'SSH', sshd1), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                patch.object(m, 'control', side_effect=lambda act, us: ctrl_calls2.append((act, list(us)))), \
+                patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch.object(m, 'run', side_effect=fake_run1), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            m.back(st1)
+        self.assertTrue(any(act == 'enable' and 'orca-serve.service' in us for act, us in ctrl_calls2), ctrl_calls2)
+        self.assertFalse(any(act == 'start' and 'orca-serve.service' in us for act, us in ctrl_calls2), ctrl_calls2)
+
+        # Unit disabled at capture (keep_enabled=[]) stays untouched throughout --back.
+        ctrl_calls3 = []
+        (self.root / 'before.tar').write_bytes(bak_bytes)
+        st1_off = dict(st1, done=['access', 'login', 'stop', 'backup', 'files', 'install', 'enable', 'start'],
+                       keep_enabled=[])
+        st1_off.pop('reversing', None)
+        with patch.object(m, 'boot_id', return_value='boot-1'), \
+                patch.object(m, 'PROC', fake_proc1), patch.object(m, 'SSH', sshd1), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                patch.object(m, 'control', side_effect=lambda act, us: ctrl_calls3.append((act, list(us)))), \
+                patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch.object(m, 'run', side_effect=fake_run1), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            m.back(st1_off)
+        self.assertFalse(any('orca-serve.service' in us for _, us in ctrl_calls3), ctrl_calls3)
+
+        # 2a) Reboot BEFORE stop -> --back must NOT remove any live empty old folder from ce-*.conf.
+        sub2 = self.root / 'hole2_prestop'
+        tmpf_dir2 = sub2 / 'etc/tmpfiles.d'
+        tmpf_dir2.mkdir(parents=True)
+        live_empty = sub2 / 'var/lib/ce-dev/admin/relay'
+        live_empty.mkdir(parents=True)
+        ce_conf2 = tmpf_dir2 / 'ce-admin.conf'
+        ce_conf2.write_text(f'd {live_empty} 2750 root root -\n')
+        sshd2 = sub2 / 'sshd_config'
+        sshd2.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        fake_proc2 = sub2 / 'proc'
+        fake_proc2.mkdir()
+        st2 = dict(
+            commit='a' * 40, home=str(sub2), boot='boot-1',
+            done=['access', 'login'], attempted=['access', 'login'],
+            moves=[[str(sub2 / 'var/lib/ce-dev'), str(sub2 / 'var/lib/om')]],
+            absent_targets=[], accounts=[], branches=[], edits=[],
+            access=[], units=[], targets=[], originals=[str(ce_conf2)],
+            active=[], enabled=[], records={},
+        )
+        with patch.object(m, 'boot_id', return_value='boot-2'), \
+                patch.object(m, 'TMPFILES', tmpf_dir2), \
+                patch.object(m, 'PROC', fake_proc2), patch.object(m, 'SSH', sshd2), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                patch.object(m, 'control'), patch.object(m, 'check_access'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch.object(m, 'run', return_value='inactive\n'), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            m.back(st2)
+        self.assertTrue(live_empty.is_dir(), 'live empty dir must NEVER be removed when stop/move was not attempted')
+
+        # 2b) Second --back after half of back-move is already done -> already-returned empty dir stays, unreturned recreated empty dir goes.
+        sub3 = self.root / 'hole2_half'
+        tmpf_dir3 = sub3 / 'etc/tmpfiles.d'
+        tmpf_dir3.mkdir(parents=True)
+        returned_empty = sub3 / 'var/lib/ce-dev/admin/relay'
+        returned_empty.mkdir(parents=True)
+        recreated_old_sub = sub3 / 'etc/ce-dev/admin'
+        recreated_old_sub.mkdir(parents=True)
+        moved_etc_om = sub3 / 'etc/om'
+        moved_etc_om.mkdir(parents=True)
+        (moved_etc_om / 'real.toml').write_text('ok = true\n')
+        om_st = moved_etc_om.lstat()
+        ce_conf3 = tmpf_dir3 / 'ce-admin.conf'
+        ce_conf3.write_text(f'd {returned_empty} 2750 root root -\nd {recreated_old_sub} 0755 root root -\n')
+        sshd3 = sub3 / 'sshd_config'
+        sshd3.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        fake_proc3 = sub3 / 'proc'
+        fake_proc3.mkdir()
+        (self.root / 'before.tar').write_bytes(bak_bytes)
+        st3 = dict(
+            commit='a' * 40, home=str(sub3), boot='boot-1',
+            done=['access', 'login', 'stop', 'backup',
+                  'move:' + str(sub3 / 'var/lib/ce-dev'), 'move:' + str(sub3 / 'etc/ce-dev'),
+                  'back-move:' + str(sub3 / 'var/lib/ce-dev')],
+            attempted=['access', 'login', 'stop', 'backup',
+                       'move:' + str(sub3 / 'var/lib/ce-dev'), 'move:' + str(sub3 / 'etc/ce-dev')],
+            moves=[
+                [str(sub3 / 'var/lib/ce-dev'), str(sub3 / 'var/lib/om'), 1, 2],
+                [str(sub3 / 'etc/ce-dev'), str(moved_etc_om), om_st.st_dev, om_st.st_ino],
+            ],
+            absent_targets=[], accounts=[], branches=[], edits=[],
+            access=[], units=[], targets=[], originals=[str(ce_conf3)],
+            active=[], enabled=[], records={}, backup=bak_sha,
+        )
+        with patch.object(m, 'boot_id', return_value='boot-2'), \
+                patch.object(m, 'TMPFILES', tmpf_dir3), \
+                patch.object(m, 'PROC', fake_proc3), patch.object(m, 'SSH', sshd3), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch.object(m, 'run', return_value='inactive\n'), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            m.back(st3)
+        self.assertTrue(returned_empty.is_dir(), 'already-returned empty dir must stay on second --back')
+        self.assertEqual((sub3 / 'etc/ce-dev/real.toml').read_text(), 'ok = true\n')
+        self.assertEqual(list((sub3 / 'etc').glob('.os-back-aside-*')), [],
+                         'empty recreated unreturned dir should be rmdir-ed, not left aside')
+
 
 if __name__ == '__main__':
     unittest.main()
