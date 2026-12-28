@@ -56,6 +56,7 @@ OM_DIGEST_JOB = _digest_id('digest_job')
 OM_PREVIOUS_DIGEST_JOB = _digest_id('previous_digest_job')
 OM_DIGEST_NAME = 'Daily digest 09:00'
 OM_DIGEST_SCRIPT = 'om-digest.py'
+_OM_DIGEST_CRON_EXPRS = frozenset(f'0 {hour},{hour + 12} * * *' for hour in range(12))
 
 
 class Refusal(Exception):
@@ -1046,7 +1047,7 @@ def _om_digest_schedule(jobs):
     schedule = job.get('schedule')
     if not isinstance(schedule, dict) or schedule.get('kind') != 'cron':
         return unknown
-    if (job.get('deliver') != 'local' or schedule.get('expr') not in ('0 8,20 * * *', '0 9,21 * * *')
+    if (job.get('deliver') != 'local' or schedule.get('expr') not in _OM_DIGEST_CRON_EXPRS
             or any(other is not job and other.get('enabled') is True
                    and (other.get('script') == OM_DIGEST_SCRIPT or other.get('name') == 'Daily digest 21:00'
                         or (OM_PREVIOUS_DIGEST_JOB and other.get('id') == OM_PREVIOUS_DIGEST_JOB))
