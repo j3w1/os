@@ -210,8 +210,11 @@ After a completed move, compare the installed commit and tree with the release,
 run `sudo omctl host update integrity`, check the active units and mount, then
 verify a fresh login and sudo from each registered workstation. Verify the
 private gateway, browser extension connection, saved sign-ins, Telegram in both
-directions, Watch, scheduled digest, seat identities and pending requests.
-The registered Analysts project keeps its existing real folder and conversation
+directions, Watch, scheduled digest, seat identities and pending requests. The
+`review-risk-paths` list and renamed files change in the same release; after
+installation run `python3 -I /usr/local/lib/om/lib/om_review_risk.py BASE CANDIDATE`
+once on a change of an `om_admin` file and verify that it exits `1` and demands
+the card. The registered Analysts project keeps its existing real folder and conversation
 IDs. If any check fails, stop the return to service and follow the rollback
 procedure. Reboot and restart seats only in the approved window.
 

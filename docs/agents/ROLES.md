@@ -1178,7 +1178,6 @@ kit/browser/engine/lib/policy.js
 kit/bin/om-admin*
 kit/templates/om-gov*
 docs/agents/ROLES.md
-kit/lib/om_nonexistent_risk_entry.py
 ```
 
 ## Stop, pause and resume
