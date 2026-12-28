@@ -1820,5 +1820,35 @@ class EmptyInputTests(unittest.TestCase):
                     roles._prove_idle_shell_process(pane, proc=pathlib.Path(tmp))
 
 
+class CoordinatorBindingGithubUserTests(unittest.TestCase):
+    def _entry(self, repository: str, *, worktree: str = '/home/alex/worktrees/os/issue-9') -> dict:
+        return {
+            'kind': 'coordinator',
+            'project': 'os',
+            'worktree': worktree,
+            'binding': {
+                'run': 'run_x',
+                'objective': {
+                    'repository': repository,
+                    'objective': 'issue-9',
+                    'worktree': worktree,
+                    'branch': 'om/fix',
+                    'run': 'run_x',
+                },
+            },
+        }
+
+    def test_coordinator_binding_matches_github_user_not_linux_owner_or_upstream(self):
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertTrue(resume.coordinator_binding(self._entry('alex-dev/os')))
+            self.assertFalse(resume.coordinator_binding(self._entry('alex/os')))
+            self.assertFalse(resume.coordinator_binding(self._entry('j3w1/os')))
+
+    def test_coordinator_binding_parity_when_linux_and_github_names_match(self):
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertTrue(resume.coordinator_binding(
+                self._entry('j3w1/os', worktree='/home/j3w1/worktrees/os/issue-9')))
+
+
 if __name__ == '__main__':
     unittest.main()
