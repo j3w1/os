@@ -754,13 +754,56 @@ class SeatReportTests(unittest.TestCase):
         # Failed read -> unknown, never gone, never names reestablish
         err_seat, err_line = report_with((1, _error_envelope('orca_unavailable'), b''))
         self.assertEqual((err_seat['status'], err_seat['reason'], err_seat['run_state']),
-                         ('HELD', 'role_parked', 'unreadable'), err_seat)
+                         ('UNKNOWN', 'orca_unavailable', 'unreadable'), err_seat)
         self.assertIn('unknown', err_seat.get('detail') or '')
         self.assertNotIn('gone', err_seat.get('detail') or '')
         self.assertNotIn('reestablish', err_seat.get('next_step') or '')
         self.assertIn('unknown', err_line)
+        self.assertIn('parked', err_line.lower())
         self.assertNotIn('gone', err_line)
         self.assertNotIn('reestablish', err_line)
+
+    def test_364_parked_run_report_across_boot_and_workspace_states(self):
+        row = _start_real_role(self.store, 'lead', 'pod', handle='term_old', inc='inc-old', run_id='run_pod')
+        wt = row['worktree']
+        one = _term('term_one', 'inc-one', wt)
+        layouts = {'empty': [], 'shell': [_term('term_shell', 'inc-shell', wt, agent=None)],
+                   'agent': [one], 'two': [one, _term('term_two', 'inc-two', wt)]}
+        cases = (
+            ('free', _run_reply('run_pod', None), 'Retained Run exists.', None),
+            ('foreign', _run_reply('run_pod', 'term_elsewhere'), 'term_elsewhere', None),
+            ('retired', _run_reply('run_pod', None, status='retired'), 'Retained Run ended', None),
+            ('gone', (1, _error_envelope('run_not_found'), b''), 'Retained Run is gone', None),
+            ('outage', (1, _error_envelope('orca_unavailable'), b''), 'Run state is unknown', 'orca_unavailable'),
+            ('mixed', _run_reply('run_pod', None, rt=RT2), 'Run state is unknown', 'mixed_runtime'),
+        )
+        for boot in (st.boot_id(), RT2):
+            roles.RoleRecords(self.store).change('lead', 'pod', lambda r: r.update(state='parked', boot_id=boot))
+            for name, reply, detail, problem in cases:
+                for layout, tabs in layouts.items():
+                    with self.subTest(boot=boot, run=name, layout=layout):
+                        tr = MockTransport(terminals=tabs, runs={'run_pod': reply})
+                        rc, out, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=tr)
+                        report = json.loads(out)
+                        seat = next(s for s in report['seats'] if s['seat'] == 'lead:pod')
+                        reads = [a for a, _, _ in tr.calls if 'run-show' in a and 'run_pod' in a]
+                        self.assertEqual(len(reads), 1)
+                        line, = [s for s in sr.format_report(report).splitlines() if 'pod lead' in s]
+                        self.assertIn('parked', line.lower())
+                        self.assertIn(detail, line)
+                        self.assertNotIn('bring-back', line)
+                        self.assertEqual('reestablish' in line, name == 'gone' and not tabs)
+                        if tabs:
+                            self.assertIn('inspect', seat['next_step'].lower())
+                            self.assertIsNone(seat.get('command'))
+                        if problem:
+                            self.assertEqual((rc, report['ok'], report['complete']), (1, False, False))
+                            self.assertEqual((seat['status'], seat['reason']), ('UNKNOWN', problem))
+                            card = self._card_check(tr)
+                            self.assertFalse(card['ok'])
+                            self.assertIn(('lead:pod', problem), [(s['seat'], s['reason']) for s in card['unstartable']])
+                        else:
+                            self.assertEqual(seat['status'], 'DUPLICATE' if layout == 'two' else 'HELD')
 
     def _card_check(self, transport, *, snapshot=None):
         tabs = transport.terminals if snapshot is None else snapshot

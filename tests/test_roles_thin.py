@@ -10617,6 +10617,26 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(replaced[0]['previous']['run'], rec['run'])
         self.assertEqual(replaced[0]['current']['run'], 'run_fresh939')
 
+    def test_364_parked_lead_never_recommends_taking_another_tabs_run(self):
+        rec, _ = self._make_lead_record_923(state='parked')
+        native = RunWriterNative(rec)
+        native.run.update(coordinator_handle='term_elsewhere', consumer_generation=7)
+        native.overrides[('terminal', 'show')] = lambda words: {
+            'ok': False, 'code': 'terminal_handle_stale', 'outage': False, '_meta': {'runtimeId': native.runtime}}
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            for boot in (self.BOOT, '11111111-1111-4111-8111-111111111111'):
+                self.records.change('lead', 'os', lambda row: row.update(boot_id=boot))
+                for action in ('resume', 'bring-back'):
+                    with self.subTest(boot=boot, action=action):
+                        result = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                        self.assertEqual((result['outcome'], result['code']), ('held', 'run_holder_unverified'), result)
+                        self.assertIn('term_elsewhere', result['message'])
+                        self.assertNotIn('bring-back', result['message'])
+                        self.assertNotIn('reestablish', result['message'])
+                        self.assertEqual(native.mutations(), [])
+
     def test_364_cross_boot_resume_never_adopts_a_parked_lead_tab(self):
         self._make_lead_record_923(state='parked')
         rec = self.records.change('lead', 'os', lambda row: row.update(
