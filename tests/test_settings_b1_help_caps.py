@@ -599,7 +599,7 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                         for token in registry.HELP_PLACEHOLDERS:
                             self.assertNotIn(token, blob, f'leftover {token} in capability {row["id"]}')
                         if label == 'second-owner':
-                            if row['id'] == 'dev.update.pins':
+                            if row['id'] == 'dev.pins.publish':
                                 self.assertEqual(row['targets'], 'j3w1/os tool versions')
                             else:
                                 self.assertNotIn('j3w1', blob, f'j3w1 leaked into capability {row["id"]}')
