@@ -1902,7 +1902,8 @@ def _help_values(*, example_domain=None, public_defaults=False) -> dict:
         domain = example_domain
     else:
         core_domain = getattr(om_core, 'DOMAIN', None)
-        deploy_domain = getattr(getattr(om_core, '_DEPLOY', None), 'domain', None)
+        _deploy = getattr(om_core, '_DEPLOY', None)
+        deploy_domain = _deploy.get('domain') if isinstance(_deploy, dict) else getattr(_deploy, 'domain', None)
         domain = core_domain if (core_domain and core_domain != deploy_domain) else str(snap['domain'])
     return {
         'owner': str(snap['owner_name']),
@@ -2060,9 +2061,10 @@ ROLES_TEMPORARY_VIEW_EFFECT = 'View active OS seat-route exceptions and Pod temp
 ROLES_TEMPORARY_RECORD_EFFECT = 'Record one annotation-only exceptional seat route bound to an exact GitHub issue in protected OS state.'
 
 
-def operation(spec: CommandSpec, rest: list[str]) -> dict:
+def operation(spec: CommandSpec, rest: list[str], *, example_domain=None, public_defaults: bool = False) -> dict:
     """Public behavior for one invocation; no live host lookup or mutation."""
     action = selected_action(spec, rest)
+    summary = spec.rendered('summary', example_domain=example_domain, public_defaults=public_defaults)
     if spec.path == ('host', 'update', 'apply') and '--check-only' in rest:
         return {'action': '', 'mutates': False, 'gated': False, 'json': False,
                 'options': ('--check-only', '--tag <v0.6.N>'), 'effect': OPTION_HELP['--check-only']}
@@ -2071,7 +2073,7 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
         options = {'on': ('--words <text>', '--json'),
                    'select': ('--card <id>', '--revision <reference>', '--window <id>', '--json')}
         effect = ('Record a verified standing lead or Director AFK selection for the exact --card, --revision and --window.'
-                  if action == 'select' else spec.summary)
+                  if action == 'select' else summary)
         return {'action': action, 'mutates': action in ('on', 'off', 'select'), 'gated': False, 'json': True,
                 'options': options.get(action, ('--json',)), 'effect': effect}
     if spec.path == ('tasks', 'start-ready'):
@@ -2079,7 +2081,7 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
             if any(token.partition('=')[0] == flag for token in rest):
                 option = flag + ' <name>'
                 return {'action': '', 'mutates': True, 'gated': False, 'json': False,
-                        'options': (option,), 'effect': option_description(spec.path, option)}
+                        'options': (option,), 'effect': option_description(spec.path, option, public_defaults=public_defaults)}
         has_issue = any(token == '--issue' or token.startswith('--issue=') for token in rest)
         has_dry_run = '--dry-run' in rest
         if has_dry_run and not has_issue:
@@ -2089,7 +2091,7 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
             return {'action': '', 'mutates': True, 'gated': False, 'json': False,
                     'options': ('--issue <number>',), 'effect': START_READY_ISSUE_EFFECT}
         return {'action': '', 'mutates': True, 'gated': False, 'json': False,
-                'options': HELP_OPTIONS[spec.path], 'effect': spec.summary}
+                'options': HELP_OPTIONS[spec.path], 'effect': summary}
     if spec.path == ('tasks', 'resume-stopped'):
         has_obj = any(token == '--objective' or token.startswith('--objective=') for token in rest)
         has_dry_run = '--dry-run' in rest
@@ -2100,7 +2102,7 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
             return {'action': '', 'mutates': True, 'gated': False, 'json': False,
                     'options': ('--objective <id>',), 'effect': RESUME_STOPPED_OBJECTIVE_EFFECT}
         return {'action': '', 'mutates': True, 'gated': False, 'json': False,
-                'options': HELP_OPTIONS[spec.path], 'effect': spec.summary}
+                'options': HELP_OPTIONS[spec.path], 'effect': summary}
     if spec.path == ('tasks', 'coordinators', 'resume-all'):
         has_dry_run = '--dry-run' in rest
         if has_dry_run:
@@ -2116,14 +2118,14 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
                 'options': ('--json',), 'effect': ROLES_TEMPORARY_VIEW_EFFECT}
     if spec.path == ('auth', 'login'):
         provider = next((word for word in positional_words(rest) if word in PROVIDER_HELP), '')
-        options, effect = PROVIDER_HELP.get(provider, ((), spec.summary))
+        options, effect = PROVIDER_HELP.get(provider, ((), summary))
         return {'action': provider, 'mutates': True, 'gated': True, 'json': False,
                 'options': options, 'effect': effect}
     if spec.path in ACTION_HELP:
         # Without its optional action a command does what its summary says, behind its own gate (secrets backup).
         bare = not action and spec.apply and not spec.args[_action_index(spec)].required
         mutable, supports_json, options, effect = ACTION_HELP[spec.path].get(
-            action, (bare, False, (), spec.summary))
+            action, (bare, False, (), summary))
         if spec.path in STANDING_ROLE_PATHS and action == ADOPT_ROLE_TAB:
             return {'action': action, 'mutates': True, 'gated': False, 'json': supports_json,
                     'options': options, 'effect': effect}
@@ -2138,4 +2140,4 @@ def operation(spec: CommandSpec, rest: list[str]) -> dict:
     options = HELP_OPTIONS[spec.path]
     gated = spec.apply or spec.path in MUTATING_SIMPLE
     return {'action': '', 'mutates': gated or spec.mutating, 'gated': gated,
-            'json': '--json' in options, 'options': options, 'effect': spec.summary}
+            'json': '--json' in options, 'options': options, 'effect': summary}
