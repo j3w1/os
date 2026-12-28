@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 import om_pm_api as api
 import om_pm_cli as cli
 import om_secrets as s
+import om_settings
 from test_secrets_admission import v3
 
 PROJECT = '00000000-0000-0000-0000-0000000000a7'
@@ -1696,7 +1697,7 @@ class Adopt(unittest.TestCase):
     def test_adoption_keeps_the_password_manager_binding_after_domain_grants(self):
         catalog = pm_catalog()
         catalog['schema_version'] = 5
-        catalog['domain_access'] = {'example': {'environments': ['dev'], 'writable': True}}
+        catalog['domain_access'] = {om_settings.core_snapshot()['secrets']['main_project']: {'environments': ['dev'], 'writable': True}}
         with patch.object(s, 'protected_json', return_value=catalog):
             code, out, _ = self.main('apply')
         self.assertEqual(code, 0)

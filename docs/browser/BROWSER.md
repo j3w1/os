@@ -1,12 +1,12 @@
 # OM Browser
 
-OM Browser is the owner's browser workstation on this server: Chromium on one persistent `j3w1`
-profile, on its own display, with its own key store, driven by agents only through the OM Browser
-controller and watched or taken over by the owner through a private viewer. It runs as `j3w1`,
-because it is the owner's browser.
+OM Browser is the owner's browser workstation on this server. Chromium runs as the configured
+Linux user (`linux_user`) with one persistent profile named after that user, its own display and its own key store.
+Agents drive it only through the OM Browser controller. The owner can watch or take over through
+a private viewer.
 
-Agents perform j3w1's authorized phone tasks across apps and settings themselves, including live checks when
-the phone is free; person-only steps remain with j3w1. Never sign out of Google accounts in OM Browser or
+Agents perform the owner's authorized phone tasks across apps and settings themselves, including live checks when
+the phone is free; person-only steps remain with the owner. Never sign out of Google accounts in OM Browser or
 clear site data for `google.com` or `accounts.google.com`.
 
 <a id="browser-scout-routing"></a>
@@ -20,18 +20,18 @@ Browser and phone work (any browser, including Orca's) uses `scout`/`scout-deep`
 
 Use `pod dispatch --profile scout --exclude-agent codex` or `pod dispatch --profile scout-deep --exclude-agent codex` (never on the Codex fallback until the eager scope fix ships; routes follow [MODEL-STRATEGY.md](../agents/MODEL-STRATEGY.md)).
 Owner-only pages on the configured viewer refuse agents with 403. That is a stop: report it, and do not look for another way in. This covers the Workboard and `/browser`, in every browser.
-If the standard browser or phone route needs j3w1's permission, ask by card first and never detour to another device or tool ([Standard way first](../agents/ROLES.md#ask)).
-Scouts never open a viewer or mirror on the device or browser it mirrors. Capture from fixtures. Before release, close every tab you opened on the phone or any owner device. If j3w1 is using it, send a **Done / Not now** card under #738 (Owner-fixable waits).
+If the standard browser or phone route needs the owner's permission, ask by card first and never detour to another device or tool ([Standard way first](../agents/ROLES.md#ask)).
+Scouts never open a viewer or mirror on the device or browser it mirrors. Capture from fixtures. Before release, close every tab you opened on the phone or any owner device. If the owner is using it, send a **Done / Not now** card under #738 (Owner-fixable waits).
 Give a browser scout the whole job and its stop points in one dispatch, such as signing in, deleting an item, verifying it is gone and stopping on any refusal.
 In the browser guides, “agents” means browser-holding seats. In OM Browser,
 use only MCP after `browser_guide`. Read/export cookies, storage and file: pages, never key or .env files.
-While j3w1 controls the browser, only read.
+While the owner controls the browser, only read.
 
 <a id="orca-window"></a>
-Exception for j3w1's Orca desktop window: its visual state (sidebar, tabs, badges) is visible to no agent. Check Orca's own data first (worktree list, titles, comments); only if a visual check alone can confirm, send j3w1 one yes/no card or ask for a screenshot. This exception does not apply to a browser page or ordinary browser steps.
+Exception for the owner's Orca desktop window: its visual state (sidebar, tabs, badges) is visible to no agent. Check Orca's own data first (worktree list, titles, comments); only if a visual check alone can confirm, send the owner one yes/no card or ask for a screenshot. This exception does not apply to a browser page or ordinary browser steps.
 
 To sign in, call `browser_login`; never type a password into a page.
-If a page asks for a code, call `browser_login` on it: OS asks j3w1 on Telegram. Never stop there without the call.
+If a page asks for a code, call `browser_login` on it: OS asks the owner on Telegram. Never stop there without the call.
 If it fails, report it and stop. Never retry the unchanged entry.
 No ordinary login cards. Tell the lead the login ID and outcome.
 Read [saved-password logins](#saved-password-logins) for sign-in.
@@ -76,7 +76,7 @@ could edit. The launcher builds Chromium's command line from fixed switches and 
 settings file, and its environment from nothing:
 
 ```text
---user-data-dir=/home/j3w1/.local/share/om-browser/profiles/j3w1  --profile-directory=Default
+--user-data-dir=<home>/.local/share/om-browser/profiles/<linux_user>  --profile-directory=Default
 --password-store=gnome-libsecret  --remote-debugging-pipe  --no-first-run  --no-default-browser-check
 --start-maximized  --disable-back-forward-cache  --disable-blink-features=AutomationControlled
 --load-extension=/usr/local/lib/om/browser/extension   (the extension setting)
@@ -87,7 +87,7 @@ With `--disable-back-forward-cache`, Back loads a new document instead of restor
 `--remote-debugging-pipe` alone makes Chromium report `navigator.webdriver` true. Google then refuses to sign you
 in ("This browser or app may not be secure"). `--disable-blink-features=AutomationControlled` keeps it false
 with the pipe in place. This was the owner's choice (2026-10-15); [Limits](#limits) says what it costs.
-Chromium shows “You are using an unsupported command-line flag…” at each OM Browser start because `--disable-blink-features=AutomationControlled` is deliberate for Google sign-in. j3w1 dismisses the warning. Agents must leave the flag and its warning in place.
+Chromium shows “You are using an unsupported command-line flag…” at each OM Browser start because `--disable-blink-features=AutomationControlled` is deliberate for Google sign-in. The owner dismisses the warning. Agents must leave the flag and its warning in place.
 
 There is no `--remote-debugging-port`, so no TCP debugging port exists to reach. There is never
 `--disable-extensions-except`, which would silently block extensions loaded over CDP, and never
@@ -144,7 +144,7 @@ minutes after it is reached, so a browser that fills faster stalls first. Close 
 
 ### The sandbox around Chromium
 
-Every unit runs as `j3w1` with `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, an
+Each unit in the table runs as `<linux_user>` with `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, an
 empty bounding capability set and no access to the system bus (`/run/dbus`). The home folder is an
 empty read-only tmpfs (`ProtectHome=tmpfs`) with only these folders bound in:
 
@@ -252,10 +252,10 @@ open tabs; wait for ongoing browser work to finish before restarting.
 
 | Path | What | Owner |
 |---|---|---|
-| `~/.local/share/om-browser/profiles/j3w1` | Chromium's user-data-dir; profile `Default`, shown as `j3w1` | j3w1, 0700 |
-| `~/.local/share/om-browser/session/{data,config,cache}` | `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` of the browser session | j3w1, 0700 |
-| `~/.local/state/om-browser` | the controller's state (nothing secret) | j3w1, 0700 |
-| `~/Downloads/om-browser` | downloads and save-as (root-managed 2,000,000,000-byte ext4 loop mount, `nodev,nosuid,noexec`) | j3w1, 0700 |
+| `<home>/.local/share/om-browser/profiles/<linux_user>` | Chromium's user-data-dir; profile `Default`, shown as `<linux_user>` | `<linux_user>`, 0700 |
+| `<home>/.local/share/om-browser/session/{data,config,cache}` | `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` of the browser session | `<linux_user>`, 0700 |
+| `<home>/.local/state/om-browser` | the controller's state (nothing secret) | `<linux_user>`, 0700 |
+| `<home>/Downloads/om-browser` | downloads and save-as (root-managed 2,000,000,000-byte ext4 loop mount, `nodev,nosuid,noexec`) | `<linux_user>`, 0700 |
 | `/home/.om-browser-downloads/downloads.img` | preallocated 2,000,000,000-byte ext4 backing image for the browser's `~/Downloads/om-browser` | root, 0600 (in `0700` dir) |
 | `/etc/om/browser-download-cap.json` | persisted migration activation state for the browser's 2 GB download staging cap (written only when explicit migration/setup commits) | root, 0644 |
 | `/etc/systemd/system/om-browser{,-controller}.service.d/om-download-cap.conf` | managed mount dependency drop-ins (`Requires=` / `After=` / `RequiresMountsFor=`) written when migration commits and preserved across later releases | root, 0644 |
@@ -265,13 +265,13 @@ open tabs; wait for ongoing browser work to finish before restarting.
 | `/run/om-browser-api/control.sock` | the controller's API, created by `om-browser-controller.socket` | root, 0666 |
 | `/run/om-browser-api/ui.sock` | the private UI, created by `om-browser-ui.socket`; tailscaled only | root, 0600 |
 | `/run/om-browser-api/ui-tls.sock` | the private UI behind the TLS terminator, created by `om-browser-ui-tls.socket`; the terminator only | root, 0600 |
-| `~/.local/state/om-browser/{control,status,oscrypt,extensions,engine-tools}.json` | the epoch, the last status, the observed key store, dev-loaded extensions, the engine's tool list | j3w1, 0600 |
-| `~/.local/state/om-browser/journal.jsonl` | the operations journal (two files of at most 512 KiB, nothing secret) | j3w1, 0600 |
-| `~/Downloads/om-browser/.om-uploads` | checked copies of uploaded files, removed when their session ends | j3w1, 0700 |
+| `<home>/.local/state/om-browser/{control,status,oscrypt,extensions,engine-tools}.json` | the epoch, the last status, the observed key store, dev-loaded extensions, the engine's tool list | `<linux_user>`, 0600 |
+| `<home>/.local/state/om-browser/journal.jsonl` | the operations journal (two files of at most 512 KiB, nothing secret) | `<linux_user>`, 0600 |
+| `<home>/Downloads/om-browser/.om-uploads` | checked copies of uploaded files, removed when their session ends | `<linux_user>`, 0700 |
 | `/etc/om/browser.json` | the launcher settings (`extension`, `native_host`); setup writes the Password Manager extension and its native-messaging host | root, 0644 |
 | `/etc/om/browser-ui.json` | the private UI's settings (owner login, origin, port, frame ancestors) | root, 0644 |
-| `~/.local/share/om-browser/rollback/<last version>-<UTC time>` | the upgrade rollback copy ([below](#upgrade-rollback-copy)); only the newest is kept | j3w1, 0700 |
-| `~/.local/share/om-browser/restore-rollback/<UTC time>` | the profile and session a live restore moved aside; never deleted | j3w1, 0700 |
+| `<home>/.local/share/om-browser/rollback/<last version>-<UTC time>` | the upgrade rollback copy ([below](#upgrade-rollback-copy)); only the newest is kept | `<linux_user>`, 0700 |
+| `<home>/.local/share/om-browser/restore-rollback/<UTC time>` | the profile and session a live restore moved aside; never deleted | `<linux_user>`, 0700 |
 | `/var/lib/om/browser` | backup records, the one-use transport key (`import/`) and verified scratch imports (`scratch/`) | root, 0700 |
 | `/home/om-hermes-preserve/browser-repo` | the checkout of the state repository's `om-browser` branch, beside OM Hermes's | root, 0700 |
 | `/etc/om/browser/keyring.cred` | the key store password, encrypted | root, 0600 |
@@ -286,8 +286,9 @@ Mesa shader cache inside the OM Browser tree: qualified on Chromium 154, nothing
 
 OM Browser's `~/Downloads/om-browser` is backed by a fixed-size, preallocated exactly
 2,000,000,000-byte ext4 image (`/home/.om-browser-downloads/downloads.img`, root `0600` in a root
-`0700` folder on `/home`), mounted by root through `home-j3w1-Downloads-om\x2dbrowser.mount` with
+`0700` folder on `/home`), mounted by root through `home-<linux_user>-Downloads-om\x2dbrowser.mount` with
 `loop,rw,nodev,nosuid,noexec,nodiscard`.
+In the owner's SSH shell, `systemd-escape -p --suffix=mount "$HOME/Downloads/om-browser"` shows the actual unit name, with each dash in the username written as `\x2d`.
 
 - **Persisted activation state and fail-closed startup (no fallback to uncapped `/home`).**
   Ordinary releases (`sudo omctl host update apply`) stage the `.mount` unit definition inactive
@@ -304,10 +305,10 @@ OM Browser's `~/Downloads/om-browser` is backed by a fixed-size, preallocated ex
   `sudo omctl host browser setup apply`, root writes `/etc/om/browser-download-cap.json` and
   the managed drop-ins (`om-browser.service.d/om-download-cap.conf` and
   `om-browser-controller.service.d/om-download-cap.conf`), reloads systemd, and enables
-  `home-j3w1-Downloads-om\x2dbrowser.mount`. From that point on across restarts and later releases,
+  `home-<linux_user>-Downloads-om\x2dbrowser.mount`. From that point on across restarts and later releases,
   both `om-browser.service` and `om-browser-controller.service` require
-  `home-j3w1-Downloads-om\x2dbrowser.mount` (`Requires=` / `After=` / `RequiresMountsFor=`), bind
-  `/home/j3w1/Downloads/om-browser` mandatorily, and run the privileged read-only
+  `home-<linux_user>-Downloads-om\x2dbrowser.mount` (`Requires=` / `After=` / `RequiresMountsFor=`), bind
+  `<home>/Downloads/om-browser` mandatorily, and run the privileged read-only
   `download-mount-check` (`ExecStartPre=+`) proving the activation state, managed drop-ins, backing
   image path, root ownership, exact 2,000,000,000-byte preallocated size, `ext4` loop mount,
   `rw,nodev,nosuid,noexec` options without `discard`, sysfs loop backing/geometry and `statvfs` capacity before
@@ -360,7 +361,7 @@ The X server listens only on its folder socket (`-nolisten tcp -nolisten local`,
 socket either) and requires the cookie in `/run/om-browser/xauth`, written fresh at every display
 start; a client without it is refused.
 
-What this does **not** isolate, because the browser runs as `j3w1`:
+What this does **not** isolate, because the browser runs as `<linux_user>`:
 
 - Any process of the owner's account can read and write the profile on disk. Local Storage,
   IndexedDB, history and the session files are not encrypted; cookies and saved passwords are
@@ -406,7 +407,7 @@ a crash between them): every setting was kept.
 
 | Setting | Where |
 |---|---|
-| visible name `j3w1`, chosen by the owner | Local State `profile.info_cache.Default` (Chromium reads the name from here), `last_used`, `profiles_order` |
+| visible name `<linux_user>`, seeded from the configured Linux username | Local State `profile.info_cache.Default` (Chromium reads the name from here), `last_used`, `profiles_order` |
 | developer mode on (otherwise a reload disables an unpacked extension) | Preferences `extensions.ui.developer_mode` |
 | downloads to `~/Downloads/om-browser` without asking | `download.default_directory`, `prompt_for_download`, `directory_upgrade`, `savefile.default_directory` |
 | continue where you left off | `session.restore_on_startup` = 1 |
@@ -427,7 +428,7 @@ sudo omctl host browser restart --controller apply # the controller only (the X 
 ```
 
 `status` and `doctor` read more with `sudo`: the key store is behind `/run/om-browser`, so root asks
-it with the units' own credentials (`setpriv` as `j3w1` with the `om-browser` group). They ask the
+it with the units' own credentials (`setpriv` as `<linux_user>` with the `om-browser` group). They ask the
 controller for its own status over its socket (the owner and root may), and fall back to the
 `status.json` it writes every 10 seconds. To stop everything, the sockets that would start the
 controller on the next connection and the private name's terminator and renewal included:
@@ -439,7 +440,7 @@ when the browser is back. A stopped browser stays stopped: the controller is ord
 starts it, so an agent, OM Hermes, the relay, the private UI or `host browser status` connecting to the
 controller does not bring it back. It starts at boot and with `start apply`.
 
-Before its graceful stop, `restart apply` runs the fixed profile check as `j3w1`, without capabilities
+Before its graceful stop, `restart apply` runs the fixed profile check as `<linux_user>`, without capabilities
 and with no new privileges. It walks every process and every held profile lock, including multiple
 holders of one file. It skips only host PIDs proved to belong to this browser unit by both their
 kernel cgroup membership and its `cgroup.procs`. An unknown or live holder elsewhere refuses before
@@ -485,7 +486,7 @@ changes nothing.
 
 ## The CDP socket
 
-`/run/om-browser/cdp.sock` (0660, `j3w1:om-browser`) serves Chromium's debugging pipe as a WebSocket
+`/run/om-browser/cdp.sock` (0660, `<linux_user>:om-browser`) serves Chromium's debugging pipe as a WebSocket
 to one client at a time: a second connection is answered `409 Conflict` until the first has gone.
 Clients connect with `ws+unix:///run/om-browser/cdp.sock:/devtools/browser` (Playwright accepts that
 form). Messages cross unchanged; a binary message or a NUL byte ends that client, never the browser.
@@ -502,7 +503,7 @@ answer to one of its own commands is never passed to a client, however late it a
 ## The controller
 
 `om-browser-controller.service` runs `/usr/local/lib/om/bin/om-browser-controller`
-(standard-library Python, `python3 -I`, package `om_browser_ctl`) as `j3w1` in `om-browser.slice`,
+(standard-library Python, `python3 -I`, package `om_browser_ctl`) as `<linux_user>` in `om-browser.slice`,
 with `NoNewPrivileges`, the groups `om-browser` (the CDP and X sockets) and `om-browser-auth` (the
 relay's browser socket), no network (`PrivateNetwork=yes`: every socket it uses is a Unix socket in
 the file system) and the same empty home as the other units, with its state and the downloads
@@ -953,11 +954,11 @@ failure wording. These signals are heuristics; an unmarked error in another lang
   then call again; otherwise that sign-in needs hand steps. A dialog that is the only login box is used, and a dialog
   without a password field changes nothing. OS does not see a dialog around a login frame, in a closed shadow root or
   in another site's frame.
-- **No silent code step.** When OS refuses a page that asks for a code and sent no prompt, it tells j3w1 on
+- **No silent code step.** When OS refuses a page that asks for a code and sent no prompt, it tells the owner on
   Telegram why (`code.notice`), also when it could not enter an automatic code. The journal records its delivery.
 - **Human steps.** Agents follow [sign-in prompts P1-P6](../run/ADMIN.md#ask-the-owner-from-an-orca-agent):
   warn before triggering a prompt, then give the device-approval card its exact page number and
-  prompt. Never ask j3w1 to open the viewer or take over OM Browser for a sign-in step; codes go
+  prompt. Never ask the owner to open the viewer or take over OM Browser for a sign-in step; codes go
   through the Telegram code prompt, never an ordinary card or chat message. If that prompt is
   unavailable, stop and report to the lead. OS does not stand in for a real authenticator.
   An approval causes a fresh look at the page and proves no success by itself.
@@ -1559,7 +1560,7 @@ starts it again, also after a failure; a stopped browser stays stopped. The key 
 
 | Goes into the backup | Left out (listed in its manifest.json) |
 |---|---|
-| The `j3w1` profile; the session's `data/` (keyrings, NSS certificate database) and `config/` | Caches Chromium rebuilds (HTTP, code, GPU, shader and Dawn caches, `session/cache`), the running browser's locks, crash dumps, half-written temporary files, links and sockets |
+| The `<linux_user>` profile; the session's `data/` (keyrings, NSS certificate database) and `config/` | Caches Chromium rebuilds (HTTP, code, GPU, shader and Dawn caches, `session/cache`), the running browser's locks, crash dumps, half-written temporary files, links and sockets |
 | The key store's unlock secret, decrypted by root from `/etc/om/browser/keyring.cred` into the encrypted stream only | `~/Downloads/om-browser`, the controller's state, the upgrade rollback copy |
 
 The credential is encrypted with this machine's host key and cannot be opened on a rebuilt machine; without
@@ -1624,7 +1625,7 @@ sudo omctl host browser restore --import ~/Downloads/browser-import.age --target
    import `apply` has decrypted it, its transport key is gone.
 4. The import prints the same SHA-256 (compare), decrypts with the transport key into a root-only folder and
    checks it: the archive holds exactly what its manifest counted, the profile carries the OS marker and is named
-   `j3w1`, the login keyring and the unlock secret are there, and, where gnome-keyring is installed, the restored
+   `<linux_user>`, the login keyring and the unlock secret are there, and, where gnome-keyring is installed, the restored
    keyring unlocks with the restored secret on a throwaway private bus. A wrong key, a malformed archive or a
    failed check changes nothing. `--target scratch apply` keeps the verified import in
    `/var/lib/om/browser/scratch/` (without the secret). After an import `apply` has decrypted, the key is
@@ -1659,16 +1660,20 @@ before Chromium migrates the profile), the launcher copies the profile and sessi
 `~/.local/share/om-browser/rollback/<last version>-<UTC time>/` first, without caches. One copy per version
 change; only the newest is kept. If the copy cannot be completed, the browser does not start (exit 18): a
 migration never starts without its rollback. `omctl host browser status` shows the copy's versions, time
-and size. To roll back an upgrade that damaged the profile:
+and size. To roll back an upgrade that damaged the profile, use the owner's SSH shell, where
+`$USER` is the configured Linux username. Look up `preservation.upgrade_rollback` in
+`omctl host browser status --json`. Run `read -r copy` and enter its full `path`, then run
+`read -r version` and enter its `from_version`. Check that the copy contains both `profile`
+and `session` and that the matching Chromium package is cached before proceeding.
 
 ```bash
 sudo systemctl stop om-browser.slice om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket om-browser-tls.socket om-browser-tls.service om-browser-tls-renew.service om-browser-tls-renew.timer
-mv ~/.local/share/om-browser/profiles/j3w1 ~/.local/share/om-browser/profiles/j3w1.after-upgrade
+mv ~/.local/share/om-browser/profiles/"$USER" ~/.local/share/om-browser/profiles/"$USER".after-upgrade
 mv ~/.local/share/om-browser/session ~/.local/share/om-browser/session.after-upgrade
-cp -a ~/.local/share/om-browser/rollback/<copy>/profile ~/.local/share/om-browser/profiles/j3w1
-cp -a ~/.local/share/om-browser/rollback/<copy>/session ~/.local/share/om-browser/session
+cp -a "$copy"/profile ~/.local/share/om-browser/profiles/"$USER"
+cp -a "$copy"/session ~/.local/share/om-browser/session
 mkdir -m 700 ~/.local/share/om-browser/session/cache
-sudo pacman -U /var/cache/pacman/pkg/chromium-<last version>-*.pkg.tar.zst    # if the cache still has it
+sudo pacman -U /var/cache/pacman/pkg/chromium-"$version"-*.pkg.tar.zst
 sudo omctl host browser start apply
 ```
 
