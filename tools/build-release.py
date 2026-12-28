@@ -1533,8 +1533,11 @@ def _trial_refuse_locked_second_owner(
     guarded_paths = ('/usr/local/lib/om', '/usr/local/bin/omctl', '/etc/om/AGENTS.md', '/etc/sudoers.d/20-om-owner')
     seed_settings(settings_raw)
     before_sha = dexec(['sha256sum', '/etc/om/settings.toml']).stdout.strip().split()[0]
+    def _path_absent(path: str) -> bool:
+        return dexec(['bash', '-c', 'test ! -e "$1" && test ! -L "$1"', 'trial', path], check=False).returncode == 0
+
     for path in guarded_paths:
-        if dexec(['test', '!', '-e', path], check=False).returncode != 0:
+        if not _path_absent(path):
             raise ReleaseError(f'Locked-archive proof precondition failed: {path} already exists.')
     dexec(['rm', '-rf', '/opt/release-trial/locked-check'])
     dexec(['mkdir', '-p', '/opt/release-trial/locked-check'])
@@ -1559,7 +1562,7 @@ def _trial_refuse_locked_second_owner(
             f'Locked-archive proof FAILED: /etc/om/settings.toml changed ({before_sha} -> {after_sha}).'
         )
     for path in guarded_paths:
-        if dexec(['test', '!', '-e', path], check=False).returncode != 0:
+        if not _path_absent(path):
             raise ReleaseError(f'Locked-archive proof FAILED: {path} was created despite refusal.')
     dexec(['rm', '-rf', '/opt/release-trial/locked-check'])
     return {
@@ -1616,7 +1619,7 @@ def _scan_second_owner_text(
 def _audit_second_owner_container(dexec, active_settings: dict[str, str]) -> dict[str, Any]:
     """Fail-closed inside-container audit for a second-owner install/update trial."""
     audit_script = r'''
-import asyncio, json, os, pathlib, pwd, re, socket, sys, tempfile
+import asyncio, json, os, pathlib, pwd, re, socket, subprocess, sys, tempfile
 sys.path.insert(0, '/usr/local/lib/om/lib')
 import om_access, om_core, om_policy, om_settings
 
@@ -1680,7 +1683,17 @@ if not audit_unit:
 else:
     unit_lines = [ln.strip() for ln in audit_unit['text'].splitlines()]
     if f'User={owner}' not in unit_lines or f'Group={owner}' not in unit_lines:
-        failures.append(f'om-project-audit.service missing effective User={owner}/Group={owner}')
+        failures.append(f'om-project-audit.service missing base User={owner}/Group={owner}')
+    subprocess.run(['systemctl', 'daemon-reload'], check=True)
+    eff = subprocess.run(
+        ['systemctl', 'show', '-p', 'User', '-p', 'Group', '--value', 'om-project-audit.service'],
+        capture_output=True, text=True, check=False,
+    )
+    eff_lines = [ln.strip() for ln in eff.stdout.splitlines() if ln.strip()]
+    if eff.returncode != 0 or eff_lines != [owner, owner]:
+        failures.append(
+            f'om-project-audit.service effective systemd identity mismatch: rc={eff.returncode}, got={eff_lines!r}, expected={[owner, owner]!r}'
+        )
 for item in units:
     if item['unrendered']:
         failures.append(f"unrendered placeholders in {item['path']}: {item['unrendered']}")

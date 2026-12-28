@@ -207,6 +207,36 @@ class SecondOwnerContainerTrialTests(unittest.TestCase):
                 )
             self.assertIn('/etc/om/settings.toml changed', str(ctx_sha.exception))
 
+        # Unchanged settings sha, but a dangling symlink appears at /usr/local/bin/omctl after refusal.
+        post_check = {'seen_install': False}
+
+        def fake_dexec_symlink(cmd, *, check=True, timeout=300):
+            if cmd[:1] == ['sha256sum']:
+                return subprocess.CompletedProcess(cmd, 0, stdout='aaa111  /etc/om/settings.toml\n', stderr='')
+            if cmd[:2] == ['bash', '-c'] and 'test ! -L' in cmd[2]:
+                path = cmd[4]
+                if post_check['seen_install'] and path == '/usr/local/bin/omctl':
+                    return subprocess.CompletedProcess(cmd, 1, stdout='', stderr='')
+                return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+            if cmd[:1] == ['bash']:
+                post_check['seen_install'] = True
+                return subprocess.CompletedProcess(cmd, 1, stdout='', stderr='owner_name differs from the built-in value')
+            return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = pathlib.Path(tmp) / 'os-0.6.630.tar.gz'
+            arch.write_bytes(b'x')
+            with self.assertRaises(self.br.ReleaseError) as ctx_link:
+                self.br._trial_refuse_locked_second_owner(
+                    fake_dexec_symlink, lambda _s, _d: None, lambda _r: None, arch, '0.6.630', 'owner_name = "alex"\n',
+                )
+            self.assertIn('/usr/local/bin/omctl was created despite refusal', str(ctx_link.exception))
+
+    def test_audit_script_verifies_effective_systemd_user_and_group_via_systemctl_show(self):
+        src = (ROOT / 'tools' / 'build-release.py').read_text(encoding='utf-8')
+        self.assertIn("['systemctl', 'show', '-p', 'User', '-p', 'Group', '--value', 'om-project-audit.service']", src)
+        self.assertIn("eff_lines != [owner, owner]", src)
+
     def test_ui_app_accepts_whois_and_tailnet_origin_for_both_fixtures(self):
         from om_browser_ui import server as ui_server
 
