@@ -400,6 +400,7 @@ class LaneTests(unittest.TestCase):
         self.forward()
         before_installed, before_snapshot = lane._inode(self.installed), lane._inode(self.snapshot)
         swapped = False
+        failed = False
         real_fsync = lane._fsync_dir
 
         def wrap_exchange(left, right):
@@ -408,7 +409,9 @@ class LaneTests(unittest.TestCase):
             swapped = True
 
         def fail_post_swap_flush(path):
-            if swapped and pathlib.Path(path) in (self.installed.parent, self.snapshot.parent):
+            nonlocal failed
+            if swapped and not failed and pathlib.Path(path) in (self.installed.parent, self.snapshot.parent):
+                failed = True
                 raise OSError(errno.EIO, 'flush failed')
             return real_fsync(path)
 
