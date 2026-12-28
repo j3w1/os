@@ -246,7 +246,7 @@ def missing_path_guidance(spec, arg, value) -> str:
     command, show a real example and say how to find the real thing.
     """
     resolved = str(pathlib.Path(value).expanduser())
-    lines = ([] if resolved == value else ['  resolved to ' + resolved, '']) + [arg.help, '']
+    lines = ([] if resolved == value else ['  resolved to ' + resolved, '']) + [registry.render_help_text(arg.help), '']
     if arg.list_command:
         lines += ['To find one:', '  ' + arg.list_command, '']
     lines += example_block(spec)
@@ -843,7 +843,7 @@ def plan_only(spec, rest, op, style: Style = PLAIN) -> str:
     """The header a gated command prints instead of acting, before its own plan."""
     lines = [style.icon('plan') + style.paint('PLAN ONLY:', 'heading') + ' '
              + style.command(PROG + ' ' + spec.name),
-             'Action: ' + op['effect']]
+             'Action: ' + registry.render_help_text(op['effect'])]
     if spec.path in (('preview', 'down'), ('auth', 'login'),
                      ('agents', 'test'), ('agents', 'stop')) and rest:
         lines.append('Target: ' + rest[0])

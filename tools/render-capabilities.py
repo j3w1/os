@@ -53,14 +53,18 @@ def render() -> str:
                 continue
             status = cap.status + ('' if cap.status == 'deferred' and not (cap.implemented or cap.planned)
                                    else ', ' + milestone(cap))
-            lines.append('| `' + cap.id + '` | ' + cell(cap.summary) + ' | ' + cap.cls + ' | ' + cap.profile + ' | '
-                         + (', '.join('`' + a + '`' for a in cap.audience) or '—') + ' | ' + (cell(cap.notice) or '—')
+            from omctl.registry import render_help_text
+            summary = render_help_text(cap.summary, public_defaults=True)
+            notice = render_help_text(cap.notice, public_defaults=True)
+            lines.append('| `' + cap.id + '` | ' + cell(summary) + ' | ' + cap.cls + ' | ' + cap.profile + ' | '
+                         + (', '.join('`' + a + '`' for a in cap.audience) or '—') + ' | ' + (cell(notice) or '—')
                          + ' | ' + status + ' |')
         lines.append('')
     lines += ['#### Legend', '', '| Class | Meaning |', '|---|---|']
     lines += ['| ' + k + ' | ' + v + ' |' for k, v in caps.CLASS_NAMES.items()]
+    from omctl.registry import render_help_text
     lines += ['', '| Runs as | Means |', '|---|---|']
-    lines += ['| ' + k + ' | ' + cell(v) + ' |' for k, v in caps.PROFILES.items()]
+    lines += ['| ' + k + ' | ' + cell(render_help_text(v, public_defaults=True)) + ' |' for k, v in caps.PROFILES.items()]
     lines += ['', END]
     return '\n'.join(lines)
 

@@ -84,7 +84,7 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                     )
                     self.assertIn('/home/j3w1/worktrees', pub_data)
 
-                    # Untrusted user input containing placeholder syntax must never be substituted.
+                    # Untrusted user input and live values containing placeholder syntax must never be substituted.
                     untrusted_group = cli.group_help(('{owner}',), registry.DEV)
                     self.assertIn('{owner}', untrusted_group)
                     self.assertNotIn('Alex', untrusted_group)
@@ -92,6 +92,28 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                     self.assertEqual(untrusted_json['path'], ['{owner}'])
                     untrusted_incomplete = cli.incomplete_guidance(('{owner}',), registry.DEV)
                     self.assertIn('{owner}', untrusted_incomplete)
+                    live_desc = registry.PROJECT.describe(values=['{owner}'])
+                    self.assertIn('{owner}', live_desc)
+                    self.assertNotIn('Alex', live_desc)
+
+                    # plan_only() renders ACTION_HELP effects with placeholders.
+                    dir_spec = registry.by_path(('tasks', 'roles', 'director'))
+                    dir_plan = cli.plan_only(dir_spec, ['start'], registry.operation(dir_spec, ['start']))
+                    self.assertIn("Alex's SSH terminal", dir_plan)
+                    self.assertNotIn('{owner}', dir_plan)
+                    br_spec = registry.by_path(('host', 'browser'))
+                    br_plan = cli.plan_only(br_spec, ['setup'], registry.operation(br_spec, ['setup']))
+                    self.assertIn('seed the alex profile once', br_plan)
+                    self.assertNotIn('{linux_user}', br_plan)
+
+                    # om_admin_cli.show_lines() renders Capability.summary.
+                    import om_admin_cli
+                    shown = '\n'.join(om_admin_cli.show_lines({
+                        'id': 'op-1', 'capability': 'dev.release.install', 'class': 'M', 'state': 'queued',
+                        'created_at': '2026-11-10T01:00:00Z',
+                    }))
+                    self.assertIn("Alex's Ship it card", shown)
+                    self.assertNotIn('{owner}', shown)
 
                 cap_rows = caps.table()
                 for row in cap_rows:

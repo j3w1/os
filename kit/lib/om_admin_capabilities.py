@@ -65,7 +65,7 @@ FAMILIES = {
 }
 PROFILES = {
     'broker-read': 'the Hermes broker itself, reading root-owned OS records; no unit, no credential',
-    'owner-confined': f'a transient unit as {OWNER} under the worker invariant (NoNewPrivileges, no ~/.ssh, no bus)',
+    'owner-confined': 'a transient unit as {linux_user} under the worker invariant (NoNewPrivileges, no ~/.ssh, no bus)',
     'govx': 'a transient om-govx unit: a dynamic uid of its own, credentials only via LoadCredential',
     'root': 'a transient root unit running root-owned OS code over protected bytes',
     'internal': 'the admission service itself: records only',

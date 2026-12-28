@@ -275,9 +275,10 @@ def render_ops(rows, show_all) -> str:
 
 
 def show_lines(rec) -> list[str]:
+    from omctl.registry import render_help_text
     try:
         cap = caps.recorded(rec['capability'])
-        what, cls = cap.summary, cap.cls
+        what, cls = render_help_text(cap.summary), cap.cls
     except caps.Invalid:
         what, cls = 'not in this release\'s table', rec.get('class')
     initiator = rec.get('initiator') or {}

@@ -5,6 +5,7 @@ and root-admission media handover inbox (FA-13).
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import contextlib
 import datetime as dt
 import hashlib
@@ -78,18 +79,20 @@ def style_hint(key: str) -> str:
     return _STATIC_STYLE_HINTS[key]
 
 
-class _StyleHints(dict):
+class _StyleHints(Mapping):
+    def __init__(self, base: dict[str, str]):
+        self._base = base
+
     def __getitem__(self, key):
-        return style_hint(key) if key == 'the_owner' else super().__getitem__(key)
+        if key == 'the_owner':
+            return style_hint(key)
+        return self._base[key]
 
-    def get(self, key, default=None):
-        return style_hint(key) if key == 'the_owner' else super().get(key, default)
+    def __iter__(self):
+        return iter(self._base)
 
-    def items(self):
-        return [(k, style_hint(k) if k == 'the_owner' else v) for k, v in super().items()]
-
-    def values(self):
-        return [style_hint(k) if k == 'the_owner' else v for k, v in super().items()]
+    def __len__(self):
+        return len(self._base)
 
 
 _STATIC_STYLE_HINTS = {

@@ -67,7 +67,7 @@ class GroupAComparedTests(unittest.TestCase):
                         },
                     ],
                 }
-                (Path(tmp) / 'board.json').write_text(json.dumps(old_payload), encoding='utf-8')
+                st.write_atomic(Path(tmp) / 'board.json', st.canonical(old_payload))
                 loaded_board = board.Board(store).read()
                 self.assertEqual([s['id'] for s in loaded_board['steps']], ['old-open', 'old-done'])
                 shown = [board._step_text(s) for s in loaded_board['steps']]
