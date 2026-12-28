@@ -1037,6 +1037,27 @@ the import preview says when a release no longer holds the recorded bytes:
 `payload/*.tar.zst.age` of the revision, plus `EXPORT.json`. Any machine where you hold the identity
 can do it; `Export-HermesRestore.ps1` is the reviewed form.
 
+### Prove the newest backup from your workstation
+
+One command reads the newest backup back and restores nothing. Run it in the unpacked OS release folder, on any
+workstation; replace `dev-server` with the name you use with `ssh`, and `OWNER/REPO` with the backup repository.
+
+```powershell
+pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -ReadBack -Server dev-server -Repository OWNER/REPO
+```
+
+It asks for `Identity`, the path of your recovery identity file, unless you add `-Identity`. The key stays on your
+workstation. The server reads every file into a private folder, compares it and removes the folder. The last line is
+`PASSED: 1,157 files read back and compared` (with your number) or `FAILED at:` and the step; no key and no file name
+of the backup is shown. The script removes its own files on both machines, also after a failure.
+
+- The server must have the OS version that knows version 3 copies, and must allow your account `sudo` without a
+  password; the script never asks for one.
+- If Windows says that `pwsh` is not recognized, install PowerShell 7 with `winget install --id Microsoft.PowerShell`
+  and open a new window.
+- The hosted tests run the script on Linux with an invented key and stand-ins for `ssh` and `scp`. Only your own run
+  proves Windows, the real key and the real size.
+
 ### Put a restored copy in place
 
 A version 3 copy stays in its new folder. Putting it into the live Hermes is a case for the OS lead until the safe

@@ -3,22 +3,95 @@
    Your recovery identity stays here: each encrypted component is decrypted with it in memory and
    re-encrypted at once to the transport recipient dev printed (restore --import-prepare). Nothing
    decrypted is written to disk. EXPORT.json records every file's SHA-256; its own SHA-256 is printed
-   for you to compare with what dev prints. Plan by default; -Apply exports. #>
-[CmdletBinding()]
+   for you to compare with what dev prints. Plan by default; -Apply exports.
+   -ReadBack proves the newest backup in one go: it exports it, has the server read every file back
+   and compare it, removes what it made, and ends with PASSED or FAILED. It restores nothing. #>
+[CmdletBinding(DefaultParameterSetName='Export')]
 param(
-    [Parameter(Mandatory)][string]$Revision,
-    [Parameter(Mandatory)][string]$Recipient,
+    [Parameter(Mandatory,ParameterSetName='Export')][string]$Revision,
+    [Parameter(Mandatory,ParameterSetName='Export')][string]$Recipient,
     [Parameter(Mandatory)][string]$Identity,
-    [Parameter(Mandatory)][string]$Out,
+    [Parameter(Mandatory,ParameterSetName='Export')][string]$Out,
     [Parameter(Mandatory)][string]$Repository,
     [string]$Url='',
-    [switch]$Apply
+    [Parameter(ParameterSetName='Export')][switch]$Apply,
+    [Parameter(Mandatory,ParameterSetName='ReadBack')][switch]$ReadBack,
+    [Parameter(Mandatory,ParameterSetName='ReadBack')][string]$Server
 )
 $ErrorActionPreference='Stop'
-if ($Revision -notmatch '^[0-9a-f]{40}$') {throw 'Revision must be the full 40-character commit id dev printed.'}
-if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
 if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
 if (-not $Url) {$Url="https://github.com/$Repository.git"}
+
+function Invoke-Server([string]$Command) {
+    # Plain words only, nothing on ssh's input: no text encoding of this PC reaches the server.
+    $Lines=@(& $Ssh -T $Server $Command)
+    if ($LASTEXITCODE -ne 0) {throw 'The server refused this step or could not be reached.'}
+    return $Lines
+}
+
+function Invoke-ReadBack {
+    $script:Step='finding the newest backup'
+    if ($Server -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._@-]*$') {throw 'Server must be the name you use with ssh.'}
+    $script:Ssh=(Get-Command ssh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $Scp=(Get-Command scp -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $Heads=@(& git ls-remote $Url refs/heads/main)
+    if ($LASTEXITCODE -ne 0 -or $Heads.Count -ne 1 -or $Heads[0] -cnotmatch '^([0-9a-f]{40})\s+refs/heads/main$') {
+        throw 'The backup repository did not name one newest backup.'
+    }
+    $Newest=$Matches[1]
+    $script:Step='asking the server for a one-time key'
+    $Keys=@(Invoke-Server 'sudo -n omctl host hermes restore --import-prepare' |
+        ForEach-Object {if ($_ -cmatch '^\s*(age1[02-9ac-hj-np-z]{58})\s*$') {$Matches[1]}})
+    if ($Keys.Count -ne 1) {throw 'The server did not give one key.'}
+    $script:Step='exporting on this PC'
+    & $PSCommandPath -Revision $Newest -Recipient $Keys[0] -Identity $Identity -Out $Local -Repository $Repository -Url $Url -Apply 6>$null
+    $Digest=(Get-FileHash -LiteralPath (Join-Path $Local 'EXPORT.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Names=@('EXPORT.json')+@(Get-ChildItem -LiteralPath (Join-Path $Local 'payload') -File | ForEach-Object {'payload/'+$_.Name})
+    if (@($Names | Where-Object {$_ -cnotmatch '^(EXPORT\.json|payload/[A-Za-z0-9._-]+\.tar\.zst\.age)$'}).Count) {throw 'The export holds an unexpected file.'}
+    $script:Step='copying to the server'
+    $Made=@(Invoke-Server 'umask 077; mktemp -d /tmp/hermes-read-back.XXXXXXXXXX')
+    if ($Made.Count -ne 1 -or $Made[0] -cnotmatch '^/tmp/hermes-read-back\.[A-Za-z0-9]{10}$') {throw 'The server did not make the folder that was asked for.'}
+    $script:Folder=$Made[0]
+    Invoke-Server "mkdir $Folder/payload" | Out-Null
+    Push-Location -LiteralPath $Local
+    try {
+        foreach ($Name in $Names) {
+            $script:Copied+="$Folder/$Name"
+            & $Scp -q $Name "${Server}:$Folder/$Name"
+            if ($LASTEXITCODE -ne 0) {throw 'A file could not be copied to the server.'}
+        }
+    }
+    finally {Pop-Location}
+    $script:Step='reading back on the server'
+    # Without apply the server reads the copy into a private folder, compares every file and removes the folder.
+    $Text=(Invoke-Server "sudo -n omctl host hermes restore --import $Folder --target scratch") -join "`n"
+    if ($Text -cnotmatch 'Export SHA-256\s+([0-9a-f]{64})' -or $Matches[1] -cne $Digest) {throw 'The server read another export than this PC made.'}
+    if ($Text -cnotmatch 'Read back\s+([0-9]+) files, [0-9]+ links and [0-9]+ databases, exactly as backed up') {
+        throw 'The server did not confirm the comparison. A backup in the older form cannot be read back this way.'
+    }
+    $script:Files=[long]$Matches[1]
+}
+
+if ($ReadBack) {
+    $Step='';$Folder='';$Copied=@();$Files=[long]0;$Ssh=''
+    $Local=Join-Path ([IO.Path]::GetTempPath()) ('ce-hermes-read-back-'+[guid]::NewGuid().ToString('N'))
+    try {Invoke-ReadBack}
+    catch {$Files=0;Write-Host "Reason: $($_.Exception.Message)"}
+    finally {
+        if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}
+        if ($Folder) {
+            # Only what this run copied, by name; a folder that holds anything else stays.
+            & $Ssh -T $Server "rm -f $($Copied -join ' '); rmdir $Folder/payload; rmdir $Folder"
+            if ($LASTEXITCODE -ne 0) {Write-Host "Left on the server, encrypted: $Folder. Please look at it before you remove it."}
+        }
+    }
+    if ($Files -le 0) {Write-Host "FAILED at: $Step";exit 1}
+    Write-Host 'Nothing was restored. The one-time key on the server ends by itself within 24 hours.'
+    Write-Host ('PASSED: '+$Files.ToString('N0',[Globalization.CultureInfo]::InvariantCulture)+' files read back and compared')
+    exit 0
+}
+if ($Revision -notmatch '^[0-9a-f]{40}$') {throw 'Revision must be the full 40-character commit id dev printed.'}
+if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
 $Git=(Get-Command git -ErrorAction Stop).Source
 $Age=(Get-Command age -ErrorAction Stop).Source
 foreach ($Path in @($Identity,$Out)) {
