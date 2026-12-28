@@ -834,9 +834,10 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, r'^home: '):
                         om_core.validated_home(bad_home)
                     with patch.object(os, 'readlink', return_value='/'), \
-                            patch.object(om_core, 'HOME', bad_home), \
-                            self.assertRaisesRegex(ValueError, r'^home: '):
-                        om_context.inspect(42, proc_root=proc)
+                            patch.object(om_core, 'HOME', bad_home):
+                        ctx = om_context.inspect(42, proc_root=proc)
+                        self.assertNotIn('mounts', ctx)
+                        self.assertRegex(ctx.get('error', ''), r'^ValueError: home: ')
                     with patch.object(om_hold, 'RECORDS_HOME', bad_home), self.assertRaises(om_hold.StageDHoldError) as hold_err:
                         om_hold.assert_records_endpoints_custody(None, None)
                     self.assertTrue(hold_err.exception.reason.startswith('home: '))
@@ -859,7 +860,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         self.assertEqual(orca_res.returncode, 0, orca_res.stderr)
         self.assertEqual(json.loads(orca_res.stdout)['code'], 'WitnessRefused')
         with patch.object(om_core, 'OWNER', 'alex'):
-            self.assertTrue(om_orca_names.is_branch_slug('alex/feature'))
+            self.assertTrue(om_orca_names.is_branch_slug('alex/feature branch'))
 
 
 if __name__ == '__main__':

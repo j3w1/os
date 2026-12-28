@@ -43,11 +43,11 @@ EXACT_PINS = {
     'kit/browser/ui/static/om-ui.css':
         '5a7126b9110eb2a2cbd68231053473cafaeb6f40efb6c545e7e0ec0aa81167d1',
     'kit/browser/ui/static/om-ui.js':
-        'a98536acac9e5f79a1bf77aa7c31fa825dfaa63a06fa8018612cb7aef1b21172',
+        '84a9c95d0769b5b9b2001e1794525b07893d79e62d3d5e655bed013535e2079e',
     'kit/browser/ui/static/om-icons.svg':
         '24569ac47430e0601d639b868d9c02ee26f317fc615e4dd69ae6954be46d3346',
     'kit/browser/ui/static/om-agent-map.js':
-        'd73f09656a4f6d50d8527f1d523d16053bc562ada4e19c1c7ca09f450c482238',
+        'f2cb8b360f60693307f363d59c59f1a041a5cfa94df1598fddcd6751c2a5e021',
     'kit/browser/ui/static/fonts/SourceCodeVF-Upright.ttf.woff2':
         'd95dc751b4d82141259f5c00c9838addaadd3b4eac30dd7db4a0da4921d77792',
     'tests/fixtures/ui-v3/fixtures.json':

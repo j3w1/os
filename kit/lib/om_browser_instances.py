@@ -17,8 +17,10 @@ import om_settings
 UNIFIED_VIEWER_NAME = om_settings.viewer_name()
 protected_json_file = om_settings.protected_json_file
 
-OWNER = 'j3w1'
-HOME = pathlib.Path('/home') / OWNER
+_DEPLOY = om_settings.core_snapshot()
+OWNER = _DEPLOY['linux_user']
+HOME = pathlib.Path(_DEPLOY['home'])
+validated_home = om_settings.validated_home
 #: The prefix every OM Browser template name starts with; an instance's file names swap it for its own prefix.
 TEMPLATE_PREFIX = 'om-browser'
 

@@ -27,7 +27,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
 import om_browser_instances as instances  # noqa: E402
-from om_core import HOME, validated_home  # noqa: E402
+from om_browser_instances import HOME, validated_home  # noqa: E402
 from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE  # noqa: E402
 
 SOCKET = str(instances.MAIN.control_socket)

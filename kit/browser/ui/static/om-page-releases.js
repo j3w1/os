@@ -242,7 +242,7 @@ export function buildReleasesModel(boardPayload, answersPayload = null, nowMs = 
     const num = match[2];
     if (repo === 'os') issueTitles.set(num, title);
     issueTitles.set(`${repo}${num}`, title);
-    const ghUser = window.CEUI?.deployment?.githubUser || '';
+    const ghUser = globalThis.window?.CEUI?.deployment?.githubUser || '';
     if (ghUser) issueTitles.set(`${ghUser}/${repo}${num}`, title);
     if (repo === 'os' || repo === 'pod') issueTitles.set(`j3w1/${repo}${num}`, title);
   }

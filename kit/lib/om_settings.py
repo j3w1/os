@@ -470,6 +470,23 @@ def display_time_zone() -> str:
     return core_snapshot()['time_zone']
 
 
+def validated_home(home: Any) -> pathlib.Path:
+    """Return a validated absolute non-root home path, or raise ValueError."""
+    home_str = str(home) if home is not None else ''
+    err = _check_value(_BY_SECTION['']['home'], home_str)
+    if err:
+        raise ValueError(err)
+    if home_str.startswith('//'):
+        raise ValueError('home: must not start with //')
+    normalized = os.path.normpath(home_str)
+    if normalized.startswith('//'):
+        raise ValueError('home: must not start with //')
+    err = _check_value(_BY_SECTION['']['home'], normalized)
+    if err:
+        raise ValueError(err)
+    return pathlib.Path(normalized)
+
+
 def protected_json_file(path, *, private, refusal, unique):
     """Pin each directory and read a bounded, root-owned regular file without following links."""
     path = pathlib.Path(path)
