@@ -70,7 +70,7 @@ class Setting:
 _INACTIVE = ' No effect yet. Existing /etc/om/*.json files remain authoritative in this version.'
 S = Setting
 SETTINGS: tuple[Setting, ...] = (
-    S('', 'owner_name', 'name', 'What agents call you.', 'alex', '1-32 letters, digits, ., _, -', _P['owner'], fallback='j3w1'),
+    S('', 'owner_name', 'name', 'What agents call you. Choose this before the first use. Changing it later does not lose data, but older board steps, waiting notes and open jobs under the old name are no longer recognised as yours.', 'alex', '1-32 letters, digits, ., _, -', _P['owner'], fallback='j3w1'),
     S('', 'linux_user', 'name', 'Your Linux account on this machine (fixed at install).', 'alex', 'POSIX account name', _P['user'], fixed=True, core=True, fallback='j3w1'),
     S('', 'home', 'path', 'Your home folder (fixed at install).', '/home/alex', 'absolute path', fixed=True, core=True, fallback='/home/j3w1'),
     S('', 'machine_name', 'name', 'Hostname of this machine on the network and Tailscale.', 'forge', 'DNS label', _P['label'], core=True),
@@ -79,7 +79,7 @@ SETTINGS: tuple[Setting, ...] = (
     S('', 'keyboard', 'name', 'Console keyboard layout.', 'us', 'console keymap', _P['keymap']),
     S('', 'domain', 'address', 'Base domain name for this deployment.', 'example.com', 'domain name', _P['fqdn'], core=True),
     S('', 'web_address', 'address', 'The address where you open OS in your browser (Tailscale only, empty when unused).', 'dev.example.com', 'domain name or empty', _P['fqdn'], allow_empty=True, core=True),
-    S('', 'github_user', 'name', 'Your GitHub username for repository ownership and releases.', 'alex', 'GitHub username', _P['github'], fallback='j3w1'),
+    S('', 'github_user', 'name', 'Your GitHub username for repository ownership and releases. Choose this before the first use. Changing it later does not lose data, but older board steps, waiting notes and open jobs under the old name are no longer recognised as yours; also sign in again and run the admin setup.', 'alex', 'GitHub username', _P['github'], fallback='j3w1'),
     S('', 'projects', 'list', 'Repository names managed on this machine.', (), 'list of repository names', _P['repo']),
     S('', 'workstations', 'list', 'Client computer names for inventory display.', ('laptop-1', 'laptop-2'), 'list of workstation names', _P['ws'], core=True),
     S('', 'dev_vcpu', 'number', 'Virtual CPU count of this machine.', 24, 'integer 1..256', minimum=1, maximum=256, core=True),
