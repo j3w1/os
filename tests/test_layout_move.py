@@ -632,14 +632,19 @@ class MoveTests(unittest.TestCase):
         for p in (native, bash_c, zsh_c):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('old')
-        orig_sshd = self.root / 'original-sshd'
-        orig_sshd.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        orig_sshd = self.root / 'original-sshd-1'
+        orig_sshd_text = 'Include /etc/ssh/sshd_config.d/*.conf\n'
+        orig_sshd.write_text(orig_sshd_text)
+        orig_sshd.chmod(0o600)
         sshd = self.root / 'sshd_config'
-        sshd.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        sshd.write_text(orig_sshd_text)
         data = self.root / 'var/lib/om'
         data.mkdir(parents=True)
         state = dict(
             home=str(self.root), ledger={}, access=[], units=[],
+            sshd_backup={'name': orig_sshd.name,
+                         'sha256': __import__('hashlib').sha256(orig_sshd_text.encode()).hexdigest(),
+                         'mode': 0o600},
             moves=[[str(etc_old), str(etc_new), etc_new.stat().st_dev, etc_new.stat().st_ino]],
             originals=[
                 str(etc_old / 'browser-policies/ce-browser.json'),
@@ -1736,6 +1741,616 @@ class MoveTests(unittest.TestCase):
         self.assertIn('Target unit is already loaded: om.slice', loaded_err)
         failed_err = run_preflight('● om-monitor.service not-found failed failed om-monitor.service\n')
         self.assertIn('Target unit is already loaded: om-monitor.service', failed_err)
+
+    def test_back_preserves_post_move_watch_answered_card_and_send_cursor_across_retry(self):
+        import hashlib
+        import json
+        import tarfile
+        m = self.move
+        fs = self.root / 'r1fs'
+        var_old = fs / 'var/lib/ce-dev'
+        var_new = fs / 'var/lib/om'
+        tg_old = fs / 'var/lib/ce-telegram'
+        tg_new = fs / 'var/lib/om-telegram'
+        home = fs / 'home/demo'
+        for d in (var_old / 'admin/owner-requests', var_old / 'monitor', tg_old, home / '.local/state/pod'):
+            d.mkdir(parents=True)
+        (var_old / 'admin/watch.json').write_text('{"last_pass_at": "2026-12-27T00:00:00Z"}\n')
+        (var_old / 'admin/owner-requests/oq-1.json').write_text('{"id": "oq-1", "state": "open"}\n')
+        (var_old / 'monitor/state.json').write_text('{"sent_seq": 10}\n')
+        (tg_old / 'offset.json').write_text('{"offset": 100}\n')
+        (var_old / 'install-files.json').write_text('{}\n')
+        archive = self.root / 'before.tar'
+        with tarfile.open(archive, 'w') as tar:
+            tar.add(var_old / 'install-files.json', arcname='var/lib/ce-dev/install-files.json')
+        pre_records = m.records(str(home), var_old)
+        var_id = var_old.stat().st_dev, var_old.stat().st_ino
+        tg_id = tg_old.stat().st_dev, tg_old.stat().st_ino
+        m.rename(var_old, var_new, *var_id)
+        m.rename(tg_old, tg_new, *tg_id)
+        # Simulate real post-move writes: Watch pass, answered owner card, advanced send cursor.
+        (var_new / 'admin/watch.json').write_text('{"last_pass_at": "2026-12-28T05:00:00Z"}\n')
+        (var_new / 'admin/owner-requests/oq-1.json').write_text('{"id": "oq-1", "state": "answered", "choice": 1}\n')
+        (var_new / 'monitor/state.json').write_text('{"sent_seq": 11}\n')
+        (tg_new / 'offset.json').write_text('{"offset": 105}\n')
+        units_dir = fs / 'etc/systemd/system'
+        units_dir.mkdir(parents=True)
+        for u in ('om-monitor.timer', 'om-hermes-env.path', 'om-owner-requests.socket',
+                  'om-monitor.service', 'om-telegram-relay.service', 'om-browser.slice'):
+            (units_dir / u).write_text('[Unit]\n')
+        state = dict(
+            commit='a' * 40, home=str(home),
+            done=['access', 'login', 'stop', 'backup', 'move:' + str(var_old), 'move:' + str(tg_old),
+                  'files', 'install', 'enable', 'start'],
+            attempted=['access', 'login', 'stop', 'backup', 'move:' + str(var_old), 'move:' + str(tg_old),
+                       'files', 'install', 'enable', 'start'],
+            moves=[[str(var_old), str(var_new), *var_id], [str(tg_old), str(tg_new), *tg_id]],
+            accounts=[], branches=[], edits=[], access=[],
+            units=[
+                ['ce-monitor.timer', 'om-monitor.timer'],
+                ['ce-hermes-env.path', 'om-hermes-env.path'],
+                ['ce-owner-requests.socket', 'om-owner-requests.socket'],
+                ['ce-monitor.service', 'om-monitor.service'],
+                ['ce-telegram-relay.service', 'om-telegram-relay.service'],
+                ['ce-browser.slice', 'om-browser.slice'],
+            ],
+            targets=[], active=[], enabled=[], records=pre_records,
+            backup=hashlib.sha256(archive.read_bytes()).hexdigest(),
+        )
+        ctl = []
+        real_path = pathlib.Path
+        def remap(p):
+            s = str(p)
+            if s == '/var/lib/ce-dev' or s.startswith('/var/lib/ce-dev/'):
+                return fs / s.lstrip('/')
+            if s == '/var/lib/om' or s.startswith('/var/lib/om/'):
+                return fs / s.lstrip('/')
+            return real_path(p)
+        def fake_run(*args, **kw):
+            if args and args[0] == 'tar':
+                names = list(args[args.index('--') + 1:])
+                with tarfile.open(archive, 'r') as tar:
+                    members = [mem for mem in tar.getmembers()
+                               if any(mem.name == n or mem.name.startswith(n + '/') for n in names)]
+                    tar.extractall(fs, members=members, filter='data')
+                return ''
+            if args[:4] == ('systemctl', 'show', '-p', 'ActiveState'):
+                return 'inactive\n'
+            return ''
+        orig_save = m.save
+        stopped_once = []
+        def interrupt_before_restore(cur, step, outcome):
+            orig_save(cur, step, outcome)
+            if (step, outcome) == ('back-restore', 'pending') and not stopped_once:
+                stopped_once.append(True)
+                raise InterruptedError
+        with patch.object(m, 'DATA', var_new), patch.object(m, 'UNITS', units_dir), \
+                patch.object(m, 'Path', side_effect=remap), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=lambda a, u: ctl.append((a, list(u)))), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', side_effect=fake_run), \
+                patch.object(m, 'save', side_effect=interrupt_before_restore), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            with self.assertRaises(InterruptedError):
+                m.back(state)
+        # Retry from persisted move.json must succeed and preserve all post-move live records verbatim.
+        reloaded = json.loads(m.JOURNAL.read_bytes())
+        with patch.object(m, 'DATA', var_new), patch.object(m, 'UNITS', units_dir), \
+                patch.object(m, 'Path', side_effect=remap), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=lambda a, u: ctl.append((a, list(u)))), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', side_effect=fake_run), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(reloaded)
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertEqual(json.loads((var_old / 'admin/watch.json').read_text())['last_pass_at'], '2026-12-28T05:00:00Z')
+        self.assertEqual(json.loads((var_old / 'admin/owner-requests/oq-1.json').read_text())['state'], 'answered')
+        self.assertEqual(json.loads((var_old / 'monitor/state.json').read_text())['sent_seq'], 11)
+        self.assertEqual(json.loads((tg_old / 'offset.json').read_text())['offset'], 105)
+        # Stop order: timers/paths before sockets before services before slices before disable.
+        stop_seq = [u for act, us in ctl if act == 'stop' for u in us]
+        self.assertLess(stop_seq.index('om-monitor.timer'), stop_seq.index('om-owner-requests.socket'))
+        self.assertLess(stop_seq.index('om-hermes-env.path'), stop_seq.index('om-owner-requests.socket'))
+        self.assertLess(stop_seq.index('om-owner-requests.socket'), stop_seq.index('om-telegram-relay.service'))
+        self.assertLess(stop_seq.index('om-telegram-relay.service'), stop_seq.index('om-browser.slice'))
+
+    def test_back_refuses_active_orca_or_unknown_writer_and_retries_once_stopped(self):
+        import hashlib
+        import json
+        m = self.move
+        sub = self.root / 'writers'
+        old_dir = sub / 'var/lib/ce-dev'
+        new_dir = sub / 'var/lib/om'
+        new_dir.mkdir(parents=True)
+        (new_dir / 'live.db').write_text('busy')
+        orig_id = new_dir.stat().st_dev, new_dir.stat().st_ino
+        (self.root / 'before.tar').write_bytes(b'bak')
+        bak_sha = hashlib.sha256(b'bak').hexdigest()
+        fake_proc = sub / 'proc'
+        (fake_proc / '424242/fd').mkdir(parents=True)
+        (fake_proc / '424242/comm').write_text('rogue-writer\n')
+        (fake_proc / '424242/cwd').symlink_to(sub)
+        (fake_proc / '424242/exe').symlink_to('/usr/bin/python3')
+        (fake_proc / '424242/fd/3').symlink_to(new_dir / 'live.db')
+        def mk_state():
+            return dict(
+                commit='a' * 40, home=str(sub),
+                done=['access', 'login', 'stop', 'backup', 'move:' + str(old_dir), 'install'],
+                attempted=['access', 'login', 'stop', 'backup', 'move:' + str(old_dir), 'install'],
+                moves=[[str(old_dir), str(new_dir), *orig_id]],
+                accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+                active=[], enabled=[], records={}, backup=bak_sha,
+            )
+        # 1) Active orca-serve.service stops rollback before any move.
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), \
+                patch.object(m, 'run', side_effect=lambda *a, **k: 'active\n' if 'orca-serve.service' in a else ''), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            with self.assertRaisesRegex(ValueError, r'orca-serve\.service'):
+                m.back(mk_state())
+        self.assertTrue(new_dir.is_dir())
+        self.assertFalse(old_dir.exists())
+        # 2) Unknown open writer below new_dir stops rollback naming pid, comm and path (never kills it).
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            with self.assertRaisesRegex(ValueError, r'424242.*rogue-writer'):
+                m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertTrue(new_dir.is_dir())
+        self.assertFalse(old_dir.exists())
+        # 3) Once the foreign writer closes its fd, retry completes cleanly.
+        (fake_proc / '424242/fd/3').unlink()
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertTrue(old_dir.is_dir())
+        self.assertFalse(new_dir.exists())
+
+    def test_access_stages_per_attempt_sshd_backup_and_back_leaves_intact_sshd_on_partial_or_mismatch(self):
+        import hashlib
+        import io
+        import json
+        m = self.move
+        ssh_dir = self.root / 'etc/ssh'
+        drop_dir = ssh_dir / 'sshd_config.d'
+        drop_dir.mkdir(parents=True)
+        sshd = ssh_dir / 'sshd_config'
+        orig_text = 'Port 22\nInclude /etc/ssh/sshd_config.d/*.conf\n'
+        sshd.write_text(orig_text)
+        sshd.chmod(0o644)
+        old_drop = drop_dir / '00-ce-dev.conf'
+        new_drop = drop_dir / '00-om.conf'
+        old_drop.write_text('AllowUsers demo\n')
+        old_drop.chmod(0o600)
+        # 1) Stop inside real sshd backup copy before journal records sshd_backup -> --back leaves sshd_config alone.
+        state1 = dict(
+            commit='a' * 40, home=str(self.root), done=[], attempted=[],
+            moves=[], accounts=[], branches=[], edits=[], units=[], targets=[],
+            active=[], enabled=[], records={},
+            access=[[str(old_drop), str(new_drop)]],
+        )
+        orig_replace = m.os.replace
+        def crash_on_sshd_backup(src, dst):
+            if 'original-sshd-' in str(dst):
+                raise InterruptedError('stop inside sshd copy')
+            return orig_replace(src, dst)
+        with patch.object(m, 'SSH', sshd), patch.object(m, 'ACCESS', (str(old_drop),)), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value=''), \
+                patch.object(m.os, 'replace', side_effect=crash_on_sshd_backup):
+            with self.assertRaises(InterruptedError):
+                m.once(state1, 'access', lambda: m.access(state1))
+        self.assertNotIn('sshd_backup', state1)
+        # Leave a partial/corrupt legacy original-sshd file to prove --back never trusts an unjournaled copy.
+        (self.root / 'original-sshd').write_bytes(b'PARTIAL')
+        with patch.object(m, 'SSH', sshd), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value=''), \
+                patch('sys.stderr', new_callable=io.StringIO) as err:
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertEqual(sshd.read_text(), orig_text)
+        self.assertIn('sshd_config', err.getvalue())
+        # 2) Complete access() -> journal records per-attempt sshd_backup; corrupting it makes --back leave sshd alone.
+        state2 = dict(
+            commit='a' * 40, home=str(self.root), done=[], attempted=[],
+            moves=[], accounts=[], branches=[], edits=[], units=[], targets=[],
+            active=[], enabled=[], records={},
+            access=[[str(old_drop), str(new_drop)]],
+        )
+        with patch.object(m, 'SSH', sshd), patch.object(m, 'ACCESS', (str(old_drop),)), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value=''):
+            m.once(state2, 'access', lambda: m.access(state2))
+        first_backup = state2['sshd_backup']
+        self.assertEqual(first_backup['sha256'], hashlib.sha256(orig_text.encode()).hexdigest())
+        self.assertNotEqual(first_backup['name'], 'original-sshd')
+        # Corrupt backup on disk and overwrite sshd with a marker to verify --back does not write corrupt bytes.
+        (self.root / first_backup['name']).write_text('CORRUPTED')
+        sshd.write_text('CURRENT_INTACT\n')
+        with patch.object(m, 'SSH', sshd), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value=''), \
+                patch('sys.stderr', new_callable=io.StringIO) as err2:
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertEqual(sshd.read_text(), 'CURRENT_INTACT\n')
+        self.assertIn('sshd_config', err2.getvalue())
+        # 3) Second attempt after completed return with updated sshd_config uses a fresh backup, never the older one.
+        updated_text = 'Port 2222\nInclude /etc/ssh/sshd_config.d/*.conf\n'
+        sshd.write_text(updated_text)
+        state3 = dict(
+            commit='a' * 40, home=str(self.root), done=[], attempted=[],
+            moves=[], accounts=[], branches=[], edits=[], units=[], targets=[],
+            active=[], enabled=[], records={},
+            access=[[str(old_drop), str(new_drop)]],
+        )
+        with patch.object(m, 'SSH', sshd), patch.object(m, 'ACCESS', (str(old_drop),)), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value=''):
+            m.once(state3, 'access', lambda: m.access(state3))
+        self.assertNotEqual(state3['sshd_backup']['name'], first_backup['name'])
+        self.assertEqual(state3['sshd_backup']['sha256'], hashlib.sha256(updated_text.encode()).hexdigest())
+        with patch.object(m, 'SSH', sshd), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value=''):
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertEqual(sshd.read_text(), updated_text)
+
+    def test_maintain_guide_forbids_ordinary_update_while_back_is_open(self):
+        guide = (ROOT / 'docs/run/MAINTAIN.md').read_text()
+        section = guide.split('### Move the installed layout', 1)[1].split('### Install a verified release', 1)[0]
+        step4 = section.split('4. **Hermes', 1)[1].split('```bash', 1)[0]
+        self.assertNotIn('In the same\n   window, run `sudo omctl host update apply`', step4)
+        self.assertNotIn('In the same window, run `sudo omctl host update apply`', ' '.join(step4.split()))
+        self.assertIn('--back', step4)
+        self.assertRegex(' '.join(step4.split()), r'(?i)way back is closed|do not run `sudo omctl host update apply`')
+
+    def test_restore_recovers_toolchain_lock_kit_version_and_pending_flag(self):
+        import hashlib
+        import json
+        import tarfile
+        m = self.move
+        self.assertIn('/var/lib/ce-dev/toolchain-lock.json', m.RELEASE_STATE)
+        fs = self.root / 'r4fs'
+        var = fs / 'var/lib/ce-dev'
+        var.mkdir(parents=True)
+        lock_file = var / 'toolchain-lock.json'
+        pending_file = var / 'pending-toolchain-release.json'
+        orig_lock = json.dumps({'schema_version': 1, 'versions': {'kit': '0.6.634'}, 'rebuild_release_pending': True}) + '\n'
+        orig_pending = json.dumps({'pending': True, 'kit': '0.6.634'}) + '\n'
+        lock_file.write_text(orig_lock)
+        pending_file.write_text(orig_pending)
+        archive = self.root / 'before.tar'
+        with tarfile.open(archive, 'w') as tar:
+            tar.add(lock_file, arcname='var/lib/ce-dev/toolchain-lock.json')
+            tar.add(pending_file, arcname='var/lib/ce-dev/pending-toolchain-release.json')
+        # Simulate forward install updating kit version and clearing rebuild_release_pending + pending file.
+        lock_file.write_text(json.dumps({'schema_version': 1, 'versions': {'kit': '0.6.635'}, 'rebuild_release_pending': False}) + '\n')
+        pending_file.unlink()
+        rstate = dict(
+            home=str(self.root), backup=hashlib.sha256(archive.read_bytes()).hexdigest(),
+            originals=[], edits=[], records={}, back_records={}, reversing=['install'],
+            release_state=['/var/lib/ce-dev/toolchain-lock.json', '/var/lib/ce-dev/pending-toolchain-release.json'],
+        )
+        def fake_tar(*args, **kw):
+            names = list(args[args.index('--') + 1:])
+            with tarfile.open(archive, 'r') as tar:
+                members = [mem for mem in tar.getmembers()
+                           if any(mem.name == n or mem.name.startswith(n + '/') for n in names)]
+                tar.extractall(fs, members=members, filter='data')
+        real_path = pathlib.Path
+        def remap(p):
+            s = str(p)
+            if s == '/var/lib/ce-dev' or s.startswith('/var/lib/ce-dev/'):
+                return fs / s.lstrip('/')
+            return real_path(p)
+        with patch.object(m, 'Path', side_effect=remap), patch.object(m, 'run', side_effect=fake_tar), \
+                patch.object(m, 'records', return_value={}):
+            m.restore(rstate)
+        self.assertEqual(lock_file.read_text(), orig_lock)
+        self.assertEqual(pending_file.read_text(), orig_pending)
+        # Also verify absent toolchain-lock.json before move is removed if install created one.
+        rstate_absent = dict(rstate, release_state=[])
+        with tarfile.open(archive, 'w') as tar:
+            pass
+        rstate_absent['backup'] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        with patch.object(m, 'Path', side_effect=remap), patch.object(m, 'run', side_effect=fake_tar), \
+                patch.object(m, 'records', return_value={}):
+            m.restore(rstate_absent)
+        self.assertFalse(lock_file.exists())
+
+    def test_back_disables_mapped_download_mount_before_unlink_even_on_interrupted_enable(self):
+        import hashlib
+        m = self.move
+        units_dir = self.root / 'systemd-r5'
+        units_dir.mkdir()
+        mount_unit = 'home-demo-Downloads-om\\x2dbrowser.mount'
+        mount_path = units_dir / mount_unit
+        mount_path.write_text('[Mount]\n[Install]\nWantedBy=multi-user.target\n')
+        (self.root / 'before.tar').write_bytes(b'bak')
+        events = []
+        def fake_control(action, units):
+            for u in units:
+                events.append((action, u, (units_dir / u).exists()))
+        # Stopped in the middle of 'enable': 'enable' is in attempted, NOT in done.
+        state = dict(
+            commit='a' * 40, home=str(self.root),
+            done=['access', 'login', 'stop', 'backup', 'files', 'mount', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'files', 'mount', 'install', 'enable'],
+            moves=[], accounts=[], branches=[], edits=[], access=[],
+            units=[['home-demo-Downloads-ce\\x2dbrowser.mount', mount_unit]],
+            targets=[str(mount_path)],
+            active=['home-demo-Downloads-ce\\x2dbrowser.mount'],
+            enabled=['home-demo-Downloads-ce\\x2dbrowser.mount'],
+            records={}, download_mount=[str(self.root / 'Downloads/ce-browser'), str(self.root / 'Downloads/om-browser')],
+            backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=fake_control), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m.os.path, 'ismount', side_effect=lambda p: p.endswith('ce-browser')), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(state)
+        self.assertIn(('disable', mount_unit, True), events)
+        self.assertFalse(mount_path.exists())
+        # Missing mount unit file on retry stays no error.
+        (self.root / 'before.tar').write_bytes(b'bak')
+        state_missing = dict(
+            commit='a' * 40, home=str(self.root),
+            done=['access', 'login', 'stop', 'backup', 'files', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'files', 'install', 'enable'],
+            moves=[], accounts=[], branches=[], edits=[], access=[],
+            units=[['home-demo-Downloads-ce\\x2dbrowser.mount', mount_unit]],
+            targets=[str(mount_path)], active=[], enabled=['home-demo-Downloads-ce\\x2dbrowser.mount'],
+            records={}, backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        events.clear()
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control', side_effect=fake_control), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(state_missing)
+        self.assertFalse(any(act == 'disable' and u == mount_unit for act, u, _ in events))
+
+    def test_owner_policy_files_migrate_and_revert_with_real_install_writers_preserving_owner_bytes(self):
+        import json
+        import os
+        import om_install as inst
+        a = self.move.move_agents
+        uid, gid = os.getuid(), os.getgid()
+        home = self.root / 'r6home'
+        etc = self.root / 'r6etc'
+        etc.mkdir(parents=True)
+        old_agents_etc = '# Old OS Orders\n/usr/local/lib/ce-dev/docs\n'
+        old_profiles_etc = '# Old Profiles\n- Director: opus/med\n'
+        (etc / 'AGENTS.md').write_text(old_agents_etc)
+        (etc / 'PROFILES.md').write_text(old_profiles_etc)
+        old_load_set = old_agents_etc.rstrip() + '\n\n' + old_profiles_etc
+        old_ref = inst.AGENT_POLICY_REFERENCE.replace('/etc/om/', '/etc/ce-dev/')
+        old_claude_auth = inst.CLAUDE_POLICY_IMPORT.replace('/etc/om/', '/etc/ce-dev/')
+        old_claude_prof = inst.CLAUDE_PROFILE_IMPORT.replace('/etc/om/', '/etc/ce-dev/')
+        originals = {
+            'AGENTS.md': 'Owner top line café\r\n' + old_ref + '\r\nOwner bottom line',
+            '.junie/AGENTS.md': 'Junie owner rule\n' + old_ref + '\nKeep me\n',
+            '.local/state/claude/CLAUDE.md': '# Personal notes\n' + old_claude_auth + '\n' + old_claude_prof + '\nEnd notes\n',
+            '.local/state/codex/AGENTS.md': (
+                'Codex top prose\r\n'
+                + inst.CODEX_POLICY_BEGIN + '\n'
+                + old_load_set
+                + inst.CODEX_POLICY_END + '\n'
+                + 'Codex bottom prose without newline'
+            ),
+        }
+        for rel, body in originals.items():
+            p = home / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(body.encode('utf-8'))
+            p.chmod(0o600)
+        state = dict(home=str(home), uid=uid)
+        with patch.object(a, 'ETC', etc):
+            a.main(state, 'plan')
+            # Never store owner prose in the journal.
+            dumped = json.dumps(state)
+            self.assertNotIn('Owner top line', dumped)
+            self.assertNotIn('Codex top prose', dumped)
+            a.main(state, 'forward')
+            # Run the REAL om_install writers during forward install.
+            with patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'), \
+                    patch.object(inst, 'ETC', etc), patch.object(inst, 'uidgid', return_value=(uid, gid)):
+                inst.agent_policy_references(home)
+                inst.claude_policy_import(home)
+                inst.agent_question_policy()
+            # Forward state: no legacy /etc/ce-dev/ references left alongside /etc/om/, owner bytes kept.
+            self.assertNotIn('/etc/ce-dev/', (home / 'AGENTS.md').read_text())
+            self.assertIn(inst.AGENT_POLICY_REFERENCE, (home / 'AGENTS.md').read_text())
+            self.assertNotIn('/etc/ce-dev/', (home / '.junie/AGENTS.md').read_text())
+            self.assertNotIn('/etc/ce-dev/', (home / '.local/state/claude/CLAUDE.md').read_text())
+            self.assertIn('/usr/local/lib/om/docs', (home / '.local/state/codex/AGENTS.md').read_text())
+            a.main(state, 'installed')
+            issues = a.main(state, 'back')
+            self.assertEqual(issues, [])
+        for rel, expected in originals.items():
+            self.assertEqual((home / rel).read_bytes(), expected.encode('utf-8'), rel)
+
+    def test_absent_hold_dir_and_absent_plugin_moved_aside_on_back_so_second_preflight_passes(self):
+        import hashlib
+        import io
+        import os
+        m = self.move
+        a = m.move_agents
+        uid = os.getuid()
+        fs = self.root / 'r8fs'
+        home = fs / 'home/demo'
+        home.mkdir(parents=True)
+        hold_old = fs / 'var/lib/ce-dev-stage-d'
+        hold_new = fs / 'var/lib/om-hold'
+        etc_old = fs / 'etc/ce-dev'
+        etc_old.mkdir(parents=True)
+        var_old = fs / 'var/lib/ce-dev'
+        var_old.mkdir(parents=True)
+        lib_old = fs / 'usr/local/lib/ce-dev'
+        (lib_old / 'bin').mkdir(parents=True)
+        (lib_old / 'bin/omctl').write_text('#!/bin/sh\n')
+        bin_link = fs / 'usr/local/bin/omctl'
+        bin_link.parent.mkdir(parents=True)
+        bin_link.symlink_to(lib_old / 'bin/omctl')
+        units_dir = fs / 'etc/systemd/system'
+        units_dir.mkdir(parents=True)
+        sshd = fs / 'etc/ssh/sshd_config'
+        sshd.parent.mkdir(parents=True)
+        sshd.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        acc_ssh = fs / 'etc/ssh/sshd_config.d/00-ce-dev.conf'
+        acc_sudo = fs / 'etc/sudoers.d/20-ce-owner'
+        for p in (acc_ssh, acc_sudo):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('# policy\n')
+        new_plugin = home / a.install.AGY_PLUGIN_DIR
+        def fake_paths(_h):
+            yield hold_old, hold_new
+        def run_pf():
+            captured = []
+            with patch.object(m, 'hold'), patch.object(m, 'checked_dir'), patch.object(m, 'OLD', etc_old), \
+                    patch.object(m, 'SSH', sshd), patch.object(m, 'UNITS', units_dir), \
+                    patch.object(m, 'paths', side_effect=fake_paths), \
+                    patch.object(m, 'fresh_login', return_value=[1, '1']), \
+                    patch.object(m, 'plan_files', side_effect=lambda st, chk: captured.append(st)), \
+                    patch.object(m, 'role_plan'), \
+                    patch.object(m, 'unit_pairs', return_value=[]), \
+                    patch.object(m, 'ACCESS', (str(acc_ssh), str(acc_sudo))), \
+                    patch.object(m, 'USERS', ()), patch.object(m, 'GROUPS', ()), \
+                    patch.object(m, 'run', return_value='inactive\n'), \
+                    patch.object(m, 'report_backup_exclusions'), \
+                    patch.object(m.om_settings, 'load', return_value={'home': str(home), 'linux_user': 'root'}), \
+                    patch.object(m.om_settings, 'check_not_invented'), \
+                    patch.object(m.om_kit, '_owned', return_value=True), \
+                    patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.634', 'source_commit': 'b' * 40}), \
+                    patch.object(m, 'BIN', bin_link), \
+                    patch.object(m, 'LINK', fs / 'usr/local/bin/ce-dev'), \
+                    patch.object(m.pwd, 'getpwnam', return_value=type('P', (), {'pw_uid': uid})()):
+                try:
+                    return m.preflight({'commit': 'a' * 40}), None
+                except ValueError as exc:
+                    return (captured[0] if captured else None), str(exc)
+        # First real preflight records absent hold_new and absent plugin with no target/agent errors.
+        first_state, err_first = run_pf()
+        self.assertIsNotNone(first_state)
+        self.assertNotIn(str(hold_new), err_first or '')
+        self.assertNotIn('Agent fields', err_first or '')
+        self.assertIn(str(hold_new), first_state.get('absent_targets', []))
+        self.assertTrue(first_state['agent_fields'][a.PLUGIN].get('absent'))
+        # Simulate install() creating /var/lib/om-hold and ~/.gemini/config/plugins/om.
+        hold_new.mkdir(parents=True)
+        (hold_new / 'created.txt').write_text('from-tmpfiles')
+        (new_plugin / 'rules').mkdir(parents=True)
+        (new_plugin / 'plugin.json').write_text('{}')
+        (new_plugin / 'rules/AGENTS.md').write_text('new')
+        for f in (new_plugin / 'plugin.json', new_plugin / 'rules/AGENTS.md'):
+            f.chmod(0o600)
+        # Before --back, a second preflight refuses both occupied targets.
+        _, err_before = run_pf()
+        self.assertIsNotNone(err_before)
+        self.assertIn(f'Target exists: {hold_new}', err_before)
+        self.assertIn('Agent fields', err_before)
+        # Now run --back: both newly created targets are moved aside (never deleted).
+        (self.root / 'before.tar').write_bytes(b'bak')
+        bstate = dict(
+            commit='a' * 40, home=str(home), uid=uid,
+            done=['access', 'login', 'stop', 'backup', 'agents', 'files', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'agents', 'files', 'install'],
+            moves=[], absent_targets=list(first_state['absent_targets']),
+            accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+            active=[], enabled=[], records={}, agent_fields=dict(first_state['agent_fields']),
+            backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'control'), patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            m.back(bstate)
+        self.assertFalse(hold_new.exists())
+        self.assertFalse(new_plugin.exists())
+        hold_asides = list(hold_new.parent.glob('.os-back-aside-om-hold-*'))
+        self.assertEqual(len(hold_asides), 1)
+        self.assertEqual((hold_asides[0] / 'created.txt').read_text(), 'from-tmpfiles')
+        plugin_asides = list(new_plugin.parent.glob('.os-back-aside-om-*'))
+        self.assertEqual(len(plugin_asides), 1)
+        self.assertEqual((plugin_asides[0] / 'rules/AGENTS.md').read_text(), 'new')
+        # Real second preflight sees neither occupied target nor agent error and records hold_new absent again.
+        second_state, err_after = run_pf()
+        self.assertIsNotNone(second_state)
+        self.assertNotIn(str(hold_new), err_after or '')
+        self.assertNotIn('Agent fields', err_after or '')
+        self.assertIn(str(hold_new), second_state.get('absent_targets', []))
+
+    def test_aside_path_journaled_before_rename_and_back_phone_store_survives_interruption(self):
+        import hashlib
+        import io
+        import json
+        m = self.move
+        # 1) A3: aside mapping is written to move.json BEFORE _renameat2 executes.
+        victim = self.root / 'aside-target'
+        victim.mkdir()
+        (victim / 'keep').write_text('ok')
+        jstate = dict(commit='a' * 40, done=[], attempted=[], aside=[])
+        with patch.object(m.om_manage, '_renameat2', side_effect=InterruptedError('crash before rename')):
+            with self.assertRaises(InterruptedError):
+                m.move_aside(victim, '.os-aside-test', jstate['aside'], state=jstate)
+        saved_j = json.loads(m.JOURNAL.read_bytes())
+        self.assertEqual(saved_j['aside'], [[str(victim), str(self.root / '.os-aside-test')]])
+        # 2) A4: interrupt back() at BOTH ('back-phone-store', 'pending') and ('back-phone-store', 'done') and retry.
+        for stop_phase in ('pending', 'done'):
+            with self.subTest(stop_phase=stop_phase):
+                sub = self.root / f'ps-{stop_phase}'
+                phone_old = sub / 'home/ce-dev-phone'
+                phone_new = sub / 'home/om-phone'
+                store_old = phone_old / 'store'
+                store_old.mkdir(parents=True)
+                (store_old / 'db.sql').write_bytes(b'orig-phone-store')
+                phone_id = phone_old.stat().st_dev, phone_old.stat().st_ino
+                store_id = store_old.stat().st_dev, store_old.stat().st_ino
+                om_store = phone_new / 'store'
+                saved_store = phone_new / '.os-before-phone-store'
+                m.rename(phone_old, phone_new, *phone_id)
+                m.rename(om_store, saved_store, *store_id)
+                om_store.mkdir()
+                (om_store / 'fresh.txt').write_text('new-store-data')
+                (self.root / 'before.tar').write_bytes(b'bak')
+                bstate = dict(
+                    commit='a' * 40, home=str(sub),
+                    done=['access', 'login', 'stop', 'backup', 'move:' + str(phone_old), 'phone-store', 'files', 'install'],
+                    attempted=['access', 'login', 'stop', 'backup', 'move:' + str(phone_old), 'phone-store', 'files', 'install'],
+                    moves=[[str(phone_old), str(phone_new), *phone_id]],
+                    phone_store=[str(store_old), str(om_store), str(saved_store), *store_id],
+                    accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+                    active=[], enabled=[], records={}, backup=hashlib.sha256(b'bak').hexdigest(),
+                )
+                orig_save = m.save
+                tripped = []
+                def stop_ps(cur, step, outcome):
+                    orig_save(cur, step, outcome)
+                    if (step, outcome) == ('back-phone-store', stop_phase) and not tripped:
+                        tripped.append(True)
+                        raise InterruptedError
+                with patch.object(m, 'control'), patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                        patch.object(m, 'run', return_value='inactive\n'), \
+                        patch.object(m, 'save', side_effect=stop_ps), \
+                        patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                        patch('sys.stderr', new_callable=io.StringIO):
+                    with self.assertRaises(InterruptedError):
+                        m.back(bstate)
+                reloaded = json.loads(m.JOURNAL.read_bytes())
+                with patch.object(m, 'control'), patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                        patch.object(m, 'run', return_value='inactive\n'), \
+                        patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                        patch('sys.stderr', new_callable=io.StringIO):
+                    m.back(reloaded)
+                self.assertFalse(m.JOURNAL.exists())
+                self.assertTrue(store_old.is_dir())
+                self.assertEqual((store_old.stat().st_dev, store_old.stat().st_ino), store_id)
+                self.assertEqual((store_old / 'db.sql').read_bytes(), b'orig-phone-store')
+                asides = list(phone_old.glob('.os-back-aside-store-*'))
+                self.assertEqual(len(asides), 1)
+                self.assertEqual((asides[0] / 'fresh.txt').read_text(), 'new-store-data')
+                # Journaled aside entry records the final post-return path under ce-dev-phone.
+                self.assertTrue(any(str(asides[0]) in entry for entry in reloaded.get('aside', [])))
 
 
 if __name__ == '__main__':
