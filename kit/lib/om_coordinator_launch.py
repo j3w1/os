@@ -9268,7 +9268,7 @@ def _coordinator_objective_tier_inputs(worktree, status):
     if not isinstance(status.get('source'), str):
         return None, ()
     project, _ = direct_worktree(worktree)
-    repository = f'{c.OWNER}/{project}'
+    repository = c.owner_repo(project)
     try:
         row = pod_reads.read_objective_log(
             pod_reads.pod_objectives_home(home=c.HOME), pod_reads.key(repository), status['objective'],
@@ -9300,7 +9300,7 @@ def _coordinator_worktree_issue(worktree):
         project, task = direct_worktree(worktree)
         if not _is_registered_repo(project):
             raise ValueError
-        repo = f'{c.OWNER}/{project}'
+        repo = c.owner_repo(project)
         response = _local_call(None, 'worktree', 'show', '--worktree', f'path:{worktree}')
         tree = response.get('worktree')
         if (not isinstance(tree, dict) or tree.get('path') != str(worktree)
@@ -14567,7 +14567,7 @@ def sealed_coordinator_evidence(native, *, proc=pathlib.Path('/proc'), diagnosti
                 'kind': 'coordinator', 'project': project, 'worktree': str(worktree),
                 'incarnation': pane['incarnationId'], **route, 'session': session, 'process': process,
                 'binding': {'runtime': {'orca_runtime': runtime}, 'run': row.run, 'objective': {
-                    'repository': c.OWNER + '/' + project, 'objective': row.objective, 'worktree': str(worktree),
+                    'repository': c.owner_repo(project), 'objective': row.objective, 'worktree': str(worktree),
                     'branch': row.branch, 'run': row.run}},
             }
             if (row.repository == entry['binding']['objective']['repository'] and resume.coordinator_binding(entry)

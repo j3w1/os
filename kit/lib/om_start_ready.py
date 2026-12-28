@@ -120,7 +120,7 @@ class StartReadyEnv:
     """Injectable runtime boundary for gh, pod, orca, Pod state path, lock/state dir, lead proof, and launcher."""
 
     project: str = DEFAULT_PROJECT
-    repo_slug: str = f'{c.OWNER}/{DEFAULT_PROJECT}'
+    repo_slug: str = dataclasses.field(default_factory=lambda: c.owner_repo(DEFAULT_PROJECT))
     pod_objectives_dir: pathlib.Path | None = None
     state_dir: pathlib.Path | None = None
     worktrees_root: pathlib.Path | None = None

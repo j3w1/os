@@ -42,7 +42,7 @@ class ResumeStoppedEnv:
     """Injectable runtime boundary for Pod, Orca, GitHub, release evidence, lead proof, and resumer."""
 
     project: str = sr.DEFAULT_PROJECT
-    repo_slug: str = f'{c.OWNER}/{sr.DEFAULT_PROJECT}'
+    repo_slug: str = dataclasses.field(default_factory=lambda: c.owner_repo(sr.DEFAULT_PROJECT))
     pod_objectives_dir: pathlib.Path | None = None
     release_json_path: pathlib.Path | None = None
     repo_checkout: pathlib.Path | None = None
