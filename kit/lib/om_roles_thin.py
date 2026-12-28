@@ -7412,7 +7412,11 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                 raise RoleProblem('held', 'run_runtime_unverified', 'Orca did not prove the retained Run runtime.')
             if runtime and runtime != existing.get('orca_runtime'):
                 rows, _ = _rebind_inventory(adapter, runtime)
+                # Across boots, resume can diagnose a parked lead but cannot adopt a tab.
+                diagnose_only = cross_boot and action == 'resume'
                 if existing['terminal'] in rows:
+                    if diagnose_only:
+                        raise _rebind_hold('old_pane_unverified', 'The previous handle is still listed. Inspect the tab in Orca.')
                     pane = rows[existing['terminal']]
                     if (same_boot and existing['state'] == 'running' and existing.get('pending') is None
                             and pane.get('connected') is True and pane.get('orphaned') is False
@@ -7424,6 +7428,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                         return dict(_refresh_lead_sidebar(adapter, adopted), action=action)
                     raise _rebind_hold('old_pane_unverified', 'The recorded handle is still listed after the runtime changed.')
                 panes, tabs = _role_tabs(adapter, runtime, place['worktree'])
+                if diagnose_only and (panes or tabs):
+                    raise _rebind_hold('ambiguous', 'The lead workspace still has a tab. Inspect the tab in Orca.')
                 if any(pane['connected'] for pane in panes):
                     adopted = _reconcile_reopened(records, adapter, existing, place, effect_check=card_check,
                                                  expected_runtime=runtime)
