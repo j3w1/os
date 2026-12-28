@@ -2857,7 +2857,7 @@ class RollbackKernelThreadRetentionTests(unittest.TestCase):
         for kind in ('om_old', 'om_copy'):
             with self.subTest(kind=kind):
                 marker = (self.installed.parent / '.om-old-1234567890123456789'
-                          if kind == 'om_old' else self.base / '.om-copy-kit-1234567890123456789')
+                          if kind == 'om_old' else self.base / '.kit-copy-kit-1234567890123456789')
                 marker.mkdir(exist_ok=True)
                 try:
                     result = self.prune()

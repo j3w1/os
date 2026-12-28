@@ -334,7 +334,7 @@ def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path:
         fsync_directory(backup.parent)
         fsync_directory(retired.parent)
         return backup
-    copy_stage = backup.parent / ('.om-copy-' + backup.name)
+    copy_stage = backup.parent / ('.kit-copy-' + backup.name)
     try:
         shutil.copytree(retired, copy_stage, symlinks=True)
         fsync_tree(copy_stage)

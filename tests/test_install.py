@@ -3079,7 +3079,7 @@ class AtomicSwapTests(unittest.TestCase):
             self.assertEqual(len(kits), 1)
             self.assertEqual((kits[0] / 'VERSION').read_text().strip(), '1.0.0')
             self.assertEqual(list(dest.parent.glob('.om-old-*')), [])
-            self.assertEqual(list(rollback.glob('.om-copy-*')), [])
+            self.assertEqual(list(rollback.glob('.kit-copy-*')), [])
 
             kit3 = self._make_kit(base, 'v3', 'three')
             with patch.object(pathlib.Path, 'lstat', diff_rollback_dev), \
@@ -3088,7 +3088,7 @@ class AtomicSwapTests(unittest.TestCase):
                     self._run_sync(kit3, dest, rollback, bindir, '3.0.0')
             self.assertEqual((dest / 'VERSION').read_text().strip(), '3.0.0')
             self.assertEqual(len(list(rollback.glob('kit-*'))), 1)
-            self.assertEqual(list(rollback.glob('.om-copy-*')), [])
+            self.assertEqual(list(rollback.glob('.kit-copy-*')), [])
             old_left = list(dest.parent.glob('.om-old-*'))
             self.assertEqual(len(old_left), 1)
             self.assertEqual((old_left[0] / 'VERSION').read_text().strip(), '2.0.0')
@@ -3164,7 +3164,7 @@ class AtomicSwapTests(unittest.TestCase):
                  patch.object(inst, 'release_document', return_value=doc), \
                  patch.object(inst, 'write_completions'), patch.object(rel, 'require_host'), \
                  patch.object(rel, 'transaction_lock', return_value=contextlib.nullcontext()), \
-                 patch.object(rel, 'browser_controller_restarts', return_value=[]), \
+                 patch.object(rel, 'browser_controller_restarts', return_value={}), \
                  patch.object(inst, 'verified_source', return_value=True), \
                  patch('om_hold.assert_no_hold'), \
                  patch('om_orca_update.management', return_value=contextlib.nullcontext()), \

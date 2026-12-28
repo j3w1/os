@@ -430,7 +430,9 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
             self.apply()
         kept = list(self.installed.parent.glob('.om-stage-*')) + list(self.installed.parent.glob('.om-old-*'))
         self.assertEqual(len(kept), 1)
-        self.assertEqual(om_kit.installed_release(kept[0]), self.before)
+        kept_doc = {k: v for k, v in om_kit.installed_release(kept[0]).items() if k != 'path'}
+        before_doc = {k: v for k, v in self.before.items() if k != 'path'}
+        self.assertEqual(kept_doc, before_doc)
         failed = self.transaction()
         self.assertEqual((failed['status'], failed['phase']), ('failed', 'promote-source'))
 

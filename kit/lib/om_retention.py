@@ -2285,7 +2285,7 @@ def _rollback_rows(base, active_since, now, *, role='dev', held_paths=(), instal
     from om_release_lane import rollback_dependencies
     _safe_directory(base)
     protected = rollback_dependencies(base)
-    pending_prior = any(base.glob('.om-copy-*')) or (
+    pending_prior = any(base.glob('.kit-copy-*')) or (
         installed_parent is not None
         and (any(installed_parent.glob('.om-old-*')) or any(installed_parent.glob('.om-stage-*')))
     )
