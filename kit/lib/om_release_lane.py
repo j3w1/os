@@ -6,7 +6,6 @@ of the exchange ran. Recovery only moves forward to the recorded prior.
 """
 from __future__ import annotations
 
-import contextlib
 import ctypes
 import fnmatch
 import hashlib
@@ -24,25 +23,17 @@ import time
 if __name__ == '__main__':
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-import om_settings
-
-if __name__ == '__main__':
-    om_settings.activate_return_snapshot()
-
 from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, VAR,
                      atomic, fsync_directory, iso_now)
 
 INSTALL_LANE_ENABLED = False
 RECORD = VAR / 'release-lane.json'
-RETURN_RUNTIME = pathlib.Path('/run/om-release-lane-return')
-SYSTEMD_RUNTIME = pathlib.Path('/run/systemd/system')
 MAX_RECORD_BYTES = 65536
 MAX_DETAIL = 160
 MAX_FAILURES = 128
 MAX_OBSERVED = 160
 MAX_EXCLUDED = 32
 MAX_UNITS = 128
-MAX_TIMESTAMP = '9999-12-31T23:59:59.999999+00:00'
 UNIT_OBSERVATION_TIMEOUT = 10
 # Fixed, closed delay exceeds the kit units' largest RestartSec (15 seconds).
 UNIT_SETTLE_SECONDS = 16
@@ -199,15 +190,8 @@ def identity(root):
 
 
 def _host_report():
-    argv = [sys.executable, '-I']
-    if om_settings._RETURN_SNAPSHOT is not None:
-        # This isolated probe starts another interpreter. Bootstrap only the settings
-        # reader from the retained runner, then run the installed kit's own checks.
-        argv.extend(['-c', 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); '
-                     'import om_settings; sys.path.pop(0); om_settings.activate_return_snapshot(); '
-                     'sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")',
-                     str(pathlib.Path(__file__).resolve().parent)])
-    done = subprocess.run([*argv, str(INSTALLED / 'bin/omctl'), 'host', 'check', '--json', '--full', '--auth'],
+    done = subprocess.run([sys.executable, '-I', str(INSTALLED / 'bin/omctl'),
+                           'host', 'check', '--json', '--full', '--auth'],
                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
     if done.returncode not in (0, 1, 2) or len(done.stdout) > 1048576:
         raise Unreadable('host_report_unreadable')
@@ -370,9 +354,6 @@ def _finish(record, status, reason):
 
 
 def _result(record=None, code='', recovery=None):
-    if record is not None:
-        record = record.copy()
-        record.pop('settings_snapshot', None)
     restore = record.get('restore') if record else None
     return {'schema': 1, 'transaction_id': record.get('transaction_id') if record else None,
             'status': record.get('status') if record else 'HOLD', 'code': code,
@@ -415,30 +396,6 @@ def check_previous():
         _archive_previous()
 
 
-def _check_reserve():
-    # Maximum JSON escaping for every detail, without optional host identities.
-    checks = {name: _check('unknown', chr(0x10000) * MAX_DETAIL)
-              for name in ('integrity', 'host', 'hermes', 'boundary')}
-    checks['host']['summary_omitted'] = True
-    return checks
-
-
-def _settlement_size(record, **fields):
-    projected = dict(record, **fields)
-    projected.update(status='FAILED_RESTORED', reason='x' * MAX_DETAIL,
-                     completed_at=MAX_TIMESTAMP, updated_at=MAX_TIMESTAMP)
-    return len(_json(projected)) + 1
-
-
-def _forward_size(record):
-    # claimed_identity bounds the version and fixes the three digest lengths.
-    # Reserve a full filename and both branches of bind, including a missing prior.
-    return _settlement_size(record, candidate=dict(record['prior'], version='x' * 80),
-                            snapshot=str(ROLLBACK / ('kit-' + '9' * 251)),
-                            snapshot_manifest_sha256='f' * 64, restorable=False,
-                            snapshot_reason='no_retained_prior', checks=_check_reserve())
-
-
 def prepare(tx):
     """Called only under today's apply lock, before any forward source effect."""
     if not INSTALL_LANE_ENABLED:
@@ -449,7 +406,6 @@ def prepare(tx):
               'checks': {}, 'reason': '', 'restore': None}
     try:
         record['unit_baseline'] = _prepare_units()
-        record['settings_snapshot'] = om_settings.core_snapshot()
     except Unreadable as error:
         _hold(record, str(error))
     try:
@@ -465,12 +421,14 @@ def prepare(tx):
         before = {str(p) for p in ROLLBACK.glob('kit-*')}
     except OSError:
         _hold(record, 'prior_snapshot_missing')
-    if _forward_size(record) > MAX_RECORD_BYTES:
-        record.pop('unit_baseline', None)
-        record.pop('settings_snapshot', None)
-        _hold(record, 'lane_record_bound')
     record.update(status='FORWARD', phase='FORWARD')
-    save(record)
+    try:
+        save(record)
+    except Unreadable as error:
+        if str(error) != 'lane_record_bound':
+            raise
+        record.pop('unit_baseline', None)
+        _hold(record, 'lane_record_bound')
     return record, before
 
 
@@ -512,20 +470,11 @@ def _transaction(record):
     return tx
 
 
-def _kit_backed_units(record=None):
+def _kit_backed_units():
     import om_release
     # The plan uses the installer's own document renderers and unit inventory.
     # No unit-name list is copied here. A new rendered unit is covered automatically.
-    try:
-        documents = om_release.generated_documents('dev')
-    except Exception:
-        # Observed states omit templates and cannot bound newly loaded instances.
-        before = (record or {}).get('unit_baseline')
-        inventory = before.get('inventory') if isinstance(before, dict) else None
-        if (not isinstance(inventory, list) or not inventory or len(inventory) > MAX_UNITS
-                or any(not _unit_name_valid(unit, template=True) for unit in inventory)):
-            raise Unreadable('unit_inventory_unreadable') from None
-        return set(inventory)
+    documents = om_release.generated_documents('dev')
     units = set()
     for path, text in documents.items():
         path = pathlib.PurePosixPath(path)
@@ -643,12 +592,11 @@ def _prepare_units():
         raise Unreadable('boot_id_unreadable') from None
     start = time.monotonic_ns() // 1000
     try:
-        inventory = _kit_backed_units()
-        units = _observed_units(inventory)
+        units = _observed_units(_kit_backed_units())
         states = {unit: _active_state(unit) for unit in units}
     except Exception:
         raise Unreadable('unit_state_unreadable') from None
-    return {'boot_id': boot_id, 'monotonic_us': start, 'inventory': sorted(inventory), 'states': states}
+    return {'boot_id': boot_id, 'monotonic_us': start, 'states': states}
 
 
 def _restore_units(record, inventory, restarted):
@@ -815,107 +763,9 @@ def _aliases(record):
         _fsync_dir(alias.parent)
 
 
-def _runtime_file(path, text, *, create=True, alternate=None):
-    """Publish under a protected runtime directory, allowing an interrupted retry."""
-    if create:
-        try:
-            path.parent.mkdir(mode=0o755)
-        except FileExistsError:
-            pass
-        else:
-            path.parent.chmod(0o755)
-    info = _protected(path.parent)
-    if not stat.S_ISDIR(info.st_mode) or (path.parent == RETURN_RUNTIME and stat.S_IMODE(info.st_mode) != 0o755):
-        raise Unreadable('unsafe_return_directory')
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except FileNotFoundError:
-        if not create:
-            return
-        # atomic uses an exclusive mkstemp (O_NOFOLLOW) and replaces by rename.
-        atomic(path, text, 0o644)
-        return
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != ROOT_UID or stat.S_IMODE(info.st_mode) != 0o644:
-            raise Unreadable('unsafe_return_file')
-        existing = stream.read(om_settings.MAX_BYTES + 1)
-        if existing != text.encode():
-            # A repair during an interruption can change which mount layout is needed.
-            if alternate is None or existing != alternate().encode():
-                raise Unreadable('unsafe_return_file')
-            if create:
-                atomic(path, text, 0o644)
-
-
-def _reload_units():
-    subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=UNIT_OBSERVATION_TIMEOUT,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def _return_dropin(source, overlay):
-    lines = ['[Service]']
-    if overlay:
-        # A file bind cannot cover a directory, and a symlink must never redirect it.
-        # Give the unit fresh mount points and retain its other configuration read-only.
-        lines.append('TemporaryFileSystem=/etc/om:ro')
-        try:
-            siblings = sorted(om_settings.SETTINGS_PATH.parent.iterdir())
-        except FileNotFoundError:
-            siblings = []
-        for child in siblings:
-            if child.name == 'settings.toml' or not re.fullmatch(r'[A-Za-z0-9_.@-]+', child.name):
-                continue
-            mode = child.lstat().st_mode
-            if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
-                path = f'/etc/om/{child.name}'
-                lines.append(f'BindReadOnlyPaths={path}:{path}')
-    lines.append(f'BindReadOnlyPaths={source}:/etc/om/settings.toml')
-    return '\n'.join(lines) + '\n'
-
-
-@contextlib.contextmanager
-def _unit_return_settings(record):
-    """Bind the prior settings only for the recorded restarts and their health checks."""
-    source = RETURN_RUNTIME / (record['transaction_id'] + '.toml')
-    active = om_settings._RETURN_SNAPSHOT is not None
-    if not active and not source.exists():
-        yield
-        return
-    if not stat.S_ISDIR(_protected(SYSTEMD_RUNTIME).st_mode):
-        raise Unreadable('unsafe_return_directory')
-    try:
-        mode = os.lstat(om_settings.SETTINGS_PATH).st_mode
-    except FileNotFoundError:
-        # Keep systemd's creation of the missing mount point off the host filesystem.
-        overlay = True
-    else:
-        overlay = stat.S_ISDIR(mode) or stat.S_ISLNK(mode)
-    directive = _return_dropin(source, overlay)
-    with contextlib.ExitStack() as cleanup:
-        if active:
-            _runtime_file(source, om_settings.render_return_settings(record.get('settings_snapshot')))
-        else:
-            # Settings were repaired during an interruption. Retire only our own binds.
-            if not stat.S_ISDIR(_protected(RETURN_RUNTIME).st_mode) or not stat.S_ISREG(_protected(source).st_mode):
-                raise Unreadable('unsafe_return_file')
-        cleanup.callback(source.unlink, missing_ok=True)
-        cleanup.callback(_reload_units)
-        for unit in record['restore']['units']:
-            path = SYSTEMD_RUNTIME / (unit + '.d') / '90-om-lane-return.conf'
-            if not active and not path.exists():
-                continue
-            _runtime_file(path, directive, create=active, alternate=lambda: _return_dropin(source, not overlay))
-            cleanup.callback(path.unlink, missing_ok=True)
-        if active:
-            _reload_units()
-        else:
-            cleanup.close()
-        yield
-
-
 def _restart_units(record):
     """Use only the forward intent's inventory, never render from the restored kit."""
+    import om_release
     restore = record['restore']
     units, progress = restore['units'], restore['unit_progress']
     if not isinstance(units, list) or any(not _unit_name_valid(unit) for unit in units) or \
@@ -926,14 +776,8 @@ def _restart_units(record):
         raise Unreadable('restore_unit_progress')
     if not units:
         return
+    observations = restore.setdefault('unit_observations', {})
     _checkpoint(record, 'units')
-    with _unit_return_settings(record):
-        _restart_and_observe(record, units, progress)
-
-
-def _restart_and_observe(record, units, progress):
-    import om_release
-    observations = record['restore'].setdefault('unit_observations', {})
     for unit in units:
         if progress.get(unit) == 'done':
             continue
@@ -1038,24 +882,26 @@ def _restore_projection(record, checks):
     restore['unit_progress'] = dict.fromkeys(restore['units'], 'running')
     restore['unit_observations'] = dict.fromkeys(restore['units'], ['active', 'running', 10**20 - 1, 10**20 - 1])
     restore['checks'] = checks
-    projected.update(status='FAILED_RESTORED', reason='restore_failed', completed_at=MAX_TIMESTAMP,
-                     updated_at=MAX_TIMESTAMP)
+    timestamp = '9999-12-31T23:59:59.999999+00:00'
+    projected.update(status='FAILED_RESTORED', reason='restore_failed', completed_at=timestamp,
+                     updated_at=timestamp)
     return len(_json(projected)) + 1
 
 
 def _restore_record_bound(record):
     """Every progress entry and a bounded verdict report must fit before exchange."""
-    if _restore_projection(record, _check_reserve()) > MAX_RECORD_BYTES:
+    # Reserve the maximum JSON escaping of every detail. Optional host-summary
+    # identities may be omitted later, but no verdict or detail is dropped.
+    checks = {name: _check('unknown', '\U00010000' * MAX_DETAIL)
+              for name in ('integrity', 'host', 'hermes', 'boundary')}
+    checks['host']['summary_omitted'] = True
+    if _restore_projection(record, checks) > MAX_RECORD_BYTES:
         raise Unreadable('lane_record_bound')
 
 
 def _restored_checks(record, checks):
     if _restore_projection(record, checks) <= MAX_RECORD_BYTES:
         return checks
-    return _compact_checks(checks)
-
-
-def _compact_checks(checks):
     compact = {name: _check(check['status'], check['detail']) for name, check in checks.items()}
     compact['host']['summary_omitted'] = True
     return compact
@@ -1065,15 +911,14 @@ def _accept(record):
     record.update(status='ACCEPT', phase='ACCEPT')
     save(record)
     checks = _run_acceptance(record)
-    record['checks'] = checks if _settlement_size(record, checks=checks) <= MAX_RECORD_BYTES else _compact_checks(checks)
+    record['checks'] = checks
     if any(c['status'] == 'unknown' for c in checks.values()):
         return _finish(record, 'HOLD', 'acceptance_unknown')
     if all(c['status'] == 'pass' for c in checks.values()):
         return _finish(record, 'COMPLETE', '')
     tx = _transaction(record)
     try:
-        # A normal acceptance still requires the forward kit's current inventory.
-        inventory = _kit_backed_units(record) if om_settings._RETURN_SNAPSHOT is not None else _kit_backed_units()
+        inventory = _kit_backed_units()
         restarted = _restarted_kit_units(tx, inventory)
     except Unreadable as error:
         return _finish(record, 'HOLD', str(error))
@@ -1159,27 +1004,6 @@ def _accept_locked(action):
     return result
 
 
-@contextlib.contextmanager
-def _return_settings():
-    activated = om_settings.activate_return_snapshot(RECORD)
-    try:
-        yield
-    finally:
-        if activated:
-            om_settings.clear_return_snapshot()
-
-
-def _require_return_host(record):
-    from om_core import HOSTS, require_host
-    snapshot = (record or {}).get('settings_snapshot')
-    if snapshot is None:
-        return require_host(HOSTS['dev'])
-    try:
-        require_host(snapshot['machine_name'])
-    except ValueError:
-        raise ValueError('Current host does not match the recorded machine_name for this return.') from None
-
-
 def accept(action, *, json_output=False):
     """Read/act under the existing lock, then hand recovery to one code base."""
     if os.geteuid() != 0:
@@ -1188,17 +1012,17 @@ def accept(action, *, json_output=False):
         previous = load()
         if previous is None or previous['status'] not in SETTLED | {'RESTORE'}:
             return _result(code='lane_disabled')
-    with _return_settings():
-        import om_release
-        if action == 'apply':
-            _require_return_host(load())
-        try:
-            with om_release.transaction_lock('dev'):
-                result = _accept_locked(action)
-        except (BlockingIOError, ValueError) as error:
-            if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):
-                return _result(code='lock_busy')
-            raise
+    import om_release
+    from om_core import HOSTS, require_host
+    if action == 'apply':
+        require_host(HOSTS['dev'])
+    try:
+        with om_release.transaction_lock('dev'):
+            result = _accept_locked(action)
+    except (BlockingIOError, ValueError) as error:
+        if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):
+            return _result(code='lock_busy')
+        raise
     if action == 'apply' and result['recovery'] == 'restored_unaccepted':
         return _resume_from_runner(result['record'], json_output=json_output)
     return result
@@ -1223,11 +1047,6 @@ def recover(transaction, kit=None):
     """The retained runner finishes only an observably post-exchange journal."""
     if os.geteuid() != 0:
         return _result(code='recovery_root_required')
-    with _return_settings():
-        return _recover(transaction, kit)
-
-
-def _recover(transaction, kit):
     kit = pathlib.Path(__file__).resolve().parents[1] if kit is None else pathlib.Path(kit)
     record, code = _runner_record(transaction, kit)
     if code:
@@ -1254,7 +1073,8 @@ def _recover(transaction, kit):
     except Exception:
         return _result(record, 'recovery_runner_unreadable')
     import om_release
-    _require_return_host(record)
+    from om_core import HOSTS, require_host
+    require_host(HOSTS['dev'])
     try:
         with om_release.transaction_lock('dev'):
             current, code = _runner_record(transaction, kit)

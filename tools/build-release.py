@@ -2072,66 +2072,6 @@ def _trial_layout_transition(
     }
 
 
-_RETURN_SETTINGS_TRIAL = r'''
-import json, os, pathlib, subprocess, sys, tempfile, uuid
-from contextlib import ExitStack
-
-sys.path.insert(0, '/usr/local/lib/om/lib')
-import om_release_lane as lane
-import om_settings
-
-settings = om_settings.SETTINGS_PATH
-marker = settings.with_name('return-trial-sibling.txt')
-unit = lane.SYSTEMD_RUNTIME / 'om-lane-return-trial.service'
-dropin = unit.with_name(unit.name + '.d') / '90-om-lane-return.conf'
-snapshot = om_settings.core_snapshot()
-record = dict(schema=1, transaction_id=uuid.uuid4().hex, status='RESTORE',
-              settings_snapshot=snapshot, restore={'units': [unit.name]})
-source = lane.RETURN_RUNTIME / (record['transaction_id'] + '.toml')
-
-# Keep the saved file outside the directory that will be overlaid in the unit.
-with tempfile.TemporaryDirectory(dir='/etc') as tmp, ExitStack() as cleanup:
-    root = pathlib.Path(tmp)
-    journal = root / 'journal.json'
-    journal.write_text(json.dumps(record))
-    journal.chmod(0o600)
-    probe = root / 'probe.py'
-    probe.write_text("""
-import json, pathlib, sys
-sys.path.insert(0, '/usr/local/lib/om/lib')
-import om_core
-marker = pathlib.Path('/etc/om/return-trial-sibling.txt').read_text()
-pathlib.Path(__file__).with_name('result.json').write_text(json.dumps([om_core.DEV_HOST, marker]))
-""")
-    cleanup.callback(lane._reload_units)
-    unit.touch(exist_ok=False)
-    cleanup.callback(unit.unlink)
-    unit.write_text(f'[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -I -B {probe}\n')
-    marker.touch(exist_ok=False)
-    cleanup.callback(marker.unlink)
-    marker.write_text('sibling visible')
-    saved = settings.rename(root / 'settings.toml')
-    cleanup.callback(saved.rename, settings)
-    settings.mkdir()
-    cleanup.callback(settings.rmdir)
-    original = settings.lstat()
-    if not om_settings.activate_return_snapshot(journal):
-        raise RuntimeError('Directory did not trigger return settings')
-    cleanup.callback(om_settings.clear_return_snapshot)
-    with lane._unit_return_settings(record):
-        if not source.is_file() or not dropin.is_file():
-            raise RuntimeError('Missing return settings or unit drop-in')
-        subprocess.run(['systemctl', 'restart', unit.name], check=True, timeout=30)
-        if json.loads((root / 'result.json').read_text()) != [snapshot['machine_name'], marker.read_text()]:
-            raise RuntimeError('Restart did not read the recorded machine and sibling')
-    if not settings.is_dir() or not os.path.samestat(original, settings.lstat()):
-        raise RuntimeError('Return changed the host settings directory')
-    if os.path.lexists(dropin) or os.path.lexists(source):
-        raise RuntimeError('Return left runtime settings or a drop-in behind')
-    dropin.parent.rmdir()
-'''
-
-
 def run_trial(
     archive_path: pathlib.Path,
     *,
@@ -2452,10 +2392,6 @@ print(json.dumps({
         integrity = dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
         if 'PASS' not in integrity.stdout:
             raise ReleaseError(f'omctl host update integrity did not report PASS: {integrity.stdout.strip()}')
-
-        # Exercise real systemd mount setup with a directory at the settings destination.
-        if expect_settings_toml:
-            dexec(['/usr/bin/python3', '-IB', '-c', _RETURN_SETTINGS_TRIAL])
 
         # 6. Negative control: prove a failed install stops on manifest failure for VERSION
         #    and leaves the installed tree intact.

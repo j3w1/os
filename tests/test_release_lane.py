@@ -50,15 +50,12 @@ class LaneTests(unittest.TestCase):
         self.installed = self.root / 'installed'
         self.rollback = self.root / 'rollback'
         self.bindir = self.root / 'bin'
-        self.systemd = self.root / 'systemd'
-        self.systemd.mkdir(mode=0o755)
         self.rollback.mkdir()
         self.bindir.mkdir()
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         p = self.stack.enter_context
         for name, value in (('INSTALLED', self.installed), ('ROLLBACK', self.rollback),
-                            ('RETURN_RUNTIME', self.root / 'return'), ('SYSTEMD_RUNTIME', self.systemd),
                             ('BINDIR', self.bindir), ('RECORD', self.root / 'release-lane.json'),
                             ('ROOT_UID', os.getuid()), ('INSTALL_LANE_ENABLED', True)):
             p(patch.object(lane, name, value))
@@ -1627,7 +1624,7 @@ class LaneTests(unittest.TestCase):
         with patch.object(om_kit, 'integrity', side_effect=[(['fixture failure'], False), ([], False)]):
             result = lane.accept('apply')
         self.assertEqual(result['status'], 'FAILED_RESTORED')
-        record = lane.load()
+        record = result['record']
         # Exercise both stored acceptance reports with maximum-length details too.
         for checks in (record['checks'], record['restore']['checks']):
             for check in checks.values():
@@ -1730,7 +1727,6 @@ class LaneTests(unittest.TestCase):
             return original_open(path, *args, **kwargs)
         with Harness(plan) as harness, \
                 patch.object(om_admin_setup, 'migrate', new=real_migrate), \
-                patch.object(lane.om_settings, 'SETTINGS_PATH', self.root / 'settings.toml'), \
                 patch.object(om_admin_setup, 'store', return_value=store), \
                 patch.object(om_core, 'config', return_value={'repos': {}}), \
                 patch.object(om_admin, 'POLICY', self.root / 'absent-policy.json'), \
@@ -2639,20 +2635,18 @@ class LaneTests(unittest.TestCase):
         rows = [{'id': str(i).zfill(160), 'level': 'FAIL' if i < lane.MAX_FAILURES else 'PASS'}
                 for i in range(lane.MAX_OBSERVED)]
         self.host.return_value = {'schema_version': 2, 'checks': rows}
-        sizes = []
-        original_size = lane._forward_size
-        def measure(record):
-            sizes.append(len(lane._json(record)) + 1)
-            return original_size(record)
+        attempts = []
+        original_save = lane.save
+        def save(record):
+            attempts.append(json.loads(lane._json(record)))
+            original_save(record)
         with patch.object(lane, '_loaded_unit_names', return_value=units), \
-                patch.object(lane, '_forward_size', side_effect=measure), \
-                patch.object(lane, 'save', wraps=lane.save) as save, \
+                patch.object(lane, 'save', side_effect=save), \
                 patch.object(lane.subprocess, 'run') as run:
             with self.assertRaisesRegex(lane.LaneHold, 'lane_record_bound'):
                 self.prepared()
-        self.assertGreater(sizes[0], lane.MAX_RECORD_BYTES)
-        save.assert_called_once()
-        self.assertEqual(save.call_args.args[0]['status'], 'HOLD')
+        self.assertEqual([attempt['status'] for attempt in attempts], ['FORWARD', 'HOLD'])
+        self.assertGreater(len(lane._json(attempts[0])) + 1, lane.MAX_RECORD_BYTES)
         record = lane.load()
         self.assertEqual((record['status'], record['reason']), ('HOLD', 'lane_record_bound'))
         self.assertEqual(record['transaction_id'], self.tx.id)

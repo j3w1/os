@@ -881,21 +881,11 @@ def run(argv=None) -> int:
         request = argv[at + 1]
         del argv[at:at + 2]
 
-    # Role detection imports om_core. Parse the command prefix once so the
-    # snapshot is available only to the acceptance command we will dispatch.
-    if argv[:4] == ['--json', 'host', 'update', 'accept']:
-        argv = [*argv[1:], '--json']
-    activated = False
     try:
-        if argv[:3] == ['host', 'update', 'accept']:
-            activated = om_settings.activate_return_snapshot()
         return _run(argv, owner_child, request)
     except om_settings.SettingsError as error:
         print('Refused: ' + str(error).partition('\n')[0], file=sys.stderr)
         return 3
-    finally:
-        if activated:
-            om_settings.clear_return_snapshot()
 
 
 def _run(argv, owner_child, request) -> int:

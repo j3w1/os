@@ -1,12 +1,10 @@
 """Single table of user-defined OS settings: schema, validation, loader and example renderer."""
 from __future__ import annotations
 
-import copy, dataclasses, errno, functools, ipaddress, json, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
+import dataclasses, errno, functools, ipaddress, json, os, pathlib, pwd, re, stat, sys, tomllib, zoneinfo
 from typing import Any
 
 SETTINGS_PATH = pathlib.Path('/etc/om/settings.toml')
-RETURN_RECORD = pathlib.Path('/var/lib/om/release-lane.json')
-_RETURN_SNAPSHOT: dict[str, Any] | None = None
 BROWSER_SETTINGS_PATH = pathlib.Path('/etc/om/browser.json')
 SECRETS_CATALOG_PATH = pathlib.Path('/etc/om/secrets/catalog.json')
 EXAMPLE_PATH = pathlib.Path(__file__).resolve().parents[2] / 'settings.example.toml'
@@ -395,8 +393,7 @@ def fallback_values() -> dict[str, Any]:
     return out
 
 
-def _read_file(path: pathlib.Path, *, allow_missing: bool, owner_uid: int | None, check_mode: bool,
-               public: bool = True) -> str | None:
+def _read_file(path: pathlib.Path, *, allow_missing: bool, owner_uid: int | None, check_mode: bool) -> str | None:
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0)
     try:
         fd = os.open(path, flags)
@@ -416,11 +413,9 @@ def _read_file(path: pathlib.Path, *, allow_missing: bool, owner_uid: int | None
             raise SettingsError(f'{path}: exceeds maximum size of {MAX_BYTES} bytes, remove excess text')
         if owner_uid is not None and info.st_uid != owner_uid:
             raise SettingsError(f'{path}: must be owned by root, use chown root')
-        if check_mode and not public and stat.S_IMODE(info.st_mode) != 0o600:
-            raise SettingsError(f'{path}: private journal requires mode 0600')
         if check_mode and (info.st_mode & 0o022):
             raise SettingsError(f'{path}: must not be writable by group or others, use chmod 0644')
-        if check_mode and public and (info.st_mode & 0o444) != 0o444:
+        if check_mode and (info.st_mode & 0o444) != 0o444:
             raise SettingsError(f'{path}: must be readable by owner, group and others, use chmod 0644')
         chunks = bytearray()
         while len(chunks) <= MAX_BYTES and (part := os.read(fd, MAX_BYTES + 1 - len(chunks))):
@@ -495,8 +490,6 @@ def load_core() -> dict[str, Any]:
     Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
     ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
     """
-    if _RETURN_SNAPSHOT is not None:
-        return copy.deepcopy(_RETURN_SNAPSHOT)
     global _REAL_SETTINGS_READ
     _REAL_SETTINGS_READ = True
     return load(SETTINGS_PATH, allow_missing=not _is_installed(), owner_uid=0, check_mode=True, check_account=True)
@@ -544,62 +537,6 @@ def core_snapshot() -> dict[str, Any]:
         return public_example_values()
     _REAL_SETTINGS_READ = True
     return _snapshot(load_core, SETTINGS_PATH, _is_installed())
-
-
-def activate_return_snapshot(record_path: pathlib.Path | None = None) -> bool:
-    """Bootstrap only lane acceptance and recovery, before om_core can be imported."""
-    global _RETURN_SNAPSHOT
-    try:
-        load_core()
-        return False
-    except SettingsError:
-        pass
-
-    path = RETURN_RECORD if record_path is None else record_path
-    try:
-        if os.geteuid() != 0:
-            raise ValueError
-        # The private journal shares the settings reader's 64 KiB bound and descriptor checks.
-        record = json.loads(_read_file(path, allow_missing=False, owner_uid=0, check_mode=True, public=False))
-        if (not isinstance(record, dict) or record.get('schema') != 1
-                or not re.fullmatch(r'[0-9a-f]{32}', record.get('transaction_id', ''))
-                or record.get('status') not in ('PREPARE', 'FORWARD', 'ACCEPT', 'RESTORE',
-                                                'COMPLETE', 'FAILED_RESTORED', 'FAILED', 'HOLD')):
-            raise ValueError
-        # Only a pre-snapshot journal can use the old defaults. Never repair a malformed snapshot.
-        snapshot = validate(record['settings_snapshot']) if 'settings_snapshot' in record else fallback_values()
-    except (OSError, TypeError, ValueError, RecursionError):
-        raise SettingsError(f'{path}: cannot use return record, restore the protected journal or fix {SETTINGS_PATH}') from None
-    _RETURN_SNAPSHOT = snapshot
-    _snapshot.cache_clear()
-    return True
-
-
-def clear_return_snapshot() -> None:
-    global _RETURN_SNAPSHOT
-    _RETURN_SNAPSHOT = None
-    _snapshot.cache_clear()
-
-
-def render_return_settings(snapshot: dict[str, Any]) -> str:
-    """Render only the validated journal that bootstrapped this recovery."""
-    data = validate(snapshot)
-    if data != _RETURN_SNAPSHOT:
-        raise SettingsError('Return settings do not match the active journal.')
-    lines = []
-    for section, specs in _BY_SECTION.items():
-        table = data
-        if section:
-            lines.append(f'[{section}]')
-            table = data[section]
-        for key in specs:
-            # The schema uses only strings, integers, booleans and string arrays.
-            value = json.dumps(table[key], ensure_ascii=False, separators=(',', ':'))
-            lines.append(f'{key}={value}')
-    text = '\n'.join(lines) + '\n'
-    if len(text.encode()) > MAX_BYTES or tomllib.loads(text) != data:
-        raise SettingsError('Cannot render return settings.')
-    return text
 
 
 def viewer_name() -> str:
