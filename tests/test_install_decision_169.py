@@ -15,10 +15,10 @@ def digest(text):
     return None if text is None else hashlib.sha256(text.encode()).hexdigest()
 
 
-def deep(steps, **changes):
+def deep(files, /, **changes):
     """A passed deep review; a step is the text before and after."""
     fields = dict(ident='issue-1/a1', role='review', profile='review-deep', verdict='pass', finished=True, open_required=0,
-                  steps={path: (digest(before), digest(after)) for path, (before, after) in steps.items()})
+                  steps={path: (digest(before), digest(after)) for path, (before, after) in files.items()})
     return Review(**(fields | changes))
 
 
