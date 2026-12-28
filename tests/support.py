@@ -386,7 +386,6 @@ def git(root, *args, home=None):
 def git_repo(root, files=None, branch='main', home=None):
     """A committed repository at `root`, one commit holding `files` (name -> text)."""
     root = pathlib.Path(root)
-    root.mkdir(parents=True, exist_ok=True)
     root_real = root.resolve()
     items = {'f': 'x'} if files is None else files
     validated = []
@@ -406,6 +405,7 @@ def git_repo(root, files=None, branch='main', home=None):
         if resolved == root_real or not resolved.is_relative_to(root_real):
             raise AssertionError(f'git_repo refuses path outside {root_real}: {name!r} -> {resolved}')
         validated.append((target, text))
+    root.mkdir(parents=True, exist_ok=True)
     git(root, 'init', '-q', '-b', branch, home=home)
     for target, text in validated:
         target.parent.mkdir(parents=True, exist_ok=True)

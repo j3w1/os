@@ -815,7 +815,7 @@ class SuiteRunnerTests(unittest.TestCase):
         }
         time.sleep(0.02)
         self.passing('test_probe')
-        self.git_tree()
+        tree = self.git_tree()
         after = {
             name: (st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
             for name in helpers
@@ -824,13 +824,13 @@ class SuiteRunnerTests(unittest.TestCase):
         mutated = [name for name in helpers if before[name] != after[name]]
         self.assertEqual(mutated, [], f'git_tree() modified live checkout files: {mutated}')
 
-        staged = {}
-        for line in support.git(RT.ROOT, 'ls-files', '--stage', 'tests/').stdout.splitlines():
+        committed = {}
+        for line in support.git(RT.ROOT, 'ls-tree', '-r', tree, 'tests').stdout.splitlines():
             meta, rel = line.split('\t', 1)
-            staged[rel] = meta.split()[0]
+            committed[rel] = meta.split()[0]
         for name in helpers:
-            self.assertEqual(staged.get('tests/' + name), '120000', staged)
-        self.assertEqual(staged.get('tests/test_probe.py'), '100644', staged)
+            self.assertEqual(committed.get('tests/' + name), '120000', committed)
+        self.assertEqual(committed.get('tests/test_probe.py'), '100644', committed)
 
     def test_git_repo_refuses_to_write_through_a_symlink_file_or_folder(self):
         """#139: support.git_repo() refuses any write through a symlinked file, symlinked folder, or escaping path."""
@@ -878,6 +878,14 @@ class SuiteRunnerTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     support.git_repo(repo, {'alias.py': 'overwritten\n'})
                 self.assertEqual(real.read_text(), 'original\n')
+
+            with self.subTest('absent root with escaping path'):
+                missing_parent = base / 'missing_parent'
+                repo = missing_parent / 'repo_absent'
+                with self.assertRaises(AssertionError):
+                    support.git_repo(repo, {'../escape.py': 'escaped\n'})
+                self.assertFalse(missing_parent.exists())
+                self.assertFalse(repo.exists())
 
 
 if __name__ == '__main__':
