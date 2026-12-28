@@ -524,7 +524,7 @@ def _scope(admin, cap, args, proof, row=None, *, data=None, operation=None, lock
                 if listed is not None and listed[1] is not None:
                     raise Refused(
                         'That enumerated standing duty does not authorize this caller, operation and exact scope. '
-                        "This operation needs j3w1's approval: request a confirmation card with authority.card."
+                        f"This operation needs {c._DEPLOY['owner_name']}'s approval: request a confirmation card with authority.card."
                     )
             raise Refused('That enumerated standing duty does not authorize this caller, operation and exact scope.')
         return

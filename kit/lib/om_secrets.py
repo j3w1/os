@@ -28,7 +28,7 @@ import om_pm_api
 import om_vault_api
 from om_context import inspect
 from om_settings import SECRETS_CATALOG_PATH, fallback_values
-from om_core import DEV_HOST, WORKSTATIONS, require_host
+from om_core import DEV_HOST, OWNER, WORKSTATIONS, require_host, validated_home
 
 CONFIG = SECRETS_CATALOG_PATH
 BOOTSTRAP = pathlib.Path('/etc/om/secrets/bootstrap.json')
@@ -41,7 +41,8 @@ UNSAFE_ENV = {'LD_PRELOAD', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'PYTHONHOME', 'BASH
 SERVABLE = {'VAULTABLE_STATIC', 'SYNTHETIC_FIXTURE'}
 
 # Schema 3: audiences, admin capabilities and native placements. Schema 2 is unchanged.
-OWNER = 'j3w1'
+_HOME = validated_home()
+_HOME_RE = re.escape(str(_HOME))
 CODING, ADMIN = 'coding', 'admin'
 ADMIN_CONSUMER = 'admin-executor'
 NATIVE = 'native'  # reserved in schema 3: `list native` / `info native ID` show placements
@@ -50,8 +51,8 @@ CAPABILITY = re.compile(r'[a-z][a-z0-9_.-]{0,63}\Z')
 PLACEMENT_ID = re.compile(r'[a-z][a-z0-9-]{0,47}\Z')
 FINGERPRINT = re.compile(r'SHA256:[A-Za-z0-9+/]{43}\Z')
 PATH_PART = re.compile(r'[A-Za-z0-9._-]+\Z')
-PLACEMENT_PATHS = {'gh-hosts': re.compile(r'/home/j3w1/\.config/gh/hosts\.yml\Z'),
-                   'ssh-key': re.compile(r'/home/j3w1/\.ssh/id_[A-Za-z0-9_-]+\Z')}
+PLACEMENT_PATHS = {'gh-hosts': re.compile(_HOME_RE + r'/\.config/gh/hosts\.yml\Z'),
+                   'ssh-key': re.compile(_HOME_RE + r'/\.ssh/id_[A-Za-z0-9_-]+\Z')}
 PLACEMENT_REQUIRED = {'kind', 'path', 'owner', 'class', 'purpose', 'logical_id', 'consumers'}
 #: Owner contexts: the owner's own login shell, and OM Hermes's owner-level executor (owner.exec).
 OWNER_MODES = ('ORDINARY LOGIN SESSION — PRIVILEGES NOT TESTED', 'CE ADMIN AGENT — FULL OWNER PRIVILEGE')
@@ -60,7 +61,7 @@ PLACEMENT_OPTIONAL = {'fingerprint', 'source_reference', 'source_observed_utc'}
 OM_MANAGED_FILES = {'/etc/om/secrets/bootstrap.json', '/etc/om/hermes/deploy_key',
                     '/etc/om/hermes/telegram.env'}
 OM_MANAGED_TREES = ('/etc/om/secrets', '/etc/om/telegram')
-ORCA_TREE = '/home/j3w1/.orca'
+ORCA_TREE = str(_HOME / '.orca')
 AGE_WORD = re.compile(r'(?:^|[._-])age(?:$|[._-])')
 # Schema 4: the Password Manager's project binding. These alias names are reserved in every schema: they
 # resolve accounts in that project (om_password_manager), and no static alias may take them.
@@ -132,7 +133,7 @@ def owner_shell(*, coding=False):
     d = inspect(os.getpid())
     modes = (*OWNER_MODES, om_pm_api.MODE_ORCA, om_pm_api.MODE_ORCA_CONFINED, om_pm_api.MODE_CODING) if coding else OWNER_MODES
     expected_nnp = 0 if d.get('mode') in (*OWNER_MODES, om_pm_api.MODE_ORCA) else 1
-    if (pwd.getpwuid(os.getuid()).pw_name != 'j3w1' or os.getuid() != os.geteuid()
+    if (pwd.getpwuid(os.getuid()).pw_name != OWNER or os.getuid() != os.geteuid()
             or d.get('euid') != os.geteuid() or d.get('no_new_privileges') != expected_nnp
             or d.get('mode') not in modes or 'error' in d):
         raise Refusal('Raw get requires a recognized owner or coding context; unknown or mismatched context refused.')
@@ -264,7 +265,7 @@ def checked_catalog(raw):
             for field in ('source_reference', 'source_observed_utc'):
                 if field in item and (not isinstance(item[field], str) or '\x00' in item[field]):
                     raise Refusal('Invalid source metadata.')
-            if item['domain'] not in om_vault_api.DOMAINS or item['owner'] != 'j3w1':
+            if item['domain'] not in om_vault_api.DOMAINS or item['owner'] != OWNER:
                 raise Refusal('Owner-recovery or unreviewed domain/owner is not machine accessible.')
             if item['project_id'] != raw['domains'][item['domain']]:
                 raise Refusal('Project does not match the approved domain.')
@@ -403,7 +404,7 @@ def checked_placement_path(kind, path):
         raise Refusal('OS-managed credentials are never native placements.')
     if path == ORCA_TREE or path.startswith(ORCA_TREE + '/'):
         raise Refusal('Orca state is never a native placement.')
-    if not path.startswith('/home/' + OWNER + '/'):
+    if not path.startswith(str(_HOME) + '/'):
         raise Refusal('A native placement lives in the owner home.')
     if not PLACEMENT_PATHS[kind].fullmatch(path):
         raise Refusal('Path is not a reviewed location for this placement kind.')
@@ -424,7 +425,7 @@ def checked_placements(raw):
         if entry['kind'] not in PLACEMENT_PATHS:
             raise Refusal('Unknown native placement kind.')
         if entry['owner'] != OWNER or entry['class'] != NATIVE_CLASS:
-            raise Refusal('A native placement is j3w1-owned and NATIVE_NONEXPORTABLE.')
+            raise Refusal(f'A native placement is {OWNER}-owned and NATIVE_NONEXPORTABLE.')
         for field in ('purpose', 'logical_id', 'source_reference', 'source_observed_utc'):
             if field in entry and (not isinstance(entry[field], str) or '\x00' in entry[field]):
                 raise Refusal('Invalid native placement metadata.')

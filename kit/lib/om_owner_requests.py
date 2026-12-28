@@ -23,8 +23,13 @@ import unicodedata
 import uuid
 
 import om_admin_store as st
+import om_settings
 from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
 from om_redact import credential_literals
+
+
+def _owner_name() -> str:
+    return om_settings.core_snapshot()['owner_name']
 
 SOCKET = pathlib.Path('/run/om-admin/owner-requests.sock')
 SEAT_ADMISSION_REASONS = {
@@ -242,7 +247,7 @@ class EarlierAnswersFound(Refused):
     def __init__(self, answers: list[dict]):
         self.answers = answers
         super().__init__(
-            f'Found {len(answers)} earlier answer(s) from j3w1 on this subject; no card was created. '
+            f'Found {len(answers)} earlier answer(s) from {_owner_name()} on this subject; no card was created. '
             'Review the earlier words, or re-run with --new-question to send the card anyway.'
         )
 
@@ -1222,7 +1227,7 @@ def authored_option_fixes(checked, number):
                'Use --recommend N to mark the recommended option once.')
     if duplicates_builtin_option(checked):
         yield (f'Option {number} duplicates a built-in card action or reply intent. '
-               'Offer only real choices; j3w1 can reply directly or use Other options.')
+               f'Offer only real choices; {_owner_name()} can reply directly or use Other options.')
 
 
 def validate_authored_options(options, recommend, *, require_recommend=True, single_option_message=None):
@@ -1820,7 +1825,7 @@ _POD_FOCUSED_ROUND = 'Fix this one point and ship'
 _AFK_STOP_TYPES = frozenset({'park', 'drop', 'hold', 'stop'})
 # `owner` marks a choice only j3w1 can make, such as shipping with a waived finding.
 AFK_OPTION_TYPES = ('progress', *sorted(_AFK_STOP_TYPES), 'owner')
-AFK_TERMS_REQUIRED = ('AFK mode is on, so an untyped card would wait until j3w1 ends AFK. No question was recorded. '
+AFK_TERMS_REQUIRED = (f'AFK mode is on, so an untyped card would wait until {_owner_name()} ends AFK. No question was recorded. '
                       'fix: add --option-types with one type per option in order (' + ', '.join(AFK_OPTION_TYPES)
                       + ') and --afk-exclusions none (or its flags), then ask again. '
                       'A review-cap card needs only --afk-exclusions.')
@@ -2638,7 +2643,7 @@ class Requests:
                 # again) does not count against it.
                 waiting = waiting_confirm_cards(self._rows(), now=self.clock(), reference=reference, thread=thread)
                 if len(waiting) >= decisions.CONFIRM_LIMIT:
-                    raise Refused('card_limit: three confirmation cards already wait for j3w1; nothing was asked.')
+                    raise Refused(f'card_limit: three confirmation cards already wait for {_owner_name()}; nothing was asked.')
                 if any(r['logical'] == logical and r['state'] == 'open' and r['card']['status'] == 'preparing'
                        and r['expires_at'] > self.clock() for r in self._rows()):
                     raise Refused('diff_delivery: an exact REPLACE proposal is already being prepared.')
@@ -2651,7 +2656,7 @@ class Requests:
                     old['reference'] == reference and thread_key(old['thread']) == thread_key(thread)
                     and old['state'] in ('answered', 'unknown') and verified_answer_evidence(old) for old in self._rows()):
                 # His tap landed after the earlier-answer check above. Replacing the card would drop it.
-                raise Refused('j3w1 already answered this card, so it was not replaced. Follow that answer, or ask '
+                raise Refused(f'{_owner_name()} already answered this card, so it was not replaced. Follow that answer, or ask '
                               'a new question with --new-question.')
             replaced_cards = []
             for old in (() if phone_start else self._rows()):
@@ -2846,10 +2851,10 @@ class Requests:
 
             # The courier job has its own ID and no reply origin.
             if row.get('afk_selection'):
-                answer = ('j3w1 tapped Other options on a selected Pod card. Run omctl tasks ask with '
+                answer = (f'{_owner_name()} tapped Other options on a selected Pod card. Run omctl tasks ask with '
                           f'reference {row["reference"]!r} and a new --revision to offer different choices.')
             else:
-                answer = (f'j3w1 tapped Other options. Reuse the original question, reference {row["reference"]!r}, '
+                answer = (f'{_owner_name()} tapped Other options. Reuse the original question, reference {row["reference"]!r}, '
                           f'revision {row["revision"]!r}, and --html setting. Run omctl tasks ask with '
                           f'--append-options {tap_update_id}, two to four new choices, and --recommend.')
             return self._save({
@@ -3350,7 +3355,7 @@ class Requests:
                 # The asking agent already has this answer: j3w1 confirms it himself and nothing is sent (#1334).
                 row['state'] = 'delivered'
                 row['delivery'].update(final=True, afk_confirmed=True,
-                                       detail='j3w1 confirmed the Delegated (AFK) answer; nothing more to send.')
+                                       detail=f'{_owner_name()} confirmed the Delegated (AFK) answer; nothing more to send.')
         return self.update(row['id'], decide)
 
     def card_followup(self, *, nonce, message_id, owner, source, action=None, answer=None, bot_sha256=None):
@@ -5188,7 +5193,7 @@ class Service:
         if change and child.get('reply_revoked'):
             raise Refused('This change follow-up was resolved; no reply was sent.')
         if change and mode.get('answer_edited'):
-            raise Refused('j3w1 edited this change request in Telegram; no reply was sent.')
+            raise Refused(f'{_owner_name()} edited this change request in Telegram; no reply was sent.')
         if (parent['id'] != origin['parent_id'] or parent['kind'] != 'question' or parent.get('decision') is not None
                 or parent.get('followup_of') or parent.get('answer_in_tab') or parent['source'].get('kind') != 'orca'
                 or card.get('status') != 'sent' or parent['state'] != ('closed' if change else 'open')
@@ -6015,7 +6020,7 @@ class Service:
         body = (f'Telegram card {ident} / {row["reference"]} revision {row["revision"]}. '
                 f'Not delivered. No confirmed Telegram delivery at {observed_time} China time. {detail} '
                 'If the card has been answered, closed or replaced since then, no action is needed. '
-                'Otherwise, check whether j3w1 received it. If it did not arrive and is still needed, use a new revision.')
+                f'Otherwise, check whether {_owner_name()} received it. If it did not arrive and is still needed, use a new revision.')
         try:
             outcome = send_to_run(self._native(row['thread']['project']), notice['to'], 'CE owner card: ' + ident, body,
                                   retry_request=notice['request_id'], require_message_receipt=True)
@@ -6388,17 +6393,19 @@ class Service:
                     card['card'].pop('edited_view', None)
                 self.requests.update(row['followup_of'], reopen)
                 return self.requests.settle(row['id'], 'superseded', final=True,
-                                            detail='j3w1 asked about this card first; the Delegated answer was not sent')
+                                            detail=f'{_owner_name()} asked about this card first; the Delegated answer was not sent')
+            owner = _owner_name()
             payload = ('Delegated (AFK) answer for ' + row['followup_of'] + ': ' + row['answer']
-                       + "\nj3w1 is away. OS applied the card's own typed progress option. These are not j3w1's "
+                       + f"\n{owner} is away. OS applied the card's own typed progress option. These are not {owner}'s "
                        'words and they grant no publish, merge, deployment, waiver or protected-input authority.\n'
-                       'Continue with this option. Leave the card open: a later tap by j3w1 replaces this answer. '
-                       'If an answer from j3w1 to this card already reached you, follow that instead.\n'
+                       f'Continue with this option. Leave the card open: a later tap by {owner} replaces this answer. '
+                       f'If an answer from {owner} to this card already reached you, follow that instead.\n'
                        'After reading this answer, acknowledge its exact delivery: omctl tasks acknowledge-request '
                        + row['id'] + ' ' + rid)
         elif followup:
-            label = ('Other options requested by j3w1' if row.get('other_options_card')
-                     else 'Question from j3w1' if followup == 'q' else 'Changes requested by j3w1')
+            owner = _owner_name()
+            label = (f'Other options requested by {owner}' if row.get('other_options_card')
+                     else f'Question from {owner}' if followup == 'q' else f'Changes requested by {owner}')
             payload = (label + ' on owner card ' + row['followup_of'] + ':\n' + row['answer']
                        + '\nSource: verified Telegram update ' + str(row['answer_source']['update_id'])
                        + '. This is discussion only and grants no approval, operation or protected-input authority.\n'
@@ -6407,7 +6414,7 @@ class Service:
         answer = row['answer']
         if media := row.get('answer_media_paths'):
             answer = '\n'.join(filter(None, [answer, *(f'Attached photo (read-only inbox): {path}' for path in media)]))
-        replaced = ('\nThis replaces the Delegated (AFK) answer: ' + row['afk_answer']['option'] + '. Follow j3w1.'
+        replaced = ('\nThis replaces the Delegated (AFK) answer: ' + row['afk_answer']['option'] + f'. Follow {_owner_name()}.'
                     if row.get('afk_answer') else '')
         payload = payload or ('CE owner answer for ' + row['id'] + ' / ' + row['reference'] + ' revision '
             + row['revision'] + ': ' + answer + replaced + '\nSource: verified Telegram update '
