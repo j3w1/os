@@ -4248,22 +4248,31 @@ class DrainCardTests(CardCase):
         args = {'action': 'update', 'drain': True, 'target': 'reviewed'}
 
         def make_near_limit_card(tag):
-            # Build a name list that sits well under _DRAIN_FOLD_LIMIT, then pad the final row
-            # using the exact measured length of the same card text so it fits without restart_facts
-            # and crosses _DRAIN_FOLD_LIMIT once version + duration lines are attached.
-            names = [f'Claude in worktree-tab-{i:03d} (issue-{3100 + i} drain row ' + 'a' * 30 + ')' for i in range(1, 41)]
-            probe_census = self._census_for_names(names, runtime='rt-' + tag + '-probe')
-            with patch.object(om, 'drain_census', return_value=probe_census):
-                probe = self.propose('dev.orca.maintain', args, reason='Near limit ' + tag + '.',
-                                     client_ref='drain-probe-' + tag)
-            probe_row = self.requests.get(probe['card'])
-            base_len = telegram._utf16_len(
-                telegram._TelegramHTML(telegram.Relay._update_restart_card_html(probe_row, include_names_fold=True)).text
-            )
-            self.requests.retire(probe['card'], 'closed')
-            pad = om._DRAIN_FOLD_LIMIT - base_len - 10
-            self.assertGreater(pad, 0)
-            names[-1] = names[-1][:-1] + ('p' * pad) + ')'
+            # Build ordinary short names that sit just under _DRAIN_FOLD_LIMIT without restart_facts,
+            # then cross _DRAIN_FOLD_LIMIT once version + duration lines are attached.
+            row_template = lambda n: f'Claude in worktree-tab-{n:03d} (issue-{3100 + n} drain row for host check)'
+            names = [row_template(i) for i in range(1, 46)]
+
+            def measure(items, step):
+                probe_census = self._census_for_names(items, runtime=f'rt-{tag}-{step}')
+                with patch.object(om, 'drain_census', return_value=probe_census):
+                    probe = self.propose('dev.orca.maintain', args, reason='Near limit ' + tag + '.',
+                                         client_ref=f'drain-probe-{tag}-{step}')
+                probe_row = self.requests.get(probe['card'])
+                length = telegram._utf16_len(
+                    telegram._TelegramHTML(telegram.Relay._update_restart_card_html(probe_row, include_names_fold=True)).text
+                )
+                self.requests.retire(probe['card'], 'closed')
+                return length
+
+            base_len = measure(names, 'p1')
+            while om._DRAIN_FOLD_LIMIT - base_len > 90:
+                names.append(row_template(len(names) + 1))
+                base_len = measure(names, f'p{len(names)}')
+            gap = om._DRAIN_FOLD_LIMIT - base_len - 10
+            self.assertGreater(gap, 0)
+            filler = (' word' * 30)[:max(0, gap - 18)].strip()
+            names.append(f'Claude in tab end {filler}' if filler else 'Claude in tab end')
             census = self._census_for_names(names, runtime='rt-' + tag)
             with patch.object(om, 'drain_census', return_value=census):
                 prop = self.propose('dev.orca.maintain', args, reason='Near limit ' + tag + '.',
