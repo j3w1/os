@@ -991,6 +991,96 @@ class SeatReportTests(unittest.TestCase):
         rc, complete, seat, source = report()
         self.assertEqual((rc, complete, seat['status'], seat['detail']), (1, False, 'DRIFTED', 'role MCP fences differ'))
 
+    def test_unproven_launch_settings_say_back_not_proven_while_missing_and_doubled_stay_not_back(self):
+        import ce_admin
+
+        live_handle, live_run = 'term_lead-live', 'run_lead-live'
+        live_rec = _start_real_role(self.store, 'lead', 'os', handle=live_handle, inc='inc-live', run_id=live_run)
+        dir_handle, dir_run = 'term_dir-live', 'run_dir-live'
+        dir_rec = _start_real_role(self.store, 'director', 'os', handle=dir_handle, inc='inc-dir', run_id=dir_run)
+        unproved_handle, unproved_run = 'term_lead-unproved', 'run_lead-unproved'
+        unproved_rec = _start_real_role(self.store, 'lead', 'theme', handle=unproved_handle, inc='inc-unproved',
+                                        run_id=unproved_run)
+        owed_rec = _start_real_role(self.store, 'lead', 'demo-app', handle='term_lead-old', inc='inc-old',
+                                    run_id='run_lead-owed', session_obs={'source': 'claude_status'})
+        dup_winner, dup_extra, dup_run = 'term_dup-1', 'term_dup-2', 'run_lead-dup'
+        dup_rec = _start_real_role(self.store, 'lead', 'pod', handle=dup_winner, inc='inc-dup-1', run_id=dup_run)
+
+        with patch.object(roles, 'agent_executable', return_value='/fake/claude'):
+            live_argv = roles.provider_argv(live_rec)
+            dir_argv = roles.provider_argv(dir_rec)
+            unproved_argv = roles.provider_argv(unproved_rec)
+        for args in (live_argv, dir_argv, unproved_argv):
+            args[args.index('--settings') + 1] = '/fixture/settings.json'
+
+        self.registry.register(live_run, live_handle)
+        self.registry.register(dir_run, dir_handle)
+        self.registry.register(unproved_run, unproved_handle)
+        self.registry.register(dup_run, dup_winner)
+        proved = {
+            ('lead', 'os'): {'argv': live_argv, 'scope': ['none'], 'process': {'pid': 921, 'start_ticks': '11'},
+                             'handle': live_handle, 'pane_key': f'tab-{live_handle}:leaf-{live_handle}'},
+            ('director', 'os'): {'argv': dir_argv, 'scope': ['none'], 'process': {'pid': 922, 'start_ticks': '12'},
+                                 'handle': dir_handle, 'pane_key': f'tab-{dir_handle}:leaf-{dir_handle}'},
+        }
+        self.role_process.side_effect = lambda rec: proved.get((rec['role'], rec['project']))
+        self.claude_launches.return_value = {
+            unproved_handle: {'argv': unproved_argv, 'session': unproved_rec['provider_session'], 'scope': ['none']},
+        }
+        transport = MockTransport(
+            terminals=[
+                _term(live_handle, 'inc-live', live_rec['worktree']),
+                _term(dir_handle, 'inc-dir', dir_rec['worktree']),
+                _term(unproved_handle, 'inc-unproved', unproved_rec['worktree']),
+                _term(dup_winner, 'inc-dup-1', dup_rec['worktree']),
+                _term(dup_extra, 'inc-dup-2', dup_rec['worktree']),
+            ],
+            runs={
+                live_run: _run_reply(live_run, live_handle),
+                dir_run: _run_reply(dir_run, dir_handle),
+                unproved_run: _run_reply(unproved_run, unproved_handle),
+                'run_lead-owed': _run_reply('run_lead-owed', None),
+                dup_run: _run_reply(dup_run, dup_winner),
+            },
+        )
+        rc, stdout, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=transport)
+        data = json.loads(stdout)
+        by_seat = {seat['seat']: seat for seat in data['seats']}
+
+        self.assertEqual((rc, data['complete'], data['sources']['claude_launch_settings']['ok']), (1, False, False))
+        self.assertEqual((by_seat['lead:os']['status'], by_seat['lead:os']['launch_settings']), ('BACK', 'unknown'))
+        self.assertEqual((by_seat['director']['status'], by_seat['director']['launch_settings']), ('BACK', 'unknown'))
+        self.assertEqual((by_seat['lead:theme']['status'], by_seat['lead:theme']['launch_settings']),
+                         ('UNKNOWN', 'unknown'))
+        self.assertEqual(by_seat['lead:demo-app']['status'], 'OWED')
+        self.assertEqual(by_seat['lead:pod']['status'], 'DUPLICATE')
+
+        human = sr.format_report(data)
+        card = ce_admin.recover_card_html(data)
+        human_lines = [line for line in human.splitlines() if line.startswith('- ')]
+        card_lines = [line for line in card.splitlines() if line.startswith('• ')]
+        for seat_id in ('lead:os', 'director'):
+            label = by_seat[seat_id]['label']
+            h_matches = [line for line in human_lines if line.startswith(f'- back, launch settings not proven {label}  ')]
+            self.assertEqual(len(h_matches), 1, human)
+            self.assertNotIn('BACK', h_matches[0])
+            c_prefix = f'• <b>{label}</b>: ' if seat_id == 'director' else f'• {label}: '
+            c_matches = [line for line in card_lines if line.startswith(c_prefix)]
+            self.assertEqual(len(c_matches), 1, card)
+            self.assertIn('back, launch settings not proven', c_matches[0])
+            self.assertNotIn('BACK', c_matches[0])
+        for seat_id in ('lead:theme', 'lead:demo-app', 'lead:pod'):
+            seat = by_seat[seat_id]
+            label = seat['label']
+            h_matches = [line for line in human_lines if line.startswith(f"- {seat['status']:<9} {label}  ")]
+            self.assertEqual(len(h_matches), 1, human)
+            self.assertNotIn('BACK', h_matches[0])
+            self.assertNotIn('back, launch settings not proven', h_matches[0])
+            c_matches = [line for line in card_lines if line.startswith(f'• {label}: ')]
+            self.assertEqual(len(c_matches), 1, card)
+            self.assertNotIn('BACK', c_matches[0])
+            self.assertNotIn('back, launch settings not proven', c_matches[0])
+
     def test_reopened_held_claude_seat_without_session_proof_is_incomplete(self):
         run = 'run_oldlead'
         row = _start_real_role(self.store, 'lead', 'os',
@@ -3749,7 +3839,7 @@ class AnalystFence1167Tests(unittest.TestCase):
                 settings['statusLine']['refreshInterval'] = cadence
                 args[idx] = json.dumps(settings) if cadence else '{'
                 item = sr._check_claude_launch(seat, self.rec, lambda: {'term_lab': launch})
-                expected = ('UNKNOWN', 'unknown') if not cadence else (
+                expected = ('BACK', 'unknown') if not cadence else (
                     ('DRIFTED', 'drifted') if cadence == 42 else ('BACK', 'verified'))
                 self.assertEqual((item['status'], item['launch_settings']), expected)
 
