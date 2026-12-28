@@ -6,11 +6,11 @@ import hashlib
 import json
 import pathlib
 import re
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import om_admin_capabilities as caps
 import om_settings as settings
 from omctl import cli, live, registry
 
@@ -460,6 +460,14 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
     def test_b1_all_help_texts_and_capabilities_match_ed072fd0_and_follow_second_owner(self):
         groups = sorted({spec.path[0] for spec in registry.REGISTRY})
         default_snap = settings.fallback_values()
+        # Host targets and vault choices bind at import. Build the catalogue once
+        # under the historical profile, then exercise its live owner substitutions.
+        self.enterContext(patch.dict(sys.modules))
+        with patch.object(settings, 'core_snapshot', return_value=default_snap):
+            for name in ('om_core', 'om_vault_api', 'om_admin_capabilities'):
+                sys.modules.pop(name, None)
+            import om_admin_capabilities as caps
+
         alt = dict(
             default_snap,
             owner_name='Alex',
