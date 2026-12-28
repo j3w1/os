@@ -207,6 +207,8 @@ def _gh_hosts_case_mismatch(data: bytes) -> str | None:
         return None
     tokens, user, hosts, users = [], None, set(), set()
     section = None
+    users_indent = None
+    account_indent = None
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
             continue
@@ -218,15 +220,39 @@ def _gh_hosts_case_mismatch(data: bytes) -> str | None:
         if indent == 0:
             hosts.add(key)
             section = key
+            users_indent = account_indent = None
         elif section == 'github.com':
-            if key == 'oauth_token':
-                tokens.append(value)
-            elif key == 'user':
-                user = value
-            elif key in ('users', 'git_protocol'):
-                pass
-            elif indent == 8 and not value:
-                users.add(key)
+            if users_indent is not None and indent <= users_indent:
+                users_indent = account_indent = None
+            if users_indent is None:
+                if key == 'oauth_token':
+                    tokens.append(value)
+                elif key == 'user':
+                    if user is not None and user != value:
+                        return None
+                    user = value
+                elif key == 'users':
+                    if value:
+                        return None
+                    users_indent = indent
+                elif key == 'git_protocol':
+                    pass
+                else:
+                    return None
+            else:
+                if account_indent is None:
+                    account_indent = indent
+                if indent == account_indent:
+                    users.add(key)
+                    if value:
+                        return None
+                elif indent > account_indent:
+                    if key == 'oauth_token':
+                        tokens.append(value)
+                    else:
+                        return None
+                else:
+                    return None
     valid_token = bool(tokens) and len(set(tokens)) == 1 and bool(cred.GH_TOKEN.fullmatch(tokens[0]))
     tokens.clear()
     if (hosts != {'github.com'} or not isinstance(user, str) or not user
