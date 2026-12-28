@@ -2976,7 +2976,7 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                     "class FakeOrca:\n"
                     "    def __init__(self, timeout=30): pass\n"
                     "    def orca(self, *words, write=False):\n"
-                    "        return {'ok': True, 'result': {'messageId': 'msg_frozen_ok'}}\n"
+                    "        return {'ok': True, 'result': {'message': {'id': 'msg_frozen_ok'}}}\n"
                     "rj.LocalOrca = FakeOrca\n"
                     "job = json.loads(job_file.read_text())\n"
                     "rc = rj._finish(job)\n"
