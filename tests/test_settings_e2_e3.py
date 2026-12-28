@@ -369,7 +369,8 @@ class FixedNameStaticCheckTests(unittest.TestCase):
 
     maxDiff = None
 
-    def test_no_unlisted_default_identity_or_machine_names_in_shipped_files(self):
+    @staticmethod
+    def _fixed_name_matchers() -> tuple[re.Pattern[str], re.Pattern[str]]:
         defaults = settings.fallback_values()
         # Derive names strictly from om_settings defaults, excluding ordinary placeholder words
         # (INVENTED_VALUES such as example/forge/example.com/RFC-5737 addresses).
@@ -396,51 +397,92 @@ class FixedNameStaticCheckTests(unittest.TestCase):
             r'|\bj3w1-theme\b'
             r'|\bj3w1 [Tt]heme\b'
         )
+        return pattern, upstream_span
 
-        # Exact (path, name, count, reason) allowlist — no whole-file free passes.
-        # Places currently being changed in sibling PRs stay OUT of retained so this check
-        # remains honestly red until every remaining Group A/B/Windows change lands.
-        retained: tuple[tuple[str, str, int, str], ...] = (
-            # Rendered policy & role guides (Group D: rendered at install by om_install.render_policy_identity)
-            ('kit/templates/AGENTS.md', '/home/j3w1', 7, 'rendered by om_install.render_policy_identity'),
-            ('kit/templates/AGENTS.md', 'j3w1', 17, 'rendered by om_install.render_policy_identity'),
-            ('kit/templates/PROFILES.md', 'j3w1', 1, 'rendered by om_install.render_policy_identity'),
-            ('kit/templates/roles/analyst.md', '/home/j3w1', 2, 'rendered by om_install.render_policy_identity'),
-            ('kit/templates/roles/analyst.md', 'j3w1', 27, 'rendered by om_install.render_policy_identity'),
-            ('kit/templates/roles/coordinator.md', 'j3w1', 7, 'rendered by om_install.render_policy_identity'),
-            ('kit/templates/roles/director.md', 'j3w1', 31, 'rendered by om_install.render_policy_identity'),
-            ('kit/templates/roles/lead.md', 'j3w1', 14, 'rendered by om_install.render_policy_identity'),
-            ('kit/templates/roles/worker.md', 'j3w1', 6, 'rendered by om_install.render_policy_identity'),
-            # Separate ce-edge gateway product / protocol / config path (Group C)
-            ('kit/lib/om_admin_capabilities.py', 'ce-edge', 1, 'ce-edge/v1 gateway protocol identifier'),
-            ('kit/lib/om_admin_fam_edge.py', 'ce-edge', 4, 'ce-edge gateway SSH alias and temp prefix'),
-            ('kit/lib/om_admin_setup.py', 'ce-edge', 2, '/etc/ce-edge/client.conf config path'),
-            ('kit/lib/om_admin_setup.py', 'j3w1', 1, 'stored credential logical_id github-j3w1-gh-login'),
-            ('kit/lib/om_browser_viewer.py', 'ce-edge', 19, 'ce-edge gateway product name and /etc/ce-edge paths'),
-            ('kit/lib/om_core.py', 'ce-edge', 2, '/etc/ce-edge/client.conf and ce-edge/v1 protocol'),
-            ('kit/lib/om_work/board.py', 'ce-edge', 3, 'ce-edge gateway product label (5265/7145/8839)'),
-            ('kit/lib/omctl/net_probes.py', 'ce-edge', 1, '/etc/ce-edge/client.conf config path'),
-            ('kit/lib/omctl/registry.py', 'ce-edge', 1, 'ce-edge gateway product reference'),
-            ('kit/templates/admin-deploy-prompt.txt', 'ce-edge', 1, 'ce-edge gateway product reference'),
-            ('tools/check-command-guidance.py', 'ce-edge', 1, 'ce-edge-route legacy command check'),
-            ('tools/move-layout.py', 'ce-edge', 1, '/etc/ce-edge/door.d migration path'),
-            # Upstream repos, theme, Hermes skin, and repo docs/generators (Group C/E)
-            ('kit/browser/engine/README.md', 'j3w1', 1, 'browser engine repository documentation'),
-            ('kit/browser/extension/PROTOCOL.md', 'j3w1', 2, 'browser extension protocol documentation'),
-            ('kit/browser/guide.md', '/home/j3w1', 1, 'browser operator guide documentation'),
-            ('kit/browser/guide.md', 'j3w1', 15, 'browser operator guide documentation'),
-            ('kit/browser/ui/static/om-dashboard.js', 'j3w1', 1, 'upstream j3w1/os issue ref regex'),
-            ('kit/browser/ui/static/om-page-releases.js', 'j3w1', 2, 'upstream j3w1/os and j3w1/pod release repos'),
-            ('kit/templates/hermes-managed.yaml', 'j3w1', 1, 'Hermes skin name j3w1'),
-            ('kit/templates/hermes-seed/skins/j3w1.yaml', 'j3w1', 2, 'Hermes skin file j3w1'),
-            ('tools/gen-theme.py', 'j3w1', 8, 'upstream j3w1/theme generator'),
-            ('tools/render-model-strategy.py', 'j3w1', 2, 'upstream j3w1/pod#452 link and PROFILES.md template line rendered from settings at install (proven by test_settings_step2a.py:199-201)'),
-            # Step-1 fallback defaults (removed in final Step-1 lift PR after live dev readback)
-            ('kit/lib/om_settings.py', '/home/j3w1', 1, 'temporary Step-1 fallback default'),
-            ('kit/lib/om_settings.py', 'ce-edge', 6, 'temporary Step-1 fallback default'),
-            ('kit/lib/om_settings.py', 'j3w1', 5, 'temporary Step-1 fallback default'),
-        )
-        expected = Counter({(path, name): count for path, name, count, _ in retained})
+    @staticmethod
+    def _scan_source(
+        rel: str,
+        text: str,
+        pattern: re.Pattern[str],
+        upstream_span: re.Pattern[str],
+    ) -> Counter[tuple[str, str]]:
+        found: Counter[tuple[str, str]] = Counter()
+        is_python = rel.endswith('.py') or (rel.startswith('kit/bin/') and text.startswith('#!/usr/bin/env python3'))
+        if is_python:
+            chunks = _python_code_spans(text)
+        elif rel.endswith(('.js', '.mjs', '.cjs')):
+            chunks = [_strip_js_css_comments(text, allow_line_comments=True)]
+        elif rel.endswith('.css'):
+            chunks = [_strip_js_css_comments(text, allow_line_comments=False)]
+        else:
+            chunks = []
+            for line in text.splitlines():
+                stripped = line.strip()
+                if not rel.endswith('.md') and stripped.startswith(('#', '//', '*')):
+                    continue
+                chunks.append(line if rel.endswith('.md') else line.split('  #', 1)[0])
+        for chunk in chunks:
+            exempt_ranges = [m.span() for m in upstream_span.finditer(chunk)]
+            for m in pattern.finditer(chunk):
+                ms, me = m.span()
+                if any(es <= ms and me <= ee for es, ee in exempt_ranges):
+                    continue
+                found[(rel, m.group(0))] += 1
+        return found
+
+    # Exact (path, name, count, reason) allowlist — no whole-file free passes.
+    RETAINED: tuple[tuple[str, str, int, str], ...] = (
+        # Rendered policy & role guides (Group D: rendered at install by om_install.render_policy_identity)
+        ('kit/templates/AGENTS.md', '/home/j3w1', 7, 'rendered by om_install.render_policy_identity'),
+        ('kit/templates/AGENTS.md', 'j3w1', 17, 'rendered by om_install.render_policy_identity'),
+        ('kit/templates/PROFILES.md', 'j3w1', 1, 'rendered by om_install.render_policy_identity'),
+        ('kit/templates/roles/analyst.md', '/home/j3w1', 2, 'rendered by om_install.render_policy_identity'),
+        ('kit/templates/roles/analyst.md', 'j3w1', 27, 'rendered by om_install.render_policy_identity'),
+        ('kit/templates/roles/coordinator.md', 'j3w1', 7, 'rendered by om_install.render_policy_identity'),
+        ('kit/templates/roles/director.md', 'j3w1', 31, 'rendered by om_install.render_policy_identity'),
+        ('kit/templates/roles/lead.md', 'j3w1', 14, 'rendered by om_install.render_policy_identity'),
+        ('kit/templates/roles/worker.md', 'j3w1', 6, 'rendered by om_install.render_policy_identity'),
+        # Separate ce-edge gateway product / protocol / config path (Group C)
+        ('kit/lib/om_admin_capabilities.py', 'ce-edge', 1, 'ce-edge/v1 gateway protocol identifier'),
+        ('kit/lib/om_admin_capabilities.py', 'j3w1', 1, 'Public upstream j3w1/os tool versions target label for dev.pins.publish.'),
+        ('kit/lib/om_admin_fam_edge.py', 'ce-edge', 4, 'ce-edge gateway SSH alias and temp prefix'),
+        ('kit/lib/om_admin_setup.py', 'ce-edge', 2, '/etc/ce-edge/client.conf config path'),
+        ('kit/lib/om_admin_setup.py', 'j3w1', 1, 'stored credential logical_id github-j3w1-gh-login'),
+        ('kit/lib/om_browser_viewer.py', 'ce-edge', 19, 'ce-edge gateway product name and /etc/ce-edge paths'),
+        ('kit/lib/om_core.py', 'ce-edge', 2, '/etc/ce-edge/client.conf and ce-edge/v1 protocol'),
+        ('kit/lib/om_hermes_paths.py', 'j3w1', 1, "Product name for the built-in Hermes display skin 'j3w1'."),
+        ('kit/lib/om_hermes_state.py', 'j3w1', 1, 'Product filename for the seeded Hermes display skin skins/j3w1.yaml.'),
+        ('kit/lib/om_install.py', 'j3w1', 1, 'Hermes skin template path templates/hermes-seed/skins/j3w1.yaml in HERMES_AFFECTING (line 23 .local/state/j3w1-theme is exempted by upstream_span \\bj3w1-theme\\b).'),
+        ('kit/lib/om_inventory.py', 'j3w1', 1, 'Public upstream github.com/j3w1/pod source address in component inventory.'),
+        ('kit/lib/om_pod_reads.py', 'j3w1', 1, "Fixed receipt kind 'j3w1' compared against records written by Pod; changing alone breaks old records."),
+        ('kit/lib/om_reviewer_routes.py', 'j3w1', 1, "Fixed exception token 'j3w1' compared against records written by Pod; changing alone breaks old records."),
+        ('kit/lib/om_toolchain.py', 'j3w1', 5, 'Public upstream j3w1/pod repository owner/name used by every deployment.'),
+        ('kit/lib/om_work/board.py', 'ce-edge', 3, 'ce-edge gateway product label (5265/7145/8839)'),
+        ('kit/lib/omctl/net_probes.py', 'ce-edge', 1, '/etc/ce-edge/client.conf config path'),
+        ('kit/lib/omctl/registry.py', 'ce-edge', 1, 'ce-edge gateway product reference'),
+        ('kit/templates/admin-deploy-prompt.txt', 'ce-edge', 1, 'ce-edge gateway product reference'),
+        ('tools/check-command-guidance.py', 'ce-edge', 1, 'ce-edge-route legacy command check'),
+        ('tools/move-layout.py', 'ce-edge', 1, '/etc/ce-edge/door.d migration path'),
+        # Upstream repos, theme, Hermes skin, and repo docs/generators (Group C/E)
+        ('kit/browser/engine/README.md', 'j3w1', 1, 'browser engine repository documentation'),
+        ('kit/browser/extension/PROTOCOL.md', 'j3w1', 2, 'browser extension protocol documentation'),
+        ('kit/browser/guide.md', '/home/j3w1', 1, 'browser operator guide documentation'),
+        ('kit/browser/guide.md', 'j3w1', 15, 'browser operator guide documentation'),
+        ('kit/browser/ui/static/om-dashboard.js', 'j3w1', 1, 'upstream j3w1/os issue ref regex'),
+        ('kit/browser/ui/static/om-page-releases.js', 'j3w1', 2, 'upstream j3w1/os and j3w1/pod release repos'),
+        ('kit/templates/hermes-managed.yaml', 'j3w1', 1, 'Hermes skin name j3w1'),
+        ('kit/templates/hermes-seed/skins/j3w1.yaml', 'j3w1', 2, 'Hermes skin file j3w1'),
+        ('tools/gen-theme.py', 'j3w1', 8, 'upstream j3w1/theme generator'),
+        ('tools/render-model-strategy.py', 'j3w1', 2, 'upstream j3w1/pod#452 link and PROFILES.md template line rendered from settings at install (proven by test_settings_step2a.py:199-201)'),
+        # Step-1 fallback defaults (removed in final Step-1 lift PR after live dev readback)
+        ('kit/lib/om_settings.py', '/home/j3w1', 1, 'temporary Step-1 fallback default'),
+        ('kit/lib/om_settings.py', 'ce-edge', 6, 'temporary Step-1 fallback default'),
+        ('kit/lib/om_settings.py', 'j3w1', 5, 'temporary Step-1 fallback default'),
+    )
+
+    def test_no_unlisted_default_identity_or_machine_names_in_shipped_files(self):
+        pattern, upstream_span = self._fixed_name_matchers()
+        expected = Counter({(path, name): count for path, name, count, _ in self.RETAINED})
 
         files = subprocess.check_output(
             ['git', 'ls-files', 'kit/', 'tools/', 'machines/', 'install.sh'],
@@ -457,27 +499,7 @@ class FixedNameStaticCheckTests(unittest.TestCase):
             if b'\0' in raw_bytes:
                 continue
             text = raw_bytes.decode('utf-8', errors='replace')
-            is_python = rel.endswith('.py') or (rel.startswith('kit/bin/') and text.startswith('#!/usr/bin/env python3'))
-            if is_python:
-                chunks = _python_code_spans(text)
-            elif rel.endswith(('.js', '.mjs', '.cjs')):
-                chunks = [_strip_js_css_comments(text, allow_line_comments=True)]
-            elif rel.endswith('.css'):
-                chunks = [_strip_js_css_comments(text, allow_line_comments=False)]
-            else:
-                chunks = []
-                for line in text.splitlines():
-                    stripped = line.strip()
-                    if not rel.endswith('.md') and stripped.startswith(('#', '//', '*')):
-                        continue
-                    chunks.append(line if rel.endswith('.md') else line.split('  #', 1)[0])
-            for chunk in chunks:
-                exempt_ranges = [m.span() for m in upstream_span.finditer(chunk)]
-                for m in pattern.finditer(chunk):
-                    ms, me = m.span()
-                    if any(es <= ms and me <= ee for es, ee in exempt_ranges):
-                        continue
-                    found[(rel, m.group(0))] += 1
+            found.update(self._scan_source(rel, text, pattern, upstream_span))
 
         if found != expected:
             diff_lines: list[str] = []
@@ -489,6 +511,22 @@ class FixedNameStaticCheckTests(unittest.TestCase):
                 f'Unlisted or mismatched default identity/machine names ({len(diff_lines)} diffs):\n'
                 + '\n'.join(diff_lines)
             )
+
+    def test_new_unlisted_j3w1_in_allowlisted_files_is_still_caught(self):
+        """Exact-count allowlist never grants a whole-file pass: a new j3w1 in om_toolchain.py or om_install.py fails."""
+        pattern, upstream_span = self._fixed_name_matchers()
+        expected = Counter({(path, name): count for path, name, count, _ in self.RETAINED})
+        for rel, allowed_count in (('kit/lib/om_toolchain.py', 5), ('kit/lib/om_install.py', 1)):
+            with self.subTest(path=rel):
+                self.assertEqual(expected[(rel, 'j3w1')], allowed_count)
+                original = (support.ROOT / rel).read_text(encoding='utf-8')
+                baseline = self._scan_source(rel, original, pattern, upstream_span)
+                self.assertEqual(baseline[(rel, 'j3w1')], allowed_count)
+                mutated = original + "\n_UNLISTED_OWNER_TEST = 'j3w1'\n"
+                after = self._scan_source(rel, mutated, pattern, upstream_span)
+                self.assertEqual(after[(rel, 'j3w1')], allowed_count + 1)
+                with self.assertRaises(AssertionError):
+                    self.assertEqual(after[(rel, 'j3w1')], expected[(rel, 'j3w1')])
 
     def test_js_css_comment_stripper_skips_comments_but_keeps_names_in_strings_beside_slashes(self):
         js_sample = (
