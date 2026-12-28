@@ -894,8 +894,8 @@ def default_parent(project, *, standing_lead=False, native=None) -> tuple:
         if standing_lead:
             if role not in ('owner shell', 'director'):
                 raise ValueError('The caller cannot prepare a standing lead worktree.')
-            from ce_roles_thin import placement
-            where = placement('director')['worktree']
+            from ce_roles_thin import lead_parent
+            where = lead_parent(project).removeprefix('path:')
         else:
             where = project_lead(project)
         selector = metadata.validate_parent(project, 'path:' + where, expected_path=where)
