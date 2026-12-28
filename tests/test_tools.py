@@ -417,9 +417,16 @@ class ManifestTests(unittest.TestCase):
         before = (root / 'SHA256SUMS').read_text()
 
         # Both SHA256SUMS and a.txt are unmerged: refused, names a.txt, leaves SHA256SUMS as it is.
-        merge = subprocess.run(['git', '-C', str(root), 'merge', '--no-edit', 'side'],
-                               capture_output=True, text=True)
-        self.assertNotEqual(merge.returncode, 0)
+        merge = subprocess.run(
+            ['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+             'merge', '--no-edit', 'side'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(merge.returncode, 1, merge.stdout + merge.stderr)
+        self.assertIn('CONFLICT', merge.stdout + merge.stderr)
+        unmerged_now = support.git(root, 'ls-files', '-u').stdout
+        self.assertIn('\ta.txt\n', unmerged_now)
+        self.assertIn('\tSHA256SUMS\n', unmerged_now)
         before_conflict = (root / 'SHA256SUMS').read_text()
 
         result = self.run_tool(root, 'make-manifest.py')
