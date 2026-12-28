@@ -2614,6 +2614,320 @@ class MoveTests(unittest.TestCase):
         }) + '\n')
         self.assertIs(om_kit._archive_identity(cut_tree)['urgent'], True)
 
+    def test_a5_1_migrate_admin_units_defers_now_during_layout_move_and_records_verify_runs_once(self):
+        import json
+        import om_admin_setup
+        import om_release
+        m = self.move
+        sub = self.root / 'a5_1'
+        unit_dir = sub / 'units'
+        unit_dir.mkdir(parents=True)
+        for u in (*om_admin_setup.ADMIN_UNITS_NOW, *om_admin_setup.ADMIN_UNITS_AT_BOOT,
+                  om_admin_setup.MONITOR_TIMER, om_admin_setup.HERMES_BROKER_SOCKET):
+            (unit_dir / u).write_text('[Unit]\n')
+        class FakeStore:
+            state_path = sub / 'state.json'
+            def state(self):
+                return {'setup': True, 'monitoring': {'state': 'active'}}
+        FakeStore.state_path.write_text('{}\n')
+        calls = []
+        def fake_systemctl(*args):
+            calls.append(args)
+            if args[:2] == ('is-enabled', '--quiet') and args[2] == om_admin_setup.HERMES_SERVICE:
+                return (0, '')
+            if args[0] in ('is-enabled', 'is-active'):
+                return (1, '')
+            return (0, '')
+        with patch.object(om_release, '_in_layout_move', return_value=True):
+            om_admin_setup.migrate_admin_units(state_store=FakeStore(), unit_dir=unit_dir, systemctl=fake_systemctl)
+        self.assertFalse(any('--now' in c for c in calls), f'migrate_admin_units must not pass --now during move: {calls}')
+        self.assertTrue(any(c == ('enable', om_admin_setup.MONITOR_TIMER) for c in calls))
+        # Part 2: forward() records-verify runs once and is not repeated on retry after interrupted start.
+        rec_vals = iter([{'watch.json': 'h1'}, {'watch.json': 'h2'}])
+        start_calls = [0]
+        def fake_control(action, units):
+            if action == 'start':
+                start_calls[0] += 1
+                if start_calls[0] == 1:
+                    raise InterruptedError('crash during start')
+        state = dict(
+            commit='a' * 40, home=str(sub), approved=m.today(),
+            done=['access', 'login', 'stop', 'backup', 'files', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'files', 'install'],
+            moves=[], accounts=[], branches=[], edits=[], access=[],
+            units=[['ce-monitor.timer', 'om-monitor.timer']], targets=[],
+            active=['ce-monitor.timer'], enabled=['ce-monitor.timer'],
+            records={'watch.json': 'h1'},
+        )
+        proof = {'commit': 'a' * 40}
+        with patch.object(m, 'records', side_effect=lambda *a, **k: next(rec_vals)), \
+                patch.object(m, 'control', side_effect=fake_control), \
+                patch.object(m, 'om_settings'), \
+                patch.object(m, 'exists', return_value=False):
+            with self.assertRaises(InterruptedError):
+                m.forward(state, proof)
+            reloaded = json.loads(m.JOURNAL.read_bytes())
+            self.assertIn('records-verify', reloaded['done'])
+            m.forward(reloaded, proof)
+
+    def test_a5_2_preflight_refuses_when_ce_telegram_store_missing(self):
+        m = self.move
+        sub = self.root / 'a5_2'
+        old = sub / 'etc/ce-dev'
+        old.mkdir(parents=True)
+        var = sub / 'var/lib/ce-dev'
+        lib = sub / 'usr/local/lib/ce-dev'
+        var.mkdir(parents=True)
+        lib.mkdir(parents=True)
+        def fake_exists(p):
+            sp = str(p)
+            if sp == '/var/lib/ce-telegram':
+                return False
+            if sp in ('/var/lib/ce-dev', '/usr/local/lib/ce-dev'):
+                return True
+            return p.is_relative_to(self.root) and p.exists()
+        with patch.object(m, 'OLD', old), patch.object(m, 'checked_dir'), patch.object(m, 'hold'), \
+                patch.object(m, 'run', return_value=''), patch.object(m, 'fresh_login', return_value=[1, '1']), \
+                patch.object(m, 'ACCESS', ()), patch.object(m, 'UNITS', sub / 'systemd'), \
+                patch.object(m, 'plan_files'), patch.object(m, 'role_plan'), \
+                patch.object(m.move_agents, 'main'), \
+                patch.object(m.om_settings, 'load', return_value=dict(home=str(sub), linux_user='demo')), \
+                patch.object(m.om_settings, 'check_not_invented'), \
+                patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.634', 'source_commit': 'b' * 40}), \
+                patch.object(m, 'exists', side_effect=fake_exists), \
+                patch.object(m, 'paths', return_value=[(pathlib.Path('/var/lib/ce-dev'), pathlib.Path('/var/lib/om')),
+                                                       (pathlib.Path('/usr/local/lib/ce-dev'), pathlib.Path('/usr/local/lib/om'))]):
+            with self.assertRaisesRegex(ValueError, r'ce-telegram'):
+                m.preflight({'commit': 'a' * 40})
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a5_3_back_refuses_before_unlinking_om_sshd_dropin_when_sshd_mutated_and_backup_missing(self):
+        import hashlib
+        import io
+        m = self.move
+        sub = self.root / 'a5_3'
+        ssh_dir = sub / 'etc/ssh'
+        drop_dir = ssh_dir / 'sshd_config.d'
+        drop_dir.mkdir(parents=True)
+        sshd = ssh_dir / 'sshd_config'
+        mutated = 'Port 22\nInclude ' + str(drop_dir / '00-om.conf') + '\n'
+        sshd.write_text(mutated)
+        om_drop = drop_dir / '00-om.conf'
+        om_drop.write_text('AllowUsers demo\n')
+        (self.root / 'before.tar').write_bytes(b'bak')
+        state = dict(
+            commit='a' * 40, home=str(sub),
+            done=['access'], attempted=['access'],
+            moves=[], accounts=[], branches=[], edits=[],
+            access=[[str(drop_dir / '00-ce-devbox.conf'), str(om_drop)]],
+            units=[], targets=[str(om_drop)], active=[], enabled=[],
+            records={}, backup=hashlib.sha256(b'bak').hexdigest(),
+            sshd_backup={'name': 'original-sshd-missing', 'sha256': '0' * 64, 'mode': 0o644},
+        )
+        fake_proc = sub / 'proc'
+        fake_proc.mkdir()
+        with patch.object(m, 'SSH', sshd), patch.object(m, 'PROC', fake_proc), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaisesRegex(ValueError, r'sshd_config'):
+                m.back(state)
+        self.assertTrue(om_drop.is_file(), '00-om.conf must stay on disk when mutated sshd_config cannot be restored')
+        self.assertEqual(sshd.read_text(), mutated)
+
+    def test_a5_4_and_a5_5_cross_layout_send_dedupe_and_uuid5_keys_preserve_legacy_namespaces(self):
+        import uuid
+        import om_monitor
+        import om_telegram_relay
+        self.assertEqual(om_monitor.watch_request('abc123def456'),
+                         str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:abc123def456')))
+        self.assertIsNotNone(om_telegram_relay.OM_DIGEST_KEY.fullmatch('ce-om-digest:2026-12-28T09:00'))
+        self.assertIsNone(om_telegram_relay.OM_DIGEST_KEY.fullmatch('om-digest:2026-12-28T09:00'))
+        broker_src = (ROOT / 'kit/lib/om_hermes_broker.py').read_text(encoding='utf-8')
+        status_src = (ROOT / 'kit/lib/om_work/status.py').read_text(encoding='utf-8')
+        mon_src = (ROOT / 'kit/lib/om_monitor.py').read_text(encoding='utf-8')
+        relay_src = (ROOT / 'kit/lib/om_telegram_relay.py').read_text(encoding='utf-8')
+        roles_src = (ROOT / 'kit/lib/om_roles_thin.py').read_text(encoding='utf-8')
+        coord_src = (ROOT / 'kit/lib/om_coordinator_launch.py').read_text(encoding='utf-8')
+        self.assertIn("'ce-om-digest:'", broker_src)
+        self.assertIn("removeprefix('ce-om-digest:')", status_src)
+        self.assertIn("'ce-monitor:' + ident", mon_src)
+        self.assertIn("'ce-monitor:state-unreadable'", mon_src)
+        self.assertIn("startswith('ce-monitor:')", relay_src)
+        self.assertIn("f'ce-seat-back:{runtime}:{run_id}:{handle}'", roles_src)
+        for prefix in ('ce-analyst-run:', 'ce-designer-confirm:', 'ce-designer-mismatch-stop:', 'ce-designer-keep-open:'):
+            self.assertIn(prefix, coord_src)
+
+    def test_a5_6_agent_plan_refuses_policy_file_with_cr_or_without_final_newline(self):
+        import os
+        ma = self.move.move_agents
+        uid = os.getuid()
+        for label, rel, content in (
+            ('agents_no_trailing_nl', 'AGENTS.md', b'owner prose without newline'),
+            ('claude_crlf', '.local/state/claude/CLAUDE.md', b'@/etc/ce-dev/AGENTS.md\r\n'),
+            ('codex_crlf', '.local/state/codex/AGENTS.md', b'owner prose\r\n'),
+            ('codex_no_trailing_nl', '.local/state/codex/AGENTS.md', b'owner prose'),
+        ):
+            with self.subTest(case=label):
+                home = self.root / ('a5_6_' + label)
+                target = home / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+                target.chmod(0o600)
+                fields = {}
+                with self.assertRaises(ValueError):
+                    if rel == ma.CODEX_POLICY:
+                        ma.codex_policy(home, uid, fields, 'plan', {}, lambda *_: None, None)
+                    else:
+                        ma.policy_lines(home, rel, uid, fields, 'plan', {}, lambda *_: None, None)
+
+    def test_a5_7_agent_plan_refuses_missing_or_empty_claude_settings_and_accepts_three_legacy_hooks(self):
+        import json
+        import os
+        import om_agent_questions as hooks
+        ma = self.move.move_agents
+        uid = os.getuid()
+        # 1) Missing settings.json refuses in plan.
+        h1 = self.root / 'a5_7_missing'
+        h1.mkdir()
+        with self.assertRaisesRegex(ValueError, r'settings\.json'):
+            ma.main({'home': str(h1), 'uid': uid}, 'plan')
+        # 2) Empty {} settings.json refuses in plan.
+        h2 = self.root / 'a5_7_empty'
+        s2 = h2 / '.local/state/claude/settings.json'
+        s2.parent.mkdir(parents=True)
+        s2.write_text('{}\n')
+        s2.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, r'settings\.json'):
+            ma.main({'home': str(h2), 'uid': uid}, 'plan')
+        # 3) Live-matching settings.json with CLAUDE_CODE_TMPDIR + both ce-dev hooks + 3rd old ce-devbox hook succeeds.
+        h3 = self.root / 'a5_7_live'
+        s3 = h3 / '.local/state/claude/settings.json'
+        s3.parent.mkdir(parents=True)
+        prev = ma.old_hooks()
+        # Pick ce-dev question hook, ce-devbox question hook, and ce-dev mail-check hook.
+        h_q = next(g for g in prev if hooks.COMMAND_MARKER in g['hooks'][0]['command'] and '--mail-check' not in g['hooks'][0]['command'])
+        h_box = next(g for g in prev if hooks.PREVIOUS_MARKER in g['hooks'][0]['command'] and '--mail-check' not in g['hooks'][0]['command'])
+        h_mail = next(g for g in prev if hooks.COMMAND_MARKER in g['hooks'][0]['command'] and '--mail-check' in g['hooks'][0]['command'])
+        orig_doc = {
+            'env': {'CLAUDE_CODE_TMPDIR': str(h3 / '.cache/ce-dev/claude')},
+            'hooks': {'PreToolUse': [h_q, h_box, h_mail]},
+        }
+        orig_raw = (json.dumps(orig_doc, indent=2) + '\n').encode()
+        s3.write_bytes(orig_raw)
+        s3.chmod(0o600)
+        st = {'home': str(h3), 'uid': uid}
+        ma.main(st, 'plan')
+        self.assertEqual(len(st['agent_fields']['.local/state/claude/settings.json']['hooks']), 3)
+        ma.main(st, 'forward')
+        self.assertEqual(ma.main(st, 'back'), [])
+        self.assertEqual(json.loads(s3.read_bytes()), orig_doc)
+
+    def test_a5_8_identity_refuses_nonzero_gid_or_non_0700_move_base(self):
+        import os
+        m = self.move
+        for label, gid, mode in (('nonzero_gid', 1000, 0o40700), ('mode_0500', 0, 0o40500)):
+            with self.subTest(case=label):
+                fake_stat = os.stat_result((mode, 1, 1, 2, 0, gid, 4096, 0, 0, 0))
+                real_lstat = pathlib.Path.lstat
+                def patched_lstat(p, *, _fs=fake_stat):
+                    if p == m.BASE:
+                        return _fs
+                    return real_lstat(p)
+                with patch.object(m.os, 'geteuid', return_value=0), \
+                        patch.object(m, 'BASE', pathlib.Path('/var/lib/os-move')), \
+                        patch.object(m, 'TREE', pathlib.Path('/var/lib/os-move/tree')), \
+                        patch.object(m, 'checked_dir'), \
+                        patch.object(m.sys, 'flags', type('F', (), {'isolated': 1})()), \
+                        patch.object(m.sys, 'dont_write_bytecode', True), \
+                        patch.object(pathlib.Path, 'lstat', patched_lstat):
+                    with self.assertRaisesRegex(ValueError, r'0700'):
+                        m.identity()
+
+    def test_a5_9_back_open_writers_scans_installed_om_trees_and_absent_targets_with_cwd_hint(self):
+        import hashlib
+        m = self.move
+        sub = self.root / 'a5_9'
+        abs_dir = sub / 'var/lib/om-hold'
+        abs_dir.mkdir(parents=True)
+        (self.root / 'before.tar').write_bytes(b'bak')
+        bak_sha = hashlib.sha256(b'bak').hexdigest()
+        fake_proc = sub / 'proc'
+        (fake_proc / '616161/fd').mkdir(parents=True)
+        (fake_proc / '616161/comm').write_text('bash\n')
+        (fake_proc / '616161/cwd').symlink_to(abs_dir)
+        (fake_proc / '616161/exe').symlink_to('/usr/bin/bash')
+        state = dict(
+            commit='a' * 40, home=str(sub),
+            done=['access', 'login', 'stop', 'backup', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'install'],
+            moves=[], absent_targets=[str(abs_dir)],
+            accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+            active=[], enabled=[], records={}, backup=bak_sha,
+        )
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            with self.assertRaisesRegex(ValueError, r'change to / and run it again.*616161.*bash'):
+                m.back(state)
+        self.assertTrue(abs_dir.is_dir())
+        # Also verify installed /usr/local/lib/om is scanned when present.
+        (fake_proc / '616161/cwd').unlink()
+        (fake_proc / '616161/cwd').symlink_to('/usr/local/lib/om')
+        def exists_with_installed(p):
+            if p == pathlib.Path('/usr/local/lib/om'):
+                return True
+            return p.is_relative_to(self.root) and p.exists()
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'checked_dir'), \
+                patch.object(m, 'exists', side_effect=exists_with_installed):
+            with self.assertRaisesRegex(ValueError, r'change to / and run it again.*616161.*bash'):
+                m.back(dict(state, absent_targets=[]))
+
+    def test_a5_10_plugin_back_cleans_own_staging_temps_and_still_rejects_arbitrary_extra_files(self):
+        import hashlib
+        import os
+        ma = self.move.move_agents
+        uid = os.getuid()
+        home = self.root / 'a5_10'
+        etc_old = self.root / 'a5_10_etc_old'
+        etc_old.mkdir()
+        (etc_old / 'AGENTS.md').write_text('old policy\n')
+        old_p = home / ma.PLUGIN
+        new_p = home / ma.install.AGY_PLUGIN_DIR
+        (new_p / 'rules').mkdir(parents=True)
+        new_manifest = ma.install.AGY_PLUGIN_MANIFEST_TEXT
+        new_policy = 'new policy\n'
+        (new_p / 'plugin.json').write_text(new_manifest)
+        (new_p / 'rules/AGENTS.md').write_text(new_policy)
+        # Plant real atomic/layout staging leftovers.
+        (new_p / '.plugin.json.Ab12Cd34').write_text('partial')
+        (new_p / '.layout-0123456789abcdef01234567').write_text('partial')
+        (new_p / 'rules/.AGENTS.md.Ef56Gh78').write_text('partial')
+        for p in (new_p / 'plugin.json', new_p / 'rules/AGENTS.md',
+                  new_p / '.plugin.json.Ab12Cd34', new_p / '.layout-0123456789abcdef01234567',
+                  new_p / 'rules/.AGENTS.md.Ef56Gh78'):
+            p.chmod(0o600)
+        fields = {
+            'plugin': True,
+            'plugin.json': hashlib.sha256(new_manifest.encode()).hexdigest(),
+            'rules/AGENTS.md': hashlib.sha256(new_policy.encode()).hexdigest(),
+        }
+        with patch.object(ma, 'ETC', etc_old):
+            ma.plugin(home, uid, fields, 'back')
+        self.assertTrue(old_p.is_dir())
+        self.assertFalse(new_p.exists())
+        self.assertEqual(sorted(p.name for p in old_p.iterdir()), ['plugin.json', 'rules'])
+        self.assertEqual(sorted(p.name for p in (old_p / 'rules').iterdir()), ['AGENTS.md'])
+        # Arbitrary extra file MUST still fail validation.
+        old_p.rename(new_p)
+        (new_p / 'extra.txt').write_text('stray')
+        with patch.object(ma, 'ETC', etc_old):
+            with self.assertRaisesRegex(ValueError, r'unknown plugin'):
+                ma.plugin(home, uid, fields, 'back')
+
 
 if __name__ == '__main__':
     unittest.main()
