@@ -3000,7 +3000,51 @@ def migrate_cert_window_guard(*, run=None, effect=None):
         return 'warning', 'certificate window guard: ' + type(e).__name__
 
 
-def retired_preflight(check=None, migrate=None, *, effect=None):
+STAGING_RESERVE_BYTES = 32 * 1024 * 1024
+JOURNAL_RESERVE_BYTES = 8 * 1024 * 1024
+
+
+def _tree_bytes(root: pathlib.Path) -> int:
+    total = 0
+    for current, dirs, files in os.walk(root, onerror=inst._raise_walk_error, followlinks=False):
+        dirs[:] = [d for d in dirs if d != '__pycache__']
+        cur = pathlib.Path(current)
+        for name_ in files:
+            info = (cur / name_).lstat()
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total
+
+
+def _existing_ancestor(path: pathlib.Path) -> pathlib.Path:
+    cur = pathlib.Path(path)
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    return cur
+
+
+def _check_peak_space(kit: pathlib.Path, dest: pathlib.Path, rollback: pathlib.Path,
+                      record: pathlib.Path) -> tuple[dict, list[str]]:
+    kit_bytes = _tree_bytes(kit)
+    dest_bytes = _tree_bytes(dest) if dest.is_dir() else 0
+    dest_anchor, rb_anchor, rec_anchor = _existing_ancestor(dest.parent), _existing_ancestor(rollback), _existing_ancestor(record.parent)
+    dest_dev, rb_dev, rec_dev = os.stat(dest_anchor).st_dev, os.stat(rb_anchor).st_dev, os.stat(rec_anchor).st_dev
+    peaks = {dest_dev: (dest_anchor, int(kit_bytes * 1.5) + STAGING_RESERVE_BYTES)}
+    if rb_dev != dest_dev:
+        peaks[rb_dev] = (rb_anchor, dest_bytes + STAGING_RESERVE_BYTES)
+    peaks.setdefault(rec_dev, (rec_anchor, JOURNAL_RESERVE_BYTES))
+    space, refusals = {}, []
+    for dev, (anchor, need) in peaks.items():
+        st = os.statvfs(anchor)
+        avail = st.f_frsize * st.f_bavail
+        space[str(anchor)] = {'device': dev, 'need_bytes': need, 'available_bytes': avail}
+        if avail < need:
+            need_mib = max(1, (need + 1024 * 1024 - 1) // (1024 * 1024))
+            refusals.append(f'Not enough free disk space on {anchor} (need {need_mib} MiB, have {avail // (1024 * 1024)} MiB); free space there and try the install again.')
+    return space, refusals
+
+
+def retired_preflight(check=None, migrate=None, *, effect=None, read_only=False):
     """Readers no longer accept the 3.x administrator keys (4.1.0), so none may remain when this release
     installs: the idempotent migration removes them first, and an install that still finds one refuses
     and names it, changing nothing."""
@@ -3010,7 +3054,11 @@ def retired_preflight(check=None, migrate=None, *, effect=None):
     keys = check()
     if not keys:
         _migration_effect(effect, known=isinstance(keys, list), changed=not isinstance(keys, list), count=0)
+        if read_only and not isinstance(keys, list):
+            raise ValueError('Could not verify retired 3.x settings; run sudo omctl host admin setup apply and try again.')
         return
+    if read_only:
+        raise ValueError('Retired 3.x settings remain (' + '; '.join(keys)[:200] + '); run sudo omctl host admin setup apply before installing.')
     if effect is not None and migrate is None:
         migrate_admin(effect=effect)
     else:
@@ -3019,6 +3067,98 @@ def retired_preflight(check=None, migrate=None, *, effect=None):
     if left:
         raise ValueError('Retired 3.x settings remain (' + '; '.join(left)[:300] + '); nothing was installed. '
                          'Run sudo omctl host admin setup apply, which removes them, then install again.')
+
+
+def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=False) -> dict:
+    """Read-only check before any install change: layout, peak space per disk, hand edits, migrations and conflicts."""
+    import om_manage
+    refusals, hand_edits, conflicts, space = [], [], [], {}
+    if candidate_layout is not None and candidate_layout != INSTALL_LAYOUT:
+        refusals.append(f'Release layout {candidate_layout!r} does not match this host layout {INSTALL_LAYOUT!r}; use a matching migration release instead.')
+    try:
+        space, space_refusals = _check_peak_space(KIT, inst.DEST, inst.ROLLBACK, RECORD)
+        refusals.extend(space_refusals)
+    except OSError as error:
+        refusals.append(f'Could not read free disk space ({error.strerror or type(error).__name__}); check disk health and retry.')
+    hand_edits = om_manage.hand_edit_conflicts(config_changes(role), inst.non_symlink_aliases())
+    if hand_edits:
+        refusals.append('Hand-edited managed files block an automatic install (' + ', '.join(hand_edits[:4]) + '); review and reconcile them interactively before installing.')
+    if role == 'dev':
+        try:
+            retired_preflight(read_only=True)
+        except ValueError as error:
+            refusals.append(str(error))
+        import om_hold
+        try:
+            om_hold.assert_no_hold('release.apply')
+        except Exception as error:
+            conflicts.append(f'A maintenance hold is active ({error}); clear the hold before installing.')
+        from om_orca_update import incomplete, lifecycle_guard
+        try:
+            if incomplete():
+                if scope:
+                    conflicts.append('An Orca update is incomplete; finish sudo omctl host orca update-recover apply before installing.')
+            else:
+                lifecycle_guard()
+        except Exception as error:
+            conflicts.append(f'Conflicting Orca maintenance is active ({error}); wait for it to finish before installing.')
+        try:
+            import om_admin_store, om_orca_restart
+            seat_gap = om_orca_restart.recovery_status(om_admin_store.Store())
+        except Exception:
+            seat_gap = None
+        if seat_gap:
+            conflicts.append(f'Orca seat recovery is still in progress ({seat_gap}); wait for it to finish before installing.')
+        refusals.extend(conflicts)
+    report = {'ok': not refusals, 'refusals': refusals, 'space': space, 'hand_edits': hand_edits, 'conflicts': conflicts}
+    if check and refusals:
+        raise ValueError(refusals[0])
+    return report
+
+
+def cleanup_abandoned_staging(dest: pathlib.Path, rollback: pathlib.Path) -> dict:
+    """Separate post-preflight step: remove only proved pre-exchange staging; never delete .om-old-*."""
+    dest, rollback = pathlib.Path(dest), pathlib.Path(rollback)
+    removed, kept, old_stamps = [], [], set()
+    try:
+        inst.verify_kit_manifest(dest)
+        running_ok = True
+    except (OSError, ValueError):
+        running_ok = False
+    tx, lane_rec = Transaction.load(), lane.load()
+    journal_open = (tx is not None and tx.status in ('running', 'failed')) or (
+        lane_rec is not None and lane_rec.get('status') not in lane.SETTLED
+    )
+    if dest.parent.is_dir():
+        with os.scandir(dest.parent) as entries:
+            for entry in sorted(entries, key=lambda e: e.name):
+                path = pathlib.Path(entry.path)
+                if entry.name.startswith('.om-old-'):
+                    old_stamps.add(entry.name.removeprefix('.om-old-'))
+                    kept.append(str(path))
+                elif entry.name.startswith('.om-stage-'):
+                    unswapped = not path.is_symlink() and path.is_dir() and not (path / inst.RELEASE_FILE).exists() and not (path / inst.MANIFEST_FILE).exists()
+                    if running_ok and not journal_open and unswapped:
+                        shutil.rmtree(path); removed.append(str(path))
+                    else:
+                        kept.append(str(path))
+    if rollback.is_dir():
+        with os.scandir(rollback) as entries:
+            for entry in sorted(entries, key=lambda e: e.name):
+                if not entry.name.startswith('.kit-copy-'):
+                    continue
+                path, kit_name = pathlib.Path(entry.path), entry.name.removeprefix('.kit-copy-')
+                stamp = kit_name.removeprefix('kit-') if kit_name.startswith('kit-') else ''
+                finished = rollback / kit_name
+                try:
+                    finished_ok = finished.is_dir() and not finished.is_symlink() and bool(inst.verify_kit_manifest(finished))
+                except (OSError, ValueError):
+                    finished_ok = False
+                if not path.is_symlink() and path.is_dir() and (stamp in old_stamps or finished_ok):
+                    shutil.rmtree(path); removed.append(str(path))
+                else:
+                    kept.append(str(path))
+    return {'removed': removed, 'kept': kept}
 
 
 def read_release_receipt(path, *, expected_uid, limit):

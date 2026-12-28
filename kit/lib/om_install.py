@@ -376,8 +376,9 @@ def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path |
         backup.parent.mkdir(parents=True, exist_ok=True)
         for d in reversed(missing):
             fsync_directory(d.parent)
-    fsync_directory(backup.parent.parent)
-    fsync_directory(backup.parent)
+    for parent in dict.fromkeys((backup.parent.parent.parent, backup.parent.parent, backup.parent)):
+        if parent.exists():
+            fsync_directory(parent)
     if retired.lstat().st_dev == backup.parent.lstat().st_dev:
         os.rename(retired, backup)
         fsync_directory(backup.parent)
@@ -385,7 +386,7 @@ def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path |
         return backup
     copy_stage = backup.parent / ('.kit-copy-' + backup.name)
     try:
-        shutil.copytree(retired, copy_stage, symlinks=True)
+        shutil.copytree(retired, copy_stage, symlinks=True, ignore=shutil.ignore_patterns('__pycache__'))
         fsync_tree(copy_stage)
         _verify_retained_copy(retired, copy_stage)
         os.rename(copy_stage, backup)

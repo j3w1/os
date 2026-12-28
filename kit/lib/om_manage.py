@@ -467,6 +467,16 @@ def managed_write(path,text,mode=0o644,force=False,owner=False,*,writer=None,una
     return True
 
 
+def hand_edit_conflicts(changes, non_symlink_aliases=()) -> list[str]:
+    """Read-only list of managed or alias paths that have local hand edits before an install."""
+    found = [c.subject for c in changes if getattr(c, 'action', None) in ('conflict', 'unmanaged')]
+    for alias in non_symlink_aliases:
+        text = str(alias)
+        if text not in found:
+            found.append(text)
+    return found
+
+
 def managed_diff(path,text):
     """What managed_write would do for `path`, without doing it.
 

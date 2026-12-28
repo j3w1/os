@@ -6,7 +6,6 @@ of the exchange ran. Recovery only moves forward to the recorded prior.
 """
 from __future__ import annotations
 
-import ctypes
 import fnmatch
 import hashlib
 import json
@@ -103,7 +102,8 @@ def load():
 
 def rollback_dependencies(base):
     """Keep exact journal references, including archived recovery records."""
-    archives = sorted(base.glob('release-lane-*'))
+    with os.scandir(base) as entries:
+        archives = sorted(pathlib.Path(e.path) for e in entries if e.name.startswith('release-lane-'))
     protected = set()
     for path in (RECORD, *archives):
         try:
@@ -154,38 +154,28 @@ def claimed_identity(root):
 
 def identity(root):
     """Verify source against its own manifest, independently of managed /etc."""
+    import om_install
     root = pathlib.Path(root)
     if not stat.S_ISDIR(_protected(root).st_mode):
         raise Unreadable('missing_kit')
-    manifest = root / MANIFEST_FILE
-    _protected(manifest)
-    raw = manifest.read_bytes()
-    expected = json.loads(raw)
-    if not isinstance(expected, dict) or not expected or len(expected) > 8192:
+    _protected(root / MANIFEST_FILE)
+    try:
+        expected = om_install.verify_kit_manifest(root)
+    except ValueError as error:
+        raise Unreadable('manifest_invalid:' + str(error)[:80]) from None
+    if len(expected) > 8192:
         raise Unreadable('manifest_shape')
-    actual = set()
-    for path in root.rglob('*'):
-        rel = path.relative_to(root)
-        # Interpreter caches are not installed source and cannot establish identity.
-        if '__pycache__' in rel.parts:
-            continue
-        info = _protected(path)
-        if stat.S_ISDIR(info.st_mode):
-            continue
-        if not stat.S_ISREG(info.st_mode):
-            raise Unreadable('kit_file_type')
-        if path != manifest:
-            actual.add(str(rel))
-    if actual != set(expected):
-        raise Unreadable('manifest_inventory')
+    seen_dirs = {root}
     for rel, sha in expected.items():
-        p = pathlib.PurePosixPath(rel)
-        if p.is_absolute() or '..' in p.parts or str(p) != rel or not HEX.fullmatch(str(sha)):
+        if not HEX.fullmatch(str(sha)):
             raise Unreadable('manifest_entry')
-        if digest((root / rel).read_bytes()) != sha:
-            raise Unreadable('source_drift')
-    if RELEASE_FILE not in expected or 'VERSION' not in expected:
-        raise Unreadable('identity_unlisted')
+        path = root / rel
+        for parent in path.parents:
+            if parent in seen_dirs:
+                break
+            _protected(parent)
+            seen_dirs.add(parent)
+        _protected(path)
     return claimed_identity(root)
 
 
