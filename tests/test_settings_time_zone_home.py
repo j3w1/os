@@ -525,6 +525,61 @@ class CalendarHistoryTests(unittest.TestCase):
             page = dict(build=[{}], work=board._page_work(snapshot['work'], {}), steps=[], agents=[])
             self.assertEqual(board.now_page(page, now)['build'][0]['now_only']['counts']['closed7'], 1)
 
+    def test_digest_window_uses_validated_slot_instant_after_zone_switch(self):
+        sh_slot = dt.datetime(2026, 11, 20, 9, 0, tzinfo=fmt.LEGACY_STORAGE_TZ)
+        sent_at = sh_slot.timestamp() + 30
+        sh_html = '🗞 <b>OS digest · Fri 09:00</b>\nAll clear.'
+        receipt = dict(
+            since=sent_at, digest_html=sh_html, messages=[42], layout=2, uncertain=False,
+            fingerprint=relay.Relay._notice_fingerprint(sh_html, False, None),
+        )
+        with configured('America/Lima'):
+            lima_slot = dt.datetime(2026, 11, 20, 9, 0, tzinfo=fmt.display_tz())
+            now = lima_slot.timestamp()
+            last_sent, last_slot = status._last_digest_receipt({'om-digest:2026-11-20T09:00': receipt}, now)
+            self.assertEqual(last_slot, sh_slot.astimezone(fmt.display_tz()).isoformat(timespec='seconds'))
+            closed_at = dt.datetime(2026, 11, 19, 20, 30, tzinfo=fmt.display_tz()).isoformat(timespec='seconds')
+            work_row = dict(id='os#999', kind='issue', lane='done', stage='done', repo='os', number=999,
+                            title='closed after shanghai digest', closed_at=closed_at)
+            cached = dict(work=[work_row], digest=dict(last_sent_at=last_sent, last_slot_at=last_slot))
+            data = dict(operations=[], dev={})
+            with (patch.object(board, '_cached', return_value=(cached, now)),
+                  patch.object(board, '_view_owner_cards', return_value={}),
+                  patch.object(board, 'Board') as steps,
+                  patch.object(status, 'Sources', return_value=data.get),
+                  patch.object(status, '_digest_host_items', return_value=[]),
+                  patch.object(status, '_digest_plans', return_value=[]),
+                  patch.object(status, '_digest_weekly_delivery', return_value=None),
+                  patch.object(status, 'scheduled_html') as render):
+                steps.return_value.read.return_value = {'steps': []}
+                status.scheduled_digest(SimpleNamespace(store=None), lima_slot, now)
+            self.assertEqual(render.call_args.kwargs['window'].timestamp(), sh_slot.timestamp())
+
+    def test_digest_12h_action_filter_uses_elapsed_hours_across_dst(self):
+        with configured('Europe/Berlin'):
+            slot = dt.datetime(2026, 10, 25, 9, 0, tzinfo=fmt.display_tz())
+            now = slot.timestamp()
+            old_op_at = dt.datetime(2026, 10, 24, 21, 30, tzinfo=fmt.display_tz())  # 12.5 elapsed hours ago
+            new_op_at = dt.datetime(2026, 10, 24, 22, 30, tzinfo=fmt.display_tz())  # 11.5 elapsed hours ago
+            ops = [
+                dict(id='op-000000000001', capability='dev.release.install', state='succeeded',
+                     history=[dict(state='succeeded', at=old_op_at.isoformat())], **{'class': 'M'}),
+                dict(id='op-000000000002', capability='dev.release.install', state='succeeded',
+                     history=[dict(state='succeeded', at=new_op_at.isoformat())], **{'class': 'M'}),
+            ]
+            data = dict(operations=ops, dev={})
+            with (patch.object(board, '_cached', return_value=({'work': []}, now)),
+                  patch.object(board, '_view_owner_cards', return_value={}),
+                  patch.object(board, 'Board') as steps,
+                  patch.object(status, 'Sources', return_value=data.get),
+                  patch.object(status, '_digest_host_items', return_value=[]),
+                  patch.object(status, '_digest_plans', return_value=[]),
+                  patch.object(status, '_digest_weekly_delivery', return_value=None),
+                  patch.object(status, 'scheduled_html') as render):
+                steps.return_value.read.return_value = {'steps': []}
+                status.scheduled_digest(SimpleNamespace(store=None), slot, now)
+            self.assertEqual([op['id'] for op in render.call_args.args[5]], ['op-000000000002'])
+
 
 class ConfiguredHomeTests(unittest.TestCase):
     def test_separate_home_device_is_scanned_once_and_fenced_on_remount(self):
@@ -584,6 +639,43 @@ class ConfiguredHomeTests(unittest.TestCase):
             bind_scan = service._resolve_space_scan({}, bind_disk, now)
             self.assertEqual(bind_scan['mount'], '/srv')
             self.assertEqual([row['path'] for row in bind_scan['files']], ['~/dev/file'])
+
+    def test_nested_root_device_bind_home_is_scanned_and_fenced(self):
+        home = Path('/home/alex')
+        now = dt.datetime(2026, 1, 15, 4, tzinfo=ZoneInfo('Europe/Berlin')).timestamp()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, 'HOME', home), configured('Europe/Berlin'):
+            info = Path(tmp) / 'mountinfo'
+            roots = {
+                '/': Path(tmp) / 'root',
+                '/home': Path(tmp) / 'home_disk',
+                '/boot': Path(tmp) / 'boot',
+                '/home/alex': Path(tmp) / 'alex_bind',
+            }
+            for root in roots.values():
+                root.mkdir()
+            root_dev = roots['/home/alex'].stat().st_dev
+            home_dev, boot_dev = root_dev + 1, root_dev + 2
+            devices = {'/': root_dev, '/home': home_dev, '/boot': boot_dev, '/home/alex': root_dev}
+            work = roots['/home/alex'] / 'dev'
+            work.mkdir(parents=True)
+            (work / 'file').write_bytes(b'x' * 8192)
+            info.write_text(f'1 0 {os.major(root_dev)}:{os.minor(root_dev)} / / rw - ext4 root rw\n'
+                            f'2 1 {os.major(home_dev)}:{os.minor(home_dev)} / /home rw - ext4 home rw\n'
+                            f'3 1 {os.major(boot_dev)}:{os.minor(boot_dev)} / /boot rw - ext4 boot rw\n'
+                            f'7 2 {os.major(root_dev)}:{os.minor(root_dev)} /srv/profiles/alex /home/alex rw - ext4 root rw\n')
+            disk_out = monitor.collect_disk_usage(
+                boot_id='boot', mountinfo_path=info, stat=lambda p: SimpleNamespace(st_dev=devices[str(p)]),
+                statvfs=lambda p: SimpleNamespace(f_blocks=100, f_bavail=80, f_frsize=4096))
+            self.assertEqual(disk_out['space_home']['mount'], '/home/alex')
+
+            def run(*, mount_specs, aliases, **kwargs):
+                specs = [dict(sp, path=str(roots[sp['mount']])) for sp in mount_specs]
+                return monitor.collect_space_scan(mount_specs=specs, aliases=aliases, now=now)
+
+            service = monitor.Monitor(space_scan_runner=run)
+            scan = service._resolve_space_scan({}, disk_out, now)
+            self.assertEqual(scan['mount'], '/home/alex')
+            self.assertEqual([row['path'] for row in scan['files']], ['~/dev/file'])
 
     def test_home_on_root_keeps_personal_dev_and_var_directories(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(core, 'HOME', Path(tmp) / 'srv/users/alex'):
