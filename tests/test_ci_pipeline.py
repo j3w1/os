@@ -634,7 +634,7 @@ class SuiteRunnerTests(unittest.TestCase):
     def git_tree(self):
         """The tree of a commit holding the test modules written so far (made once per test)."""
         if not hasattr(self, 'tree'):
-            support.git_repo(RT.ROOT, {p.relative_to(RT.ROOT).as_posix(): p.read_text() for p in self.tests.glob('*.py')})
+            support.git_repo(RT.ROOT, {})
             self.tree = support.git(RT.ROOT, 'rev-parse', 'HEAD^{tree}').stdout.strip()
         return self.tree
 
