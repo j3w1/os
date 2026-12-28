@@ -931,6 +931,96 @@ class ZeroModelTests(MonitorCase):
         self.assertEqual(state['view']['level'], 'PASS')
 
 
+class HermesBackupAgeTests(MonitorCase):
+    """os#263: a copy older than three days is said once, and again only after a week or a good copy."""
+    DAY = 86400
+
+    def setUp(self):
+        super().setUp()
+        import ce_hermes_paths as hp
+        self.hp = hp
+        self.release, self.settings, self.rows = self.tmp / 'current', self.tmp / 'hermes.json', self.tmp / 'rows.jsonl'
+        self.release.mkdir()
+        self.write_settings(state_repo='j3w1/private-state', age_recipient='age1' + 'q' * 58)
+        for name, value in (('CURRENT', self.release), ('SETTINGS', self.settings), ('PRESERVATIONS', self.rows)):
+            patcher = patch.object(hp, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.monitor = self.make({'hermes-backup': lambda: mon.collect_hermes_backup(self.clock)})
+
+    def write_settings(self, **values):
+        self.settings.write_text(json.dumps(values))
+        os.utime(self.settings, (self.clock(), self.clock()))
+
+    def row(self, result, **more):
+        with open(self.rows, 'a') as f:
+            f.write(json.dumps(dict({'result': result, 'repo': 'j3w1/private-state', 'at': mon.iso(self.clock())}, **more)) + '\n')
+
+    def sweeps(self, days):
+        """Sweeps over that many days, four a day; how many notices they sent."""
+        before = len(self.relay.notices())
+        for _ in range(int(days * 4)):
+            self.clock.advance(self.DAY // 4)
+            self.monitor.sweep()
+        return len(self.relay.notices()) - before
+
+    def level(self):
+        found = mon.collect_hermes_backup(self.clock)['findings']
+        return [(f['key'], f['level']) for f in found]
+
+    def test_one_message_after_three_days_then_none_for_a_week(self):
+        self.row('published')
+        self.assertEqual(self.sweeps(3), 0)
+        self.assertEqual(self.sweeps(2), 1)
+        self.assertIn('Hermes backup', self.texts()[-1])
+        self.assertEqual(self.sweeps(5), 0)
+        self.assertEqual(self.sweeps(3), 1, 'a week later it is said once more')
+        self.assertEqual(self.sweeps(5), 0)
+
+    def test_a_good_copy_ends_it_and_the_next_old_copy_is_said_again(self):
+        self.row('published')
+        self.assertEqual(self.sweeps(5), 1)
+        self.row('no-change')
+        self.sweeps(1)
+        self.assertNotIn('hermes/backup', {k for k, r in self.state()['keys'].items() if r.get('phase') == 'open'})
+        self.assertEqual(self.sweeps(1.5), 0)
+        self.assertEqual(self.sweeps(2), 1)
+
+    def test_a_stopped_or_refused_copy_a_restore_and_another_repository_are_no_good_copy(self):
+        self.row('published')
+        self.clock.advance(4 * self.DAY)
+        self.assertEqual(self.level(), [('hermes/backup', 'WARN')])
+        self.row('stopped')
+        self.row('published', kind='restore')
+        self.row('published', repo='j3w1/other-state')
+        with open(self.rows, 'a') as f:
+            f.write('{"torn')
+        self.assertEqual(self.level(), [('hermes/backup', 'WARN')])
+        with open(self.rows, 'a') as f:
+            f.write('\n')
+        self.row('no-change')
+        self.assertEqual(self.level(), [('hermes/backup', 'PASS')])
+
+    def test_a_first_copy_that_never_worked_is_said_too(self):
+        self.assertEqual(self.level(), [('hermes/backup', 'PASS')])
+        self.clock.advance(4 * self.DAY)
+        self.assertEqual(self.level(), [('hermes/backup', 'WARN')])
+
+    def test_without_hermes_or_a_place_for_the_copy_nothing_is_said(self):
+        self.clock.advance(9 * self.DAY)
+        self.write_settings(state_repo='j3w1/private-state')
+        self.assertEqual(self.level(), [])
+        self.settings.unlink()
+        self.assertEqual(self.level(), [])
+        self.write_settings(state_repo='j3w1/private-state', age_recipient='age1' + 'q' * 58)
+        self.release.rmdir()
+        self.clock.advance(9 * self.DAY)
+        self.assertEqual(self.level(), [])
+
+    def test_the_monitor_runs_it_by_itself(self):
+        self.assertIn('hermes-backup', self.monitor.default_collectors())
+
+
 class CollectorPublicationTests(MonitorCase):
     def test_sidebar_findings_require_consecutive_observations(self):
         observation = {'boot': 'boot-1', 'runtime': 'runtime-1',
