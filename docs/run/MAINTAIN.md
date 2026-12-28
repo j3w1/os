@@ -1438,6 +1438,17 @@ runs the real updater (`omctl host update apply --no-pull --yes`) from a root-ow
 copy so any new required setting without a default fails the trial. Cut publishes one verified
 versioned archive with GitHub build provenance and plain release notes.
 
+On `push` to `main` and manual `workflow_dispatch` (never on PR runs), `main.yml` also runs a
+two-variant `second_owner_trial` matrix (`no-gateway` and `with-gateway`) side by side with the
+ten test/static/inventory jobs. It invokes `tools/build-release.py run-trial` with
+`--settings-file PATH`, `--audit-second-owner`, and `--lift-step1-lock`: it first proves the real
+archive still refuses a second-owner file while the step-1 compatibility lock is active, then
+builds a disposable trial-only archive (`os-0.6.N-trial-step1-lock-lifted.tar.gz`) with the lock
+lifted in one place, runs first install, upgrade (`--commit` for the suffixed trial version),
+inside-container audit (folders, units, sudoers, SSH policy, agents policy, and UI pages), and
+negative control. Both `verify-archive` and `publish-prerelease` refuse any trial-only archive, so
+a lifted trial archive can never be signed, uploaded, or published.
+
 Start the release PR body with `## ELI5` (what this release brings, in plain words),
 following [records, questions and results](../agents/ROLES.md#records-questions-and-results).
 
