@@ -2881,5 +2881,264 @@ class AgySurveySettingTests(unittest.TestCase):
             survey.assert_called_once_with()
 
 
+class AtomicSwapTests(unittest.TestCase):
+    """A1 Swap (#168): one flushed same-filesystem exchange, pinned old copy, safe retention."""
+
+    def _make_kit(self, base: pathlib.Path, name: str, marker: str) -> pathlib.Path:
+        kit = base / name / 'kit'
+        policies = base / name / 'docs'
+        policies.mkdir(parents=True)
+        for policy in inst._inventory.RUNTIME_POLICY_DOCUMENTS:
+            (policies / policy).parent.mkdir(parents=True, exist_ok=True)
+            (policies / policy).write_text('Policy.\n')
+        (kit / 'bin').mkdir(parents=True)
+        (kit / 'lib').mkdir(parents=True)
+        (kit / 'bin/omctl').write_text('#!/bin/sh\necho ' + marker + '\n')
+        (kit / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\nMARKER = ' + repr(marker) + '\n')
+        return kit
+
+    def _run_sync(self, kit: pathlib.Path, dest: pathlib.Path, rollback: pathlib.Path,
+                  bindir: pathlib.Path, version: str, *, identity_only: bool = False):
+        import om_kit
+        doc = {'version': version, 'manifest_digest': (version.replace('.', '') * 16)[:64].ljust(64, '0')}
+        with patch.object(inst, 'KIT', kit), patch.object(inst, 'DEST', dest), \
+             patch.object(inst, 'ROLLBACK', rollback), patch.object(inst, 'BINDIR', bindir), \
+             patch.object(inst, 'confirm'), patch.object(inst, 'release_document', return_value=doc), \
+             patch.object(om_kit, 'integrity', return_value=([], False)):
+            return inst._sync_source('dev', identity_only=identity_only)
+
+    def test_full_and_identity_only_update_use_one_flushed_exchange_with_ordered_fsyncs(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+            self.assertEqual((dest / 'VERSION').read_text().strip(), '1.0.0')
+
+            for identity_only, kit, version, prior_ver in (
+                (False, kit2, '2.0.0', '1.0.0'),
+                (True, kit2, '2.0.1', '2.0.0'),
+            ):
+                with self.subTest(identity_only=identity_only):
+                    events = []
+                    real_tree = inst._fsync_tree
+                    real_dir = inst._fsync_dir
+                    real_exch = inst.exchange_dirs
+                    real_rename = pathlib.Path.rename
+
+                    def rec_tree(p):
+                        events.append(('fsync_tree', p.name))
+                        return real_tree(p)
+
+                    def rec_dir(p):
+                        events.append(('fsync_dir', p))
+                        return real_dir(p)
+
+                    def rec_exch(left, right):
+                        events.append(('exchange', left.name, right))
+                        return real_exch(left, right)
+
+                    def rec_rename(self_p, target):
+                        if self_p == dest:
+                            raise AssertionError('DEST must not be renamed away before exchange')
+                        return real_rename(self_p, target)
+
+                    before = set(rollback.glob('kit-*'))
+                    with patch.object(inst, '_fsync_tree', side_effect=rec_tree), \
+                         patch.object(inst, '_fsync_dir', side_effect=rec_dir), \
+                         patch.object(inst, 'exchange_dirs', side_effect=rec_exch), \
+                         patch.object(pathlib.Path, 'rename', rec_rename):
+                        self._run_sync(kit, dest, rollback, bindir, version, identity_only=identity_only)
+
+                    exch_idx = next(i for i, e in enumerate(events) if e[0] == 'exchange')
+                    self.assertTrue(any(e[0] == 'fsync_tree' for e in events[:exch_idx]))
+                    self.assertIn(('fsync_dir', dest.parent), events[:exch_idx])
+                    self.assertIn(('fsync_dir', dest.parent), events[exch_idx + 1:])
+                    self.assertEqual((dest / 'VERSION').read_text().strip(), version)
+                    added = sorted(set(rollback.glob('kit-*')) - before)
+                    self.assertEqual(len(added), 1)
+                    self.assertEqual((added[0] / 'VERSION').read_text().strip(), prior_ver)
+                    self.assertEqual(list(dest.parent.glob('.om-stage-*')), [])
+                    self.assertEqual(list(dest.parent.glob('.om-old-*')), [])
+
+    def test_interruption_before_exchange_keeps_old_dest_and_cleans_stage(self):
+        import errno as err_mod
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+
+            with patch.object(inst, 'exchange_dirs', side_effect=OSError(err_mod.EXDEV, 'atomic_exchange_refused')):
+                with self.assertRaises(OSError):
+                    self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+
+            self.assertEqual((dest / 'VERSION').read_text().strip(), '1.0.0')
+            self.assertEqual(list(dest.parent.glob('.om-stage-*')), [])
+            self.assertEqual(list(dest.parent.glob('.om-old-*')), [])
+            self.assertFalse(rollback.exists())
+
+    def test_interruption_after_exchange_never_deletes_old_program_in_finally(self):
+        for point in ('post_exchange_fsync', 'rename_to_old', 'retain_prior'):
+            with self.subTest(point=point), tempfile.TemporaryDirectory() as d:
+                base = pathlib.Path(d)
+                dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+                bindir.mkdir()
+                kit1 = self._make_kit(base, 'v1', 'one')
+                kit2 = self._make_kit(base, 'v2', 'two')
+                self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+
+                exchanged = False
+                real_exch = inst.exchange_dirs
+                real_dir = inst._fsync_dir
+                real_rename = pathlib.Path.rename
+
+                def wrap_exch(left, right):
+                    nonlocal exchanged
+                    real_exch(left, right)
+                    exchanged = True
+
+                def fail_fsync(p):
+                    if exchanged and p == dest.parent:
+                        raise OSError('disk flush failed after exchange')
+                    return real_dir(p)
+
+                def fail_rename(self_p, target):
+                    if exchanged and self_p.name.startswith('.om-stage-'):
+                        raise OSError('rename to .om-old failed after exchange')
+                    return real_rename(self_p, target)
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(inst, 'exchange_dirs', side_effect=wrap_exch))
+                    if point == 'post_exchange_fsync':
+                        stack.enter_context(patch.object(inst, '_fsync_dir', side_effect=fail_fsync))
+                    elif point == 'rename_to_old':
+                        stack.enter_context(patch.object(pathlib.Path, 'rename', fail_rename))
+                    else:
+                        stack.enter_context(patch.object(inst, '_retain_prior', side_effect=OSError('retain failed')))
+                    with self.assertRaises(OSError):
+                        self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+
+                self.assertEqual((dest / 'VERSION').read_text().strip(), '2.0.0')
+                kept = list(dest.parent.glob('.om-stage-*')) + list(dest.parent.glob('.om-old-*'))
+                self.assertEqual(len(kept), 1)
+                self.assertEqual((kept[0] / 'VERSION').read_text().strip(), '1.0.0')
+
+    def test_cross_filesystem_dest_refuses_before_exchange(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+
+            real_lstat = pathlib.Path.lstat
+
+            def fake_lstat(self_p):
+                st = real_lstat(self_p)
+                if self_p == dest:
+                    vals = list(st)
+                    vals[stat.ST_DEV] = st.st_dev + 99
+                    return os.stat_result(vals)
+                return st
+
+            with patch.object(pathlib.Path, 'lstat', fake_lstat), \
+                 patch.object(inst, 'exchange_dirs') as exch:
+                with self.assertRaisesRegex(ValueError, 'same filesystem'):
+                    self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+            exch.assert_not_called()
+            self.assertEqual((dest / 'VERSION').read_text().strip(), '1.0.0')
+            self.assertEqual(list(dest.parent.glob('.om-stage-*')), [])
+
+    def test_cross_filesystem_retention_copies_verifies_and_preserves_retired_on_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+
+            real_lstat = pathlib.Path.lstat
+
+            def diff_rollback_dev(self_p):
+                st = real_lstat(self_p)
+                if self_p == rollback:
+                    vals = list(st)
+                    vals[stat.ST_DEV] = st.st_dev + 77
+                    return os.stat_result(vals)
+                return st
+
+            with patch.object(pathlib.Path, 'lstat', diff_rollback_dev):
+                self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+            kits = list(rollback.glob('kit-*'))
+            self.assertEqual(len(kits), 1)
+            self.assertEqual((kits[0] / 'VERSION').read_text().strip(), '1.0.0')
+            self.assertEqual(list(dest.parent.glob('.om-old-*')), [])
+            self.assertEqual(list(rollback.glob('.om-copy-*')), [])
+
+            kit3 = self._make_kit(base, 'v3', 'three')
+            with patch.object(pathlib.Path, 'lstat', diff_rollback_dev), \
+                 patch.object(inst, '_verify_retained_copy', side_effect=ValueError('copy corrupt')):
+                with self.assertRaisesRegex(ValueError, 'copy corrupt'):
+                    self._run_sync(kit3, dest, rollback, bindir, '3.0.0')
+            self.assertEqual((dest / 'VERSION').read_text().strip(), '3.0.0')
+            self.assertEqual(len(list(rollback.glob('kit-*'))), 1)
+            self.assertEqual(list(rollback.glob('.om-copy-*')), [])
+            old_left = list(dest.parent.glob('.om-old-*'))
+            self.assertEqual(len(old_left), 1)
+            self.assertEqual((old_left[0] / 'VERSION').read_text().strip(), '2.0.0')
+
+    def test_release_lane_exchange_uses_shared_exchange_and_flushes(self):
+        import om_release_lane as lane
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            left, right = base / 'left', base / 'right'
+            left.mkdir()
+            right.mkdir()
+            (left / 'v').write_text('L')
+            (right / 'v').write_text('R')
+            flushed = []
+            with patch.object(inst, 'exchange_dirs', wraps=inst.exchange_dirs) as exch, \
+                 patch.object(inst, '_fsync_dir', side_effect=flushed.append):
+                lane._exchange(left, right)
+            exch.assert_called_once_with(left, right)
+            self.assertIn(base, flushed)
+            self.assertEqual((left / 'v').read_text(), 'R')
+            self.assertEqual((right / 'v').read_text(), 'L')
+
+    def test_recovery_uses_same_flushed_exchange(self):
+        import om_kit, om_release as rel
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+            doc = {'version': '2.0.0', 'manifest_digest': '2' * 64}
+            with patch.object(rel, 'KIT', kit2), patch.object(inst, 'KIT', kit2), \
+                 patch.object(inst, 'DEST', dest), patch.object(inst, 'ROLLBACK', rollback), \
+                 patch.object(inst, 'BINDIR', bindir), patch.object(inst, 'confirm'), \
+                 patch.object(inst, 'release_document', return_value=doc), \
+                 patch.object(inst, 'write_completions'), patch.object(rel, 'require_host'), \
+                 patch.object(rel, 'transaction_lock', return_value=contextlib.nullcontext()), \
+                 patch.object(rel, 'browser_controller_restarts', return_value=[]), \
+                 patch.object(inst, 'verified_source', return_value=True), \
+                 patch('om_hold.assert_no_hold'), \
+                 patch('om_orca_update.management', return_value=contextlib.nullcontext()), \
+                 patch('om_orca_update.lifecycle_guard'), \
+                 patch.object(om_kit, 'integrity', return_value=([], False)), \
+                 patch.object(inst, 'exchange_dirs', wraps=inst.exchange_dirs) as exch:
+                self.assertEqual(rel.recovery('dev'), 0)
+            exch.assert_called_once()
+            self.assertEqual((dest / 'VERSION').read_text().strip(), '2.0.0')
+
+
 if __name__ == '__main__':
     unittest.main()

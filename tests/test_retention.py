@@ -2851,6 +2851,22 @@ class RollbackKernelThreadRetentionTests(unittest.TestCase):
         self.assertTrue(installed_copy.exists())
         self.assertIn(str(in_use_copy), {row['path'] for row in result['blocked']})
 
+    def test_prune_rollbacks_holds_kits_while_unretained_old_sibling_or_copy_exists(self):
+        for kind in ('om_old', 'om_copy'):
+            with self.subTest(kind=kind):
+                old_copy = self.backup('kit', 60)
+                newer_copy = self.backup('kit', 59)
+                marker = (self.installed.parent / '.om-old-1234567890123456789'
+                          if kind == 'om_old' else self.base / '.om-copy-kit-1234567890123456789')
+                marker.mkdir(exist_ok=True)
+                try:
+                    result = self.prune()
+                finally:
+                    shutil.rmtree(marker, ignore_errors=True)
+                self.assertTrue(old_copy.exists())
+                self.assertTrue(newer_copy.exists())
+                self.assertNotIn(str(old_copy), {row['path'] for row in result['removed']})
+
 
 if __name__ == '__main__':
     unittest.main()
