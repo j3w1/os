@@ -1551,6 +1551,7 @@ class MoveTests(unittest.TestCase):
     def test_main_and_run_use_root_cwd_from_unreadable_directory(self):
         import json
         import os
+        import sys
         m = self.move
         restricted = self.root / 'root-only'
         restricted.mkdir(mode=0o700)

@@ -4378,6 +4378,70 @@ class WatchStandstillTests(WatchCase):
         self.assertIn('card since', body)
         self.assertNotIn('(loop)', body)
 
+    def test_jobs_sharing_a_pr_count_as_one_and_surface_outside_holds(self):
+        from om_pod_reads import Wait
+
+        self.orca.objectives[0] = dataclasses.replace(
+            self.job, objective='issue-150', pr=185, waits=(Wait('issue-150', 'issue', '165', T0),))
+        self.logs[0]['objective'] = 'issue-150'
+        self.logs[0]['source'] = dict(kind='issue', repository='j3w1/fixture', number=150)
+        self.add_job('issue-165', 185, waits=(Wait('issue-165', 'issue', '150', T0),))
+        self.logs[1]['source'] = dict(kind='issue', repository='j3w1/fixture', number=165)
+        self.watch(0)
+        self.assertFalse(self.notices())
+
+        outside = self.add_job('outside', 23)
+        self.orca.objectives[1] = dataclasses.replace(
+            self.orca.objectives[1],
+            waits=(Wait('issue-165', 'issue', '150', T0), Wait('issue-165', 'parked', 'after-#23', T0)),
+        )
+        card = dict(id='oq-' + 'a' * 24, kind='decision', source={'answer_run': outside.run},
+                    state='open', created_at=T0 - 200, epoch=self.epoch)
+        with patch('om_owner_requests.Requests.rows', return_value=[card]):
+            self.watch(1)
+        body, = self.notices()
+        self.assertIn('PR 185 is held by PR 23', body)
+        self.assertIn('card since', body)
+        self.assertNotIn('PR 185 is held by PR 185', body)
+        self.assertNotIn('(loop)', body)
+
+    def test_real_loop_between_different_prs_names_every_job_distinctly(self):
+        from om_pod_reads import Wait
+
+        self.orca.objectives[0] = dataclasses.replace(
+            self.job, objective='issue-150', pr=185, waits=(Wait('issue-150', 'parked', 'issue-165', T0),))
+        self.logs[0]['objective'] = 'issue-150'
+        self.add_job('issue-165', 185, waits=(Wait('issue-165', 'parked', 'pr-190', T0),))
+        self.add_job('issue-190', 190, waits=(Wait('issue-190', 'parked', 'issue-150', T0),))
+        self.watch(0)
+        body, = self.notices()
+        self.assertIn('(loop)', body)
+        self.assertIn('PR 185 (issue-150, issue-165)', body)
+        self.assertIn('PR 190 (issue-190)', body)
+        self.assertNotIn('PR 185 is held by PR 185', body)
+
+    def test_legacy_loop_receipt_does_not_remail_after_upgrade(self):
+        from om_pod_reads import Wait
+
+        self.orca.objectives[0] = dataclasses.replace(
+            self.job, objective='issue-150', pr=185, waits=())
+        self.logs[0]['objective'] = 'issue-150'
+        self.add_job('issue-165', 185, waits=())
+        self.add_job('issue-190', 190, waits=())
+        self.watch(0)
+        self.assertFalse(self.notices())
+
+        record = self.record()
+        record['seen']['standstill:fixture:item:loop:' + st.digest(['issue-165', 'issue-190'])] = T0
+        st.write_atomic(self.store.root / 'watch.json', st.canonical(record))
+
+        self.orca.objectives[1] = dataclasses.replace(
+            self.orca.objectives[1], waits=(Wait('issue-165', 'parked', 'pr-190', T0),))
+        self.orca.objectives[2] = dataclasses.replace(
+            self.orca.objectives[2], waits=(Wait('issue-190', 'parked', 'issue-150', T0),))
+        self.watch(1)
+        self.assertFalse(self.notices())
+
     def test_project_quiet_once_until_real_progress_even_after_new_wait_or_mail(self):
         from om_pod_reads import Wait
         self.logs[0]['last_at'] = self.stamp(T0 - 3599)

@@ -1033,19 +1033,26 @@ def _open_work(native, repo, heads):
     return items, repository['defaultBranchRef'], {oid: repository['h' + oid] for oid in heads}
 
 
-def _held_work(rows, info, cards, now, repo, aliases):
+def _held_work(rows, info, cards, now, repo, aliases, seen_loops=()):
     """Follow exact objective and repository-local issue/PR references at most three edges."""
+    import itertools
     from om_release_waits import release_target
     from om_telegram_relay import format_china_time
 
-    owners, people, edges, lines = {}, {}, {}, {}
-    for row in rows:
+    nodes, owners, people, lines = {}, {}, {}, {}
+    for row in sorted(rows, key=lambda r: r.objective):
         name = row.objective
+        node_key = ('pr', row.pr) if row.pr is not None else ('obj', name)
+        node = nodes.get(node_key)
+        if node is None:
+            node = nodes[node_key] = {'pr': row.pr, 'objectives': [], 'edges': set(), 'cards': []}
+        if name not in node['objectives']:
+            node['objectives'].append(name)
         _, issue, *_ = info[name, row.run]
         for key in (name, issue, row.pr):
             if key is not None:
-                owners[key] = row if key not in owners or owners[key] == row else None
-        targets = edges[name] = set()
+                owners[key] = node if key not in owners or owners[key] is node else None
+        targets = node['edges']
         for wait in row.waits:
             if wait.type == 'release':
                 target = release_target(wait.value, repo)
@@ -1063,26 +1070,48 @@ def _held_work(rows, info, cards, now, repo, aliases):
             if (any(card['id'] in w.value for w in row.waits)
                     or unique_run and card['source'].get('answer_run') == row.run):
                 kind = 'question' if card.get('kind') == 'question' else 'card'
-                people.setdefault(name, []).append((card['id'], kind, card['created_at']))
+                entry = (card['id'], kind, card['created_at'])
+                people.setdefault(name, []).append(entry)
+                if entry not in node['cards']:
+                    node['cards'].append(entry)
 
-    def follow(row, path):
-        for target in sorted(edges[row.objective], key=str):
+    def label(node, *, detailed=False):
+        if not node['pr']:
+            return node['objectives'][0]
+        if detailed:
+            return f"PR {node['pr']} ({', '.join(node['objectives'])})"
+        return f"PR {node['pr']}"
+
+    def loop_key(cycle):
+        canonical = 'loop:' + st.digest(sorted(obj for n in cycle for obj in n['objectives']))
+        if canonical in seen_loops or not seen_loops:
+            return canonical
+        for combo in itertools.islice(itertools.product(*(n['objectives'] for n in cycle)), 1024):
+            legacy = 'loop:' + st.digest(sorted(combo))
+            if legacy in seen_loops:
+                return legacy
+        return canonical
+
+    def follow(node, path):
+        for target in sorted(node['edges'], key=str):
             other = owners.get(target)
-            if not other or other is row:
+            if not other or other is node:
                 continue
             chain = path + [other]
-            text = ' is held by '.join(f'PR {r.pr}' if r.pr else r.objective for r in chain)
             if other in path:
-                lines['loop:' + st.digest(sorted(r.objective for r in path[path.index(other):]))] = text + ' (loop)'
-            elif other.objective in people:
-                for ident, kind, since in people[other.objective]:
+                cycle = path[path.index(other):]
+                text = ' is held by '.join(label(n, detailed=True) for n in chain)
+                lines[loop_key(cycle)] = text + ' (loop)'
+            elif other['cards']:
+                text = ' is held by '.join(label(n) for n in chain)
+                for ident, kind, since in other['cards']:
                     key = 'held:' + st.digest(ident)
                     if len(path) > lines.get(key, '').count(' is held by '):
                         lines[key] = f'{text}, which waits for a {kind} since {format_china_time(since, now)}. Does it have to be?'
             elif len(chain) <= 3:
                 follow(other, chain)
-    for row in sorted(rows, key=lambda r: r.objective):
-        follow(row, [row])
+    for node in sorted(nodes.values(), key=lambda n: n['objectives'][0]):
+        follow(node, [node])
     return lines, people
 
 
@@ -6062,7 +6091,9 @@ class Monitor:
             links = branches.get(row.branch, ())
             if not row.pr and len(links) == 1 and sum(r.branch == row.branch for r in rows) == 1:
                 rows[i] = dataclasses.replace(row, pr=links[0])
-        held, people = _held_work(rows, records, cards, now, repo, aliases)
+        prefix = f'standstill:{project}:item:'
+        seen_loops = {k[len(prefix):] for k in seen if k.startswith(prefix + 'loop:')}
+        held, people = _held_work(rows, records, cards, now, repo, aliases, seen_loops=seen_loops)
         items.update(held)
         for row in rows:
             _, issue, head, accepted, last = records[row.objective, row.run]
