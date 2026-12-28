@@ -623,7 +623,10 @@ def _public_bytes(url, *, archive=False):
 
 
 def _release_api(path):
-    return json.loads(_public_bytes(f'https://api.github.com/repos/{RELEASE_REPO}/{path}'))
+    try:
+        return json.loads(_public_bytes(f'https://api.github.com/repos/{RELEASE_REPO}/{path}'))
+    except RecursionError:
+        raise ValueError('GitHub gave an answer that is nested too deeply.') from None
 
 
 def release_ref(name):
@@ -771,7 +774,9 @@ def find_release(seen, now) -> dict:
         if not have:
             raise ValueError('Cannot identify the installed release')
         tags = release_tags()
-        if kept and tags.get(kept['tag']) != kept['commit']:
+        if kept and kept['tag'] not in tags:
+            error = kept['tag'] + ' is no longer among the tags'       # the install would refuse it
+        elif kept and tags[kept['tag']] != kept['commit']:
             kept = None
         above = [tag for tag in tags if os_version_key(tag) > (os_version_key(kept['tag']) if kept else have)]
         # The newest tag is read in every look. Behind it the look goes on where the last one stopped.
