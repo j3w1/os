@@ -132,9 +132,26 @@ def read_files(files: Files) -> dict[str, str]:
     return found
 
 
+def _counts(review) -> bool:
+    return (isinstance(review, Review) and isinstance(review.ident, str) and bool(review.ident)
+            and review.role == 'review' and review.profile == 'review-deep' and review.verdict == 'pass'
+            and review.finished is True and type(review.open_required) is int and review.open_required == 0
+            and isinstance(review.steps, dict))
+
+
 def _way(path: str, before: str | None, after: str | None, reviews) -> tuple[str, ...]:
     """The reviews that lead from the installed to the new content, or nothing."""
-    return tuple(review.ident for review in reviews if path in review.steps)
+    steps = [(review.ident, review.steps[path]) for review in reviews if path in review.steps]
+    steps = [(ident, step) for ident, step in steps if isinstance(step, tuple) and len(step) == 2
+             and all(digest is None or isinstance(digest, str) and DIGEST.fullmatch(digest) for digest in step)]
+    ways: dict[str | None, tuple[str, ...]] = {before: ()}
+    waiting = [before]
+    for content in waiting:
+        for ident, (start, end) in steps:
+            if start == content and end not in ways:
+                ways[end] = (*ways[content], ident)
+                waiting.append(end)
+    return ways.get(after, ())
 
 
 def decide(card_list: str | None, installed: Files, new: Files, reviews=None) -> Decision:
@@ -162,7 +179,7 @@ def decide(card_list: str | None, installed: Files, new: Files, reviews=None) ->
             reasons.append(Reason('pattern_without_file', name, empty))
     old, target = releases['installed'], releases['new']
     changed = sorted(path for path in old.keys() | target.keys() if old.get(path) != target.get(path))
-    counted = [review for review in reviews or () if isinstance(review, Review) and review.steps]
+    counted = [review for review in reviews or () if _counts(review)]
     rows = tuple(Row(path, group, _way(path, old.get(path), target.get(path), counted))
                  for group, patterns in groups.items() for path in changed
                  if any(fnmatchcase(path, pattern) for pattern in patterns))
