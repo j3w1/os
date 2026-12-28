@@ -224,7 +224,7 @@ class InstallsSettingTests(unittest.TestCase):
         with self.assertRaises(st.StoreError):
             self.store.set_installs('on', by='owner-ssh', now=1_700_000_001.0)
         with self.assertRaises(Refused):
-            self._run_cli(['installs', 'on', 'apply'], root_uid=True, owner=OWNER)
+            self._run_cli(['installs', 'on', 'apply'], root_uid=True, owner_ssh=True)
         # Fixed proof-word validation in set_installs writer (a1.3).
         st.write_atomic(self.store.anchor, (self.store.meta()['instance'] + '\n').encode())
         with self.assertRaises(st.StoreError):
