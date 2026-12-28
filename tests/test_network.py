@@ -364,11 +364,50 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
     def test_access_ssh_text_and_policy_follow_configured_owner_and_home(self):
         import contextlib
         import ce_policy as policy
+        import ce_settings
 
-        # Default settings remain identical.
+        expected_default_ssh = (
+            'PermitRootLogin no\n'
+            'PasswordAuthentication no\n'
+            'KbdInteractiveAuthentication no\n'
+            'PubkeyAuthentication yes\n'
+            'AuthenticationMethods publickey\n'
+            'AllowUsers j3w1\n'
+            'X11Forwarding no\n'
+            'AllowAgentForwarding no\n'
+            'AllowTcpForwarding local\n'
+            'GatewayPorts no\n'
+            'PermitTunnel no\n'
+            'PermitEmptyPasswords no\n'
+            'MaxAuthTries 3\n'
+            'LoginGraceTime 30\n'
+            'ClientAliveInterval 60\n'
+            'ClientAliveCountMax 5\n'
+        )
+        # First-machine defaults write byte-for-byte identical ssh_text and authorized_keys path.
         default_ssh = access.ssh_text('dev')
-        self.assertIn('AllowUsers j3w1\n', default_ssh)
+        self.assertEqual(default_ssh, expected_default_ssh)
+        self.assertEqual(access._authorized_keys_path(), pathlib.Path('/home/j3w1/.ssh/authorized_keys'))
         self.assertEqual(policy.sshd_violations(default_ssh), [])
+
+        # Empty, missing, space, star, newline, or root owner refuses via settings rule BEFORE any file is touched.
+        spec = ce_settings._BY_KEY['linux_user']
+        with tempfile.TemporaryDirectory() as tmp:
+            untouched_state = pathlib.Path(tmp) / 'never-created-state'
+            for bad_owner in ('', None, 'j3w1 root', '*', 'j3w1\nPermitRootLogin yes', 'root'):
+                with self.subTest(bad_owner=bad_owner):
+                    self.assertIsNotNone(ce_settings._check_value(spec, bad_owner))
+                    with patch.object(access, 'OWNER', bad_owner), \
+                            patch.object(access, 'STATE', untouched_state), \
+                            patch.object(access, 'require_host'), \
+                            patch.object(access, 'atomic', side_effect=AssertionError('file touched')), \
+                            patch.object(access, 'confirm', side_effect=AssertionError('confirm reached')):
+                        with self.assertRaises(ValueError):
+                            access.ssh_text('dev')
+                        with self.assertRaises(ValueError):
+                            access.main(['dev', 'apply'])
+                    self.assertFalse(untouched_state.exists())
+                    self.assertTrue(policy.sshd_violations(default_ssh, owner=bad_owner))
 
         with tempfile.TemporaryDirectory() as tmp:
             alex_home = pathlib.Path(tmp) / 'alex'
