@@ -2550,8 +2550,24 @@ class RestrictedNetworkTests(unittest.TestCase):
     """What a context cannot read is not a remote outage; what an authorized one sees is not hidden."""
 
     # Exercise two distinct peers and mixed-case lookup even with a shorter inventory.
-    clients = tuple(name.lower() for name in c.WORKSTATIONS[:2]) if len(c.WORKSTATIONS) >= 2 else ('client-a', 'client-b')
-    extra_client = 'DESK2' if 'desk2' not in clients else 'EXTRA-CLIENT'
+    _servers = {c.DEV_HOST.lower(), c.EDGE_HOST.lower()}
+    if len(c.WORKSTATIONS) >= 2:
+        clients = tuple(name.lower() for name in c.WORKSTATIONS[:2])
+    else:
+        _picked = []
+        for _name in ('client-a', 'client-b', 'client-c', 'client-d'):
+            if _name not in _servers:
+                _picked.append(_name)
+                if len(_picked) == 2:
+                    break
+        clients = tuple(_picked)
+        del _picked, _name
+    _taken = {*clients, *_servers}
+    for _candidate in ('DESK2', 'EXTRA-CLIENT', 'AUX-CLIENT', 'WORKSTATION-3', 'PEER-3'):
+        if _candidate.lower() not in _taken:
+            extra_client = _candidate
+            break
+    del _servers, _taken, _candidate
 
     def test_workstation_reachability_uses_observed_addresses_without_credentials(self):
         from omctl import net_probes as probes
