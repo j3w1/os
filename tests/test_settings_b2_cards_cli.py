@@ -15,10 +15,12 @@ class GroupB2CardsCliTests(unittest.TestCase):
         import om_director_card as dcard
         import om_owner_request_cli as req_cli
 
+        default_snap = settings.fallback_values()
         self.assertEqual(dec.SHIP_REPO, 'j3w1/os')
-        self.assertIn('## Open cards for j3w1', dcard.render_card())
+        with patch.object(settings, 'core_snapshot', return_value=default_snap):
+            self.assertIn('## Open cards for j3w1', dcard.render_card())
 
-        alt = dict(settings.core_snapshot(), owner_name='Alex', linux_user='alex', home='/srv/alex')
+        alt = dict(default_snap, owner_name='Alex', linux_user='alex', home='/srv/alex')
         with patch.object(settings, 'core_snapshot', return_value=alt):
             self.assertEqual(dec.SHIP_REPO, 'j3w1/os')
             _, effect = dec.confirm_row('admin.resolve', {'op': 'op-1', 'outcome': 'done'})

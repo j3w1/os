@@ -16,6 +16,8 @@ import om_auth as auth
 import om_core as core
 from omctl import registry, model
 
+DOCTL_CONTEXT = core._DEPLOY['accounts']['doctl_context']
+
 
 class RegistryTests(unittest.TestCase):
     def test_hermes_is_not_verifiable_even_with_accessible_home(self):
@@ -42,7 +44,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_short_environment_values_are_not_redacted(self):
         with patch.dict(os.environ, {'MAX_TOKENS': '1', 'SESSION_SECRET': 'long-secret-value'}, clear=True):
-            self.assertEqual(reg.safe_text('j3w1 has long-secret-value'), 'j3w1 has [REDACTED]')
+            self.assertEqual(reg.safe_text('user1 has long-secret-value'), 'user1 has [REDACTED]')
 
     def test_one_inventory_adapters_login_help_and_setup(self):
         import om_inventory, om_rebuild
@@ -142,14 +144,14 @@ class ProbeTests(unittest.TestCase):
         self.answers = list(answers)
         return reg.probe(reg.by_id(provider))
 
-    def github(self, login='j3w1', state='success', **facts):
+    def github(self, login=core.GITHUB_USER, state='success', **facts):
         return (0, json.dumps({'hosts': {'github.com': [dict(active=True, login=login, state=state, **facts)]}}), '')
 
     def assert_protected_probe(self, argv, command):
         self.assertEqual(argv[0], '/usr/bin/unshare')
         for flag in ('--mount', '--pid', '--fork', '--mount-proc', '--kill-child',
-                     '--propagation', 'private', '--no-new-privs', '--reuid=j3w1',
-                     '--regid=j3w1', '--init-groups', '--inh-caps=-all', '--ambient-caps=-all'):
+                     '--propagation', 'private', '--no-new-privs', f'--reuid={core.OWNER}',
+                     f'--regid={core.OWNER}', '--init-groups', '--inh-caps=-all', '--ambient-caps=-all'):
             self.assertIn(flag, argv)
         self.assertIn(core.HIDE_SCRIPT, argv)
         self.assertIn(str(self.home / '.ssh'), argv)
@@ -222,7 +224,7 @@ class ProbeTests(unittest.TestCase):
         os.environ['ORCA_SECRET'] = 'discard'
         answer = self.probe('github', self.github(), (0, '!/usr/bin/gh auth git-credential\n', ''))
         self.assertEqual(answer.state, reg.AUTHENTICATED)
-        self.assertEqual(answer.identity, 'j3w1')
+        self.assertEqual(answer.identity, core.GITHUB_USER)
         self.assertEqual(answer.source, 'GH_TOKEN env override')
         self.assertTrue(answer.facts['git_credential_helper_gh'])
         self.assertEqual(self.calls[0][0][1:], ['auth', 'status', '--json', 'hosts'])
@@ -274,7 +276,7 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(provider=provider):
                 answers = [(1, '', message)]
                 if provider == 'doctl':
-                    answers.insert(0, (0, 'example (current)\n', ''))
+                    answers.insert(0, (0, f'{DOCTL_CONTEXT} (current)\n', ''))
                 answer = self.probe(provider, *answers)
                 self.assertEqual(answer.state, expected)
                 step = reg.plan_step(reg.row(reg.by_id(provider), answer))
@@ -406,7 +408,7 @@ class ProbeTests(unittest.TestCase):
                 self.assertNotIn('auth heal apply', r['next'])
                 self.assertNotIn('SENTINEL_TOKEN_63', repr(r))
         os.environ['VERCEL_TOKEN'] = 'SENTINEL_TOKEN_63'
-        self.assertEqual(self.probe('vercel', (0, '{"username":"j3w1"}', '')).source, 'VERCEL_TOKEN env override')
+        self.assertEqual(self.probe('vercel', (0, '{"username":"fixture-vercel"}', '')).source, 'VERCEL_TOKEN env override')
         os.environ.clear()
         os.environ['CLAUDE_CODE_OAUTH_TOKEN'] = 'SENTINEL_TOKEN_63'
         self.assertEqual(self.probe('claude', (0, '{"loggedIn":true,"authMethod":"oauth_token"}', '')).state,
@@ -433,9 +435,9 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe('codex', (1, '', 'Not logged in')).state, reg.MISSING)
 
     def test_vercel_native_json_and_noninteractive_flag(self):
-        answer = self.probe('vercel', (0, '{"username":"j3w1","email":"private@example.test"}', ''))
+        answer = self.probe('vercel', (0, '{"username":"fixture-vercel","email":"private@example.test"}', ''))
         self.assertEqual(answer.state, reg.AUTHENTICATED)
-        self.assertEqual(answer.identity, 'j3w1')
+        self.assertEqual(answer.identity, 'fixture-vercel')
         self.assertNotIn('private@example.test', repr(answer))
         self.assertIn('--non-interactive', self.calls[-1][0])
         self.assertEqual(self.probe('vercel', (1, '{"loggedIn":false}', '')).state, reg.MISSING)
@@ -460,17 +462,17 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe('codex', PermissionError('denied SENTINEL_TOKEN_63')).state, reg.NOT_TESTED)
 
     def test_doctl_context_and_active_status_without_email_or_team(self):
-        self.assertEqual(self.probe('doctl', (0, 'default\nother\n', '')).state, reg.MISSING)
-        answer = self.probe('doctl', (0, 'default\nexample (current)\n', ''),
+        self.assertEqual(self.probe('doctl', (0, f'other-{DOCTL_CONTEXT}\n', '')).state, reg.MISSING)
+        answer = self.probe('doctl', (0, f'default\n{DOCTL_CONTEXT} (current)\n', ''),
                             (0, '[{"status":"active","email":"SENTINEL_TOKEN_63","team":{"name":"private"}}]', ''))
         self.assertEqual(answer.state, reg.AUTHENTICATED)
-        self.assertEqual(answer.identity, 'example')
+        self.assertEqual(answer.identity, DOCTL_CONTEXT)
         self.assertEqual(answer.facts, {'account_status': 'active'})
-        self.assertEqual(self.calls[-1][0][1:], ['account', 'get', '--context', 'example', '-o', 'json'])
+        self.assertEqual(self.calls[-1][0][1:], ['account', 'get', '--context', DOCTL_CONTEXT, '-o', 'json'])
 
     def test_doctl_environment_override_is_reported_without_its_value(self):
         os.environ['DIGITALOCEAN_ACCESS_TOKEN'] = 'SENTINEL_TOKEN_63'
-        answer = self.probe('doctl', (0, 'example\n', ''), (1, '', '401 Unauthorized SENTINEL_TOKEN_63'))
+        answer = self.probe('doctl', (0, f'{DOCTL_CONTEXT}\n', ''), (1, '', '401 Unauthorized SENTINEL_TOKEN_63'))
         self.assertEqual(answer.state, reg.TOKEN_INVALID)
         self.assertEqual(answer.source, 'DIGITALOCEAN_ACCESS_TOKEN env override')
         self.assertNotIn('SENTINEL_TOKEN_63', repr(answer))

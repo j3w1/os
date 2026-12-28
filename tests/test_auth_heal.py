@@ -14,6 +14,7 @@ import support
 import om_auth_heal as heal
 import om_auth_registry as reg
 import om_context
+import om_core as c
 from omctl import cli, model
 
 
@@ -69,7 +70,7 @@ class OwnerTerminalTests(unittest.TestCase):
         self.context = {'cgroup': '0::/user.slice/user-1000.slice/session-4.scope', 'no_new_privileges': 0}
         for p in (patch.object(heal.os, 'getuid', return_value=1000),
                   patch.object(heal.os, 'geteuid', return_value=1000),
-                  patch.object(heal.pwd, 'getpwuid', return_value=SimpleNamespace(pw_name='j3w1')),
+                  patch.object(heal.pwd, 'getpwuid', return_value=SimpleNamespace(pw_name=c.OWNER)),
                   patch('pwd.getpwnam', side_effect=AssertionError('no real owner lookup')),
                   patch.object(om_context, 'inspect', return_value=self.context),
                   patch.object(heal.sys, 'stdin', self.stdin), patch.object(heal.sys, 'stdout', self.stdout)):
@@ -100,7 +101,7 @@ class OwnerTerminalTests(unittest.TestCase):
                     heal.require_owner_terminal()
 
     def test_root_setuid_and_wrong_owner_refused(self):
-        for uid, euid, name in ((0, 0, 'root'), (1000, 0, 'j3w1'), (1000, 1001, 'j3w1'), (1001, 1001, 'other')):
+        for uid, euid, name in ((0, 0, 'root'), (1000, 0, c.OWNER), (1000, 1001, c.OWNER), (1001, 1001, 'other')):
             with patch.object(heal.os, 'getuid', return_value=uid), patch.object(heal.os, 'geteuid', return_value=euid), \
                  patch.object(heal.pwd, 'getpwuid', return_value=SimpleNamespace(pw_name=name)), self.assertRaises(model.Refused):
                 heal.require_owner_terminal()
@@ -209,7 +210,7 @@ class ApplyTests(unittest.TestCase):
         directory.mkdir(parents=True)
         (directory / 'config.yaml').touch()
         heal.repair_provider(reg.by_id('doctl'))
-        self.assertEqual(self.ran[-1][0][1:], ['auth', 'switch', '--context', 'example'])
+        self.assertEqual(self.ran[-1][0][1:], ['auth', 'switch', '--context', c._DEPLOY['accounts']['doctl_context']])
         self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         self.assertEqual((directory / 'config.yaml').stat().st_mode & 0o777, 0o600)
 
@@ -330,7 +331,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_github_helper_repair_runs_only_setup_git(self):
         p = reg.by_id('github')
-        missing = reg.Status(p.id, reg.POLICY_DENIED, required=True, identity='j3w1',
+        missing = reg.Status(p.id, reg.POLICY_DENIED, required=True, identity=c.GITHUB_USER,
                              facts={'git_credential_helper_gh': False})
         initial = payload({})
         initial['providers'][0] = reg.row(p, missing)

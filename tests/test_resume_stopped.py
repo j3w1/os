@@ -16,15 +16,22 @@ import unittest
 from unittest.mock import Mock, patch
 
 import om_coordinator_launch as launch
+import om_core as c
 import om_pod_reads as pod_reads
 import om_resume_stopped as rs
+import om_settings
 import om_start_ready as sr
+
+OS_REPO = c.owner_repo('os')
+OS_KEY = f'{c.GITHUB_USER.lower()}--os'
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
+POD_CONFIG_PATH = str(c.HOME / '.config/pod/config.yaml')
 
 
 def _make_row(
     objective: str,
     *,
-    repository: str = 'j3w1/os',
+    repository: str = OS_REPO,
     worktree: str | None = None,
     branch: str | None = None,
     run: str | None = 'run_coord_1',
@@ -33,7 +40,7 @@ def _make_row(
     return {
         'objective': objective,
         'repository': repository,
-        'worktree': worktree or f'/home/j3w1/worktrees/os/{objective}',
+        'worktree': worktree or f'{c.HOME}/worktrees/os/{objective}',
         'branch': branch or f'orca/{objective}',
         'run': run,
         'pr': None,
@@ -68,13 +75,12 @@ class ResumeStoppedTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write_objective_log(self, objective: str, *, issue_num: int | None = None, text: str | None = None):
-        repo_key = pod_reads.key('j3w1/os')
-        repo_dir = self.pod_objectives_dir / repo_key
+        repo_dir = self.pod_objectives_dir / OS_KEY
         repo_dir.mkdir(parents=True, exist_ok=True)
         if issue_num is not None:
             source = {
                 'kind': 'issue',
-                'repository': 'j3w1/os',
+                'repository': OS_REPO,
                 'number': issue_num,
                 'title': f'Issue #{issue_num}',
                 'digest': '0' * 64,
@@ -84,7 +90,7 @@ class ResumeStoppedTests(unittest.TestCase):
         entry = {
             'kind': 'objective',
             'id': objective,
-            'repository': 'j3w1/os',
+            'repository': OS_REPO,
             'source': source,
         }
         (repo_dir / f'{objective}.jsonl').write_bytes(json.dumps(entry).encode('utf-8') + b'\n')
@@ -205,7 +211,7 @@ class ResumeStoppedTests(unittest.TestCase):
                         'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
                         'timelineItems': {'nodes': [{'closer': {
                             '__typename': 'PullRequest', 'merged': True,
-                            'mergeCommit': {'oid': oid}, 'repository': {'nameWithOwner': 'j3w1/os'},
+                            'mergeCommit': {'oid': oid}, 'repository': {'nameWithOwner': OS_REPO},
                         }}]},
                     }
                 else:
@@ -347,7 +353,7 @@ class ResumeStoppedTests(unittest.TestCase):
     def test_mixed_train_and_legacy_waits_match_watch(self):
         from om_release_waits import RETIRED_RELEASE_WAIT_REASON, ready
 
-        objective, repo, at = 'issue-894', 'j3w1/os', 1797150000
+        objective, repo, at = 'issue-894', OS_REPO, 1797150000
         self._write_objective_log(objective, issue_num=894)
         live_commit = 'c' * 12
         live_commit_full = 'c' * 40
@@ -471,7 +477,7 @@ class ResumeStoppedTests(unittest.TestCase):
         )
 
         def eval_wait(value, rel_cache=None):
-            row = pod_reads.Row('issue-12', 'j3w1/os', worktree='/fixture/issue-12', run='run_12',
+            row = pod_reads.Row('issue-12', OS_REPO, worktree='/fixture/issue-12', run='run_12',
                                 waits=(pod_reads.Wait('issue-12', 'release', value, 100),))
             return rs._evaluate_waits(row, env, {}, {} if rel_cache is None else rel_cache)
 
@@ -488,7 +494,7 @@ class ResumeStoppedTests(unittest.TestCase):
             'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
             'timelineItems': {'nodes': [{'closer': {
                 '__typename': 'PullRequest', 'merged': True,
-                'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'},
+                'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': OS_REPO},
             }}]},
         }
         set_installed(c_base)
@@ -506,10 +512,10 @@ class ResumeStoppedTests(unittest.TestCase):
         graphql_replies[102] = {
             'number': 102, 'state': 'CLOSED',
             'closedByPullRequestsReferences': {'totalCount': 4, 'nodes': [
-                {'merged': True, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'}},
-                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': 'j3w1/os'}},
-                {'merged': False, 'mergeCommit': None, 'repository': {'nameWithOwner': 'j3w1/os'}},
-                {'merged': True, 'mergeCommit': {'oid': 'e' * 40}, 'repository': {'nameWithOwner': 'j3w1/other'}},
+                {'merged': True, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': OS_REPO}},
+                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': OS_REPO}},
+                {'merged': False, 'mergeCommit': None, 'repository': {'nameWithOwner': OS_REPO}},
+                {'merged': True, 'mergeCommit': {'oid': 'e' * 40}, 'repository': {'nameWithOwner': c.owner_repo('other')}},
             ]},
             'timelineItems': {'nodes': [{'closer': None}]},
         }
@@ -522,7 +528,7 @@ class ResumeStoppedTests(unittest.TestCase):
         graphql_replies[103] = {
             'number': 103, 'state': 'CLOSED',
             'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
-                {'merged': False, 'mergeCommit': None, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': False, 'mergeCommit': None, 'repository': {'nameWithOwner': OS_REPO}},
             ]},
             'timelineItems': {'nodes': [{'closer': None}]},
         }
@@ -535,7 +541,7 @@ class ResumeStoppedTests(unittest.TestCase):
             'number': 104, 'state': 'CLOSED',
             'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
             'timelineItems': {'nodes': [{'closer': {
-                '__typename': 'Commit', 'oid': '9' * 40, 'repository': {'nameWithOwner': 'j3w1/os'},
+                '__typename': 'Commit', 'oid': '9' * 40, 'repository': {'nameWithOwner': OS_REPO},
             }}]},
         }
         self.assertEqual(eval_wait('#104'), ('unknown', 'release_commit_unproved:104'))
@@ -546,7 +552,7 @@ class ResumeStoppedTests(unittest.TestCase):
             self.assertEqual(st_r, 'unknown')
             self.assertIn(RETIRED_RELEASE_WAIT_REASON, det_r)
         mixed_retired_row = pod_reads.Row(
-            'issue-12', 'j3w1/os', worktree='/fixture/issue-12', run='run_12',
+            'issue-12', OS_REPO, worktree='/fixture/issue-12', run='run_12',
             waits=(
                 pod_reads.Wait('issue-12', 'issue', '#999', 100),
                 pod_reads.Wait('issue-12', 'release', 'train', 100),
@@ -579,12 +585,12 @@ class ResumeStoppedTests(unittest.TestCase):
         set_installed(c_base)
         for idx, nodes in enumerate((
             [
-                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': 'j3w1/os'}},
-                {'merged': True, 'mergeCommit': {'oid': '8' * 40}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': OS_REPO}},
+                {'merged': True, 'mergeCommit': {'oid': '8' * 40}, 'repository': {'nameWithOwner': OS_REPO}},
             ],
             [
-                {'merged': True, 'mergeCommit': {'oid': '8' * 40}, 'repository': {'nameWithOwner': 'j3w1/os'}},
-                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': '8' * 40}, 'repository': {'nameWithOwner': OS_REPO}},
+                {'merged': True, 'mergeCommit': {'oid': c_pr2}, 'repository': {'nameWithOwner': OS_REPO}},
             ],
         ), start=105):
             graphql_replies[idx] = {
@@ -599,13 +605,13 @@ class ResumeStoppedTests(unittest.TestCase):
             {'number': 110, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
              'timelineItems': {'nodes': [{}]}},  # missing closer key
             {'number': 111, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
-                {'merged': True, 'mergeCommit': 'not-a-dict', 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': 'not-a-dict', 'repository': {'nameWithOwner': OS_REPO}},
             ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
             {'number': 112, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 2, 'nodes': [
-                {'merged': True, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': True, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': OS_REPO}},
             ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
             {'number': 113, 'state': 'CLOSED', 'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
-                {'merged': 1, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                {'merged': 1, 'mergeCommit': {'oid': c_pr1}, 'repository': {'nameWithOwner': OS_REPO}},
             ]}, 'timelineItems': {'nodes': [{'closer': None}]}},
         )
         for bad in malformed_cases:
@@ -631,7 +637,7 @@ class ResumeStoppedTests(unittest.TestCase):
             'INHERITED FLAGS\n'
             '  --help[=true|false]         Show help for command\n'
         )
-        gql_args = issue_merge_graphql_args('j3w1/os', 12)
+        gql_args = issue_merge_graphql_args(OS_REPO, 12)
         with (patch.object(privacy_gh, 'read_gh', return_value=api_help),
               patch.dict(os.environ, {'GH_HOST': 'github.com'})):
             self.assertEqual(privacy_gh.gh_args('/fake/gh', gql_args[1:]), gql_args[1:])
@@ -805,7 +811,7 @@ class ResumeStoppedTests(unittest.TestCase):
             ('issue-open', 'issue', '900'),
             ('release-ver', 'release', '5.0.290'),
             ('release-issue', 'release', '#901'),
-            ('owner-wait', 'owner', 'j3w1'),
+            ('owner-wait', 'owner', OWNER_NAME),
             ('designer-wait', 'designer', 'review'),
             ('parked-wait', 'parked', 'later'),
         ]
@@ -859,7 +865,7 @@ class ResumeStoppedTests(unittest.TestCase):
         env2 = self._build_env(
             objectives=[row2],
             waits=[],
-            role_holds=[{'role': 'implement', 'owner': 'j3w1', 'reason': 'freeze'}],
+            role_holds=[{'role': 'implement', 'owner': c.OWNER, 'reason': 'freeze'}],
             orca_runs={'run_811': {'id': 'run_811', 'coordinator_handle': None}},
             orca_terminals={row2['worktree']: []},
             issues={811: {'state': 'OPEN', 'labels': []}},
@@ -903,7 +909,7 @@ class ResumeStoppedTests(unittest.TestCase):
         self._write_objective_log('issue-818', issue_num=818)
         row = _make_row('issue-818', run='run_818')
         shared = [dict(_make_row('issue-7', run=run), repository=repository, worktree='/w/' + run)
-                  for run, repository in (('run_7001', 'j3w1/pod'), ('run_7002', 'j3w1/theme'))]
+                  for run, repository in (('run_7001', c.owner_repo('pod')), ('run_7002', c.owner_repo('theme')))]
         env = self._build_env(
             objectives=[row, *shared],
             waits=[_make_wait('issue-7', 'parked', 'later')],
@@ -946,7 +952,7 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertEqual(res['code'], 'evidence_unavailable')
 
         # 2) Unknown waits (Row.waits is None due to an unreadable log of the same name in another repo)
-        other_problem = {'objective': 'issue-820', 'repository': 'j3w1--other', 'problem': 'corrupt'}
+        other_problem = {'objective': 'issue-820', 'repository': f'{c.GITHUB_USER.lower()}--other', 'problem': 'corrupt'}
         env2 = self._build_env(
             objectives=[row, other_problem],
             waits=[],
@@ -1072,19 +1078,19 @@ class ResumeStoppedTests(unittest.TestCase):
             return {'state': 'open', 'objective': 'issue-894', 'run': 'run_894'}
 
         with patch.object(launch, '_run_pod', side_effect=fake_run_pod):
-            status = launch._read_worktree_pod_status('/home/j3w1/worktrees/os/issue-894', objective='issue-894')
+            status = launch._read_worktree_pod_status(f'{c.HOME}/worktrees/os/issue-894', objective='issue-894')
         self.assertEqual(status['objective'], 'issue-894')
         self.assertEqual(seen[0][0], ['status', '--local', '--objective', 'issue-894', '--json'])
 
         # Without objective, keeps existing args
         seen.clear()
         with patch.object(launch, '_run_pod', side_effect=fake_run_pod):
-            launch._read_worktree_pod_status('/home/j3w1/worktrees/os/issue-894')
+            launch._read_worktree_pod_status(f'{c.HOME}/worktrees/os/issue-894')
         self.assertEqual(seen[0][0], ['status', '--local', '--json'])
 
     def test_resume_coordinator_four_open_objectives_resumes_named_one(self):
         """#915 c2: four open objectives naming the same worktree resume the named objective."""
-        wt = '/home/j3w1/worktrees/os/issue-886'
+        wt = f'{c.HOME}/worktrees/os/issue-886'
         open_objs = {
             'issue-886-1': {'state': 'open', 'objective': 'issue-886-1', 'run': 'run_8861'},
             'issue-886-2': {'state': 'open', 'objective': 'issue-886-2', 'run': 'run_8862'},
@@ -1317,7 +1323,7 @@ class ResumeStoppedTests(unittest.TestCase):
         """#924 c6: dead sidebar rows (kind=terminal, state=done, places=[]) are pruned when supported or reported without touching live rows."""
         dead_id = 'dead-session-1'
         live_id = 'live-session-1'
-        wt = '/home/j3w1/worktrees/os/sample-691'
+        wt = f'{c.HOME}/worktrees/os/sample-691'
 
         def fake_cmd(args, *, timeout=30):
             if args[:3] == ['orca', 'agent', 'list']:
@@ -1514,7 +1520,7 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertIn('sudo omctl host orca resume-owed apply', row['detail'])
 
     def test_ghost_with_stale_pane_key_cannot_be_woken_or_closed(self):
-        wt = '/home/j3w1/worktrees/os/issue-1000'
+        wt = f'{c.HOME}/worktrees/os/issue-1000'
         ghost = {
             'orcaSessionId': 'ghost-session', 'kind': 'terminal', 'state': 'done',
             'hostId': 'local', 'repo': 'os', 'worktreeId': f'repo::{wt}',
@@ -1565,7 +1571,7 @@ class ResumeStoppedTests(unittest.TestCase):
 
     def test_c8_detection_uses_orca_terminal_list_not_has_live_pty(self):
         """#924 c8: live panes listed in `orca terminal list` are never misread as dead/sleeping even without hasLivePty."""
-        wt = '/home/j3w1/worktrees/os/issue-691'
+        wt = f'{c.HOME}/worktrees/os/issue-691'
         called_close = []
 
         def fake_cmd(args, *, timeout=30):
@@ -1612,7 +1618,7 @@ class ResumeStoppedTests(unittest.TestCase):
 
     def test_c8a_recorded_pod_quota_refusal_skips_the_sleeping_tab_and_triggers_fallback(self):
         """#924 c8a (a1.4): recorded Pod quota refusal for run_holder is checked before a sleeping tab holds the start."""
-        wt = '/home/j3w1/worktrees/os/issue-924-quota'
+        wt = f'{c.HOME}/worktrees/os/issue-924-quota'
         neon_route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
         codex_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         sel = {'ok': True, 'code': 'ok', 'selected': neon_route, 'step_index': 2, 'fallback': True, 'steps': [], 'skips': []}
@@ -1765,15 +1771,15 @@ class WatchRestartStoppedTests(unittest.TestCase):
         return wt
 
     def _write_objective_log(self, obj_id: str, issue_num: int):
-        repo_dir = self.pod_dir / pod_reads.key('j3w1/os')
+        repo_dir = self.pod_dir / OS_KEY
         repo_dir.mkdir(parents=True, exist_ok=True)
         entry = {
             'kind': 'objective',
             'id': obj_id,
-            'repository': 'j3w1/os',
+            'repository': OS_REPO,
             'source': {
                 'kind': 'issue',
-                'repository': 'j3w1/os',
+                'repository': OS_REPO,
                 'number': issue_num,
                 'title': f'Issue #{issue_num}',
                 'digest': '0' * 64,
@@ -2093,7 +2099,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 prepare.assert_called_once_with(wt, expected, objective=objective, run_id=f'run_{issue}')
 
     def test_watch_skips_relabelled_holder_before_ranking_dead_and_refused_seats(self):
-        import om_core as c
         import om_roles_thin as roles
 
         first, second = 'issue-901', 'issue-902'
@@ -2151,7 +2156,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             rows.append(_make_row(objective, run=f'run_{number}', worktree=str(wt)))
             if number != 943:                           # 943 is closed, so no list of open issues holds it
                 ready.append(_gh_issue(number, f'Work {number}', [sr.HOLD_LABEL] if number in (941, 942)
-                                       else ['ready', *(labels or {}).get(number, ())]))
+                                       else ['ready', *(labels or {}).get(number, ())], repo=OS_REPO))
             if number == 944:
                 waits.append({'objective': objective, 'type': 'issue', 'value': '949', 'at': 1_764_900_000})
             if number in (945, 946):                    # two live seats, three dead ones
@@ -2159,7 +2164,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
                              'worktreeId': f'wid_{number}', 'tabId': 'tab', 'leafId': 'leaf', 'ptyId': 'pty',
                              'executionHostId': 'local', 'connected': True, 'orphaned': False,
                              'agentIdentity': 'codex', 'preview': ''})
-        ready += [_gh_issue(number, f'Work {number}', ['ready', *(labels or {}).get(number, ())]) for number in startable]
+        ready += [_gh_issue(number, f'Work {number}', ['ready', *(labels or {}).get(number, ())], repo=OS_REPO)
+                  for number in startable]
         issues = {943: {'state': 'CLOSED', 'labels': []}, **{doc['number']: doc for doc in ready}}
         env, sr_env = self._build_envs(objectives=rows, issues=issues,
                                        ready_issues=ready, waits=waits, live_terminals=live, seat_map={})
@@ -2509,7 +2515,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         env, sr_env = self._build_envs(
             objectives=[_make_row('issue-904', run='run_904', worktree=str(wt))],
             seat_map={'issue-904': {'state': 'dead'}},
-            ready_issues=[_gh_issue(905, 'Priority work', ['ready', 'priority:now'])],
+            ready_issues=[_gh_issue(905, 'Priority work', ['ready', 'priority:now'], repo=OS_REPO)],
             prepare_pane=prepare,
         )
         self.assertEqual(rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env),
@@ -2528,7 +2534,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         prepare = Mock(side_effect=AssertionError('lower-priority restart used the slot'))
         env, sr_env = self._build_envs(
             objectives=[_make_row('issue-904', run='run_904', worktree=str(restart_path))], seat_map={},
-            ready_issues=[_gh_issue(905, 'Priority work', ['ready', 'priority:now'])], live_terminals=[live],
+            ready_issues=[_gh_issue(905, 'Priority work', ['ready', 'priority:now'], repo=OS_REPO)], live_terminals=[live],
             prepare_pane=prepare,
         )
         with sr._start_ready_lock(sr_env) as fd:
@@ -2743,7 +2749,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}
         for changes in (
             {'hostScope': {'hostIds': ['local'], 'omittedHostIds': ['local']}},
-            {'hostScope': {'hostIds': ['local', 'laptop-1'], 'omittedHostIds': []}},
+            {'hostScope': {'hostIds': ['local', *(c.WORKSTATIONS or ('remote-host',))], 'omittedHostIds': []}},
             {'hostScope': {'hostIds': ['local'], 'omittedHostIds': [123]}},
             {'hostScope': {'hostIds': [], 'omittedHostIds': ['local']}},
             {'truncated': True},
@@ -2841,7 +2847,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         env.resume_coordinator.assert_not_called()
 
         # Contradictory terminal list scope, terminal show handle, or run-show ID never classify a seat as dead.
-        pod_row = pod_reads.Row(objective='issue-918', repository='j3w1/os',
+        pod_row = pod_reads.Row(objective='issue-918', repository=OS_REPO,
                                 worktree=str(worktree), branch='orca/issue-918', run='run_918',
                                 target='train', opened='2026-12-13T00:00:00Z')
         for label, replies, expected_reason in (
@@ -3111,7 +3117,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertEqual(rec_path.read_text(), saved_text)
 
     def test_prepare_watch_restart_pane_refuses_live_pane_and_non_permanent_route(self):
-        wt = '/home/j3w1/worktrees/os/issue-907'
+        wt = f'{c.HOME}/worktrees/os/issue-907'
         route = sr._default_codex_route()
 
         @contextlib.contextmanager
@@ -3214,11 +3220,11 @@ class WatchRestartStoppedTests(unittest.TestCase):
 
         # 2. #1058 prepared-restart branch: external live-sweep hops hitting cap (2) block BOTH _eligible_prepared_restarts
         #    AND submit_watch_restart (before setting prompt_attempted=True!), while another repo's hops (a1.6) do not.
-        two_ext_hops = {'j3w1/os::issue-1091a': [
+        two_ext_hops = {f'{OS_REPO}::issue-1091a': [
             {'at': now_ts - 600, 'source': 'sweep', 'terminal': 'term_s1'},
             {'at': now_ts - 300, 'source': 'sweep', 'terminal': 'term_s2'},
         ]}
-        other_repo_hops = {'j3w1/other-repo::issue-1091a': [
+        other_repo_hops = {f'{c.GITHUB_USER}/other-repo::issue-1091a': [
             {'at': now_ts - 600, 'source': 'sweep', 'terminal': 'term_o1'},
             {'at': now_ts - 300, 'source': 'sweep', 'terminal': 'term_o2'},
         ]}
@@ -3338,7 +3344,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             # a7.1: Timed-out/ambiguous prompt send still durably records the Watch handoff hop before send,
             #       so shared 6h history counts 1 sweep hop + 1 ambiguous Watch hop = 2 (blocking a 3rd hop).
             one_ext_hop = {
-                'j3w1/os::issue-1091a': [{'at': now_ts - 600, 'source': 'sweep', 'terminal': 'term_s1'}],
+                f'{OS_REPO}::issue-1091a': [{'at': now_ts - 600, 'source': 'sweep', 'terminal': 'term_s1'}],
                 **other_repo_hops,
             }
             raw_before_send = (self.state_dir / 'restart-issue-1091a.json').read_text(encoding='utf-8')
@@ -3363,11 +3369,11 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertTrue(timeout_rec['prompt_attempted'])
             self.assertEqual(timeout_rec['state'], 'unknown')
             timeout_watch_hops = rs.read_watch_restart_handoffs_readonly(sr_prep, now=now_ts + 20)
-            self.assertEqual(len(timeout_watch_hops['j3w1--os::issue-1091a']), 1)
+            self.assertEqual(len(timeout_watch_hops[f'{OS_KEY}::issue-1091a']), 1)
             combined_after_timeout = rs.qh.prune_handoff_events(
                 [
                     {'at': now_ts - 600, 'source': 'sweep', 'terminal': 'term_s1'},
-                    *timeout_watch_hops['j3w1--os::issue-1091a'],
+                    *timeout_watch_hops[f'{OS_KEY}::issue-1091a'],
                 ],
                 now=now_ts + 20,
             )
@@ -3377,7 +3383,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 rs._merged_handoff_count(
                     'issue-1091a', timeout_rec,
                     rs._validate_external_handoff_hops(one_ext_hop, now=now_ts + 20),
-                    now=now_ts + 20, repo_slug='j3w1/os',
+                    now=now_ts + 20, repo_slug=OS_REPO,
                 ),
                 2,
             )
@@ -3396,9 +3402,9 @@ class WatchRestartStoppedTests(unittest.TestCase):
 
         # Verify persisted Watch handoff_events are keyed by canonical repository-key objective identity (a1.6 / a2.5).
         watch_hops = rs.read_watch_restart_handoffs_readonly(sr_prep, now=now_ts + 20)
-        self.assertEqual(len(watch_hops['j3w1--os::issue-1091a']), 1)
-        self.assertEqual(watch_hops['j3w1--os::issue-1091a'][0]['source'], 'watch')
-        self.assertEqual(watch_hops['j3w1--os::issue-1091a'][0]['terminal'], binding['handle'])
+        self.assertEqual(len(watch_hops[f'{OS_KEY}::issue-1091a']), 1)
+        self.assertEqual(watch_hops[f'{OS_KEY}::issue-1091a'][0]['source'], 'watch')
+        self.assertEqual(watch_hops[f'{OS_KEY}::issue-1091a'][0]['terminal'], binding['handle'])
 
         # 4. a1.2: Absent content-refused seat with NO stored launch receipt (term_route is None) and no Pod agent
         #    skips cleanly without AttributeError and does not block an eligible dead seat behind it.
@@ -3529,7 +3535,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             w_path = self.worktrees_root / 'os' / f'issue-{idx}'
             rec_path = self.state_dir / f'issue-{idx}.json'
             rec_path.write_text(json.dumps({
-                'schema': sr.RECORD_SCHEMA, 'project': 'os', 'repository': 'j3w1/os',
+                'schema': sr.RECORD_SCHEMA, 'project': 'os', 'repository': OS_REPO,
                 'issue': idx, 'task_slug': f'issue-{idx}', 'worktree': str(w_path), 'state': 'launched',
                 'confirmed': True, 'boot_id': sr_env.current_boot_id(), 'started_at': 1000.0,
                 'route': sr._default_codex_route(), 'terminal_handle': f'term_w_{idx}',
@@ -3553,7 +3559,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertEqual((code_p, res_p.get('state')), (0, 'prepared'))
 
     def test_a7_4_watch_absent_refusal_and_kept_cross_tier_restart_preserve_reserved_tier(self):
-        import om_core as c
         import om_roles_thin as roles_thin
 
         now_ts = 1_797_300_000.0
@@ -3579,7 +3584,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             'in_chain': False,
             'reserved_tier': 'complex',
             'lead_run': self.lead_run,
-            'owner_words': 'j3w1 approved sol medium on complex #1104',
+            'owner_words': f'{OWNER_NAME} approved sol medium on complex #1104',
         }
         with patch.object(c, 'HOME', self.root), \
                 patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
@@ -3636,7 +3641,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 return {'ok': True, 'terminal': new_binding}
 
             pod_cfg_with_routes = {
-                'path': '/home/j3w1/.config/pod/config.yaml',
+                'path': POD_CONFIG_PATH,
                 'status': 'ok',
                 'enabled': [
                     'codex/gpt-6.2-sol/medium',
@@ -3670,7 +3675,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(saved_rec.get('reserved_tier'), 'complex')
 
     def test_1287_watch_restarts_a_recorded_opus_5_5_coordinator_on_opus_5_6(self):
-        import om_core as c
         import om_roles_thin as roles_thin
 
         now_ts = 1_797_300_000.0
@@ -3688,7 +3692,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         new_binding = dict(binding, handle='term_opus-new', incarnationId='inc-on', ptyId='pty-on',
                            tabId='tab-on', leafId='leaf-on')
         pod_config = {
-            'path': '/home/j3w1/.config/pod/config.yaml', 'status': 'ok',
+            'path': POD_CONFIG_PATH, 'status': 'ok',
             'enabled': ['codex/gpt-6.2-sol/medium', 'antigravity/gemini-4-neon/medium',
                         'claude/claude-opus-5-6/medium'],
             'preferred': None, 'pinned': None, 'paused_agents': ['codex', 'agy-gemini'], 'paused_meta': {},
@@ -3718,7 +3722,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertEqual(result['route'], {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'})
 
     def test_a9_3_kept_out_of_chain_watch_restart_prompt_records_reserved_tier_and_identifies_kept_route(self):
-        import om_core as c
         import om_roles_thin as roles_thin
 
         now_ts = 1_797_300_000.0
@@ -3741,7 +3744,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         }
         route_switch = {
             'reason': 'lead_route_switch', 'in_chain': False, 'reserved_tier': 'complex',
-            'lead_run': self.lead_run, 'owner_words': 'j3w1 approved switching coordinator to sol medium on complex #1104',
+            'lead_run': self.lead_run, 'owner_words': f'{OWNER_NAME} approved switching coordinator to sol medium on complex #1104',
         }
         new_binding = {
             'handle': 'term_sol-relaunch', 'incarnationId': 'inc-sr', 'ptyId': 'pty-sr',
@@ -3759,7 +3762,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 str(codex_bin), exception_card=None, route_switch=route_switch,
             )
             pod_cfg_with_routes = {
-                'path': '/home/j3w1/.config/pod/config.yaml',
+                'path': POD_CONFIG_PATH,
                 'status': 'ok',
                 'enabled': [
                     'codex/gpt-6.2-sol/medium',
@@ -3838,7 +3841,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertNotIn('step 1 of permanent coordinator fallback chain', prompt)
 
     def test_legacy_complex_restart_reaches_pane_receipt_verification(self):
-        import om_core as c
         import om_roles_thin as roles
         from test_start_ready import _healthy_quota_snap, _pod_config
 
@@ -3913,7 +3915,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertEqual(saved['route'], record['route'])
 
     def test_a2_3_reoffers_receipt_verified_approved_astra_low_restart_after_missed_host_confirmation(self):
-        import om_core as c
         import om_coordinator_launch as launch
         import om_roles_thin as roles_thin
 
@@ -3940,7 +3941,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self._write_objective_log('issue-1105', 1105)
 
         pod_cfg_enabled = {
-            'path': '/home/j3w1/.config/pod/config.yaml',
+            'path': POD_CONFIG_PATH,
             'status': 'ok',
             'enabled': [
                 'codex/gpt-6.2-sol/medium',
@@ -4054,7 +4055,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                     return 0, json.dumps({
                         'number': 1105, 'title': 'Issue 1105', 'state': 'OPEN', 'labels': [],
                         'createdAt': '2026-12-01T00:00:00Z', 'blockedBy': {'nodes': [], 'totalCount': 0},
-                        'url': 'https://github.com/j3w1/os/issues/1105', 'body': '',
+                        'url': f'https://github.com/{OS_REPO}/issues/1105', 'body': '',
                     }), ''
                 if args[:3] == ['orca', 'orchestration', 'run-show']:
                     return _orca_ok({'run': {'id': 'run_coord1105', 'coordinator_handle': prior_binding['handle']}})
@@ -4070,7 +4071,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(q_dis['reason'], 'prepared_route_held', q_dis)
 
     def test_1288_watch_restarts_an_approved_astra_route_outside_the_chain_and_keeps_the_approval(self):
-        import om_core as c
         import om_coordinator_launch as launch
         import om_roles_thin as roles_thin
 
@@ -4103,7 +4103,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             prior, new = bind('old'), bind('new')
             shown = {**new, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
             pod_config = {
-                'path': '/home/j3w1/.config/pod/config.yaml', 'status': 'ok',
+                'path': POD_CONFIG_PATH, 'status': 'ok',
                 'enabled': [f'codex/gpt-6.3-astra/{effort}', 'codex/gpt-6.2-sol/medium', 'antigravity/gemini-4-neon/medium',
                             'antigravity/gemini-4-neon/high', 'claude/claude-opus-5-6/medium', 'claude/claude-opus-5-6/high'],
                 'preferred': None, 'pinned': None, 'paused_agents': [], 'paused_meta': {}, 'soft_drained_agents': [],
@@ -4168,7 +4168,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
             record_path.unlink(missing_ok=True)
 
     def test_a3_2_disabled_approved_sol_high_restart_propagates_prepared_route_held_to_start(self):
-        import om_core as c
         import om_coordinator_launch as launch
         import om_roles_thin as roles_thin
 
@@ -4195,7 +4194,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self._write_objective_log('issue-1106', 1106)
 
         pod_cfg_enabled = {
-            'path': '/home/j3w1/.config/pod/config.yaml',
+            'path': POD_CONFIG_PATH,
             'status': 'ok',
             'enabled': [
                 'codex/gpt-6.2-sol/medium',
@@ -4264,7 +4263,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                     return 0, json.dumps({
                         'number': 1106, 'title': 'Issue 1106', 'state': 'OPEN', 'labels': [],
                         'createdAt': '2026-12-01T00:00:00Z', 'blockedBy': {'nodes': [], 'totalCount': 0},
-                        'url': 'https://github.com/j3w1/os/issues/1106', 'body': '',
+                        'url': f'https://github.com/{OS_REPO}/issues/1106', 'body': '',
                     }), ''
                 if args[:3] == ['orca', 'orchestration', 'run-show']:
                     return _orca_ok({'run': {'id': 'run_coord1106', 'coordinator_handle': prior_binding['handle']}})
@@ -4312,7 +4311,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
         self.assertIn('os lead', row['detail'])
 
     def test_1147_resume_all_and_watch_hold_reserved_role_worktrees(self):
-        import om_core as c
 
         lead_wt = self.worktrees_root / 'os' / 'lead'
         dir_wt = self.worktrees_root / 'os' / 'director'
@@ -4448,8 +4446,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
 
 class ResumeStoppedGithubUserTests(unittest.TestCase):
     def test_resume_stopped_env_default_repo_slug_uses_github_user_not_linux_owner(self):
-        import om_core as c
-
         with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
             env = rs.ResumeStoppedEnv()
             self.assertEqual(env.repo_slug, 'alex-dev/os')

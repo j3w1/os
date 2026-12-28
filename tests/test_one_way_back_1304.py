@@ -18,6 +18,7 @@ sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
 from om_admin_store import canonical  # noqa: E402
 import om_coordinator_launch as coord  # noqa: E402
+import om_core as c  # noqa: E402
 import om_orca_maintenance as maintenance  # noqa: E402
 import om_orca_restart as restart  # noqa: E402
 import om_orca_resume as resume  # noqa: E402
@@ -1207,7 +1208,7 @@ class BackgroundClaudeTests(unittest.TestCase):
 class SleepingCoordinatorTests(unittest.TestCase):
     """`resume` woke a sleeping coordinator through Orca, which starts it without OS's settings."""
 
-    TREE, KEY = '/home/j3w1/worktrees/os/issue-924', 'tab-1:leaf-1'
+    TREE, KEY = str(c.HOME / 'worktrees/os/issue-924'), 'tab-1:leaf-1'
 
     def resume(self, *, places=None, listed=True, **options):
         calls, started = [], coord.Refused('a_new_tab_would_start')

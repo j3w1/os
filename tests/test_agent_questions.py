@@ -19,6 +19,7 @@ import support
 from support import ROOT
 import om_agent_questions as hook
 import om_install as inst
+import om_settings
 import om_owner_request_cli as cli
 import test_owner_requests as requests_fixture
 
@@ -350,6 +351,17 @@ class QuestionHookInstallTests(unittest.TestCase):
                              [*keep, mail, mail.replace(': mail-check; ', '').replace(' --mail-check', '')])
             self.assertEqual(changed['env']['CLAUDE_CODE_TMPDIR'], str(home / '.cache/om/claude'))
 
+    def expected_policy(self):
+        templates = ROOT / 'kit/templates'
+        owner = om_settings.core_snapshot()['owner_name']
+        core = (templates / 'AGENTS.md').read_bytes().rstrip()
+        core = str(support.c.HOME).encode().join(part.replace(b'j3w1', owner.encode())
+                                                for part in core.split(b'/home/j3w1'))
+        # Keep the published theme name and all unrelated bytes intact.
+        profiles = (templates / 'PROFILES.md').read_bytes().replace(
+            b'unless j3w1 overrides', f'unless {owner} overrides'.encode())
+        return core + b'\n\n' + profiles
+
     def configure(self, home):
         with patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'), \
                 patch.object(inst, 'uidgid', return_value=(1000, 1000)), \
@@ -526,8 +538,7 @@ class QuestionHookInstallTests(unittest.TestCase):
             groups = json.loads(claude.read_text())['hooks']['PreToolUse']
             self.assertEqual([item for group in groups for item in group['hooks']],
                              [owner, hook.mail_settings()['hooks'][0], hook.settings()['hooks'][0]])
-            templates = ROOT / 'kit/templates'
-            load_set = (templates / 'AGENTS.md').read_text().rstrip() + '\n\n' + (templates / 'PROFILES.md').read_text()
+            load_set = self.expected_policy().decode()
             expected = ('Keep this instruction.\nKeep this other instruction.\n'
                         + inst.CODEX_POLICY_BEGIN + '\n' + load_set + inst.CODEX_POLICY_END + '\n')
             self.assertEqual(codex.read_text(), expected)
@@ -566,10 +577,7 @@ class QuestionHookInstallTests(unittest.TestCase):
             end = inst.CODEX_POLICY_END.encode()
             codex.write_bytes(prefix + begin + b'\r\nOld card\r\n' + end + b'\r\n' + suffix)
             self.configure(home)
-            templates = ROOT / 'kit/templates'
-            core = (templates / 'AGENTS.md').read_bytes().rstrip()
-            card = (templates / 'PROFILES.md').read_bytes()
-            self.assertEqual(codex.read_bytes(), prefix + begin + b'\n' + core + b'\n\n' + card + end + b'\n' + suffix)
+            self.assertEqual(codex.read_bytes(), prefix + begin + b'\n' + self.expected_policy() + end + b'\n' + suffix)
 
     def test_legacy_codex_pointer_is_removed_without_removing_a_near_match(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -610,7 +618,9 @@ class QuestionHookInstallTests(unittest.TestCase):
 
 
 class QuestionAdmissionTests(unittest.TestCase):
-    setUp = requests_fixture.RequestCase.setUp
+    def setUp(self):
+        requests_fixture.RequestCase.setUp(self)
+        self.native.sender['worktreePath'] = str(support.c.HOME / 'worktrees/fixture/task')
 
     def test_hook_cli_admission_retry_and_mail_answer_use_the_existing_request_lifecycle(self):
         self.native.sender['agentIdentity'] = 'claude'

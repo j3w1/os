@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
+import om_core as c
 import om_hermes_paths as hp
 import om_hermes_broker as b
 import om_polkit
@@ -66,7 +67,7 @@ class CallerTests(unittest.TestCase):
             self.assertEqual((who['kind'], who['scope']), ('chat', ('example.com', 'fix')))
             self.assertIsNone(b.caller(42, 965, 965, self.show())['scope'])
             with self.assertRaises(b.Refusal):
-                b.caller(42, 965, 965, self.show(user='j3w1'))
+                b.caller(42, 965, 965, self.show(user=c.OWNER))
             with self.assertRaises(b.Refusal):
                 b.caller(42, 965, 965, self.show(state='inactive'))
         with self.assertRaisesRegex(b.Refusal, 'Only the om-hermes account'):
@@ -330,7 +331,6 @@ class ObserveContractTests(unittest.TestCase):
     def test_late_task_completion_after_timeout_is_never_trusted_and_callers_reconcile(self):
         import om_admin_exec as ex
         import om_admin_store as st
-        import om_core as c
         import om_orca_maintenance as om
 
         # 1. Broker layer: delayed timer processing lets a task finish rc=0 past deadline; never trusted.
@@ -411,7 +411,6 @@ class ObserveContractTests(unittest.TestCase):
     def test_task_timeout_stops_unit_before_readback_and_preserves_receipt_on_cleanup_unknown(self):
         import om_admin_exec as ex
         import om_admin_store as st
-        import om_core as c
         import om_orca_maintenance as om
 
         # 1. owner_unit stops the timed-out task unit synchronously, or raises TaskCleanupUnknown.
@@ -560,8 +559,6 @@ class ObserveContractTests(unittest.TestCase):
                         ])
 
     def test_stop_bounded_task_recovers_missing_unit_only_past_deadline_or_new_boot(self):
-        import om_core as c
-
         unit = 'om-hermes-task-0123456789ab'
         deadline = 105_000_000_000
         load_state = ['not-found']
@@ -1105,8 +1102,8 @@ class ObserveContractTests(unittest.TestCase):
         self.assertEqual(b.observe_props(), base)
         bus = b.observe_props(bus=True)
         self.assertEqual([(a, p) for a, p in zip(base, bus) if a != p],
-                         [('InaccessiblePaths=-/home/j3w1/.ssh -/run/user -/run/dbus -/root',
-                           'InaccessiblePaths=-/home/j3w1/.ssh -/run/user -/root')])
+                         [(f'InaccessiblePaths=-{c.HOME}/.ssh -/run/user -/run/dbus -/root',
+                           f'InaccessiblePaths=-{c.HOME}/.ssh -/run/user -/root')])
         for prop in ('NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=read-only', 'PrivateTmp=yes',
                      'RestrictSUIDSGID=yes'):
             self.assertIn(prop, bus)
@@ -1148,7 +1145,7 @@ class ObserveContractTests(unittest.TestCase):
     def test_owner_units_run_as_the_owner_under_the_given_confinement(self):
         with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'', b'')) as sp:
             b.owner_unit(['/bin/sh', '-c', b.TRAILER, 'om-observe', 'omctl', 'projects', 'list', '--json'],
-                         b.observe_props(), {'HOME': '/home/j3w1'}, timeout=90)
+                         b.observe_props(), {'HOME': str(c.HOME)}, timeout=90)
         args = sp.call_args[0][0]
         # Review 4: the exit-code contract relies on exec: PID1's setup failures end as 1, not 2xx.
         self.assertIn('--service-type=exec', args)
@@ -1156,7 +1153,7 @@ class ObserveContractTests(unittest.TestCase):
         self.assertEqual(sp.call_args[1]['input'], b'')
         self.assertEqual(args[0], 'systemd-run')
         self.assertIn('--expand-environment=no', args[:args.index('--')])
-        self.assertIn('--uid=j3w1', args)
+        self.assertIn(f'--uid={c.OWNER}', args)
         self.assertIn('--property=NoNewPrivileges=yes', args)
         self.assertTrue(next(a for a in args if a.startswith('--unit=')).startswith('--unit=om-hermes-observe-'))
         self.assertFalse([a for a in args[:args.index('--')] if 'sudo' in a or a.startswith('--uid=0')])
@@ -1166,7 +1163,7 @@ class ObserveContractTests(unittest.TestCase):
             with self.subTest(budget=budget), \
                     patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'', b'')) as sp:
                 b.owner_unit(['orca-ide', 'terminal', 'list', '--json'], b.observe_props(),
-                             {'HOME': '/home/j3w1'}, timeout=budget, bounded_read=True)
+                             {'HOME': str(c.HOME)}, timeout=budget, bounded_read=True)
                 args = sp.call_args[0][0]
                 runtime = next(a.split('=', 2)[2] for a in args if a.startswith('--property=RuntimeMaxSec='))
                 self.assertLessEqual(float(runtime), budget)
@@ -1214,7 +1211,7 @@ class ObserveContractTests(unittest.TestCase):
                             ('task', b.observe_props())):
             with self.subTest(kind=kind), \
                     patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, b'', b'')) as sp:
-                b.owner_unit(['true'], props, {'HOME': '/home/j3w1'}, kind=kind, timeout=30)
+                b.owner_unit(['true'], props, {'HOME': str(c.HOME)}, kind=kind, timeout=30)
             args = sp.call_args[0][0][:sp.call_args[0][0].index('--')]
             unit = next(a for a in args if a.startswith('--unit='))[len('--unit='):]
             self.assertFalse([a for a in args if '%n' in a], 'no unit-file specifier in a transient unit')
@@ -1238,7 +1235,7 @@ class RoleProviderReadTests(unittest.TestCase):
         self.assertIn('PrivatePIDs=yes', base)
         for prop in ('NoNewPrivileges=yes', 'ProtectHome=read-only', 'ProtectSystem=strict',
                      'CapabilityBoundingSet=', 'AmbientCapabilities=', 'PrivateDevices=yes',
-                     'InaccessiblePaths=-/home/j3w1/.ssh -/run/user -/run/dbus -/root'):
+                     f'InaccessiblePaths=-{c.HOME}/.ssh -/run/user -/run/dbus -/root'):
             self.assertIn(prop, props)
         self.assertEqual(env, dict(b.env_values(), PATH=b.ROOT_PATH))
         self.assertEqual(run.call_args.kwargs, {'timeout': 0.75, 'kind': 'observe', 'bounded_read': True})
@@ -1252,7 +1249,7 @@ class RoleProviderReadTests(unittest.TestCase):
 
     def test_kernel_join_is_only_fixed_installed_code_with_validated_selectors_and_same_confinement(self):
         process = {'pid': 1234, 'start_ticks': '12345'}
-        worktree = '/home/j3w1/worktrees/fixture/lead'
+        worktree = f'{c.HOME}/worktrees/fixture/lead'
         with patch.object(b, 'owner_unit', return_value=(0, b'{"reason":null}', b'')) as run:
             b.role_provider_read(process=process, worktree=worktree, orca_pid=100, timeout=0.75)
         argv, props, env = run.call_args.args
@@ -1283,7 +1280,7 @@ class RoleProviderReadTests(unittest.TestCase):
             seen.append((argv, props, kwargs))
             return 0, b'[]', b''
         native = pod.Native('fixture', run=run)
-        native.call(['/home/j3w1/.local/bin/claude', 'agents', '--json'], timeout=1, bounded_read=True)
+        native.call([f'{c.HOME}/.local/bin/claude', 'agents', '--json'], timeout=1, bounded_read=True)
         self.assertIn('PrivatePIDs=yes', seen[0][1])
         self.assertNotIn('PrivatePIDs=no', seen[0][1])
         self.assertTrue(seen[0][2]['bounded_read'])
@@ -1534,7 +1531,7 @@ class CanonicalOriginTests(unittest.TestCase):
     """O34: a repository renamed upstream before its CE rename (demo-old → demo-new) belongs to its own
     project only when that project's canonical checkout names it as origin, read strictly; everything
     else keeps today's project-name rule. Disposable HOME; the owner is this test's own uid."""
-    ORIGIN = '[remote "origin"]\n\turl = https://github.com/j3w1/demo-new.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'
+    ORIGIN = f'[remote "origin"]\n\turl = https://github.com/{c.GITHUB_USER}/demo-new.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'
 
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -1571,33 +1568,33 @@ class CanonicalOriginTests(unittest.TestCase):
 
     def test_the_renamed_origin_belongs_to_its_own_project_in_both_url_forms(self):
         self.checkout()
-        self.assertEqual(b.canonical_origin_repository('demo-old'), 'j3w1/demo-new')
-        self.assertIsNone(self.problem('j3w1/demo-new'))
-        self.assertIsNone(self.problem('j3w1/demo-new', run='run_x', objective='seal-22'))
-        self.assertIsNone(self.problem('j3w1/demo-old'), 'the project name keeps working')
-        for url in ('https://github.com/j3w1/demo-new', 'git@github.com:j3w1/demo-new.git'):
+        self.assertEqual(b.canonical_origin_repository('demo-old'), c.owner_repo('demo-new'))
+        self.assertIsNone(self.problem(c.owner_repo('demo-new')))
+        self.assertIsNone(self.problem(c.owner_repo('demo-new'), run='run_x', objective='seal-22'))
+        self.assertIsNone(self.problem(c.owner_repo('demo-old')), 'the project name keeps working')
+        for url in (f'https://github.com/{c.GITHUB_USER}/demo-new', f'git@github.com:{c.GITHUB_USER}/demo-new.git'):
             with self.subTest(url):
                 (self.home / 'dev/demo-old/.git/config').write_text('[remote "origin"]\n\turl = ' + url + '\n')
-                self.assertIsNone(self.problem('j3w1/demo-new'))
+                self.assertIsNone(self.problem(c.owner_repo('demo-new')))
 
     def test_other_projects_owners_hosts_and_names_keep_todays_rule(self):
         self.checkout()
-        self.checkout('demo-intake', '[remote "origin"]\n\turl = https://github.com/j3w1/demo-intake.git\n')
-        self.assertEqual(self.problem('j3w1/demo-new', project='demo-intake'), 'pod_repository_mismatch')
-        self.assertEqual(self.problem('j3w1/other'), 'pod_repository_mismatch')
+        self.checkout('demo-intake', f'[remote "origin"]\n\turl = https://github.com/{c.GITHUB_USER}/demo-intake.git\n')
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), project='demo-intake'), 'pod_repository_mismatch')
+        self.assertEqual(self.problem(c.owner_repo('other')), 'pod_repository_mismatch')
         self.assertEqual(self.problem('someone/demo-new'), 'pod_repository_mismatch')
-        for url in ('https://github.com/someone/demo-new.git', 'https://gitlab.com/j3w1/demo-new.git',
-                    'https://github.com/j3w1/demo-new.git/', 'https://user@github.com/j3w1/demo-new.git',
-                    'git@github.com:j3w1/demo-new', 'ssh://git@github.com/j3w1/demo-new.git',
-                    'https://github.com/j3w1/demo-new/extra', 'https://github.com/j3w1/.hidden',
-                    '"https://github.com/j3w1/demo-new.git"', 'https://github.com/j3w1/demo-new.git # note',
-                    'https://github.com/j3w1/demo-new.git.git', 'https://github.com/j3w1/' + 'x' * 101):
+        for url in ('https://github.com/someone/demo-new.git', f'https://gitlab.com/{c.GITHUB_USER}/demo-new.git',
+                    f'https://github.com/{c.GITHUB_USER}/demo-new.git/', f'https://user@github.com/{c.GITHUB_USER}/demo-new.git',
+                    f'git@github.com:{c.GITHUB_USER}/demo-new', f'ssh://git@github.com/{c.GITHUB_USER}/demo-new.git',
+                    f'https://github.com/{c.GITHUB_USER}/demo-new/extra', f'https://github.com/{c.GITHUB_USER}/.hidden',
+                    f'"https://github.com/{c.GITHUB_USER}/demo-new.git"', f'https://github.com/{c.GITHUB_USER}/demo-new.git # note',
+                    f'https://github.com/{c.GITHUB_USER}/demo-new.git.git', f'https://github.com/{c.GITHUB_USER}/' + 'x' * 101):
             with self.subTest(url):
                 (self.home / 'dev/demo-old/.git/config').write_text('[remote "origin"]\n\turl = ' + url + '\n')
-                self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch')
+                self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch')
 
     def test_configured_github_namespace_is_independent_of_linux_owner(self):
-        self.checkout(config=self.ORIGIN.replace('github.com/j3w1/', 'github.com/octo-ops/'))
+        self.checkout(config=self.ORIGIN.replace(f'github.com/{c.GITHUB_USER}/', 'github.com/octo-ops/'))
         with patch.object(b, 'OWNER', 'alex'), patch.object(b, 'GITHUB_USER', 'octo-ops', create=True):
             self.assertIsNone(self.problem('octo-ops/demo-old'))
             self.assertEqual(b.canonical_origin_repository('demo-old'), 'octo-ops/demo-new')
@@ -1605,29 +1602,29 @@ class CanonicalOriginTests(unittest.TestCase):
             self.assertEqual(self.problem('alex/demo-old'), 'pod_repository_mismatch')
             self.assertEqual(self.problem('j3w1/demo-old'), 'pod_repository_mismatch')
 
-    URL = '\turl = https://github.com/j3w1/demo-new.git\n'
+    URL = f'\turl = https://github.com/{c.GITHUB_USER}/demo-new.git\n'
     # Each refused: Git rejects it, reads it differently, or it is a form the strict reader does not take.
     DOUBTS = (ORIGIN + '[include]\n\tpath = ../elsewhere\n',
               '[includeIf "gitdir:~/x/"]\n\tpath = y\n' + ORIGIN,
-              ORIGIN + '[url "https://github.com/j3w1/demo-new.git"]\n\tinsteadOf = https://github.com/j3w1/x\n',
+              ORIGIN + f'[url "https://github.com/{c.GITHUB_USER}/demo-new.git"]\n\tinsteadOf = https://github.com/{c.GITHUB_USER}/x\n',
               ORIGIN + URL, ORIGIN + '[remote "origin"]\n' + URL, URL + ORIGIN, ORIGIN + '\turl\n',
               '[remote "origin"]\n\tfetch = x \\\n' + URL,
-              '[remote.origin]\n' + URL, '[remote "origin"] url = https://github.com/j3w1/demo-new.git\n',
+              '[remote.origin]\n' + URL, f'[remote "origin"] url = https://github.com/{c.GITHUB_USER}/demo-new.git\n',
               '[remote "origin"]\n\turl\n', '[remote "upstream"]\n' + URL, URL, '[remote "ori\\"gin"]\n\turl = x\n',
               ORIGIN + '!garbage\n', '',
               # RD-01: quoting, escapes and record separators Git does not share.
               '[core]\n note = "unterminated\n' + ORIGIN, '[core]\n note = "\\q"\n' + ORIGIN,
-              '[core]\n note = "synthetic ordinary text\n[remote "origin"]\n url = https://github.com/j3w1/demo-new.git\n#"\n',
+              f'[core]\n note = "synthetic ordinary text\n[remote "origin"]\n url = https://github.com/{c.GITHUB_USER}/demo-new.git\n#"\n',
               '[core]\n\tpath = "C:/valid/in/git"\n' + ORIGIN, '[core]\n\tpath = a\\tb\n' + ORIGIN,
-              '[remote "origin"]\vurl = https://github.com/j3w1/demo-new.git\n',
-              '[remote "origin"]\u2028url = https://github.com/j3w1/demo-new.git\n',
-              '\u2028' + ORIGIN, '[remote "origin"]\n\turl\u2028= https://github.com/j3w1/demo-new.git\n',
+              f'[remote "origin"]\vurl = https://github.com/{c.GITHUB_USER}/demo-new.git\n',
+              f'[remote "origin"]\u2028url = https://github.com/{c.GITHUB_USER}/demo-new.git\n',
+              '\u2028' + ORIGIN, f'[remote "origin"]\n\turl\u2028= https://github.com/{c.GITHUB_USER}/demo-new.git\n',
               '[remote\u3000"origin"]\n' + URL, ORIGIN.replace('\n', '\r\n'), '[core]\n\tbare = false\x00\n' + ORIGIN,
               '\f' + ORIGIN, '[core]\n\tbare = false\x7f\n' + ORIGIN)
-    VALID = (ORIGIN, '# comment\n; comment\n\n[Remote "origin"]\n\tURL = https://github.com/j3w1/demo-new.git\n',
+    VALID = (ORIGIN, f'# comment\n; comment\n\n[Remote "origin"]\n\tURL = https://github.com/{c.GITHUB_USER}/demo-new.git\n',
              '[core]\n\tbare = false\n[user]\n\tname = José Núñez\n' + ORIGIN,
-             '[core]\n\tcomment = a # b ; c\n[remote "origin"]\n  url=https://github.com/j3w1/demo-new\n',
-             '[remote "origin"]\n\turl = git@github.com:j3w1/demo-new.git\n[branch "main"]\n\tremote = origin\n')
+             f'[core]\n\tcomment = a # b ; c\n[remote "origin"]\n  url=https://github.com/{c.GITHUB_USER}/demo-new\n',
+             f'[remote "origin"]\n\turl = git@github.com:{c.GITHUB_USER}/demo-new.git\n[branch "main"]\n\tremote = origin\n')
 
     def test_includes_rewrites_duplicates_and_parse_doubt_keep_todays_rule(self):
         config = self.checkout()
@@ -1635,17 +1632,17 @@ class CanonicalOriginTests(unittest.TestCase):
             with self.subTest(text):
                 config.write_text(text)
                 self.assertIsNone(b.canonical_origin_repository('demo-old'))
-                self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch')
+                self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch')
         for text in self.VALID:
             with self.subTest(text):
                 config.write_text(text)
-                self.assertIsNone(self.problem('j3w1/demo-new'), 'section and key names are case-insensitive')
-        config.write_text('[remote "origin"]\n\turl = https://github.com/j3w1/demo-new.git.git\n')
-        self.assertEqual(self.problem('j3w1/demo-new.git'), 'pod_repository_mismatch')
+                self.assertIsNone(self.problem(c.owner_repo('demo-new')), 'section and key names are case-insensitive')
+        config.write_text(f'[remote "origin"]\n\turl = https://github.com/{c.GITHUB_USER}/demo-new.git.git\n')
+        self.assertEqual(self.problem(c.owner_repo('demo-new.git')), 'pod_repository_mismatch')
         config.write_bytes(b'# \xff not UTF-8\n' + self.ORIGIN.encode())
-        self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch')
+        self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch')
         config.write_text(self.ORIGIN + '#' * b.ORIGIN_CONFIG_LIMIT)
-        self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch')
+        self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch')
 
     def test_the_reader_never_accepts_a_file_git_rejects_or_reads_differently(self):
         """RD-01: Git itself, on the synthetic file only (no system, global or included config), as the oracle."""
@@ -1667,14 +1664,19 @@ class CanonicalOriginTests(unittest.TestCase):
                     self.assertIsNone(ours, 'Git cannot parse this file')
                 if ours is not None:
                     self.assertEqual(theirs.returncode, 0)
-                    self.assertEqual([b.OWNER + '/' + str(b._origin_name(url)) for url in theirs.stdout.splitlines()], [ours])
+                    expected = c.owner_repo('demo-new')
+                    self.assertEqual(ours, expected)
+                    self.assertIn(theirs.stdout.splitlines(), [
+                        [f'https://github.com/{expected}'], [f'https://github.com/{expected}.git'],
+                        [f'git@github.com:{expected}.git'],
+                    ])
 
     def test_every_answer_is_linear_in_the_file_size(self):
         """RD2-01: near-limit adversarial configs are answered within the discovery budget's margin. The
         child has a hard timeout, so a backtracking pattern fails the test rather than passing slowly."""
         import sys
         n = b.ORIGIN_CONFIG_LIMIT - 200
-        url = 'https://github.com/j3w1/demo-new.git'
+        url = f'https://github.com/{c.GITHUB_USER}/demo-new.git'
         cases = [('[core]\n note =' + ' ' * n + '"\n' + self.ORIGIN, None),
                  ('[core]\n note =' + ' ' * n + '\\\n' + self.ORIGIN, None),
                  ('[core]\n note =' + '\t' * n + '"\n' + self.ORIGIN, None),
@@ -1685,15 +1687,16 @@ class CanonicalOriginTests(unittest.TestCase):
                  ('[remote' + ' ' * n + '"origin"\n' + self.URL, None),
                  ('[remote "' + 'o' * n + '\n' + self.URL, None),
                  ('[remote "origin"]\n\turl =' + ' ' * n + url + '"\n', None),
-                 ('[remote "origin"]\n\turl = https://github.com/j3w1/' + 'a' * n + '\n', None),
-                 (self.ORIGIN + '# ' + ' ' * n + '"', 'j3w1/demo-new'),
-                 ('[core]\n note = ' + 'a ' * (n // 2) + 'b\n' + self.ORIGIN, 'j3w1/demo-new'),
-                 ('[remote "origin"]\n\turl =' + ' ' * n + url + '\n', 'j3w1/demo-new')]
-        code = ('import json,sys,time\nsys.path.insert(0,sys.argv[1])\nimport om_hermes_broker as b\nout=[]\n'
+                 (f'[remote "origin"]\n\turl = https://github.com/{c.GITHUB_USER}/' + 'a' * n + '\n', None),
+                 (self.ORIGIN + '# ' + ' ' * n + '"', c.owner_repo('demo-new')),
+                 ('[core]\n note = ' + 'a ' * (n // 2) + 'b\n' + self.ORIGIN, c.owner_repo('demo-new')),
+                 ('[remote "origin"]\n\turl =' + ' ' * n + url + '\n', c.owner_repo('demo-new'))]
+        code = ('import json,sys,time\nsys.path.insert(0,sys.argv[1])\nimport om_hermes_broker as b\n'
+                'b.GITHUB_USER=sys.argv[2]\nout=[]\n'
                 'for text in json.load(sys.stdin):\n'
                 '    started=time.monotonic();found=b._origin_from_config(text);out.append([found,time.monotonic()-started])\n'
                 'print(json.dumps(out))\n')
-        child = subprocess.run([sys.executable, '-I', '-c', code, str(pathlib.Path(b.__file__).parent)],
+        child = subprocess.run([sys.executable, '-I', '-c', code, str(pathlib.Path(b.__file__).parent), c.GITHUB_USER],
                                input=json.dumps([text for text, _ in cases]), capture_output=True, text=True, timeout=30)
         self.assertEqual(child.returncode, 0, child.stderr[-2000:])
         for (text, expected), (found, seconds) in zip(cases, json.loads(child.stdout)):
@@ -1709,71 +1712,71 @@ class CanonicalOriginTests(unittest.TestCase):
         for mode in (0o664, 0o646, 0o666):
             with self.subTest(mode=oct(mode)):
                 config.chmod(mode)
-                self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch')
+                self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch')
         config.chmod(0o644)
         (self.home / 'dev/demo-old/.git').chmod(0o775)
-        self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a writable folder')
+        self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a writable folder')
         (self.home / 'dev/demo-old/.git').chmod(0o755)
         with patch.object(b, '_owner_uid', return_value=os.getuid() + 1):
-            self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'another owner')
+            self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'another owner')
         import stat
         with self.owned_by(0, stat.S_ISDIR):
-            self.assertIsNone(self.problem('j3w1/demo-new'), 'root-owned folders, like /home/j3w1/dev, are trusted')
+            self.assertIsNone(self.problem(c.owner_repo('demo-new')), f'root-owned folders, like {c.HOME}/dev, are trusted')
         with self.owned_by(os.getuid() + 1, stat.S_ISDIR):
-            self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a foreign folder')
+            self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a foreign folder')
         with self.owned_by(0, stat.S_ISREG):
-            self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a root-owned config')
+            self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a root-owned config')
         with self.owned_by(os.getuid() + 1, stat.S_ISREG):
-            self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a foreign config')
+            self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a foreign config')
         with patch.object(b, '_owner_uid', return_value=None):
-            self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'no owner account')
+            self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'no owner account')
         config.unlink()
         config.symlink_to(real)
-        self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a symlinked config')
+        self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a symlinked config')
         config.unlink()
-        self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a missing config')
+        self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a missing config')
         os.mkfifo(config)
-        self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a FIFO never blocks')
+        self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a FIFO never blocks')
         writer = os.open(config, os.O_RDWR | os.O_NONBLOCK)
         try:
             os.write(writer, self.ORIGIN.encode())
-            self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a FIFO is never read')
+            self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a FIFO is never read')
         finally:
             os.close(writer)
         config.unlink()
         config.mkdir()
-        self.assertEqual(self.problem('j3w1/demo-new'), 'pod_repository_mismatch', 'a folder')
+        self.assertEqual(self.problem(c.owner_repo('demo-new')), 'pod_repository_mismatch', 'a folder')
         target = self.home / 'elsewhere'
         (target / '.git').mkdir(parents=True)
         (target / '.git/config').write_text(self.ORIGIN)
         (self.home / 'dev/linked').symlink_to(target)
-        self.assertEqual(self.problem('j3w1/demo-new', project='linked'), 'pod_repository_mismatch', 'a symlinked checkout')
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), project='linked'), 'pod_repository_mismatch', 'a symlinked checkout')
         (self.home / 'dev/gitlink/').mkdir()
         (self.home / 'dev/gitlink/.git').symlink_to(target / '.git')
-        self.assertEqual(self.problem('j3w1/demo-new', project='gitlink'), 'pod_repository_mismatch', 'a symlinked .git')
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), project='gitlink'), 'pod_repository_mismatch', 'a symlinked .git')
         (self.home / 'dev/gitfile/').mkdir()
         (self.home / 'dev/gitfile/.git').write_text('gitdir: ' + str(target / '.git') + '\n')
-        self.assertEqual(self.problem('j3w1/demo-new', project='gitfile'), 'pod_repository_mismatch', 'a .git file')
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), project='gitfile'), 'pod_repository_mismatch', 'a .git file')
         for project in ('../elsewhere', '.', 'a/b', ''):
             with self.subTest(project=project):
                 self.assertIsNone(b.canonical_origin_repository(project))
 
     def test_existing_checks_come_first_and_the_matching_name_reads_nothing(self):
         self.checkout()
-        self.assertEqual(self.problem('j3w1/demo-new', run='run_other'), 'pod_run_mismatch')
-        self.assertEqual(self.problem('j3w1/demo-new', objective='other'), 'pod_objective_mismatch')
-        self.assertEqual(self.problem('j3w1/demo-new', worktree='/elsewhere'), 'pod_worktree_mismatch')
-        self.assertEqual(self.problem('j3w1/demo-new', report={'repository_context': '/elsewhere'}),
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), run='run_other'), 'pod_run_mismatch')
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), objective='other'), 'pod_objective_mismatch')
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), worktree='/elsewhere'), 'pod_worktree_mismatch')
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), report={'repository_context': '/elsewhere'}),
                          'pod_repository_mismatch')
-        report = {'status': 'observed', 'selected_worktree': {'path': '/home/other/x', 'repository': 'j3w1/demo-new'}}
+        report = {'status': 'observed', 'selected_worktree': {'path': '/home/other/x', 'repository': c.owner_repo('demo-new')}}
         self.assertEqual(b.pod_context_problem(report, 'demo-old'), 'pod_worktree_mismatch')
         with patch.object(b, 'canonical_origin_repository', side_effect=AssertionError('read')):
-            self.assertIsNone(self.problem('j3w1/demo-old'))
+            self.assertIsNone(self.problem(c.owner_repo('demo-old')))
             self.assertIsNone(self.problem(None))
-            self.assertIsNone(self.problem('j3w1/os', project='os'))
-        self.checkout('os', '[remote "origin"]\n\turl = https://github.com/j3w1/os.git\n')
-        self.assertIsNone(self.problem('j3w1/os', project='os'))
-        self.assertEqual(self.problem('j3w1/demo-new', project='os'), 'pod_repository_mismatch')
+            self.assertIsNone(self.problem(c.owner_repo('os'), project='os'))
+        self.checkout('os', f'[remote "origin"]\n\turl = https://github.com/{c.GITHUB_USER}/os.git\n')
+        self.assertIsNone(self.problem(c.owner_repo('os'), project='os'))
+        self.assertEqual(self.problem(c.owner_repo('demo-new'), project='os'), 'pod_repository_mismatch')
 
 
 if __name__ == '__main__':
