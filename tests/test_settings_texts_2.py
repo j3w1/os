@@ -189,3 +189,7 @@ class BrowserOwnerTextTests(unittest.TestCase):
         reply = asyncio.run(run())
         self.assertIn('(alex profile)', reply['instructions'])
         self.assertNotIn('j3w1', reply['instructions'])
+
+
+if __name__ == '__main__':
+    unittest.main()
