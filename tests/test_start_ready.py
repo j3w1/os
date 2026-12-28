@@ -5358,12 +5358,64 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
             monitor._watch_start_ready(8)
             self.assertEqual(mails(), [])
 
+        # Replacing the standing lead (new lead_run) does not re-send an unchanged refusal.
+        with patch.object(monitor, '_dev_os_lead_run', return_value='run_newlead1234567'), \
+                patch.object(monitor, '_watch_ready_unit',
+                             return_value={'ok': False, 'code': 'start_ready_state_unreadable',
+                                           'message': 'start-ready state directory must be an owner-owned 0700 directory.'}):
+            monitor._watch_start_ready(8)
+            self.assertEqual(mails(), [])
+
         # Non-allowlisted transient or per-issue refusals send nothing to the lead.
         for ignored_code in ('github_unavailable', 'issue_already_seated', 'window_frozen'):
             with patch.object(monitor, '_watch_ready_unit',
                               return_value={'ok': False, 'code': ignored_code, 'message': f'{ignored_code} detail'}):
                 monitor._watch_start_ready(8)
                 self.assertEqual(mails(), [], f'{ignored_code} must not mail the lead')
+
+        # A healthy none pass clears the active refusal; a submit-time start_ready_state_unreadable then mails once
+        # and does NOT repeat across subsequent prepare='prepared' + submit failures even after >8 days.
+        with patch.object(monitor, '_watch_ready_unit', return_value={'ok': True, 'state': 'none'}):
+            self.assertEqual(monitor._watch_start_ready(8), {'ok': True, 'state': 'none'})
+        wt_60 = self.worktrees_root / 'os' / 'issue-60'
+        term_60 = {
+            'handle': 'term_os-60', 'incarnationId': 'inc_os_60', 'ptyId': 'pty_os_60',
+            'worktreePath': str(wt_60), 'worktreeId': 'wid_os_60', 'tabId': 'tab_os_60', 'leafId': 'leaf_os_60',
+        }
+        prepared_60 = {
+            'ok': True, 'issue': 60, 'state': 'prepared', 'terminal': term_60,
+            'route': start_ready._default_codex_route(),
+        }
+        receipt_60 = {'route': start_ready._default_codex_route()}
+
+        def submit_fail_unit(_code, _lead, *args, timeout):
+            if not args:
+                return dict(prepared_60)
+            return {'ok': False, 'code': 'start_ready_state_unreadable',
+                    'message': 'Could not persist start-ready record for issue #60: Permission denied'}
+
+        with (patch.object(mon.c, 'HOME', self.root),
+              patch.object(start_ready, 'watch_lead_worktree', return_value=str(wt_60.parent / 'lead')),
+              patch.object(monitor, '_watch_ready_unit', side_effect=submit_fail_unit),
+              patch('ce_coordinator_launch._verify_coordinator_replacement', return_value=(receipt_60, None))):
+            sub1 = monitor._watch_start_ready(8)
+            self.assertEqual((sub1['ok'], sub1['code']), (False, 'start_ready_state_unreadable'))
+            self.assertEqual(len(mails()), 1)
+            deliver()
+            self.now += 9 * 86400
+            mon.watch_change(store, lambda w: w['seen'].clear(), self.now)
+            sub2 = monitor._watch_start_ready(8)
+            self.assertEqual((sub2['ok'], sub2['code']), (False, 'start_ready_state_unreadable'))
+            self.assertEqual(mails(), [])
+
+        # Once submit succeeds, the active submit-time refusal clears cleanly.
+        with (patch.object(mon.c, 'HOME', self.root),
+              patch.object(start_ready, 'watch_lead_worktree', return_value=str(wt_60.parent / 'lead')),
+              patch.object(monitor, '_watch_ready_unit',
+                           side_effect=[dict(prepared_60), {'ok': True, 'issue': 60, 'state': 'started'}]),
+              patch('ce_coordinator_launch._verify_coordinator_replacement', return_value=(receipt_60, None))):
+            self.assertEqual(monitor._watch_start_ready(8), {'ok': True, 'issue': 60, 'state': 'started'})
+            self.assertNotIn('start_ready_active', mon.watch_change(store, lambda w: dict(w), self.now))
 
         # Another repository's lead receives its own start_ready_state_unreadable notice.
         beta_lead = 'run_betalead123456'

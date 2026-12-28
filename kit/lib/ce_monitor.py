@@ -769,7 +769,8 @@ def _clean_start_ready_active(raw):
             rid: mark
             for rid, mark in list(entries.items())[:START_READY_ACTIVE_MAX]
             if isinstance(rid, str) and rid.startswith(('refusal:', 'damaged:'))
-            and isinstance(mark, str) and mark.startswith('seat-blocked:')
+            and isinstance(mark, str)
+            and (re.fullmatch(r'[0-9a-f]{32}', mark) is not None or mark.startswith('seat-blocked:'))
         }
         if kept:
             cleaned[proj] = kept
@@ -8182,25 +8183,33 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         damaged = prepared.pop('damaged', None)
         damaged_more = prepared.pop('damaged_more', 0)
         valid_damaged = damaged if _valid_damaged_records(damaged) else ()
+        valid_more = damaged_more if _valid_more(damaged_more) else 0
         if prepared.get('ok') is False:
             self._name_held_restarts(
                 (), (), lead_run, epoch,
                 damaged=valid_damaged,
-                damaged_more=damaged_more if _valid_more(damaged_more) else 0,
+                damaged_more=valid_more,
                 start_refusal=prepared,
+                project=project,
+            )
+            return prepared
+        if prepared.get('ok') is True and prepared.get('state') == 'none':
+            self._name_held_restarts(
+                (), (), lead_run, epoch,
+                damaged=valid_damaged,
+                damaged_more=valid_more,
+                clear_start_refusal=True,
+                clear_damaged=(valid_more == 0),
                 project=project,
             )
             return prepared
         self._name_held_restarts(
             (), (), lead_run, epoch,
             damaged=valid_damaged,
-            damaged_more=damaged_more if _valid_more(damaged_more) else 0,
-            clear_start_refusal=True,
-            clear_damaged=True,
+            damaged_more=valid_more,
+            clear_damaged=(valid_more == 0),
             project=project,
         )
-        if prepared.get('ok') is True and prepared.get('state') == 'none':
-            return prepared
         issue, terminal = prepared.get('issue'), prepared.get('terminal')
         route = prepared.get('route')
         recorded_tier = prepared.get('recorded_tier')
@@ -8270,6 +8279,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if (isinstance(result, dict) and result.get('ok') is True
                 and result.get('issue') == issue and result.get('state') == 'started'
                 and type(result.get('issue')) is int):
+            self._name_held_restarts((), (), lead_run, epoch, clear_start_refusal=True, project=project)
             return expected
         fail_code = (
             result.get('code')
@@ -8523,10 +8533,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     for rid in [k for k in proj_active if k.startswith('damaged:') and k not in active_ids]:
                         proj_active.pop(rid, None)
                 for rid, named, subject, body in persistent_mails:
-                    key = 'seat-blocked:' + st.digest([lead_run, *named])[7:39]
-                    if proj_active.get(rid) == key:
+                    active_id = st.digest(list(named))[7:39]
+                    if proj_active.get(rid) == active_id:
                         continue
-                    proj_active[rid] = key
+                    proj_active[rid] = active_id
+                    key = 'seat-blocked:' + st.digest([lead_run, *named])[7:39]
                     _, dropped = _sweep_mail_marks(key, key)
                     if key not in watch['rows'] and key not in watch['seen'] and dropped not in watch['seen']:
                         ref = st.digest([key, lead_run])[7:19]
