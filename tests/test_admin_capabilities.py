@@ -135,5 +135,47 @@ class YoloCapabilityTests(unittest.TestCase):
             self.assertFalse(github.body_editors(step, 'fixture', issue)[0]['owner'])
 
 
+class AdminGitHubUserSettingsTests(unittest.TestCase):
+    """os#2: admin capability repo validation and git/dev families follow configured GITHUB_USER."""
+
+    def test_repo_validation_and_git_dev_families_follow_configured_github_user(self):
+        import ce_admin_fam_dev as fam_dev
+        import ce_admin_fam_git as fam_git
+
+        # Defaults stay identical for the first machine.
+        self.assertEqual(fam_git.OWNER_REPO, 'j3w1/')
+        self.assertEqual(fam_git.repo_of('os'), 'j3w1/os')
+        self.assertEqual(fam_git.remote_url('os'), 'https://github.com/j3w1/os.git')
+        self.assertEqual(fam_dev.REPO, 'j3w1/os')
+        self.assertEqual(
+            caps.CAPABILITIES['github.main'].validate({'repo': 'j3w1/os'}, CTX)['repo'],
+            'j3w1/os',
+        )
+
+        # Non-default GITHUB_USER switches repo validation, work reference URLs, and git repo/remote URLs.
+        with patch.object(caps, 'GITHUB_USER', 'alex'), \
+                patch.object(fam_git, 'GITHUB_USER', 'alex'):
+            self.assertEqual(
+                caps.CAPABILITIES['github.main'].validate({'repo': 'alex/os'}, CTX)['repo'],
+                'alex/os',
+            )
+            with self.assertRaisesRegex(caps.Invalid, r'must be alex/<name>'):
+                caps.CAPABILITIES['github.main'].validate({'repo': 'j3w1/os'}, CTX)
+
+            work_caps = caps._work_capabilities()
+            handover = work_caps['work.handover']
+            validated = handover.validate(
+                {'summary': 'check', 'references': ['https://github.com/alex/os/issues/2']}, CTX,
+            )
+            self.assertEqual(validated['references'], ['https://github.com/alex/os/issues/2'])
+            with self.assertRaises(caps.Invalid):
+                handover.validate(
+                    {'summary': 'check', 'references': ['https://github.com/j3w1/os/issues/2']}, CTX,
+                )
+
+            self.assertEqual(fam_git.repo_of('os'), 'alex/os')
+            self.assertEqual(fam_git.remote_url('os'), 'https://github.com/alex/os.git')
+
+
 if __name__ == '__main__':
     unittest.main()

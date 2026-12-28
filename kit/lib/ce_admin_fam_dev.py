@@ -30,9 +30,10 @@ import uuid
 
 from ce_admin_exec import StepError, dispatch
 from ce_admin_families import PlanError
+from ce_core import GITHUB_USER
 
 PYTHON = '/usr/bin/python3'
-REPO = 'j3w1/os'
+REPO = f'{GITHUB_USER}/os'
 SHA = re.compile(r'[0-9a-f]{40}\Z')
 ISO_TS = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|([+-])(\d{2}):(\d{2}))\Z')
 #: The confirmations an update step pre-answers. REPLACE (a hand-edited generated file) is the owner's.

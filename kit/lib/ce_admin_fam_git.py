@@ -43,10 +43,11 @@ import urllib.parse
 
 import ce_admin_capabilities as caps
 from ce_admin_exec import StepError, _expect, credential, gh, identity
+from ce_core import GITHUB_USER
 
 GIT = '/usr/bin/git'
 SHA = caps.SHA
-OWNER_REPO = 'j3w1/'
+OWNER_REPO = GITHUB_USER + '/'
 LOGIN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\Z')
 DEFAULT_BRANCH = re.compile(r'(?!.*\.\.)(?!/)[A-Za-z0-9._/-]{1,200}\Z')
 #: The one ref a CE bundle carries. Its name never reaches GitHub: the push names the branch.
@@ -78,7 +79,7 @@ class BundleError(Exception):
 
 
 def repo_of(project) -> str:
-    return OWNER_REPO + project
+    return f'{GITHUB_USER}/{project}'
 
 
 def remote_url(project) -> str:
