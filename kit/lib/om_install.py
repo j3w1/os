@@ -308,35 +308,63 @@ def exchange_dirs(left: pathlib.Path, right: pathlib.Path) -> None:
         raise OSError(ctypes.get_errno(), 'atomic_exchange_refused')
 
 
-def _check_manifest(root: pathlib.Path) -> None:
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def verify_kit_manifest(root: pathlib.Path) -> dict:
+    """Verify full non-cache kit inventory against MANIFEST_FILE using an error-propagating walk."""
+    root = pathlib.Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('Kit root must be a real directory.')
     manifest_path = root / MANIFEST_FILE
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError('Retained prior kit copy requires a manifest.')
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     if not isinstance(manifest, dict) or not manifest:
         raise ValueError('Retained prior kit copy has an invalid manifest.')
+    if RELEASE_FILE not in manifest or 'VERSION' not in manifest:
+        raise ValueError('Retained prior kit copy manifest missing identity files.')
+    for rel in manifest:
+        p = pathlib.PurePosixPath(rel)
+        if p.is_absolute() or '..' in p.parts or p.as_posix() != rel or rel == MANIFEST_FILE:
+            raise ValueError('Retained prior kit copy has invalid manifest entry: ' + str(rel))
+    actual = set()
+    for current, dirs, files in os.walk(root, onerror=_raise_walk_error, followlinks=False):
+        cur = pathlib.Path(current)
+        for d in dirs:
+            if (cur / d).is_symlink():
+                raise ValueError('Retained prior kit copy contains symlink: ' + d)
+        dirs[:] = [d for d in dirs if d != '__pycache__']
+        for name_ in files:
+            item = cur / name_
+            if not stat.S_ISREG(item.lstat().st_mode):
+                raise ValueError('Retained prior kit copy contains non-regular file: ' + name_)
+            rel = item.relative_to(root).as_posix()
+            if rel != MANIFEST_FILE:
+                actual.add(rel)
+    if actual != set(manifest):
+        raise ValueError('Retained prior kit copy manifest inventory mismatch.')
     for rel, expected in manifest.items():
-        target = root / rel
-        if target.is_symlink() or not target.is_file():
-            raise ValueError('Retained prior kit copy missing file: ' + rel)
-        if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+        if hashlib.sha256((root / rel).read_bytes()).hexdigest() != expected:
             raise ValueError('Retained prior kit copy digest mismatch: ' + rel)
+    return manifest
 
 
 def _verify_retained_copy(source: pathlib.Path, copy: pathlib.Path) -> None:
     for meta in (RELEASE_FILE, MANIFEST_FILE, 'VERSION'):
-        src_meta = source / meta
-        if src_meta.exists():
-            dst_meta = copy / meta
-            if dst_meta.is_symlink() or not dst_meta.is_file() or dst_meta.read_bytes() != src_meta.read_bytes():
-                raise ValueError('Retained prior kit copy failed metadata verification: ' + meta)
-    _check_manifest(copy)
+        src_meta, dst_meta = source / meta, copy / meta
+        if (src_meta.is_symlink() or not src_meta.is_file()
+                or dst_meta.is_symlink() or not dst_meta.is_file()
+                or dst_meta.read_bytes() != src_meta.read_bytes()):
+            raise ValueError('Retained prior kit copy failed metadata verification: ' + meta)
+    verify_kit_manifest(copy)
 
 
 def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path | None:
     """Keep the exchanged-out prior tree in ROLLBACK; flush new parents and verify cross-fs copies before removing retired."""
     try:
-        _check_manifest(retired)
+        verify_kit_manifest(retired)
     except (OSError, ValueError):
         return None
     missing = []
@@ -348,7 +376,8 @@ def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path |
         backup.parent.mkdir(parents=True, exist_ok=True)
         for d in reversed(missing):
             fsync_directory(d.parent)
-        fsync_directory(backup.parent)
+    fsync_directory(backup.parent.parent)
+    fsync_directory(backup.parent)
     if retired.lstat().st_dev == backup.parent.lstat().st_dev:
         os.rename(retired, backup)
         fsync_directory(backup.parent)
