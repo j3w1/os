@@ -7716,30 +7716,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(proof['process'], expected)
         self.assertEqual(sleeps.call_count, 1)
 
-        # 2. Provably foreign process: all four UIDs (real, effective, saved, fs) differ from owner and not seat child.
-        foreign = self.add_proc(272, 100, exe=self.shell_bin, cmdline=['foreign-helper'],
-                                environ=[], cwd=self.root, tty=0)
-        (foreign / 'status').write_text(
-            f'Name:\tforeign\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
-        )
-
-        def deny_foreign_cwd(path, *args, **kwargs):
-            if path == foreign / 'cwd':
-                raise PermissionError(errno.EACCES, 'Foreign unreadable cwd')
-            return readlink(path, *args, **kwargs)
-
-        with contextlib.ExitStack() as stack:
-            for fixture in self.host_patches():
-                stack.enter_context(fixture)
-            stack.enter_context(patch.object(rt.os, 'geteuid', return_value=foreign_uid))
-            stack.enter_context(patch.object(rt.os, 'readlink', side_effect=deny_foreign_cwd))
-            with patch.object(rt.time, 'sleep') as sleeps:
-                proof = rt.standing_role_process(self.record, proc=self.proc)
-        self.assertEqual(proof['process'], expected)
-        sleeps.assert_not_called()
-        shutil.rmtree(foreign)
-
-        # 3. Unreadable processes that could belong to the seat still refuse (at most one pause for the whole scan):
+        # 2. Unreadable processes that could belong to the seat still refuse (at most one pause for the whole scan):
         #    (a) non-dumpable owner process, (b) sudo started by seat (real UID == owner),
         #    (c) root child of the seat (descendant of recorded_pid 222).
         cases = (
@@ -7772,7 +7749,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 finally:
                     shutil.rmtree(held_proc, ignore_errors=True)
 
-        # 4. Two unreadable owner processes still trigger at most one pause for the whole scan (not one per process).
+        # 3. Two unreadable owner processes still trigger at most one pause for the whole scan (not one per process).
         p1 = self.add_proc(276, 100, exe=self.shell_bin, cmdline=['u1'], environ=[], cwd=self.root, tty=0)
         p2 = self.add_proc(277, 100, exe=self.shell_bin, cmdline=['u2'], environ=[], cwd=self.root, tty=0)
         for p in (p1, p2):
@@ -7796,6 +7773,64 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         finally:
             shutil.rmtree(p1, ignore_errors=True)
             shutil.rmtree(p2, ignore_errors=True)
+
+    def test_standing_census_skips_provably_foreign_process_and_refuses_reused_pid(self):
+        self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
+        expected = {'pid': 222, 'start_ticks': '550'}
+        owner_uid = os.getuid()
+        foreign_uid = 0 if owner_uid != 0 else 65534
+        readlink = os.readlink
+
+        # 1. Provably foreign process: all four UIDs (real, effective, saved, fs) differ from owner and not seat child.
+        foreign = self.add_proc(272, 100, exe=self.shell_bin, cmdline=['foreign-helper'],
+                                environ=[], cwd=self.root, tty=0)
+        (foreign / 'status').write_text(
+            f'Name:\tforeign\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
+        )
+        try:
+            def deny_foreign_cwd(path, *args, **kwargs):
+                if path == foreign / 'cwd':
+                    raise PermissionError(errno.EACCES, 'Foreign unreadable cwd')
+                return readlink(path, *args, **kwargs)
+
+            with contextlib.ExitStack() as stack:
+                for fixture in self.host_patches():
+                    stack.enter_context(fixture)
+                stack.enter_context(patch.object(rt.os, 'geteuid', return_value=foreign_uid))
+                stack.enter_context(patch.object(rt.os, 'readlink', side_effect=deny_foreign_cwd))
+                with patch.object(rt.time, 'sleep') as sleeps:
+                    proof = rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(proof['process'], expected)
+            sleeps.assert_not_called()
+        finally:
+            shutil.rmtree(foreign, ignore_errors=True)
+
+        # 2. Reused PID (start_ticks changed before recheck) is never mistaken for the old foreign process.
+        reused = self.add_proc(278, 100, exe=self.shell_bin, cmdline=['reused'],
+                               environ=[], cwd=self.root, tty=0, start_ticks='550')
+        (reused / 'status').write_text(
+            f'Name:\treused\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
+        )
+        try:
+            def swap_start_ticks_on_cwd(path, *args, **kwargs):
+                if path == reused / 'cwd':
+                    stat_path = reused / 'stat'
+                    stat_path.write_text(stat_path.read_text().rsplit(' ', 1)[0] + ' 999')
+                    raise PermissionError(errno.EACCES, 'Reused PID cwd')
+                return readlink(path, *args, **kwargs)
+
+            with contextlib.ExitStack() as stack:
+                for fixture in self.host_patches():
+                    stack.enter_context(fixture)
+                stack.enter_context(patch.object(rt.os, 'geteuid', return_value=foreign_uid))
+                stack.enter_context(patch.object(rt.os, 'readlink', side_effect=swap_start_ticks_on_cwd))
+                with (patch.object(rt.time, 'sleep'),
+                      self.assertRaises(rt.RoleProblem) as held):
+                    rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held.exception.code, 'rebind_process_unverified')
+            self.assertEqual(held.exception.conflict, 'pid=278 field=cwd cause=identity_changed')
+        finally:
+            shutil.rmtree(reused, ignore_errors=True)
 
     def test_standing_census_still_refuses_persistent_and_target_role_failures(self):
         native = RunWriterNative(self.record)
