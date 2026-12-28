@@ -1729,6 +1729,8 @@ class Native:
                 if not disk_absent:
                     raise ValueError('The worktree has another Orca parent.')
                 if not child_runtime:
+                    if child.get('parentWorktreeId'):
+                        raise ValueError('The worktree has another Orca parent.')
                     raise ValueError('The saved Orca parent could not be proved absent (Orca runtime unverified).')
                 dead_sel = 'id:' + dead_id
                 dead_reply = self.orca('worktree', 'show', '--worktree', dead_sel)
