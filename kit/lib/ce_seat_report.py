@@ -1087,10 +1087,7 @@ def _check_claude_launch(seat, record, launches):
     if fenced is False or launch['scope'] != [roles.role_browser_env(role)['CE_BROWSER_SCOPE']]:
         problems.append('role MCP fences differ')
     if analyst:
-        if settings is None:
-            return dict(seat, status='UNKNOWN', launch_settings='unknown',
-                        reason='claude_settings_unverified')
-        if not settings_unverified and not problems:
+        if settings is not None and not settings_unverified and not problems:
             expected = coord.claude_seat_settings(role, route, seat['project'], projection, topic=record['topic'])
             expected_perms = expected.get('permissions') if isinstance(expected.get('permissions'), dict) else None
             actual_perms = settings.get('permissions') if isinstance(settings.get('permissions'), dict) else None
@@ -1118,7 +1115,7 @@ def _check_claude_launch(seat, record, launches):
                 problems.append('stopped Analyst twin not ruled out')
     seat = dict(seat)
     if settings_unverified:
-        seat.update(status='UNKNOWN', launch_settings='unknown', reason='claude_settings_unverified')
+        seat.update(launch_settings='unknown', reason='claude_settings_unverified')
     else:
         seat['launch_settings'] = 'drifted' if problems else 'verified'
     if problems:
@@ -1171,11 +1168,12 @@ def _proved_standing_seat(record, native_terms, run_reader, current_reader, *, t
     seat = _check_claude_launch(seat, record, lambda: {handle: launch})
     if seat['status'] != 'BACK':
         return seat
-    missing = roles.director_catalog_gaps(record, observed['argv']) if role == 'director' else []
-    if missing:
-        return dict(seat, status='HELD', launch_settings='drifted', reason='director_catalog_unverified',
-                    detail='missing ' + ', '.join(missing), command=None,
-                    next_step='Report to the authorized operator for guarded recovery.')
+    if role == 'director' and seat.get('launch_settings') != 'unknown':
+        missing = roles.director_catalog_gaps(record, observed['argv'])
+        if missing:
+            return dict(seat, status='HELD', launch_settings='drifted', reason='director_catalog_unverified',
+                        detail='missing ' + ', '.join(missing), command=None,
+                        next_step='Report to the authorized operator for guarded recovery.')
     if term_problem is not None:
         return dict(_unproved_seat(seat, record, 'terminal_unreadable'), detail=str(term_problem))
     if run['state'] == 'ended':
@@ -1279,8 +1277,11 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             seat = _classify_role(row, terminals, all_handles, term_problem, run_reader, registered_projects)
             seat = _check_claude_launch(seat, row, launch_census)
             if seat['status'] == 'BACK':
-                seat.update(status='HELD', reason='rebind_process_unverified',
-                            next_step='Inspect the provider. The role has no verified live OS process.')
+                if seat.get('launch_settings') == 'unknown':
+                    seat.update(status='UNKNOWN')
+                else:
+                    seat.update(status='HELD', reason='rebind_process_unverified',
+                                next_step='Inspect the provider. The role has no verified live OS process.')
         if for_card:
             seat['recorded_handle'] = row.get('terminal')
         seats.append(seat)
@@ -1625,6 +1626,9 @@ def old_worker_lines(rows) -> list[str]:
             'Its Run settles it; no seat waits for it.' for row in rows or ()]
 
 
+UNPROVEN_BACK_LABEL = 'back, launch settings not proven'
+
+
 def format_report(report: dict) -> str:
     """Concise human summary for Director, leads and operators; never prints close commands."""
     counts = report['counts']
@@ -1639,7 +1643,9 @@ def format_report(report: dict) -> str:
     if not report['seats']:
         lines.append('No recorded seats found.')
     for seat in report['seats']:
-        parts = [f"- {seat['status']:<9} {seat['label']}"]
+        unproven_back = seat['status'] == 'BACK' and seat.get('launch_settings') == 'unknown'
+        status_text = UNPROVEN_BACK_LABEL if unproven_back else f"{seat['status']:<9}"
+        parts = [f"- {status_text} {seat['label']}"]
         if seat['status'] == 'BACK' and seat.get('handle'):
             parts.append(f"handle={seat['handle']}")
         elif seat['status'] == 'TWIN':
@@ -1669,7 +1675,7 @@ def format_report(report: dict) -> str:
             parts.append(f"reason={seat['reason']}")
         if seat['status'] == 'DRIFTED':
             parts.append(seat['detail'])
-        if seat.get('launch_settings') == 'unknown':
+        if seat.get('launch_settings') == 'unknown' and not unproven_back:
             parts.append('launch settings unverified')
         if seat.get('detail') and (seat.get('reason') == 'rebind_native_unavailable'
                                    or (seat['status'] == 'UNKNOWN' and seat['kind'] == 'coordinator')):
