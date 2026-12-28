@@ -8529,14 +8529,22 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return None if self._pod_afk_quiet_runs() is None else False
         return self._project_lead_state(project)
 
-    def _pod_afk_select_target(self, project, asker_run, quiet, lead_state=None):
+    _LEAD_STATE_UNSET = object()
+
+    def _pod_afk_select_target(self, project, asker_run, quiet, lead_state=_LEAD_STATE_UNSET):
         """Return (target_run, role) for AFK select, (False, None) when none can select, or (None, None) when unreadable."""
-        lead = self._pod_afk_lead_state(project) if lead_state is None else lead_state
+        from ce_peer import Refusal
+        from ce_roles_thin import RecordError
+
+        lead = self._pod_afk_lead_state(project) if lead_state is self._LEAD_STATE_UNSET else lead_state
         if lead is None:
             return None, None
         if lead and lead not in quiet and lead != asker_run:
             return lead, 'lead'
-        director = self.answer_alert_target()
+        try:
+            director = self.answer_alert_target()
+        except (RecordError, OSError, ValueError, st.StoreError, Refusal):
+            return None, None
         director_run = director.removeprefix('run:') if isinstance(director, str) and director.startswith('run:') else None
         if director_run and director_run not in quiet and director_run != asker_run:
             return director_run, 'director'
@@ -8664,8 +8672,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if fresh_quiet is None:
             return None
         live_quiet = quiet | fresh_quiet
-        rechecked_target = (self._pod_afk_lead_state(rechecked_card['project'])
-                            if rechecked_phase == 'select' else rechecked_card['run'])
+        if rechecked_phase == 'select':
+            rechecked_target, _ = self._pod_afk_select_target(
+                rechecked_card['project'], rechecked_card['run'], live_quiet)
+        else:
+            rechecked_target = rechecked_card['run']
         if rechecked_target is None:
             return None
         if (rechecked_card['run'] in live_quiet
