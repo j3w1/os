@@ -307,8 +307,31 @@ INC = re.compile(r'inc-[0-9a-f]{8}\Z')
 
 #: Resources in the order people read them, with their names.
 RESOURCES = {'dev': c.DEV_HOST, 'hermes': 'Hermes', 'relay': 'Telegram relay', 'orca': 'Orca',
-             'edge': 'ce-edge', 'tailnet': 'Tailscale', 'secrets': 'Secrets',
+             'edge': c.EDGE_HOST, 'tailnet': 'Tailscale', 'secrets': 'Secrets',
              'admin': 'OS administrator', 'monitor': 'OS monitor'}
+
+
+def _owner_name() -> str:
+    import om_settings
+    return om_settings.core_snapshot()['owner_name']
+
+
+def _edge_host() -> str:
+    import om_settings
+    return om_settings.core_snapshot()['gateway']['host']
+
+
+def _edge_name() -> str:
+    return _edge_host() or 'the gateway'
+
+
+def _resource_name(resource: str) -> str:
+    if resource == 'dev':
+        import om_settings
+        return om_settings.core_snapshot()['machine_name']
+    if resource == 'edge':
+        return _edge_name()
+    return RESOURCES.get(resource, resource)
 #: Keep the original automatic escalation exclusions, including blind spots.
 NOT_INVESTIGABLE = ('hermes', 'relay', 'monitor', 'admin')
 
@@ -3718,9 +3741,12 @@ def collect_edge(admin_factory, who_factory, *, now=time.time) -> dict:
 
     admin = admin_factory()
     if not admin.policy.get('edge'):
+        edge_host = _edge_host()
+        detail = (f'not observed: the accepted policy names no {edge_host} (sudo omctl host admin setup)'
+                  if edge_host else
+                  'not observed: the accepted policy does not name the gateway (sudo omctl host admin setup)')
         return {
-            'findings': [finding('edge', 'reachable', 'UNKNOWN', 'not observed: the accepted policy names no ce-edge '
-                                 '(sudo omctl host admin setup)', source='edge', investigable=False)],
+            'findings': [finding('edge', 'reachable', 'UNKNOWN', detail, source='edge', investigable=False)],
             'covers': [],
             'context': _edge_ctx(
                 edge_healthy=False, nginx_ok=False,
@@ -3761,7 +3787,8 @@ def collect_edge(admin_factory, who_factory, *, now=time.time) -> dict:
             out.append(finding(*target, 'UNKNOWN', 'not observed', source='edge.health', investigable=False))
         elif target == ('edge', 'reboot-pending'):
             out.append(finding(*target, 'PASS' if rc == 0 else 'INFO', 'running the installed kernel' if rc == 0
-                               else 'a new kernel is installed; reboot ce-edge when convenient', source='edge.health'))
+                               else f'a new kernel is installed; reboot {_edge_name()} when convenient',
+                               source='edge.health'))
         elif target:
             out.append(finding(*target, 'PASS' if rc == 0 else 'FAIL', 'answered' if rc == 0 else 'exit ' + str(rc),
                                source='edge.health'))
@@ -4728,7 +4755,7 @@ def advance(state, judged, covers, now, *, boot_id=None) -> list:
 # ---------- notices ----------
 
 def event_item(ev, dependents=0) -> dict:
-    name = RESOURCES.get(ev['resource'], ev['resource'])
+    name = _resource_name(ev['resource'])
     what = label(ev['condition'])
     text = {'detected': what + (': ' + ev['detail'] if ev['detail'] else ''),
             'worsened': what + ' is worse: ' + ev['detail'],
@@ -4790,7 +4817,7 @@ def compose(events, judged, state, now, *, doing=(), sweep_id=None) -> dict | No
     incidents = {e['incident'] for e in events if e.get('incident')}
     if len(incidents) == 1:
         refs['incident'] = next(iter(incidents))
-    blind_spots = [label(r['condition']) + ' (' + RESOURCES.get(r['resource'], r['resource']) + ')'
+    blind_spots = [label(r['condition']) + ' (' + _resource_name(r['resource']) + ')'
                    for r in state.get('keys', {}).values()
                    if r.get('phase') in ('open', 'flapping') and r.get('level') == 'UNKNOWN']
     return rp.build('incident' if bad else 'recovery', rp.NETWORK_TITLE, summary=', '.join(parts).capitalize() + '.',
@@ -4829,7 +4856,7 @@ def _alert_escape(text: str) -> str:
 
 def _plain_check_name(resource: str, condition: str) -> str:
     what = label(condition)
-    res = RESOURCES.get(resource, resource)
+    res = _resource_name(resource)
     if resource != 'dev' and res.lower() not in what.lower():
         what = res + ' · ' + what
     return _plain_words(what)
@@ -4862,7 +4889,7 @@ def _alert_headline(ev: dict) -> str:
         title = what + ' is flapping'
     else:
         title = what
-    res = RESOURCES.get(ev['resource'], ev['resource'])
+    res = _resource_name(ev['resource'])
     if ev['resource'] != 'dev' and res.lower() not in title.lower():
         title = res + ' · ' + title
     return _one_line(_plain_words(title))
@@ -4982,7 +5009,8 @@ def health_view(judged, now, *, since=None) -> dict:
     for f in judged:
         by_resource.setdefault(f['resource'], []).append(f)
     items = []
-    for resource, name in RESOURCES.items():
+    for resource in RESOURCES:
+        name = _resource_name(resource)
         everything = by_resource.get(resource)
         if not everything:
             continue
@@ -6786,7 +6814,7 @@ class Monitor:
         if not launch['missing']:
             return process, False
         body = ('The live Director Claude launch is missing ' + ' and '.join(launch['missing'])
-                + '. Exit Claude normally and leave the shell open. In that pane, j3w1 runs this command.\n'
+                + f'. Exit Claude normally and leave the shell open. In that pane, {_owner_name()} runs this command.\n'
                 + 'director_launch=$(sudo omctl tasks roles director relaunch-in-pane apply) '
                 + '&& eval "$director_launch"')
         recipients = {'director': launch['run'], 'lead': self._dev_os_lead_run()}
@@ -6961,7 +6989,7 @@ class Monitor:
             for row in owed[:READY_WAKE_LIST]:
                 key = 'lead-ask:overdue:' + row['id']
                 body = (f"Read {row['id']} in the read-only inbox of run:{lead}. Reply to the original ask "
-                        'within standing decisions, tell the lead, and ask j3w1 by card for a new decision.\n'
+                        f'within standing decisions, tell the lead, and ask {_owner_name()} by card for a new decision.\n'
                         + listing([row], now, shown))
                 save('rows', key, letter(target, 'Lead ask past its reply deadline', body,
                                          ref=st.digest([key, target])[7:39]))
@@ -7332,7 +7360,7 @@ class Monitor:
                          'every unknown outcome.')
         routes = []
         if card:
-            routes.append('For an admin.resolve card, ask j3w1 for one confirmation card per operation with omctl '
+            routes.append(f'For an admin.resolve card, ask {_owner_name()} for one confirmation card per operation with omctl '
                           'tasks operation request --json ' + json.dumps({
                               'capability': 'admin.resolve',
                               'args': {'op': 'OP', 'outcome': 'succeeded|failed', 'evidence': 'what you checked'},
@@ -7341,7 +7369,7 @@ class Monitor:
                           + ' (OP is the operation id). A lead\'s card for another repository\'s operation is '
                           'refused with card_scope.')
         if ssh:
-            routes.append('For a sudo omctl host admin resolve line, ask j3w1 to run it over SSH: a card does not '
+            routes.append(f'For a sudo omctl host admin resolve line, ask {_owner_name()} to run it over SSH: a card does not '
                           'settle that operation.')
         body = (str(len(ids)) + ' operation' + ('s have' if len(ids) != 1 else ' has') + ' an unknown outcome'
                 + (' (' + str(len(new)) + ' new)' if new and len(new) != len(ids) else '')
@@ -9139,7 +9167,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     run, 'Ask card ' + row['id'] + ' again', 'AFK mode is on and cannot answer your open card '
                     + row['id'] + ' (' + row['reference'] + '). Run the same omctl tasks ask command with the next --revision, '
                     '--option-types (one type per option, in order) and --afk-exclusions none, or its flags. A decision '
-                    'on failed reviews needs --kind review-cap, --plain-summary, --revision and --afk-exclusions. The new card replaces this one. Never do this once j3w1 has '
+                    'on failed reviews needs --kind review-cap, --plain-summary, --revision and --afk-exclusions. The new card replaces this one. Never do this once '
+                    + _owner_name() + ' has '
                     'answered.', ref=key[-32:]), mark=key, wake=True))
         if not cards:
             if active is not None:

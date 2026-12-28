@@ -70,8 +70,8 @@ class ProjectCreateAndPodReadsTextTests(unittest.TestCase):
             with self.assertRaises(om_pod_reads.Problem) as ctx:
                 om_pod_reads.objectives(127, payload)
         self.assertEqual(ctx.exception.code, 'pod_executable_missing')
-        self.assertIn('not installed for alex.', ctx.exception.detail)
-        self.assertNotIn('j3w1', ctx.exception.detail)
+        self.assertIn('not installed for alex.', str(ctx.exception))
+        self.assertNotIn('j3w1', str(ctx.exception))
 
 
 class MonitorOwnerAndEdgeTextTests(unittest.TestCase):
@@ -261,3 +261,7 @@ class MonitorOwnerAndEdgeTextTests(unittest.TestCase):
         body = queued[0][1]['body']
         self.assertIn('Never do this once Alex has answered.', body)
         self.assertNotIn('j3w1', body)
+
+
+if __name__ == '__main__':
+    unittest.main()
