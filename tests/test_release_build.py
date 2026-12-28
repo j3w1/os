@@ -3810,5 +3810,285 @@ class ShipUrgentPreservationTests(unittest.TestCase):
         )
 
 
+class ScheduledOnlyCutAndUrgentTests(unittest.TestCase):
+    def _rel(self, rid, tag, *, published_at='2026-12-27T11:10:00Z', body='Previous release: ...', has_asset=True):
+        ver = tag.removeprefix('v')
+        assets = [{'id': rid + 100, 'name': f'os-{ver}.tar.gz', 'digest': 'sha256:' + 'a' * 64}] if has_asset else []
+        return {'id': rid, 'tag_name': tag, 'draft': False, 'prerelease': True,
+                'published_at': published_at, 'body': body, 'assets': assets}
+
+    def _resolve(self, *, target_sha=SHA_B, tags=None, releases=None, event_name='schedule',
+                 urgent_reason='', dry_run=False, now_utc='2026-12-28T11:05:00+00:00', ancestors=()):
+        import datetime
+        anc_set = set(ancestors)
+        now_dt = datetime.datetime.fromisoformat(now_utc)
+        run = {'id': 700, 'event': 'push', 'head_sha': target_sha, 'head_branch': 'main', 'status': 'completed',
+               'conclusion': 'success', 'html_url': 'https://github.com/j3w1/os/actions/runs/700'}
+        rel_arg = [self._rel(10, 'v0.6.630')] if releases is None else releases
+        return build_release.resolve_cut_commit(
+            target_sha=target_sha, main_commits=[target_sha, SHA_A], fetch_runs=lambda: [run],
+            jobs_for_run=lambda _id: _full_jobs(), existing_tags=dict(tags or {'v0.6.630': SHA_A}),
+            existing_releases=rel_arg,
+            is_ancestor=lambda o, n: o == n or (o, n) in anc_set, tree_for_commit=lambda _s: TREE_A,
+            event_name=event_name, urgent_reason=urgent_reason, dry_run=dry_run, now=lambda: now_dt,
+        )
+
+    def test_schedule_only_routine_cut_and_china_day_table(self):
+        today_rel = self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z')
+        late_rel = self._rel(10, 'v0.6.630', published_at='2026-12-27T16:05:00Z')  # Dec 28 00:05 China
+        hand_rel = self._rel(10, 'v0.6.630', published_at='2026-12-28T01:00:00Z')  # Dec 28 09:00 China
+        today_missing_asset = self._rel(11, 'v0.6.631', published_at='2026-12-28T02:00:00Z', has_asset=False)
+        today_urgent = self._rel(
+            10, 'v0.6.630', published_at='2026-12-28T02:00:00Z',
+            body='Previous release: ...\n\nUrgent: Fix lock\n\nSummary\n\n## Pull requests\n',
+        )
+        yesterday_lower_urgent = self._rel(
+            10, 'v0.6.630', published_at='2026-12-27T11:10:00Z',
+            body='Previous release: ...\n\nurgent: lower headline\n\n## Pull requests\n',
+        )
+        # Table of (label, kwargs, expected_outcome_or_None_for_error).
+        cases = (
+            ('manual dry_run free', dict(event_name='workflow_dispatch', dry_run=True), 'cut'),
+            ('manual urgent after routine', dict(event_name='workflow_dispatch', urgent_reason='Fix lock', releases=[today_rel]), 'cut'),
+            ('manual blank refused', dict(event_name='workflow_dispatch', urgent_reason=''), None),
+            ('schedule urgent refused', dict(event_name='schedule', urgent_reason='Fix lock'), None),
+            ('routine evening today', dict(releases=[today_rel]), 'already_released_today'),
+            ('routine late post-midnight', dict(releases=[late_rel]), 'already_released_today'),
+            ('routine hand-finished draft', dict(releases=[hand_rel]), 'already_released_today'),
+            ('routine today missing archive (a4.3)', dict(releases=[self._rel(10, 'v0.6.630'), today_missing_asset]), 'already_released_today'),
+            ('unchanged main after late routine', dict(target_sha=SHA_A, releases=[late_rel]), 'already_released_today'),
+            ('urgent today allows evening routine', dict(releases=[today_urgent]), 'cut'),
+            ('yesterday lowercase urgent ignored', dict(releases=[yesterday_lower_urgent]), 'cut'),
+            ('older commit behind yesterday release', dict(target_sha=SHA_A, tags={'v0.6.631': SHA_B},
+                                                           releases=[self._rel(11, 'v0.6.631')], ancestors=[(SHA_A, SHA_B)]), 'nothing_new'),
+            ('incomplete target fails red', dict(target_sha=SHA_A, releases=[self._rel(10, 'v0.6.630', has_asset=False)]), None),
+            ('bad releases not list', dict(releases='not-a-list'), None),
+            ('bad releases non-dict', dict(releases=['not-a-dict']), None),
+            ('bad releases empty dict', dict(releases=[{}]), None),
+            ('bad releases string draft', dict(releases=[{'tag_name': 'v0.6.630', 'draft': 'false'}]), None),
+            ('bad releases blank tag', dict(releases=[{'tag_name': '', 'draft': False}]), None),
+            ('bad releases blank body today', dict(releases=[self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='')]), None),
+            ('bad releases malformed urgent today', dict(releases=[self._rel(10, 'v0.6.630', published_at='2026-12-28T11:10:00Z', body='Previous\n\nUrgent:Fix lock\n')]), None),
+        )
+        for label, kw, expected in cases:
+            with self.subTest(case=label):
+                if expected is None:
+                    with self.assertRaises(build_release.ReleaseError):
+                        self._resolve(**kw)
+                else:
+                    self.assertEqual(self._resolve(**kw)['outcome'], expected)
+
+        for bad_ts in ('bad-date', '20261228T111000Z', '2026-12-28T11:10:00+0800',
+                       '2026-12-28X11:10:00Z', '2026-12-28T00:30:00+08:60',
+                       ' 2026-12-28T11:10:00Z', '2026-12-28T11:10:00Z\n', '2026-12-28T11:10:00Z '):
+            with self.subTest(bad_rel_ts=bad_ts), self.assertRaises(build_release.ReleaseError):
+                self._resolve(target_sha=SHA_A, releases=[self._rel(10, 'v0.6.630', published_at=bad_ts)])
+
+        with patch.object(build_release, '_gh_api_json', return_value=[[self._rel(10, 'v0.6.630'), None]]):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'unreadable entry'):
+                build_release._gh_paginated_list('repos/j3w1/os/releases?per_page=100', strict_items=True)
+
+    def test_cut_publish_retry_daily_refresh_summaries_and_workflow_wiring(self):
+        import datetime
+        routine_notes = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tarball = root / 'os-0.6.631.tar.gz'
+            tarball.write_bytes(b'payload-631')
+            t_digest = hashlib.sha256(b'payload-631').hexdigest()
+            def retry_api(ep, *, method='GET', **kw):
+                self.assertEqual(method, 'GET')
+                if ep == 'repos/j3w1/os/git/ref/tags/v0.6.631':
+                    return 200, {'object': {'type': 'commit', 'sha': SHA_B}}
+                if ep == 'repos/j3w1/os/releases/tags/v0.6.631':
+                    return 200, {'id': 501, 'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+                                 'body': routine_notes,
+                                 'assets': [{'id': 601, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{t_digest}'}]}
+                raise AssertionError(f'Unexpected call: {method} {ep}')
+            rec = build_release.publish_prerelease(
+                repo='j3w1/os', tag='v0.6.631', version='0.6.631', sha=SHA_B, tarball_path=tarball,
+                expected_sha256=t_digest, notes=routine_notes, reconcile_existing=True, api_request=retry_api)
+            self.assertTrue(rec['reconciled'])
+            unrec = build_release.publish_prerelease(
+                repo='j3w1/os', tag='v0.6.631', version='0.6.631', sha=SHA_B, tarball_path=tarball,
+                expected_sha256=t_digest, notes=routine_notes, reconcile_only=True,
+                api_request=lambda ep, *, method='GET', **kw: (404, {}))
+            self.assertFalse(unrec['reconciled'])
+            # Incomplete or malformed-asset list ([matching_asset, None], a4.5) stays red on retry.
+            for bad_assets in ([], [{'id': 601, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{t_digest}'}, None]):
+                def bad_retry_api(ep, *, method='GET', assets=bad_assets, **kw):
+                    if ep == 'repos/j3w1/os/git/ref/tags/v0.6.631':
+                        return 200, {'object': {'type': 'commit', 'sha': SHA_B}}
+                    if ep == 'repos/j3w1/os/releases/tags/v0.6.631':
+                        return 200, {'id': 501, 'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+                                     'body': routine_notes, 'assets': assets}
+                    raise AssertionError(f'Unexpected call: {method} {ep}')
+                with self.subTest(bad_assets=bad_assets), \
+                     self.assertRaisesRegex(build_release.ReleaseError, 'incomplete or does not match'):
+                    build_release.publish_prerelease(
+                        repo='j3w1/os', tag='v0.6.631', version='0.6.631', sha=SHA_B, tarball_path=tarball,
+                        expected_sha256=t_digest, notes=routine_notes, reconcile_existing=True, api_request=bad_retry_api)
+
+            # a3.2 + a4.4: scheduled publish refreshes daily limit before tag reservation (0 POSTs) AND again right
+            # before publish PATCH (leaves draft if another routine appeared during upload); exact-match retry still reconciles.
+            today_routine = [self._rel(11, 'v0.6.631', published_at='2026-12-28T01:00:00Z')]
+            now_fn = lambda: datetime.datetime.fromisoformat('2026-12-28T11:05:00+00:00')
+            tarball_632 = root / 'os-0.6.632.tar.gz'
+            tarball_632.write_bytes(b'payload-632')
+            digest_632 = hashlib.sha256(b'payload-632').hexdigest()
+            posts: list[str] = []
+            with self.assertRaisesRegex(build_release.ReleaseError, 'refusing to publish a second routine release today'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.632', version='0.6.632', sha=SHA_C, tarball_path=tarball_632,
+                    expected_sha256=digest_632, notes=routine_notes, reconcile_existing=True,
+                    enforce_daily_limit=True, list_releases=lambda: today_routine, now=now_fn,
+                    api_request=lambda ep, *, method='GET', **kw: (posts.append(ep) if method == 'POST' else None) or (404, {}),
+                )
+            self.assertEqual(posts, [])
+
+            # Draft finished during upload: first daily read empty, second read (before PATCH) sees today's routine -> leaves draft, 0 PATCH.
+            list_calls = {'n': 0}
+            def changed_during_upload():
+                list_calls['n'] += 1
+                return [] if list_calls['n'] == 1 else today_routine
+            patches: list[str] = []
+            tag_reads = {'n': 0}
+            def upload_race_api(ep, *, method='GET', body=None, **kw):
+                if (method, ep) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.632'):
+                    tag_reads['n'] += 1
+                    return (404, {}) if tag_reads['n'] == 1 else (200, {'object': {'type': 'commit', 'sha': SHA_C}})
+                if (method, ep) == ('GET', 'repos/j3w1/os/releases/tags/v0.6.632'):
+                    return 404, {}
+                if (method, ep) == ('POST', 'repos/j3w1/os/git/refs'):
+                    return 201, {'object': {'type': 'commit', 'sha': SHA_C}}
+                if (method, ep) == ('POST', 'repos/j3w1/os/releases'):
+                    return 201, {'id': 702}
+                if method == 'POST' and ep.endswith('/releases/702/assets?name=os-0.6.632.tar.gz'):
+                    return 201, {'id': 802, 'name': 'os-0.6.632.tar.gz'}
+                if (method, ep) == ('GET', 'repos/j3w1/os/releases/702'):
+                    return 200, {'id': 702, 'draft': True, 'prerelease': True, 'tag_name': 'v0.6.632',
+                                 'assets': [{'id': 802, 'name': 'os-0.6.632.tar.gz', 'digest': f'sha256:{digest_632}'}]}
+                if method == 'PATCH':
+                    patches.append(ep)
+                    return 200, {'id': 702}
+                raise AssertionError(f'Unexpected call: {method} {ep}')
+            with self.assertRaisesRegex(build_release.ReleaseError, 'release 702 remains a draft'):
+                build_release.publish_prerelease(
+                    repo='j3w1/os', tag='v0.6.632', version='0.6.632', sha=SHA_C, tarball_path=tarball_632,
+                    expected_sha256=digest_632, notes=routine_notes, enforce_daily_limit=True,
+                    list_releases=changed_during_upload, now=now_fn, api_request=upload_race_api,
+                )
+            self.assertEqual(patches, [])
+            self.assertEqual(list_calls['n'], 2)
+
+            rec_daily = build_release.publish_prerelease(
+                repo='j3w1/os', tag='v0.6.631', version='0.6.631', sha=SHA_B, tarball_path=tarball,
+                expected_sha256=t_digest, notes=routine_notes, reconcile_existing=True,
+                enforce_daily_limit=True, list_releases=lambda: today_routine, now=now_fn, api_request=retry_api,
+            )
+            self.assertTrue(rec_daily['reconciled'])
+
+            # Early failures in select-commit and publish-prerelease write linked failure summaries; --reconcile-only CLI output works.
+            repo_dir = root / 'repo'
+            repo_dir.mkdir()
+            _git(repo_dir, 'init', '-b', 'main')
+            (repo_dir / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo_dir, 'add', 'a.txt')
+            _git(repo_dir, 'commit', '-m', 'init')
+            head_sha = _git(repo_dir, 'rev-parse', 'HEAD')
+            sel_summary = root / 'select-fail.md'
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main', 'GITHUB_RUN_ID': '9050'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=build_release.ReleaseError('releases 503')), \
+                 redirect_stderr(io.StringIO()):
+                rc_sel = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo_dir),
+                    '--require-main-ref', '--target-sha', head_sha, '--summary-out', str(sel_summary),
+                ])
+            self.assertEqual(rc_sel, 1)
+            sel_text = sel_summary.read_text(encoding='utf-8')
+            self.assertIn('### Cut stopped', sel_text)
+            self.assertIn('Run: https://github.com/j3w1/os/actions/runs/9050', sel_text)
+
+            notes_file = root / 'notes.md'
+            notes_file.write_text(routine_notes, encoding='utf-8')
+            notes_sha = hashlib.sha256(notes_file.read_bytes()).hexdigest()
+            for label, extra in (
+                ('missing notes', ['--notes-file', str(root / 'missing.md')]),
+                ('digest mismatch', ['--notes-file', str(notes_file), '--expected-notes-sha256', '0' * 64]),
+                ('missing transition', ['--notes-file', str(notes_file), '--expected-notes-sha256', notes_sha,
+                                        '--layout-transition', 'true']),
+            ):
+                pub_summary = root / f'pub-fail-{label.replace(" ", "-")}.md'
+                with self.subTest(pub_early_fail=label), \
+                     patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main', 'GITHUB_RUN_ID': '9051',
+                                             'GITHUB_STEP_SUMMARY': str(pub_summary)}), \
+                     redirect_stderr(io.StringIO()):
+                    rc_pub = build_release.main([
+                        'publish-prerelease', '--repo', 'j3w1/os', '--tag', 'v0.6.631', '--version', '0.6.631',
+                        '--sha', SHA_B, '--archive', str(tarball), '--expected-sha256', t_digest,
+                        '--require-main-ref', *extra,
+                    ])
+                self.assertEqual(rc_pub, 1)
+                pub_text = pub_summary.read_text(encoding='utf-8')
+                self.assertIn('### Cut publish failed', pub_text)
+                self.assertIn('Run: https://github.com/j3w1/os/actions/runs/9051', pub_text)
+
+            gh_out = root / 'gh-out.txt'
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main', 'GITHUB_RUN_ID': '9052'}), \
+                 patch.object(build_release, '_gh_api_request', side_effect=retry_api), \
+                 redirect_stdout(io.StringIO()):
+                rc_rec = build_release.main([
+                    'publish-prerelease', '--repo', 'j3w1/os', '--tag', 'v0.6.631', '--version', '0.6.631',
+                    '--sha', SHA_B, '--archive', str(tarball), '--expected-sha256', t_digest,
+                    '--notes-file', str(notes_file), '--expected-notes-sha256', notes_sha,
+                    '--run-attempt', '2', '--reconcile-only', '--github-output', str(gh_out), '--require-main-ref',
+                ])
+            self.assertEqual(rc_rec, 0)
+            self.assertIn('reconciled=true', gh_out.read_text(encoding='utf-8'))
+
+        preview = build_release.build_cut_preview(
+            repo='j3w1/os', branch='main', latest_tag='v0.6.630', latest_sha=SHA_A, main_head=SHA_B,
+            main_status='success', main_run_url='https://github.com/j3w1/os/actions/runs/1',
+            merged_commits=[(SHA_B, 'Fix')], open_prs=[],
+            cut_run_url='https://github.com/j3w1/os/actions/runs/9002',
+        )
+        self.assertIn('- **Cut run:** https://github.com/j3w1/os/actions/runs/9002', preview)
+        cut_wf = yaml.safe_load((ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8'))
+        on_block = cut_wf.get('on') if 'on' in cut_wf else cut_wf[True]
+        self.assertIn('urgent_reason', on_block['workflow_dispatch']['inputs'])
+        self.assertNotIn('urgent', on_block['workflow_dispatch']['inputs'])
+        reason_desc = on_block['workflow_dispatch']['inputs']['urgent_reason']['description']
+        self.assertIn('stays across Ship', reason_desc)
+        maintain_text = ' '.join((ROOT / 'docs/run/MAINTAIN.md').read_text(encoding='utf-8').split())
+        self.assertIn('1-day artifact retention', maintain_text)
+        self.assertNotIn('until the Ship preservation follow-up lands', maintain_text)
+        prev_step = next(s for s in cut_wf['jobs']['resolve']['steps'] if 'cut-preview' in s.get('run', ''))
+        self.assertEqual(prev_step['env']['GITHUB_RUN_ID'], '${{ github.run_id }}')
+        sel = next(s for s in cut_wf['jobs']['resolve']['steps'] if s.get('id') == 'select')
+        self.assertEqual(sel['env']['GITHUB_EVENT_NAME'], '${{ github.event_name }}')
+        self.assertEqual(sel['env']['GITHUB_RUN_ID'], '${{ github.run_id }}')
+        self.assertEqual(sel['env']['OS_URGENT_REASON'], '${{ inputs.urgent_reason }}')
+        self.assertEqual(next(s for s in cut_wf['jobs']['build']['steps'] if s.get('id') == 'notes')['env']['OS_URGENT_REASON'],
+                         '${{ inputs.urgent_reason }}')
+        self.assertIn('already_released_today', cut_wf['jobs']['gate']['if'])
+        pub_steps = cut_wf['jobs']['publish']['steps']
+        rec_idx, rec_step = next((i, s) for i, s in enumerate(pub_steps) if s.get('id') == 'reconcile')
+        att_idx, att_step = next((i, s) for i, s in enumerate(pub_steps)
+                                 if s.get('uses', '').startswith('actions/attest-build-provenance@'))
+        pub_idx, pub_step = next((i, s) for i, s in enumerate(pub_steps)
+                                 if s.get('name', '').startswith('Reserve tag'))
+        self.assertLess(rec_idx, att_idx)
+        self.assertLess(att_idx, pub_idx)
+        self.assertIn("github.run_attempt != '1'", rec_step['if'])
+        self.assertIn('--reconcile-only', rec_step['run'])
+        self.assertIn("steps.reconcile.outputs.reconciled != 'true'", att_step['if'])
+        self.assertIn("steps.reconcile.outputs.reconciled != 'true'", pub_step['if'])
+        self.assertEqual(pub_step['env']['GITHUB_EVENT_NAME'], '${{ github.event_name }}')
+        self.assertEqual(pub_step['env']['GITHUB_RUN_ID'], '${{ github.run_id }}')
+        self.assertEqual(pub_step['env']['GITHUB_RUN_ATTEMPT'], '${{ github.run_attempt }}')
+        self.assertIn('--run-attempt "$GITHUB_RUN_ATTEMPT"', pub_step['run'])
+
+
 if __name__ == '__main__':
     unittest.main()
