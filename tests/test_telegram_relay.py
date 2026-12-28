@@ -32,9 +32,11 @@ import urllib.error
 import urllib.parse
 from unittest.mock import Mock, patch
 
+import om_settings
 import om_telegram_relay as r
 from fake_telegram import Clock, FakeTelegram, render
 
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
 BOT_ID = 123456789
 OWNER = 1000000001
 STRANGER = 2000000002
@@ -146,13 +148,18 @@ PROC_HEADER = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->whe
 
 def director_body(words, mid):
     """The Director handover body: j3w1's words plus the Telegram message ID line used for the threaded answer."""
-    return (f"{words}\nIf this touches an open Analyst plan, forward j3w1's words to it first."
+    return (f"{words}\nIf this touches an open Analyst plan, forward {OWNER_NAME}'s words to it first."
             f"\nTelegram message ID: {mid}. Answer in this chat with: "
             f"omctl tasks result tg-{mid} 'TEXT' --reply-to {mid} --chat")
 
 
 class RelayCase(unittest.TestCase):
     real_afk_observations = False
+
+    def configure_workboard(self):
+        host = 'board.example.test'
+        self.enterContext(patch.object(support.c, 'VIEWER_NAME', host))
+        self.enterContext(patch.multiple(r, VIEWER_NAME=host, WORKBOARD=f'https://{host}/'))
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -4945,7 +4952,7 @@ class AuthCase(RelayCase):
         """One auth.request; each request comes from its own controller key unless a test names one, so only the
         rate-limit test meets the limits."""
         req = {'v': 1, 'op': 'auth.request', 'request_id': request_id, 'kind': kind, 'task_label': 'the CI fix',
-               'service_label': 'GitHub', 'account_label': 'j3w1', 'expires_in_s': 300}
+               'service_label': 'GitHub', 'account_label': support.c.GITHUB_USER, 'expires_in_s': 300}
         req.update(extra)
         return (relay or self.relay).browser_request(req, peer or {'uid': 0, 'key': 'k-' + request_id})
 
@@ -4969,7 +4976,7 @@ class AuthCase(RelayCase):
         (ce2:auth:a|d), and, with `record`, its pending request in auth.json, which a restart loads."""
         nonce = 'a' * 22
         reply = self.relay.control_request({'v': 1, 'op': 'notice.send', 'text_html': r.RETIRED_APPROVAL_TEXT.format(
-            task='the CI fix', service='GitHub', account='j3w1')})
+            task='the CI fix', service='GitHub', account=support.c.GITHUB_USER)})
         msg = self.fake.messages[(OWNER, reply['message_id'])]
         msg['reply_markup'] = {'inline_keyboard': [[{'text': 'Approve', 'callback_data': r.AUTH_PREFIX + 'a:' + nonce},
                                                     {'text': 'Decline', 'callback_data': r.AUTH_PREFIX + 'd:' + nonce}]]}
@@ -4978,7 +4985,7 @@ class AuthCase(RelayCase):
             doc = json.loads((self.state / 'auth.json').read_text()) if (self.state / 'auth.json').exists() else {}
             doc.setdefault('requests', {})['controller:' + request_id] = {
                 'request_id': request_id, 'consumer': 'controller', 'kind': 'approval', 'prompt': msg['message_id'],
-                'labels': {'task': 'the CI fix', 'service': 'GitHub', 'account': 'j3w1'}, 'thread': None,
+                'labels': {'task': 'the CI fix', 'service': 'GitHub', 'account': support.c.GITHUB_USER}, 'thread': None,
                 'nonce': nonce, 'state': 'pending', 'created': now, 'expires': now + 300, 'peer': 'k-' + request_id,
                 'update_id': None, 'reply': None, 'decision': None, 'outcome': None, 'closed': False, 'sent': msg['date']}
             self.relay.stop()
@@ -5027,7 +5034,7 @@ class InterceptTests(AuthCase):
         self.assertIsNone(self.ingress(update_id=update['update_id']), 'no ingress record, so no digest of the code')
         self.assertIn((OWNER, update['message']['message_id']), self.fake.deleted, 'the reply is deleted')
         closed = self.fake.messages[(OWNER, prompt['message_id'])]
-        self.assertEqual(closed['text'], 'OM Browser has your code for j3w1. OS deleted your reply.')
+        self.assertEqual(closed['text'], f'OM Browser has your code for {support.c.GITHUB_USER}. OS deleted your reply.')
         self.assertEqual(closed['reply_markup'], {'inline_keyboard': []})
         self.assertEqual(self.status(), {'ok': True, 'state': 'consumed'})
         record = json.loads((self.state / 'auth.json').read_text())['requests']['controller:login-1']
@@ -5238,7 +5245,7 @@ class InterceptTests(AuthCase):
         self.assertEqual(self.controller.requests, [])
         question = self.held_question()
         rows = question['reply_markup']['inline_keyboard']
-        self.assertEqual([row[0]['text'] for row in rows], ['Use as the code for j3w1', 'Send to Hermes'])
+        self.assertEqual([row[0]['text'] for row in rows], [f'Use as the code for {support.c.GITHUB_USER}', 'Send to Hermes'])
         self.tap(question, data=rows[0][0]['callback_data'])
         self.assertEqual(self.controller.requests[0]['value'], '654321')
         self.assertEqual(self.controller.requests[0]['update_id'], update['update_id'])
@@ -5624,13 +5631,14 @@ class HumanTests(AuthCase):
                 prompt = self.prompt(self.ask('h-' + factor, kind='human', factor=factor, task_label='the <b>CI</b> fix'))
                 if factor == 'device_approval':
                     self.assertIn('Device approval for GitHub', prompt['text'])
-                    self.assertIn('Account: j3w1', prompt['text'])
+                    self.assertIn(f'Account: {support.c.GITHUB_USER}', prompt['text'])
                     self.assertIn('No match number could be read from the page.', prompt['text'])
                     self.assertIn('Page prompt could not be read.', prompt['text'])
                     self.assertIn('This card expires in 300 seconds.', prompt['text'])
                     self.assertEqual([b['text'] for row in prompt['reply_markup']['inline_keyboard'] for b in row],
                                      ['Approved', 'No prompt arrived', 'Number differs', 'Another way'])
-                    self.assertNotIn('viewer', prompt['text'].lower())
+                    non_account = '\n'.join(line for line in prompt['text'].splitlines() if not line.startswith('Account: '))
+                    self.assertNotIn('viewer', non_account.lower())
                     self.assertNotIn('OM Browser', prompt['text'])
                 else:
                     self.assertEqual(prompt['text'], 'To help you with the <b>CI</b> fix, GitHub needs a sign-in step '
@@ -5667,7 +5675,7 @@ class HumanTests(AuthCase):
                 self.assertEqual(self.answers()[-1], said)
                 closed = self.fake.messages[(OWNER, prompt['message_id'])]
                 self.assertEqual(closed['reply_markup'], {'inline_keyboard': []})
-                self.assertIn('checks the sign-in again' if decision == 'approve' else 'Cancelled for j3w1', closed['text'])
+                self.assertIn('checks the sign-in again' if decision == 'approve' else f'Cancelled for {support.c.GITHUB_USER}', closed['text'])
                 self.tap(prompt, data=buttons[0])
                 self.assertEqual(self.answers()[-1], 'This request is no longer open.')
         self.assertEqual(len(self.controller.requests), 2)
@@ -6087,14 +6095,16 @@ class DeviceApprovalCardTests(AuthCase):
         self.assertEqual(self.fake.called('sendMessage'), [])
 
     def test_the_page_number_prompt_account_and_expiry_are_visible_without_a_viewer_link(self):
+        self.configure_workboard()
         prompt = self.prompt(self.ask(kind='human', factor='device_approval', challenge=self.CHALLENGE))
         sent = self.fake.called('sendMessage')[-1].fields
         self.assertIn('<b>15</b>', sent['text'])
-        for text in ('GitHub', 'Account: j3w1', self.CHALLENGE['prompt'], 'Samsung phone',
+        for text in ('GitHub', f'Account: {support.c.GITHUB_USER}', self.CHALLENGE['prompt'], 'Samsung phone',
                      'Expires in 2 minutes', 'This card expires in 300 seconds.'):
             self.assertIn(text, prompt['text'])
-        self.assertNotIn('viewer', prompt['text'].lower())
-        self.assertNotIn('dev.example.com', prompt['text'])
+        non_account = '\n'.join(line for line in prompt['text'].splitlines() if not line.startswith('Account: '))
+        self.assertNotIn('viewer', non_account.lower())
+        self.assertNotIn(support.c.VIEWER_NAME, prompt['text'])
         self.assertNotIn('OM Browser', prompt['text'])
         self.assertNotIn('has_protected_content', prompt)
         buttons = [b['text'] for row in prompt['reply_markup']['inline_keyboard'] for b in row]
@@ -6166,7 +6176,8 @@ class DeviceApprovalCardTests(AuthCase):
         peer = {'uid': 0, 'key': 'main-device', 'instance': r.instances.MAIN.name}
         prompt = self.prompt(self.ask(kind='human', factor='device_approval', challenge=self.CHALLENGE, peer=peer))
         self.assertIn('Source: OS', prompt['text'])
-        self.assertNotIn('viewer', prompt['text'].lower())
+        non_account = '\n'.join(line for line in prompt['text'].splitlines() if not line.startswith('Account: '))
+        self.assertNotIn('viewer', non_account.lower())
         self.assertNotIn('Take over', prompt['text'])
 
 
@@ -6445,7 +6456,7 @@ class InputTests(AuthCase):
 
     def input_request(self, op='op-0123456789ab', **extra):
         req = {'v': 1, 'op': 'input.request', 'request_id': op, 'field_label': 'password',
-               'account_label': '/personal/github/j3w1/', 'service_label': 'github', 'expires_in_s': 600, **extra}
+               'account_label': f'/personal/github/{support.c.GITHUB_USER}/', 'service_label': 'github', 'expires_in_s': 600, **extra}
         return self.relay.control_request(req)
 
     def test_the_reply_reaches_admission_only_as_a_sealed_file_and_the_prompt_says_the_outcome(self):
@@ -6464,7 +6475,7 @@ class InputTests(AuthCase):
         [passed] = self.admission.received[-1]
         self.assertEqual((passed['kind'], passed['data'], passed['sealed']), ('file', b'  S3cret pass ', True))
         self.assertEqual(self.fake.messages[(OWNER, prompt['message_id'])]['text'],
-                         'Saved for /personal/github/j3w1/ in the Password Manager. OS deleted your reply.')
+                         f'Saved for /personal/github/{support.c.GITHUB_USER}/ in the Password Manager. OS deleted your reply.')
         self.assertIn((OWNER, update['message']['message_id']), self.fake.deleted)
         self.assert_nothing_for_hermes()
         self.assert_no_trace('S3cret pass')
@@ -6504,13 +6515,13 @@ class InputTests(AuthCase):
         self.assertFalse([req for req in self.admission.requests if req['op'] == 'pm.input.deliver'])
 
     def test_any_plain_text_is_held_from_hermes_while_a_password_is_asked_for(self):
-        self.prompt(self.input_request())
+        self.prompt(self.input_request(account_label='/personal/github/fixture/'))
         self.fake.message(OWNER, 'correct horse battery staple')
         self.relay.poll_once()
         self.assert_nothing_for_hermes()
         question = self.held_question()
         self.assertEqual(question['reply_markup']['inline_keyboard'][0][0]['text'],
-                         'Use as the password for /personal/github/j3w1/')
+                         'Use as the password for /personal/github/fixture/')
 
     held_question = InterceptTests.held_question
 
@@ -6530,7 +6541,7 @@ class LostPromptTests(AuthCase):
     The prompt is never sent again on its own."""
 
     INPUT = {'v': 1, 'op': 'input.request', 'request_id': 'op-0123456789ab', 'field_label': 'password',
-             'account_label': '/personal/github/j3w1/', 'service_label': 'github', 'expires_in_s': 600}
+             'account_label': f'/personal/github/{support.c.GITHUB_USER}/', 'service_label': 'github', 'expires_in_s': 600}
 
     def send_prompt(self, then):
         """Telegram stores each CE prompt; then(params) runs before the relay sees the answer, and may raise."""
@@ -11572,14 +11583,15 @@ class CardStyleTests(RelayCase):
         from om_owner_requests import workboard_card_slug
         from fake_telegram import render
 
-        self.assertEqual(r.WORKBOARD, 'https://dev.example.com/')
-        link = r.telegram_link('https://dev.example.com/#row=fixture%23493', 'fixture#493 on the Workboard')
+        self.assertEqual(r.WORKBOARD, f'https://{support.c.VIEWER_NAME}/' if support.c.VIEWER_NAME else '')
+        self.configure_workboard()
+        link = r.telegram_link(f'https://{support.c.VIEWER_NAME}/#row=fixture%23493', 'fixture#493 on the Workboard')
         self.assertEqual(self.relay._owner_row_link(self.row()), link)
         # Real owner cards with a validated request id link directly to /steps/<card-slug>.
         ident = 'oq-' + '1' * 24
         self.assertEqual(
             self.relay._owner_row_link({**self.row(), 'id': ident}),
-            r.telegram_link('https://dev.example.com/steps/' + workboard_card_slug(ident),
+            r.telegram_link(f'https://{support.c.VIEWER_NAME}/steps/' + workboard_card_slug(ident),
                             'fixture#493 on the Workboard'),
         )
         # Recovery admin special case keeps its Agent Map link even when an id is present.
@@ -11588,12 +11600,12 @@ class CardStyleTests(RelayCase):
                 'id': ident,
                 'thread': {'project': 'os', 'task': 'Recovery', 'route': 'admin'},
             }),
-            r.telegram_link('https://dev.example.com/agents', 'Post-boot seat report (Agent Map)'),
+            r.telegram_link(f'https://{support.c.VIEWER_NAME}/agents', 'Post-boot seat report (Agent Map)'),
         )
         self.assertEqual(self.relay._owner_row_link({'thread': {'project': 'fixture', 'task': 'review'}}),
-                         r.telegram_link('https://dev.example.com/steps', 'Open the Workboard'))
+                         r.telegram_link(f'https://{support.c.VIEWER_NAME}/steps', 'Open the Workboard'))
         self.assertEqual(self.relay._owner_row_link({'thread': {'project': 'fixture', 'task': 'review'}}, label='Workboard'),
-                         r.telegram_link('https://dev.example.com/steps', 'Workboard'))
+                         r.telegram_link(f'https://{support.c.VIEWER_NAME}/steps', 'Workboard'))
         for name, card in self.cards():
             visible = render(card, 'HTML')[0]
             with self.subTest(card=name):
@@ -11684,13 +11696,14 @@ class CardStyleTests(RelayCase):
         self.assertIn('Use the <b>original question card</b> above to answer.', self.relay._owner_text(row, reply_hint=False))
 
     def test_8_om_work_links_to_canonical_workboard_root(self):
+        self.configure_workboard()
         before = len(self.fake.called('sendMessage'))
         self.fake.command(OWNER, '/os_work')
         self.relay.poll_once()
         [sent] = self.fake.called('sendMessage')[before:]
-        self.assertIn('href="https://dev.example.com/"', sent.fields['text'])
-        self.assertNotIn('https://dev.example.com/om', sent.fields['text'])
-        self.assertNotIn('https://dev.example.com/work', sent.fields['text'])
+        self.assertIn(f'href="https://{support.c.VIEWER_NAME}/"', sent.fields['text'])
+        self.assertNotIn(f'https://{support.c.VIEWER_NAME}/om', sent.fields['text'])
+        self.assertNotIn(f'https://{support.c.VIEWER_NAME}/work', sent.fields['text'])
 
 
 class TelegramRenderingTests(RelayCase):
@@ -13033,6 +13046,9 @@ class OwnerRequestTests(RelayCase):
 
         import om_monitor as mon
 
+        settings = om_settings.core_snapshot()
+        gateway = dict(settings['gateway'], enabled=True, host='ce-edge', lan='192.0.2.63')
+        self.enterContext(patch.object(om_settings, 'core_snapshot', return_value=dict(settings, gateway=gateway)))
         self.clock.now = datetime(2026, 11, 28, 17, 14, tzinfo=timezone.utc).timestamp()
         control = Mock(wraps=self.relay.control_request)
         monitor = mon.Monitor(root=self.base / 'monitor', store=self.root_store, relay=control, clock=self.clock)
@@ -13054,8 +13070,8 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
             'ℹ️ Network · Healthy',
             'All monitored checks pass. Unchanged since Sun 01:14. OS checks every 5 minutes.',
-            '✅ forge · Healthy',
-            '✅ ce-edge · Healthy',
+            f'✅ {support.c.DEV_HOST} · Healthy',
+            f"✅ {gateway['host']} · Healthy",
             'Checked Sun 01:14',
         ])
 
@@ -13073,8 +13089,8 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
             'ℹ️ Network · Failing',
             '1 area needs attention. Unchanged since Sun 01:19. OS checks every 5 minutes.',
-            '✅ forge · Healthy',
-            '❌ ce-edge · Failing · nginx service',
+            f'✅ {support.c.DEV_HOST} · Healthy',
+            f"❌ {gateway['host']} · Failing · nginx service",
             'Checked Sun 01:19',
         ])
 
@@ -13372,8 +13388,7 @@ class OwnerRequestTests(RelayCase):
         self.assertIn('CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', unit)
         self.assertNotIn('SupplementaryGroups=', unit)
         self.assertIn('SupplementaryGroups=om-admin om-browser-auth\n', control_unit)
-        import om_settings
-        self.assertIn('SocketGroup=j3w1\n', om_settings.render_unit_template((ROOT / 'kit/templates/om-owner-requests.socket').read_text()))
+        self.assertIn(f'SocketGroup={support.c.OWNER}\n', om_settings.render_unit_template((ROOT / 'kit/templates/om-owner-requests.socket').read_text()))
         self.assertIn('SocketGroup=om-admin\n', (ROOT / 'kit/templates/om-gov-admission.socket').read_text())
         before = len(self.fake.called('sendMessage'))
         active = threading.local()
@@ -14993,7 +15008,7 @@ class OwnerRequestTests(RelayCase):
             'effect': decisions.confirm_row('dev.roles.retire', {'role': 'director'})[1],
             'reason': 'Verify sealed card stays unchanged.',
             'proposer': {'role': 'director', 'project': 'os', 'run': 'run_dir',
-                         'terminal': self.fixtures.HANDLE, 'worktree': '/home/j3w1/dev/os'},
+                         'terminal': self.fixtures.HANDLE, 'worktree': f'{support.c.HOME}/dev/os'},
             'binding': None,
         }
         sealed = self.records.create(
@@ -15037,7 +15052,7 @@ class OwnerRequestTests(RelayCase):
                 'args': {'sha': cand}, 'effect': decisions.confirm_row(decisions.SHIP_CAPABILITY, {'sha': cand})[1],
                 'reason': 'Ship 5.0.3 after release checks.',
                 'proposer': {'role': 'director', 'project': 'os', 'run': 'run_dir',
-                             'terminal': self.fixtures.HANDLE, 'worktree': '/home/j3w1/dev/os'},
+                             'terminal': self.fixtures.HANDLE, 'worktree': f'{support.c.HOME}/dev/os'},
                 'binding': {'repo': decisions.SHIP_REPO, 'candidate': cand, 'base': base},
             }
             row = self.records.create(
@@ -15232,7 +15247,7 @@ class OwnerRequestTests(RelayCase):
             'effect': decisions.confirm_row('dev.roles.retire', args)[1],
             'reason': 'Exercise delayed decline delivery.',
             'proposer': {'role': 'director', 'project': 'os', 'run': 'run_dir',
-                         'terminal': self.fixtures.HANDLE, 'worktree': '/home/j3w1/dev/os'},
+                         'terminal': self.fixtures.HANDLE, 'worktree': f'{support.c.HOME}/dev/os'},
             'binding': None,
         }
         row = self.records.create(
@@ -15444,7 +15459,7 @@ class OwnerRequestTests(RelayCase):
                 'args': {'sha': cand}, 'effect': decisions.confirm_row(decisions.SHIP_CAPABILITY, {'sha': cand})[1],
                 'reason': 'Ship 5.0.3 after release checks.',
                 'proposer': {'role': 'director', 'project': 'os', 'run': 'run_dir',
-                             'terminal': self.fixtures.HANDLE, 'worktree': '/home/j3w1/dev/os'},
+                             'terminal': self.fixtures.HANDLE, 'worktree': f'{support.c.HOME}/dev/os'},
                 'binding': {'repo': decisions.SHIP_REPO, 'candidate': cand, 'base': base},
             }
             row = self.records.create(
@@ -16066,7 +16081,7 @@ class OwnerRequestTests(RelayCase):
         self.relay.poll_once()
         self.relay.tick_owner_requests()
         [mail] = self._owner_mail_bodies()
-        self.assertIn('Other options requested by j3w1', mail)
+        self.assertIn(f'Other options requested by {OWNER_NAME}', mail)
         self.assertIn(f"--append-options {tap['update_id']}", mail)
         self.assertNotIn('Changes requested', mail)
         child = self.records.get(self.q.other_options_tap_id(row['id'], tap['update_id']))
@@ -17324,9 +17339,8 @@ class PrefixMediaHandoverTests(RelayCase):
         root = pathlib.Path(__file__).resolve().parents[1]
         inbox = fam_work.HANDOVER_MEDIA_INBOX
         self.assertEqual(inbox, pathlib.Path('/var/lib/om/admin/telegram-inbox'))
-        import om_settings
         tmpfiles = om_settings.render_unit_template((root / 'kit/templates/om-admin.tmpfiles').read_text())
-        self.assertIn('d /var/lib/om/admin/telegram-inbox 2750 root j3w1 7d\n', tmpfiles)
+        self.assertIn(f'd /var/lib/om/admin/telegram-inbox 2750 root {support.c.OWNER} 7d\n', tmpfiles)
         unit_text = (root / 'kit/templates/om-gov-admission@.service').read_text()
         rw_paths = []
         for line in unit_text.splitlines():
@@ -19146,7 +19160,7 @@ class TelegramTextStandardTests(unittest.TestCase):
         self.assertIn('raw_entity', results.style_warnings('Use &amp;quot;x&amp;quot;.'))
         self.assertIn('raw_entity', results.style_warnings('It couldn&#39;t run.'))
         self.assertIn('the_owner', results.style_warnings('Ask the owner before merging.'))
-        self.assertEqual(results.style_warnings('Ask j3w1 before merging.'), [])
+        self.assertEqual(results.style_warnings(f'Ask {OWNER_NAME} before merging.'), [])
         self.assertEqual(results.style_warnings('A &amp; B &lt;x&gt;'), [])
 
         good_notice = (
@@ -21355,7 +21369,7 @@ class DefaultDirectorRoutingTests(RelayCase):
             ('work details', 'run:run_dir_617', True),
             ('#617', 'run:run_dir_617', True),
             ('T4 check status', 'run:run_dir_617', True),
-            ('j3w1/os#617', 'run:run_dir_617', True),
+            (f'{support.c.GITHUB_USER}/os#617', 'run:run_dir_617', True),
             ('dev-casa: check it', 'run:run_dir_617', True),
             ('Pod: check it', 'run:run_dir_617', True),
             (multiline_long, 'run:run_dir_617', True),
@@ -21445,7 +21459,7 @@ class DefaultDirectorRoutingTests(RelayCase):
                              [('forward', fwd_upd['update_id'], None), ('edit', edit_upd['update_id'], None)])
             self.assertEqual(len(sent_bodies), 2)
             self.assertIn('forwarded from U99999: forwarded text', sent_bodies[0])
-            self.assertIn('j3w1 edited: edited text', sent_bodies[1])
+            self.assertIn(f'{OWNER_NAME} edited: edited text', sent_bodies[1])
             self.assertEqual(self.updates(), [])
 
             # Root-side strict validation checks on results.relay_work(..., default_director=True).
@@ -23606,7 +23620,7 @@ class SimpleBotReplyDirectorTests(RelayCase):
         admin, owner_service, owner_mail, fixtures, admitted, writes, _reads, _receipts = self._full_env()
         records = owner_service.requests
         proposer = {'role': 'director', 'project': 'os', 'run': 'run_dir',
-                    'terminal': fixtures.HANDLE, 'worktree': '/home/j3w1/dev/os'}
+                    'terminal': fixtures.HANDLE, 'worktree': f'{support.c.HOME}/dev/os'}
 
         # 1) dev.reboot confirmation card: open is buttons-only; settled routes fresh text to Director.
         reboot_decision = {
@@ -25122,7 +25136,7 @@ class DirectorRoutingContractTests(RelayCase):
         with self.subTest(shape='edit_known_seat'):
             self.assertEqual(leaked, [], 'known-seat edit must never reach Hermes')
             self.assertEqual([f['--to'] for _, f in got], ['run:run_dev'])
-            self.assertIn('j3w1 edited: check production logs instead', got[0][1]['--body'])
+            self.assertIn(f'{OWNER_NAME} edited: check production logs instead', got[0][1]['--body'])
 
         # 6. Edit with an unknown original defaults to Director with 'j3w1 edited: …' (#676).
         env.active_shape[0] = 'edit_unknown_defaults_director'
@@ -25135,7 +25149,7 @@ class DirectorRoutingContractTests(RelayCase):
         with self.subTest(shape='edit_unknown_defaults_director'):
             self.assertEqual(leaked, [], 'unknown edit must never reach Hermes')
             self.assertEqual([f['--to'] for _, f in got], ['run:run_dir'])
-            self.assertIn('j3w1 edited: updated old note', got[0][1]['--body'])
+            self.assertIn(f'{OWNER_NAME} edited: updated old note', got[0][1]['--body'])
 
         # 7. Edit of a message that answered a card is silently handled: no Run message, no notice, answer immutable (#733).
         env.active_shape[0] = 'edit_card_answer_immutable'
@@ -26134,6 +26148,7 @@ class RecoverRelayTests(RelayCase):
     """Model-free /os_recover relay command and callback boundary tests (#684)."""
 
     def test_om_recover_command_and_callbacks_bypass_hermes_and_open_confirm_card(self):
+        self.configure_workboard()
         import om_admin as adm
         import om_admin_fam_dev as fam_dev
         import om_admin_store as st
@@ -26145,7 +26160,7 @@ class RecoverRelayTests(RelayCase):
         store.init()
         store.update_state(lambda s: s.update(setup={'release': '5.0.148', 'by': 'owner-ssh'}, mode='normal', epoch=1))
         policy = tmp / 'admin.json'
-        policy.write_text(json.dumps({'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 1}}))
+        policy.write_text(json.dumps({'schema_version': 1, 'owner': {'login': support.c.GITHUB_USER, 'github_id': 1}}))
         seat_report = {
             'schema': 'ce-seat-report/v1', 'read_only': True, 'ok': True, 'complete': True,
             'runtime': 'rt-relay-1',
@@ -26209,7 +26224,7 @@ class RecoverRelayTests(RelayCase):
             self.assertEqual([q['op'] for q in admitted], ['relay.recover.open', 'relay.recover.bind'])
             sent = self.fake.called('sendMessage')[-1]
             self.assertLess(sent.fields['text'].index('<b>Seat report</b>'),
-                            sent.fields['text'].index('https://dev.example.com/agents'))
+                            sent.fields['text'].index(f'https://{support.c.VIEWER_NAME}/agents'))
             kb = sent.fields['reply_markup']['inline_keyboard']
             self.assertEqual([row[0]['text'] for row in kb], [
                 '★ Bring back the Director',
@@ -26412,7 +26427,7 @@ class CardReplyEditForward733Tests(RelayCase):
         owner_service, writes = env.owner_service, env.writes
         decision = {
             'type': 'answer', 'objective': 'obj-733', 'project': 'os',
-            'target': {'repository': 'j3w1/os', 'remote': 'origin', 'base': 'main'},
+            'target': {'repository': f'{support.c.GITHUB_USER}/os', 'remote': 'origin', 'base': 'main'},
             'answer': {'question': 'Publish draft?', 'text': 'Draft answer text'},
             'responder': 'lead', 'reason': 'needs approval',
         }
@@ -26446,7 +26461,7 @@ class CardReplyEditForward733Tests(RelayCase):
         owner_service, writes = env.owner_service, env.writes
         decision = {
             'type': 'answer', 'objective': 'obj-733-edit', 'project': 'os',
-            'target': {'repository': 'j3w1/os', 'remote': 'origin', 'base': 'main'},
+            'target': {'repository': f'{support.c.GITHUB_USER}/os', 'remote': 'origin', 'base': 'main'},
             'answer': {'question': 'Publish draft?', 'text': 'Draft answer text'},
             'responder': 'lead', 'reason': 'needs approval',
         }
@@ -26474,7 +26489,7 @@ class CardReplyEditForward733Tests(RelayCase):
         disc_edit = self.fake.edit(disc, text='Actually hold off until staging passes')
         self.relay.poll_once()
         self.assertEqual([f['--to'] for _, f in writes[before_writes:]], ['run:run_dir'])
-        self.assertIn('j3w1 edited: Actually hold off until staging passes', writes[before_writes][1]['--body'])
+        self.assertIn(f'{OWNER_NAME} edited: Actually hold off until staging passes', writes[before_writes][1]['--body'])
         self.assertEqual(self.fake.called('sendMessage')[before_sends:], [])
         saved = owner_service.requests.get(row['id'])
         self.assertEqual((saved['state'], saved['answer']), ('open', None))
@@ -26494,7 +26509,7 @@ class CardReplyEditForward733Tests(RelayCase):
         peer = {'uid': 0, 'key': 'k-code-733'}
         asked = self.relay.browser_request({
             'v': 1, 'op': 'auth.request', 'request_id': 'code-733', 'kind': 'code',
-            'task_label': 'the CI fix', 'service_label': 'GitHub', 'account_label': 'j3w1', 'expires_in_s': 300,
+            'task_label': 'the CI fix', 'service_label': 'GitHub', 'account_label': support.c.GITHUB_USER, 'expires_in_s': 300,
         }, peer)
         self.assertTrue(asked['ok'], asked)
 
@@ -26518,7 +26533,7 @@ class CardReplyEditForward733Tests(RelayCase):
         self.fake.forwarded(OWNER, 'meeting moved to 3pm')
         self.assertEqual(self.relay.poll_once(), 2)
         self.assertEqual([f['--to'] for _, f in writes[before_writes:]], ['run:run_dir', 'run:run_dir'])
-        self.assertIn('j3w1 edited: check staging logs', writes[before_writes][1]['--body'])
+        self.assertIn(f'{OWNER_NAME} edited: check staging logs', writes[before_writes][1]['--body'])
         self.assertIn('forwarded from', writes[before_writes + 1][1]['--body'])
         self.assertIn('meeting moved to 3pm', writes[before_writes + 1][1]['--body'])
         self.assertEqual(self.hermes_took(rounds=2), [])
@@ -26547,7 +26562,7 @@ class CardReplyEditForward733Tests(RelayCase):
         disc_edit = self.fake.edit(disc, text='Why Local instead of Staging?')
         self.relay.poll_once()
         self.assertEqual([f['--to'] for _, f in writes[before_writes:]], ['run:run_dir'])
-        self.assertIn('j3w1 edited: Why Local instead of Staging?', writes[before_writes][1]['--body'])
+        self.assertIn(f'{OWNER_NAME} edited: Why Local instead of Staging?', writes[before_writes][1]['--body'])
         self.assertEqual(self.fake.called('sendMessage')[before_sends:], [])
         self.assertEqual((owner_service.requests.get(row['id'])['state'], owner_service.requests.get(row['id'])['answer']),
                          ('open', None))
@@ -26603,7 +26618,7 @@ class CardReplyEditForward733Tests(RelayCase):
         edit_known = self.fake.edit(orig, text='meta: check production logs instead')
         self.relay.poll_once()
         self.assertEqual([f['--to'] for _, f in writes[before:]], ['run:run_dev'])
-        self.assertIn('j3w1 edited: meta: check production logs instead', writes[before][1]['--body'])
+        self.assertIn(f'{OWNER_NAME} edited: meta: check production logs instead', writes[before][1]['--body'])
         # Replay never sends twice.
         self.fake.redeliver(edit_known)
         self.relay.poll_once()
@@ -26615,7 +26630,7 @@ class CardReplyEditForward733Tests(RelayCase):
         self.fake.message(OWNER, 'dev: orphan edit', kind='edited_message')
         self.relay.poll_once()
         self.assertEqual([f['--to'] for _, f in writes[before:]], ['run:run_dir'])
-        self.assertIn('j3w1 edited: dev: orphan edit', writes[before][1]['--body'])
+        self.assertIn(f'{OWNER_NAME} edited: dev: orphan edit', writes[before][1]['--body'])
 
         # Forward naming a lead or command goes once to Director with source label, never executes command.
         for origin, label, text in (
@@ -26892,7 +26907,7 @@ class CardReplyEditForward733Tests(RelayCase):
         peer = {'uid': 0, 'key': 'k-code-guard-733'}
         asked = self.relay.browser_request({
             'v': 1, 'op': 'auth.request', 'request_id': 'code-guard-733', 'kind': 'code',
-            'task_label': 'the CI fix', 'service_label': 'GitHub', 'account_label': 'j3w1', 'expires_in_s': 300,
+            'task_label': 'the CI fix', 'service_label': 'GitHub', 'account_label': support.c.GITHUB_USER, 'expires_in_s': 300,
         }, peer)
         self.assertTrue(asked['ok'], asked)
         before_writes = len(writes)

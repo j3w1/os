@@ -33,7 +33,7 @@ KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + byt
 OTHER_KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(1, 33))).decode()
 CLIENT_KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(2, 34))).decode()
 ADDRESS = '198.51.100.50'
-OWNER = {'login': c.OWNER, 'github_id': 4242}
+OWNER = {'login': c.GITHUB_USER, 'github_id': 4242}
 GATEWAY_USER = 'gateway_client' if c.OWNER != 'gateway_client' else 'gateway_edge'
 FAKE_GH = 'gho_' + 'S' * 36
 ITEMS = ('owner', 'edge', 'github-native', 'gateway-key')
@@ -107,7 +107,7 @@ class DeriveOwnerTests(unittest.TestCase):
     """The owner as GitHub knows them, from GitHub's answer for the owner's own gh login (GET /user)."""
 
     def setUp(self):
-        self.seen, self.handlers, self.answer = [], [], (200, {'login': c.OWNER, 'id': 4242})
+        self.seen, self.handlers, self.answer = [], [], (200, {'login': c.GITHUB_USER, 'id': 4242})
         for p in (patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch.object(cred, 'open_owned', side_effect=self.hosts),
                   patch.object(urllib.request, 'build_opener', side_effect=self.opener)):
@@ -119,8 +119,8 @@ class DeriveOwnerTests(unittest.TestCase):
         self.assertEqual(path, setup.GH_HOSTS)
         if self.hosts_error:
             raise self.hosts_error
-        return (f'github.com:\n    users:\n        {c.OWNER}:\n            oauth_token: ' + FAKE_GH + '\n    git_protocol: https\n'
-                '    oauth_token: ' + FAKE_GH + f'\n    user: {c.OWNER}\n').encode()
+        return (f'github.com:\n    users:\n        {c.GITHUB_USER}:\n            oauth_token: ' + FAKE_GH + '\n    git_protocol: https\n'
+                '    oauth_token: ' + FAKE_GH + f'\n    user: {c.GITHUB_USER}\n').encode()
 
     def opener(self, *handlers):
         self.handlers.append(handlers)
@@ -132,11 +132,11 @@ class DeriveOwnerTests(unittest.TestCase):
         return Mock(open=open_)
 
     def test_the_owner_is_githubs_answer_for_the_gh_login_and_only_the_kits_owner(self):
-        self.assertEqual(setup.derive_owner(), {'login': c.OWNER, 'github_id': 4242})
+        self.assertEqual(setup.derive_owner(), {'login': c.GITHUB_USER, 'github_id': 4242})
         self.assertEqual(self.seen, [('GET', 'https://api.github.com/user', 'Bearer ' + FAKE_GH)])
-        for answer, words in (((200, {'login': f'{c.OWNER}-bot', 'id': 99}), f'not {c.OWNER}'),
-                              ((200, {'login': c.OWNER, 'id': '4242'}), 'HTTP 200'),
-                              ((200, {'login': c.OWNER}), 'HTTP 200'),
+        for answer, words in (((200, {'login': f'{c.GITHUB_USER}-bot', 'id': 99}), f'not {c.GITHUB_USER}'),
+                              ((200, {'login': c.GITHUB_USER, 'id': '4242'}), 'HTTP 200'),
+                              ((200, {'login': c.GITHUB_USER}), 'HTTP 200'),
                               ((401, {'message': 'Bad credentials'}), 'HTTP 401')):
             with self.subTest(answer):
                 self.answer = answer
@@ -310,7 +310,7 @@ class PlanApplyTests(Home):
         self.assertEqual(len(self.written), 1)
 
     def test_an_accepted_owner_is_kept_and_another_account_is_a_trust_change(self):
-        accepted = {'schema_version': 1, 'owner': {'login': c.OWNER, 'github_id': 1111}}
+        accepted = {'schema_version': 1, 'owner': {'login': c.GITHUB_USER, 'github_id': 1111}}
         self.policy.write_text(json.dumps(accepted))
         self.assertEqual(self.states()['owner'], 'kept')
         text = setup.render(setup.plan(self.registered))

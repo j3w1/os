@@ -3266,6 +3266,7 @@ class LayoutTransitionTrialTests(unittest.TestCase):
             tarball.write_bytes(b'arc')
             notes_sha = hashlib.sha256(notes_out.read_bytes()).hexdigest()
             with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, 'verify_archive', return_value={}), \
                  patch.object(build_release, 'publish_prerelease', return_value={'ok': True}) as pub:
                 rc_pub = build_release.main([
                     'publish-prerelease', '--repo', 'j3w1/os', '--tag', 'v0.6.636', '--version', '0.6.636',

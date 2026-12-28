@@ -1282,10 +1282,6 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
                 or scope or a.missing or a.only or a.activate or a.json
                 or not (a.no_pull and a.commit and a.yes)):
             raise Refused('Use the installed sudo omctl host update apply --no-pull --commit COMMIT --yes --detach.')
-        from om_release_jobs import start, sudo_lead_run
-        job = start('install', a.commit, sudo_lead_run(), retry=a.resume_job)
-        print(json.dumps(job, indent=2))
-        return 0 if job['ok'] else 1
     if a.activate and ORCA not in scope:
         raise Refused('--activate only pre-answers the DRAINED that the Orca part needs. A release apply '
                       'and --system never restart Orca; add --orca or --all, or activate staged policy '
@@ -1305,6 +1301,17 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
     if a.action == 'apply' and role == 'dev':
         import om_hold
         om_hold.assert_no_hold('host.update.apply')
+        # The release host gate runs om_install.settings_preflight() before
+        # checking the hostname. Even staging and detached dispatch need it.
+        from om_core import DEV_HOST
+        from om_release import require_host
+        require_host(DEV_HOST)
+
+    if a.detach:
+        from om_release_jobs import start, sudo_lead_run
+        job = start('install', a.commit, sudo_lead_run(), retry=a.resume_job)
+        print(json.dumps(job, indent=2))
+        return 0 if job['ok'] else 1
 
     if a.only:
         # Named tools only, with the installed release's own installers (or Hermes's protected copy of that
@@ -1351,8 +1358,6 @@ def update_main(argv=None, here: pathlib.Path | None = None) -> int:
             text = om_machine_update.render_only_plan(root, role, a.only)
             print(text)
             return 1 if text.startswith('Cannot look up') else 0
-        from om_core import DEV_HOST, require_host
-        require_host(DEV_HOST)
         if root != INSTALLED and record.get('origin') == 'github-release':
             import om_release
             with om_release.transaction_lock(role):

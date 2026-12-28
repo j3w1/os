@@ -16,12 +16,14 @@ import support
 import om_admin_store as st
 import om_core as c
 import om_owner_requests as q
+import om_settings
 
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
 OWNER = 1000000001
 NOW = 1792238400
 HANDLE = 'term_test-native'
 INCARNATION = 'native-incarnation-1'
-SENDER = {'handle': HANDLE, 'incarnationId': INCARNATION, 'worktreePath': '/home/j3w1/worktrees/fixture/task',
+SENDER = {'handle': HANDLE, 'incarnationId': INCARNATION, 'worktreePath': f'{c.HOME}/worktrees/fixture/task',
           'tabId': 'native-tab', 'leafId': 'native-leaf', 'executionHostId': 'local', 'agentIdentity': 'codex'}
 WHO = {'kind': 'orca-question', 'peer': 'orca-question', 'handle': HANDLE, 'pane': 'native-tab:native-leaf'}
 ATTRIBUTION = {'handle': HANDLE, 'pane': 'native-tab:native-leaf'}
@@ -158,7 +160,7 @@ class RequestCase(unittest.TestCase):
             'args': {'sha': candidate}, 'effect': decisions.confirm_row(decisions.SHIP_CAPABILITY, {'sha': candidate})[1],
             'reason': 'Ship release after verification.',
             'proposer': {**director, 'run': 'run_dir', 'terminal': HANDLE,
-                         'worktree': '/home/j3w1/dev/os'},
+                         'worktree': f'{c.HOME}/dev/os'},
             'binding': {'repo': decisions.SHIP_REPO, 'candidate': candidate, 'base': 'b' * 40},
         }
         ship = self.card(self.requests.create(
@@ -210,7 +212,7 @@ class RequestCase(unittest.TestCase):
         self.assertEqual(peer.checked, 1)
 
     def test_director_card_keeps_exact_verified_multiline_words(self):
-        words = 'First line from j3w1.\n  Indented  second line.'
+        words = f'First line from {OWNER_NAME}.\n  Indented  second line.'
         result = q.director_card_sources([], [
             {'kind': 'message', 'forwarded': False, 'via_bot': False, 'date': NOW,
              'update_id': 213, 'owner_words': words},
@@ -1617,7 +1619,7 @@ class RequestCase(unittest.TestCase):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'admin', 'show', 'op-0123456789ab']), 0)
         steps = {s['id']: s for s in board.Board(self.store, clock=lambda: self.now).read()['steps']}
         self.assertEqual((steps['step-ok']['status'], steps['step-ok']['closed_by'], steps['step-ok']['note']),
-                         ('done', 'j3w1', 'omctl host admin exited with status 0 at 20:00.'))
+                         ('done', OWNER_NAME, 'omctl host admin exited with status 0 at 20:00.'))
         self.assertEqual(board._page_step(steps['step-ok'])['notes'], 'omctl host admin exited with status 0 at 20:00.')
         self.assertEqual((steps['step-other']['status'], steps['step-other']['note']), ('open', ''))
         self.assertEqual((steps['step-instr']['status'], steps['step-instr']['note']), ('open', ''))
@@ -1789,7 +1791,7 @@ class RequestCase(unittest.TestCase):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'update', 'apply']), 0)
         steps = {s['id']: s for s in board.Board(self.store, clock=lambda: self.now).read()['steps']}
         self.assertEqual((steps['multi-step']['status'], steps['multi-step']['closed_by'], steps['multi-step']['note']),
-                         ('done', 'j3w1', 'omctl host update apply exited with status 0 at 20:00.'))
+                         ('done', OWNER_NAME, 'omctl host update apply exited with status 0 at 20:00.'))
 
         # Ambiguous match across two open steps leaves both open and unchanged.
         with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),
@@ -2156,7 +2158,7 @@ class RequestCase(unittest.TestCase):
 
     def test_N2_proved_identity_change_before_send_is_superseded_not_unknown(self):
         for field, value in (('handle', 'term_replacement'), ('incarnationId', 'replacement'),
-                             ('worktreePath', '/home/j3w1/worktrees/fixture/other'),
+                             ('worktreePath', f'{c.HOME}/worktrees/fixture/other'),
                              ('executionHostId', 'remote'), ('agentIdentity', 'claude')):
             with self.subTest(field=field):
                 row = self.card(self.create('identity-' + field))
@@ -2324,7 +2326,7 @@ class RequestCase(unittest.TestCase):
                 'args': {'sha': cand}, 'effect': decisions.confirm_row(decisions.SHIP_CAPABILITY, {'sha': cand})[1],
                 'reason': 'Ship release after verification.',
                 'proposer': {'role': 'director', 'project': 'os', 'run': 'run_dir',
-                             'terminal': SENDER['handle'], 'worktree': '/home/j3w1/dev/os'},
+                             'terminal': SENDER['handle'], 'worktree': f'{c.HOME}/dev/os'},
                 'binding': {'repo': decisions.SHIP_REPO, 'candidate': cand, 'base': base},
             }
             row = self.requests.create(
@@ -2385,7 +2387,7 @@ class RequestCase(unittest.TestCase):
             'args': {'sha': cand}, 'effect': decisions.confirm_row(decisions.SHIP_CAPABILITY, {'sha': cand})[1],
             'reason': 'Ship release edit guard.',
             'proposer': {'role': 'director', 'project': 'os', 'run': 'run_dir',
-                         'terminal': SENDER['handle'], 'worktree': '/home/j3w1/dev/os'},
+                         'terminal': SENDER['handle'], 'worktree': f'{c.HOME}/dev/os'},
             'binding': {'repo': decisions.SHIP_REPO, 'candidate': cand, 'base': base},
         }
         ship = self.card(self.requests.create(
@@ -2427,7 +2429,7 @@ class RequestCase(unittest.TestCase):
         self.answer(row)
         self.native.stage = 'input_accepted'
         self.service.deliver(row['id'])
-        for key, value in (('incarnationId', 'replacement'), ('worktreePath', '/home/j3w1/worktrees/fixture/other'),
+        for key, value in (('incarnationId', 'replacement'), ('worktreePath', f'{c.HOME}/worktrees/fixture/other'),
                            ('executionHostId', 'remote'), ('agentIdentity', 'claude')):
             self.native.sender = dict(SENDER, tabId='moved', leafId='moved', **{key: value})
             with self.subTest(key=key), self.assertRaises(q.Refused):
@@ -2968,7 +2970,7 @@ class RequestCase(unittest.TestCase):
         self.assertEqual(settled['state'], 'delivered')
         retry_id = saved['delivery']['retry_id']
         self.assertEqual(settled['delivery']['receipt']['request_id'], retry_id)
-        self.assertIn('j3w1 tapped Other options', self.native.bodies[retry_id])
+        self.assertIn(f'{OWNER_NAME} tapped Other options', self.native.bodies[retry_id])
         self.assertEqual(sum(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls), 1)
         self.assertEqual(restarted.other_options_delivery(parent['id'], **binding, tap_update_id=190), settled)
         self.assertEqual(restarted.get(parent['id']), answered)
@@ -3029,7 +3031,7 @@ class RequestCase(unittest.TestCase):
             'args': {'sha': cand}, 'effect': decisions.confirm_row(decisions.SHIP_CAPABILITY, {'sha': cand})[1],
             'reason': 'Ship release guard.',
             'proposer': {'role': 'director', 'project': 'os', 'run': 'run_dir',
-                         'terminal': SENDER['handle'], 'worktree': '/home/j3w1/dev/os'},
+                         'terminal': SENDER['handle'], 'worktree': f'{c.HOME}/dev/os'},
             'binding': {'repo': decisions.SHIP_REPO, 'candidate': cand, 'base': base},
         }
         ship = self.card(self.requests.create(
@@ -3959,7 +3961,7 @@ class OwnerQuestionTypedPartsTests(unittest.TestCase):
 
         # Older cards still project their recorded parts. New shell requests belong on the Workboard.
         command_part = {'kind': 'command', 'where': 'on dev, in your own SSH shell',
-                        'text': 'git -C /home/j3w1/dev/os status --short'}
+                        'text': f'git -C {c.HOME}/dev/os status --short'}
         with self.assertRaisesRegex(q.Refused, 'Workboard owner step'):
             self.service.internal({
                 'v': 1, 'op': 'owner.ask', 'reference': 'repo-path-cmd',
@@ -3969,7 +3971,7 @@ class OwnerQuestionTypedPartsTests(unittest.TestCase):
             }, WHO, Peer())
         repo_sent = dict(sent, parts=[command_part])
         repo_sent['source'] = dict(repo_sent['source'], observed=dict(
-            repo_sent['source'].get('observed', {}), worktreePath='/home/j3w1/dev/os'))
+            repo_sent['source'].get('observed', {}), worktreePath=f'{c.HOME}/dev/os'))
         repo_facts = om_status._live_owner_card(repo_sent, 1, self.now + 1)
         self.assertEqual(repo_facts['parts'], [command_part])
 
@@ -4021,7 +4023,7 @@ class OwnerQuestionTypedPartsTests(unittest.TestCase):
             {'kind': 'instruction', 'text': 'Check status at https://example.com/a%20b?x=1&amp;y=2 first.'},
             {'kind': 'instruction', 'text': 'Run with password%3DHunter2%21x'},
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
-             'text': 'rg -n "run_|term_|oq-" /home/j3w1/dev/os/tests'},
+             'text': f'rg -n "run_|term_|oq-" {c.HOME}/dev/os/tests'},
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
              'text': r"rg -n 'Authorization\: Bearer [[:alnum:]_-]+' tests"},
             {'kind': 'command', 'where': 'on dev, in your own SSH shell',
@@ -4232,7 +4234,7 @@ class OwnerQuestionTypedPartsTests(unittest.TestCase):
                 'question': 'Proceed with the rollout?',
                 'options': ['Yes', 'No'], 'recommend': 0,
                 'parts': [{'kind': 'command', 'where': 'on dev, in your own SSH shell',
-                           'text': 'cd /home/j3w1/dev/os\ngit status --short'}],
+                           'text': f'cd {c.HOME}/dev/os\ngit status --short'}],
                 'sender': ATTRIBUTION,
             }, WHO, Peer())
 
@@ -4785,7 +4787,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         with self._allow_standing_peer():
             retired = self.service.internal({
                 'v': 1, 'op': 'owner.close', 'id': row['id'],
-                'reason': 'Old director antigravity tab is gone; j3w1 already finished.',
+                'reason': f'Old director antigravity tab is gone; {OWNER_NAME} already finished.',
                 'sender': self._sender_attr(dir_handle),
             }, WHO, self._pinned_peer())
         self.assertTrue(retired['ok'])
@@ -4797,7 +4799,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         audit = req['orphan_retirement']
         self.assertEqual(audit['role'], 'director')
         self.assertEqual(audit['terminal'], dir_handle)
-        self.assertEqual(audit['reason'], 'Old director antigravity tab is gone; j3w1 already finished.')
+        self.assertEqual(audit['reason'], f'Old director antigravity tab is gone; {OWNER_NAME} already finished.')
         self.assertEqual(audit['exit_proof']['kind'], 'terminal_census_absent')
         self.assertEqual(audit['exit_proof']['terminal'], 'term_7861d1c6')
         # Full audit persists on disk and Browser Controllers status marks it retired + not overdue (a1.9).
@@ -4813,7 +4815,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         with self._allow_standing_peer():
             again = self.service.internal({
                 'v': 1, 'op': 'owner.close', 'id': row['id'],
-                'reason': 'Old director antigravity tab is gone; j3w1 already finished.',
+                'reason': f'Old director antigravity tab is gone; {OWNER_NAME} already finished.',
                 'sender': self._sender_attr(dir_handle),
             }, WHO, self._pinned_peer())
         self.assertTrue(again['ok'])
@@ -5025,7 +5027,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
         photo_row = self.requests.answer(
             nonce=photo_ask['card']['nonce'], message_id=81, owner=OWNER, chat=OWNER,
             source={'kind': 'telegram', 'update_id': 181, 'message_id': 82, 'date': NOW},
-            answer='', media_paths=['/home/j3w1/.local/state/om/inbox/photo.jpg'],
+            answer='', media_paths=[f'{c.HOME}/.local/state/om/inbox/photo.jpg'],
         )
         switched = rt.lifecycle('switch', 'lead', 'fixture', store=self.store, native=self.native,
                                 model='claude-opus-5-5', effort='high')['record']
@@ -5039,7 +5041,7 @@ class OrphanedAnswerTests(RoleAnswerCase):
             }, WHO, pinned_peer)
         self.assertTrue(taken_photo['ok'])
         self.assertEqual(taken_photo['request']['state'], 'delivered')
-        self.assertEqual(taken_photo['request']['answer_media_paths'], ['/home/j3w1/.local/state/om/inbox/photo.jpg'])
+        self.assertEqual(taken_photo['request']['answer_media_paths'], [f'{c.HOME}/.local/state/om/inbox/photo.jpg'])
 
         # 3) Frozen unknown/final row with proved no-send (request_not_found / failed+missing_mail)
         #    enters orphaned lifecycle; uncertain (pending) stays fenced (a1.6).
@@ -5508,7 +5510,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         # Verified association via the objective's owner wait on this exact card allows delivery.
         self.native.pod_objectives = lambda timeout=15: [
             pod_reads.Row(
-                objective='issue-207', repository='j3w1/theme', branch='theme5/c2-05-prose',
+                objective='issue-207', repository=f'{c.GITHUB_USER}/theme', branch='theme5/c2-05-prose',
                 worktree=str(c.HOME / 'worktrees/theme/c2-05-prose'),
                 run='run_e62cf9572ed0',
                 waits=(pod_reads.Wait('issue-207', 'owner', card_c2['id'], self.now),),
@@ -5539,7 +5541,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
             self.native.pod_objective = lambda task, timeout=15, local=True: (
                 {'objective': task, 'state': 'open', 'run': runs[task]} if task in runs else None)
             self.native.pod_objectives = lambda timeout=15: [
-                pod_reads.Row(objective=objective, repository='j3w1/theme', branch=objective, worktree=where,
+                pod_reads.Row(objective=objective, repository=f'{c.GITHUB_USER}/theme', branch=objective, worktree=where,
                               run=runs[objective], waits=(), problem=None)
                 for objective, where in (('issue-379', wt), ('issue-899', folder or wt))]
             return card, first, second
@@ -5641,7 +5643,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self.native.pod_objective = lambda task, timeout=15, local=True: None
         self.native.pod_objectives = lambda timeout=15: [
             pod_reads.Row(
-                objective='issue-9', repository='j3w1/other', branch='orca/issue-9',
+                objective='issue-9', repository=f'{c.GITHUB_USER}/other', branch='orca/issue-9',
                 worktree=str(c.HOME / 'worktrees/other/issue-9'),
                 run='run_new-rm1', waits=(), problem=None,
             ),
@@ -5664,7 +5666,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self.native.pod_objective = lambda task, timeout=15, local=True: None
         self.native.pod_objectives = lambda timeout=15: [
             pod_reads.Row(
-                objective='issue-999', repository='j3w1/theme', branch='theme5/unrelated',
+                objective='issue-999', repository=f'{c.GITHUB_USER}/theme', branch='theme5/unrelated',
                 worktree=str(c.HOME / 'worktrees/theme/unrelated'),
                 run='run_new-sr1', waits=(), problem=None,
             ),
@@ -5680,7 +5682,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self._switch_terminal_run(lead['terminal'], lead['run'], 'run_other-repo-lead')
         self.native.pod_objectives = lambda timeout=15: [
             pod_reads.Row(
-                objective='issue-77', repository='j3w1/other', branch='orca/issue-77',
+                objective='issue-77', repository=f'{c.GITHUB_USER}/other', branch='orca/issue-77',
                 worktree=str(c.HOME / 'worktrees/other/issue-77'),
                 run='run_other-repo-lead', waits=(), problem=None,
             ),
@@ -5715,7 +5717,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self._switch_terminal_run(h7, 'run_old-pp1', 'run_new-pp1')
         self.native.pod_objectives = lambda timeout=15: [
             pod_reads.Row(
-                objective='issue-bad', repository='j3w1/theme', branch=None, worktree=None,
+                objective='issue-bad', repository=f'{c.GITHUB_USER}/theme', branch=None, worktree=None,
                 run=None, waits=(), problem='unreadable',
             ),
         ]
@@ -5819,7 +5821,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self._switch_terminal_run(h9d, 'run_old-nw1', 'run_new-nw1')
         self.native.pod_objectives = lambda timeout=15: [
             pod_reads.Row(
-                objective='issue-207', repository='j3w1/theme', branch='theme5/c2-05-prose',
+                objective='issue-207', repository=f'{c.GITHUB_USER}/theme', branch='theme5/c2-05-prose',
                 worktree=str(c.HOME / 'worktrees/theme/c2-05-prose'),
                 run='run_new-nw1', waits=None, problem=None,
             ),
@@ -6182,7 +6184,7 @@ class ReboundRunDeliveryTests(RoleAnswerReadbackTests):
         self.native.pod_objective = lambda task, timeout=15, local=True: None
         self.native.pod_objectives = lambda timeout=15: [
             pod_reads.Row(
-                objective='issue-207', repository='j3w1/theme', branch='theme5/c2-05-prose',
+                objective='issue-207', repository=f'{c.GITHUB_USER}/theme', branch='theme5/c2-05-prose',
                 worktree=str(c.HOME / 'worktrees/theme/c2-05-prose'),
                 run='run_fu-new',
                 waits=(pod_reads.Wait('issue-207', 'owner', parent['id'], self.now),),
