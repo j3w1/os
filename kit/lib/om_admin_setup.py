@@ -197,15 +197,67 @@ def _policy_json(text) -> dict:
     return value
 
 
+def _gh_hosts_case_mismatch(data: bytes) -> str | None:
+    """When hosts.yml holds a single valid github.com login differing only in case from GITHUB_USER,
+    return that exact login for diagnostic display; never return or expose credentials."""
+    import om_admin_credential as cred
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    tokens, user, hosts, users = [], None, set(), set()
+    section = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        indent = len(line) - len(line.lstrip(' '))
+        key, sep, value = line.strip().partition(':')
+        if not sep:
+            return None
+        value = value.strip().strip('"').strip("'")
+        if indent == 0:
+            hosts.add(key)
+            section = key
+        elif section == 'github.com':
+            if key == 'oauth_token':
+                tokens.append(value)
+            elif key == 'user':
+                user = value
+            elif key in ('users', 'git_protocol'):
+                pass
+            elif indent == 8 and not value:
+                users.add(key)
+    valid_token = bool(tokens) and len(set(tokens)) == 1 and bool(cred.GH_TOKEN.fullmatch(tokens[0]))
+    tokens.clear()
+    if (hosts != {'github.com'} or not isinstance(user, str) or not user
+            or (users - {user}) or not valid_token):
+        return None
+    if user != c.GITHUB_USER and user.isascii() and user.casefold() == c.GITHUB_USER.casefold():
+        return user
+    return None
+
+
 def derive_owner() -> dict:
     """{login, github_id} from GitHub's own answer for the owner's gh login. The login must be the kit's
     owner: setup never binds another account."""
     import om_admin_credential as cred
     from om_admin_exec import gh
     try:
-        token = cred.gh_token(cred.open_owned(GH_HOSTS, c.uidgid()[0]))
+        raw = cred.open_owned(GH_HOSTS, c.uidgid()[0])
     except (cred.Refused, OSError) as e:
         raise Skip('The owner\'s gh login could not be read (' + str(e)[:120] + '): gh auth login first.') from None
+    try:
+        token = cred.gh_token(raw)
+    except cred.Refused as e:
+        stored_login = _gh_hosts_case_mismatch(raw)
+        raw = None
+        if stored_login is not None:
+            raise Skip(
+                f'The gh login in hosts.yml is {stored_login}, not {c.GITHUB_USER} '
+                f'(exact case required; update github_user in settings to {stored_login}).'
+            ) from None
+        raise Skip('The owner\'s gh login could not be read (' + str(e)[:120] + '): gh auth login first.') from None
+    raw = None
     from om_admin_exec import opener
     try:
         # The executor's own opener: no proxy, and a redirect is refused, never followed with the token.

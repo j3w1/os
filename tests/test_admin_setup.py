@@ -1228,6 +1228,51 @@ class DeriveOwnerGithubUserTests(unittest.TestCase):
             entry = setup.placement('github-native', 'file', pathlib.Path('/home/alex/.config/gh/hosts.yml'))
         self.assertEqual(entry['owner'], 'alex')
 
+    def test_derive_owner_shows_stored_hosts_spelling_on_case_mismatch_without_exposing_token(self):
+        hosts_bytes = (
+            'github.com:\n'
+            '    users:\n'
+            '        Alex-Dev:\n'
+            f'            oauth_token: {FAKE_GH}\n'
+            '    git_protocol: https\n'
+            f'    oauth_token: {FAKE_GH}\n'
+            '    user: Alex-Dev\n'
+        ).encode()
+        gh_mock = Mock()
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                patch.object(cred, 'open_owned', return_value=hosts_bytes), \
+                patch('om_admin_exec.opener', return_value=Mock(open=Mock())), \
+                patch('om_admin_exec.gh', gh_mock):
+            with self.assertRaises(setup.Skip) as err:
+                setup.derive_owner()
+        msg = str(err.exception)
+        self.assertIn('Alex-Dev', msg)
+        self.assertIn('alex-dev', msg)
+        self.assertNotIn(FAKE_GH, msg)
+        gh_mock.assert_not_called()
+
+        # Multiple users or non-matching account must stay on the generic refusal without case guidance.
+        multi_hosts = (
+            'github.com:\n'
+            '    users:\n'
+            '        Alex-Dev:\n'
+            f'            oauth_token: {FAKE_GH}\n'
+            '        other-user:\n'
+            f'            oauth_token: {FAKE_GH}\n'
+            f'    oauth_token: {FAKE_GH}\n'
+            '    user: Alex-Dev\n'
+        ).encode()
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                patch.object(cred, 'open_owned', return_value=multi_hosts), \
+                patch('om_admin_exec.gh', gh_mock):
+            with self.assertRaises(setup.Skip) as err:
+                setup.derive_owner()
+        self.assertNotIn('exact case required', str(err.exception))
+        self.assertNotIn(FAKE_GH, str(err.exception))
+        gh_mock.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
