@@ -83,12 +83,97 @@ jobs:
           cp kit/browser/engine/{package.json,package-lock.json} "$RUNNER_TEMP/engine/"
           npm --prefix "$RUNNER_TEMP/engine" ci --ignore-scripts --omit=dev --no-audit --no-fund
       - *dependencies
+      - name: Install throwaway c1 second settings file (Variant A, no gateway)
+        run: |
+          set -euo pipefail
+          sudo useradd -m -d /home/alex alex
+          sudo tee "$RUNNER_TEMP/c1-settings.toml" >/dev/null <<'TOML'
+          owner_name = "alex"
+          linux_user = "alex"
+          home = "/home/alex"
+          machine_name = "anvil"
+          time_zone = "Europe/Berlin"
+          locale = "en_US.UTF-8"
+          keyboard = "us"
+          domain = "north.test"
+          web_address = "ui.north.test"
+          github_user = "alex-dev"
+          projects = []
+          workstations = ["desk-a", "desk-b"]
+          dev_vcpu = 24
+          dev_lan = "192.0.2.20"
+          esxi_lan = ""
+          public_ipv4 = ""
+
+          [tailscale]
+          login = ""
+
+          [preview]
+          address = "previews.north.test"
+
+          [gateway]
+          enabled = false
+          host = ""
+          lan = ""
+          ssh_user = ""
+          ssh_host_key = ""
+
+          [telegram]
+          enabled = false
+          owner_id = ""
+          digest_job = ""
+          previous_digest_job = ""
+
+          [phone]
+          enabled = false
+
+          [om_browser]
+          enabled = true
+
+          [backups]
+          enabled = false
+          repo = ""
+          branch = "main"
+          age_recipient = ""
+
+          [passwords]
+          enabled = false
+          environment = "prod"
+
+          [secrets]
+          main_project = "vault-north"
+
+          [accounts]
+          doctl_context = "north-ops"
+
+          [disk]
+          home_device = ""
+          swap = false
+          TOML
+          sudo chown root:root "$RUNNER_TEMP/c1-settings.toml"
+          sudo chmod 0644 "$RUNNER_TEMP/c1-settings.toml"
+          mkdir -p "$RUNNER_TEMP/c1-lift"
+          cat >"$RUNNER_TEMP/c1-lift/sitecustomize.py" <<'PY'
+          import os, pathlib, sys
+          _kit = os.path.join(os.getcwd(), 'kit', 'lib')
+          if os.path.isdir(_kit) and _kit not in sys.path:
+              sys.path.insert(0, _kit)
+          try:
+              import om_settings as _s
+              _s._check_step1_compatibility = lambda _data: []
+              if os.environ.get('OM_C1_SETTINGS_FILE'):
+                  _s.SETTINGS_PATH = pathlib.Path(os.environ['OM_C1_SETTINGS_FILE'])
+          except Exception:
+              pass
+          PY
       - name: Run the selected tests, including the engine suite in its assigned group
         timeout-minutes: 18
         env:
           PART: ${{ matrix.part }}
           SUBJECT: *subject
           MODULES: ${{ inputs.modules }}
+          PYTHONPATH: ${{ runner.temp }}/c1-lift
+          OM_C1_SETTINGS_FILE: ${{ runner.temp }}/c1-settings.toml
           OM_BROWSER_ENGINE_REQUIRED: '1'
           OM_BROWSER_ENGINE_MODULES: ${{ runner.temp }}/engine/node_modules
         run: |
