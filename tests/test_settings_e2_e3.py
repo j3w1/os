@@ -127,13 +127,20 @@ def _js_allows_regex(out: list[str]) -> bool:
 
 
 def _strip_js_css_comments(text: str, *, allow_line_comments: bool) -> str:
-    """Strip /* ... */ (and JS // ...) comments while preserving strings and JS regex literals intact."""
+    """Strip /* ... */ (and JS // ...) comments while preserving strings, nested templates, and JS regex literals."""
     out: list[str] = []
     i, n = 0, len(text)
     quote = ''
+    template_braces: list[int] = []
     while i < n:
         ch = text[i]
         if quote:
+            if quote == '`' and ch == '$' and i + 1 < n and text[i + 1] == '{':
+                out.append('${')
+                template_braces.append(1)
+                quote = ''
+                i += 2
+                continue
             out.append(ch)
             if ch == '\\' and i + 1 < n:
                 out.append(text[i + 1])
@@ -143,6 +150,20 @@ def _strip_js_css_comments(text: str, *, allow_line_comments: bool) -> str:
                 quote = ''
             i += 1
             continue
+        if template_braces:
+            if ch == '{':
+                template_braces[-1] += 1
+                out.append(ch)
+                i += 1
+                continue
+            if ch == '}':
+                template_braces[-1] -= 1
+                out.append(ch)
+                if template_braces[-1] == 0:
+                    template_braces.pop()
+                    quote = '`'
+                i += 1
+                continue
         if ch in ('"', "'") or (allow_line_comments and ch == '`'):
             quote = ch
             out.append(ch)
@@ -478,15 +499,18 @@ class FixedNameStaticCheckTests(unittest.TestCase):
             'const afterRe = "https://example.test//j3w1"; // trailing comment j3w1\n'
             "const s = 'prefix // j3w1 /* still in string */';\n"
             'const t = `// ${x} j3w1`;\n'
+            "const nested = `a ${x ? `b // j3w1` : ''} c`; /* note j3w1 */\n"
         )
         stripped_js = _strip_js_css_comments(js_sample, allow_line_comments=True)
         self.assertNotIn('block comment', stripped_js)
         self.assertNotIn('line comment', stripped_js)
         self.assertNotIn('regex-followed comment', stripped_js)
         self.assertNotIn('trailing comment', stripped_js)
+        self.assertNotIn('note j3w1', stripped_js)
         self.assertIn('"https://example.test//j3w1"', stripped_js)
         self.assertIn("'prefix // j3w1 /* still in string */'", stripped_js)
         self.assertIn('`// ${x} j3w1`', stripped_js)
+        self.assertIn('`b // j3w1`', stripped_js)
 
         css_sample = '/* theme comment j3w1 */\n.x::after { content: "/* j3w1 */"; }\n'
         stripped_css = _strip_js_css_comments(css_sample, allow_line_comments=False)
