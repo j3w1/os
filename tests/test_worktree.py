@@ -796,7 +796,12 @@ class DefaultNameTests(unittest.TestCase):
                       'state': 'running'}]
 
     def add(self, task, *extra, apply=True):
-        with patch('ce_orca_names.created') as created:
+        import ce_orca_names as metadata
+
+        def orca_absent(*_argv, **_kw):
+            raise metadata.MetadataError('absent', 'selector_not_found')
+
+        with patch('ce_orca_names.created') as created, patch('ce_orca_names.orca', side_effect=orca_absent):
             result, printed = self.run_main(['add', 'demo', task, 'main', *extra] + (['apply'] if apply else []))
         return result, printed, created
 
