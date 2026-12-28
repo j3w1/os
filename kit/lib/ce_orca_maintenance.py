@@ -3037,7 +3037,7 @@ def reconcile_pod_drain_hold(admin):
         return
 
 
-def claim_pod_drain_card(admin, requests, row, *, peer=None):
+def claim_pod_drain_card(admin, requests, row, *, peer=None, restart_facts=None):
     """Claim an actionable DRAINED card only after native Pod dispatch is verifiably held."""
     import math
     import ce_core as c
@@ -3098,7 +3098,8 @@ def claim_pod_drain_card(admin, requests, row, *, peer=None):
             if pending:
                 proof = 'pod_hold_record_write'
                 st.write_atomic(path, st.canonical(record))
-            if drain_names_need_workboard(current):
+            preview = dict(current, restart_facts=restart_facts) if restart_facts else current
+            if drain_names_need_workboard(preview):
                 from ce_owner_requests import workboard_card_id
                 proof = 'drain_list_publish'
                 publish_drain_list(workboard_card_id(ident), current['decision']['binding'])
