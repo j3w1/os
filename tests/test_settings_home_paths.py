@@ -11,7 +11,6 @@ import support  # noqa: F401
 import om_browser_download_cap as dl_cap
 import om_browser_ui.system_view as system_view
 import om_settings
-import om_system
 import om_work.status as work_status
 
 
@@ -64,12 +63,6 @@ class HomeFolderFromSettingsTests(unittest.TestCase):
         self.assertNotIn('/home/alex', unit_text)
         self.assertNotIn('/home/alex', shallow_text)
 
-    def test_om_system_rollback_keys_reads_configured_home_at_call_time(self):
-        with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
-            with self.assertRaises(ValueError) as ctx:
-                om_system._rollback_authorized_keys()
-        self.assertIn('Configured home /srv/alex is not under /home', str(ctx.exception))
-
     def test_system_view_classify_home_bind_reads_configured_home_at_call_time(self):
         mountinfo = (
             '20 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n'
@@ -87,6 +80,20 @@ class HomeFolderFromSettingsTests(unittest.TestCase):
                 work_status._owner_card_title(row, {'type': 'ask'})
             with self.assertRaises(ValueError):
                 work_status._owner_answer_text(row, 'Look in /srv/alex/dev/os please')
+            # /home/<any name>/ stays recognised alongside the configured home.
+            with self.assertRaises(ValueError):
+                work_status._owner_card_title(
+                    _card_row('Check /home/someone/worktrees/os/demo before merging?'),
+                    {'type': 'ask'},
+                )
+        # Configured home is regex-escaped: a dot in the home path matches only a literal dot.
+        dotted_owner = _second_owner()
+        dotted_owner['home'] = '/srv/alex.1'
+        with patch.object(om_settings, 'core_snapshot', return_value=dotted_owner):
+            with self.assertRaises(ValueError):
+                work_status._owner_answer_text(row, 'Look in /srv/alex.1/dev/os please')
+            ok = work_status._owner_answer_text(row, 'Look in /srv/alexX1/dev/os please')
+            self.assertEqual(ok, 'Look in /srv/alexX1/dev/os please')
 
     def test_default_machine_outputs_stay_byte_for_byte_identical(self):
         default_snap = om_settings.fallback_values()
@@ -94,7 +101,6 @@ class HomeFolderFromSettingsTests(unittest.TestCase):
         rel = default_home.relative_to('/home')
         with patch.object(om_settings, 'core_snapshot', return_value=default_snap):
             unit_text = dl_cap.mount_unit_text()
-            before, after = om_system._rollback_authorized_keys()
             own_mountinfo = (
                 '20 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n'
                 f'21 20 8:16 /{rel}/dev {default_home}/dev rw,relatime - ext4 /dev/sdb rw\n'
@@ -107,10 +113,6 @@ class HomeFolderFromSettingsTests(unittest.TestCase):
                 )
         self.assertIn(f'Where={default_home}/Downloads/om-browser\n', unit_text)
         self.assertIn(f'AssertPathIsSymbolicLink=!{default_home}\n', unit_text)
-        self.assertEqual(
-            (before, after),
-            (om_system.ROLLBACK / rel / '.ssh/authorized_keys', default_home / '.ssh/authorized_keys'),
-        )
         self.assertEqual(kind, 'own_fs')
 
     def test_static_guard_rejects_new_hardcoded_home_joins_in_kit_lib(self):

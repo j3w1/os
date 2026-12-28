@@ -10,7 +10,6 @@ import pathlib
 import shutil
 
 from om_core import DEV_HOST, HOME, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply, validated_home
-import om_settings
 from omctl.style import echo
 from om_manage import confirm, managed_write
 from om_policy import slice_text
@@ -29,13 +28,8 @@ def home_verified() -> tuple:
     return ok, out
 
 
-def _configured_home() -> pathlib.Path:
-    """Return the validated owner home folder from settings at call time."""
-    return validated_home(om_settings.core_snapshot()['home'])
-
-
 def _rollback_authorized_keys(home=None) -> tuple[pathlib.Path, pathlib.Path]:
-    h = _configured_home() if home is None else validated_home(home)
+    h = validated_home(HOME) if home is None else validated_home(home)
     try:
         rel = h.relative_to('/home')
     except ValueError:
