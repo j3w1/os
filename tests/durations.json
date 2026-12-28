@@ -177,6 +177,7 @@
  "test_release_identity": 4.9,
  "test_release_lane": 10.0,
  "test_release_transaction": 8.7,
+ "test_replaced_mail_176": 0.4,
  "test_report": 0.4,
  "test_request_retirement": 1.7,
  "test_restart_replays_1304": 1.7,
