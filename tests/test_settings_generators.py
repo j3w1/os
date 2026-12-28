@@ -21,6 +21,12 @@ from test_settings import _write_toml
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
+def _strip_code_spans(text: str) -> str:
+    """Remove fenced code blocks and inline code spans so prose checks only inspect generated sentences."""
+    text = re.sub(r'```[\s\S]*?```', ' ', text)
+    return re.sub(r'`[^`\n]*`', ' ', text)
+
+
 def _synthetic_settings(profile: str) -> dict:
     data = copy.deepcopy(om_settings.fallback_values())
     if profile == 'alpha':
@@ -151,8 +157,14 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
                         self.assertEqual(rc_b, 0, f'{tool_name} --check failed on beta:\n{chk_b}')
                         self.assertEqual(out_a.encode('utf-8'), out_b.encode('utf-8'))
                         if tool_name == 'render-capabilities.py':
-                            self.assertIn("alex's verified drain card", out_a)
+                            self.assertIn("the owner's verified drain card", out_a)
+                            self.assertNotIn("alex's verified drain card", out_a)
                             self.assertNotIn("j3w1's verified drain card", out_a)
+                        prose = _strip_code_spans(out_a)
+                        self.assertIsNone(
+                            re.search(r'(?<!\w)alex(?!\w)', prose, re.IGNORECASE),
+                            f'example name leaked into generated prose sentence in {tool_name}',
+                        )
                         for token in forbidden:
                             self.assertIsNone(
                                 re.search(rf'(?<!\w){re.escape(token)}(?!\w)', out_a),
