@@ -230,10 +230,10 @@ class ReleaseSearchTests(unittest.TestCase):
             for error in (OSError('no\nroute\x1b[0m'), ImportError('x'), MemoryError(), ValueError('two\nlines' + 'x' * 400)):
                 with self.subTest(place=place, error=type(error)), patch.object(om_kit, place, side_effect=error) as asked:
                     seen = self.look(self.look())
-                    self.assertEqual((seen['failures'], seen['next_look']), (2, NOW + 300))
+                    self.assertEqual((seen['failures'], seen['next_look']), (2, NOW + 600))
                     self.assertTrue(seen['error'])
                     asked.reset_mock()
-                    self.assertEqual(self.look(seen, NOW + 299), seen)
+                    self.assertEqual(self.look(seen, NOW + 599), seen)
                     asked.assert_not_called()
 
     def test_an_error_keeps_what_was_found_until_it_is_installed(self):
