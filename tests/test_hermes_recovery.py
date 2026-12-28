@@ -1433,6 +1433,13 @@ exit $LASTEXITCODE
                 else:
                     self.assert_nothing_left(out)
 
+    def test_an_extra_blank_line_is_not_a_single_folder_reply(self):
+        self.break_at = {'mktemp': lambda c: (0, '/tmp/hermes-read-back.Abcdef0123\r\n\r\n', '')}
+        code, out = self.read_back()
+        self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: copying to the server'), out)
+        self.assertIn('The server did not make the folder', out)
+        self.assertFalse(any('Abcdef0123' in c for c in self.calls))
+
     def test_a_failure_names_its_step_and_leaves_nothing(self):
         def spoil(command):
             part = pathlib.Path(command.split('--import ')[1].split()[0]) / 'payload/personal.tar.zst.age'

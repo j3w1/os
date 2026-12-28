@@ -109,7 +109,8 @@ function Invoke-Server([string]$Command,[int]$Seconds=60) {
     if ($Result.TimedOut) {Stop-Step "The server connection timed out after $Seconds seconds."}
     if ($Result.Code -eq 255) {Stop-Step 'ssh could not reach the server or log in.'}
     if ($Result.Code -ne 0) {Stop-Step 'The server refused this step. Run it on the server to see why.'}
-    return $Result.Text -split '\r?\n'
+    # Match native line output. One final newline ends the last line, two leave a blank line.
+    if ($Result.Text.Length) {return ($Result.Text -replace '\r?\n\z','') -split '\r?\n'}
 }
 
 function Invoke-ReadBack {
