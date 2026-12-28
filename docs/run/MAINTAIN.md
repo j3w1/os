@@ -177,17 +177,19 @@ first. Keep every other update and configuration writer stopped until verificati
 4. **Hermes rebuild and readback (same window, while `--back` stays open).** The
    previous Hermes runtime folder is moved aside to `/opt/.os-before-hermes` while
    its build cache moves in place to `/var/cache/om-hermes-build`, so the installer
-   rebuilds Hermes into `/opt/om-hermes` during step 3 when network is available. If
-   `/opt/om-hermes/current` is absent (for example after a transient network error),
-   the move defers starting `om-hermes.service` and reports
-   `Hermes: not started, rebuild owed` — never treat that as green. In the same
-   window, run `sudo omctl host update apply` (if `/opt/om-hermes/current` is still
-   absent) and `sudo omctl host hermes start apply` (or `restart apply`), then
-   verify `om-hermes.service` is active and answers `omctl host hermes status`.
-   Accept the window only when Hermes is running and verified; if the rebuild or
-   readback fails, return with `--back` (which restores `/opt/.os-before-hermes`,
+   rebuilds Hermes into `/opt/om-hermes` during step 3 when network is available.
+   Do not run `sudo omctl host update apply` while `--back` stays open: an ordinary
+   update runs rollback retention (which can prune pre-move rollback snapshots
+   excluded from `before.tar`) and can select a newer release. When
+   `/opt/om-hermes/current` is present, verify `om-hermes.service` is active (or
+   start it with `sudo omctl host hermes start apply`) and answers
+   `omctl host hermes status`. If `/opt/om-hermes/current` is absent (for example
+   after a transient network error), the move defers starting `om-hermes.service`
+   and reports `Hermes: not started, rebuild owed` — never treat that as green.
+   Either return with `--back` (which restores `/opt/.os-before-hermes`,
    `/etc/hermes/config.yaml` and the matching saved Hermes state even if the new
-   Hermes already ran once).
+   Hermes already ran once) and make a new rehearsed attempt, or wait until the
+   way back is closed before running an ordinary update to rebuild Hermes.
 
 ```bash
 sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py

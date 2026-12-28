@@ -548,7 +548,7 @@ def append_owner(path,text,marker):
     path=owner_target(path)
     old=path.read_text() if path.exists() else ''
     if marker in old:return False
-    atomic(path,(old+'\n' if old else '')+text+'\n',0o600);os.chown(path,*uidgid())
+    atomic(path,(old+'\n' if old else '')+text+'\n',0o600,owner=uidgid())
     return True
 
 
@@ -563,7 +563,7 @@ def remove_owner_line(path,text):
     lines=old.split('\n')
     new=''.join(line+end for line,end in zip(lines,['\n']*(len(lines)-1)+['']) if line!=text)
     if new==old:return False
-    atomic(path,new,0o600);os.chown(path,*uidgid())
+    atomic(path,new,0o600,owner=uidgid())
     return True
 
 
@@ -589,7 +589,7 @@ def keep_one_owner_line(path,text,*,marker=None):
     new=''.join(kept)
     if not seen:new=(new+'\n' if new else '')+text+'\n'
     if new==old:return False
-    atomic(path,new,0o600);os.chown(path,*uidgid())
+    atomic(path,new,0o600,owner=uidgid())
     return True
 
 
@@ -666,7 +666,7 @@ def agy_policy_plugin(home=None):
     for target,text in ((manifest,AGY_PLUGIN_MANIFEST_TEXT),(rules,agent_load_set())):
         old=target.read_text() if target.exists() else None
         if old==text:continue
-        atomic(target,text,0o600);os.chown(target,*uidgid())
+        atomic(target,text,0o600,owner=uidgid())
         changed.append(target)
     return changed
 
@@ -863,11 +863,9 @@ def agent_question_policy():
     updated=dict(old,env=env,hooks=dict(hooks,PreToolUse=groups+[mail_settings(),settings()]))
     for path in (claude,codex):path.parent.mkdir(parents=True,exist_ok=True)
     if updated!=old:
-        atomic(claude,json.dumps(updated,indent=2,ensure_ascii=False)+'\n',0o600)
-        os.chown(claude,*uidgid())
+        atomic(claude,json.dumps(updated,indent=2,ensure_ascii=False)+'\n',0o600,owner=uidgid())
     if new_codex!=old_codex:
-        atomic(codex,new_codex,0o600)
-        os.chown(codex,*uidgid())
+        atomic(codex,new_codex,0o600,owner=uidgid())
 
 
 ZSH='/usr/bin/zsh'
