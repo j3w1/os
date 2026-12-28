@@ -4446,5 +4446,17 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(res_one['code'], 'reserved_role_worktree')
 
 
+class ResumeStoppedGithubUserTests(unittest.TestCase):
+    def test_resume_stopped_env_default_repo_slug_uses_github_user_not_linux_owner(self):
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            env = rs.ResumeStoppedEnv()
+            self.assertEqual(env.repo_slug, 'alex-dev/os')
+            self.assertEqual(env.delivery_admission().repo_slug, 'alex-dev/os')
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(rs.ResumeStoppedEnv().repo_slug, 'j3w1/os')
+
+
 if __name__ == '__main__':
     unittest.main()

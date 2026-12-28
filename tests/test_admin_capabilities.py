@@ -1,6 +1,7 @@
 """Mocked work.yolo capability and the GitHub body-editor observation extension."""
 import copy
 from dataclasses import replace
+import re
 import unittest
 from unittest.mock import patch
 
@@ -200,6 +201,53 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
             with self.assertRaises(PlanError) as rel_err:
                 fam_dev.verify_ship_release({'release': {'tag': 'v0.6.1'}}, bad_release_binding)
             self.assertEqual(rel_err.exception.code, 'ship_binding')
+
+    def test_github_labels_delete_protects_os_workflow_labels_using_github_user(self):
+        import om_core
+
+        ctx = {'repos': {'alex-dev/os', 'alex-dev/app'}, 'projects': {'os', 'app'}}
+        cap = caps.get('github.labels.delete')
+        with patch.object(om_core, 'OWNER', 'alex'), \
+                patch.object(om_core, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(caps, 'GITHUB_USER', 'alex-dev'):
+            for label in ('wait:release', 'on-hold:owner', 'priority:now', 'release:0.6.700'):
+                with self.subTest(label=label), self.assertRaises(caps.Invalid) as err:
+                    cap.validate({'repo': 'alex-dev/os', 'names': [label], 'reason': 'cleanup'}, ctx)
+                self.assertEqual(err.exception.code, 'protected_label')
+            with self.assertRaises(caps.Invalid) as err:
+                cap.validate({'repo': 'alex/os', 'names': ['stale'], 'reason': 'cleanup'}, ctx)
+            self.assertEqual(err.exception.code, 'repo')
+            validated = cap.validate({'repo': 'alex-dev/app', 'names': ['wait:custom'], 'reason': 'cleanup'}, ctx)
+            self.assertEqual(validated['repo'], 'alex-dev/app')
+
+        with patch.object(om_core, 'OWNER', 'j3w1'), \
+                patch.object(om_core, 'GITHUB_USER', 'j3w1'), \
+                patch.object(caps, 'GITHUB_USER', 'j3w1'):
+            with self.assertRaises(caps.Invalid) as err:
+                cap.validate({'repo': 'j3w1/os', 'names': ['wait:release'], 'reason': 'cleanup'}, CTX)
+            self.assertEqual(err.exception.code, 'protected_label')
+
+    def test_work_references_pattern_built_on_read_from_active_github_user(self):
+        import om_settings
+
+        alt = dict(om_settings.fallback_values(), linux_user='alex', github_user='alex-dev', owner_name='Alex')
+        with patch.object(om_settings, 'core_snapshot', return_value=alt):
+            for cap_id in ('work.handover', 'work.how_decided'):
+                with self.subTest(cap_id=cap_id):
+                    cap = caps.get(cap_id)
+                    desc = cap.describe()
+                    pat = desc['inputs']['references']['pattern']
+                    self.assertIn(re.escape('alex-dev'), pat)
+                    self.assertNotIn('j3w1', pat)
+                    pub_pat = cap.describe(public_defaults=True)['inputs']['references']['pattern']
+                    self.assertIn('j3w1', pub_pat)
+                    args = {'summary': 'check', 'project': 'os', 'references': ['https://github.com/alex-dev/os/issues/2']}
+                    self.assertEqual(cap.validate(args, CTX)['references'], args['references'])
+                    with self.assertRaises(caps.Invalid):
+                        cap.validate(
+                            {'summary': 'check', 'project': 'os', 'references': ['https://github.com/j3w1/os/issues/2']},
+                            CTX,
+                        )
 
 
 if __name__ == '__main__':

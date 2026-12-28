@@ -945,5 +945,20 @@ class CloneAllTests(unittest.TestCase):
             with patch.object(pc, 'plan', side_effect=AssertionError('ran')), self.assertRaisesRegex(ValueError, text):
                 pc.main(argv)
 
+
+class RemoteNameUsesOwnerRepoTests(unittest.TestCase):
+    def test_remote_name_and_origin_match_follow_core_github_user(self):
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertEqual(pc.remote_name('demo'), 'alex-dev/demo')
+            self.assertTrue(pc.origin_matches('https://github.com/alex-dev/demo.git', 'demo'))
+            self.assertTrue(pc.origin_matches('git@github.com:alex-dev/demo.git', 'demo'))
+            self.assertFalse(pc.origin_matches('https://github.com/alex/demo.git', 'demo'))
+            self.assertFalse(pc.origin_matches('https://github.com/Alex-Dev/demo.git', 'demo'))
+
+    def test_remote_name_parity_when_linux_and_github_names_match(self):
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(pc.remote_name('demo'), 'j3w1/demo')
+
+
 if __name__ == '__main__':
     unittest.main()

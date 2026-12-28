@@ -5460,5 +5460,60 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
                              {'ok': False, 'code': 'reservation_unknown'})
 
 
+class StartReadyAndPriorityGithubUserTests(unittest.TestCase):
+    def test_start_ready_env_default_repo_slug_uses_github_user_not_linux_owner(self):
+        import om_core as c
+        import om_roles_thin as roles_thin
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'HOME', pathlib.Path('/home/alex')), \
+                patch.object(roles_thin, 'CLAUDE_STATUS_DIR', pathlib.Path('/home/alex/.cache/om/claude-status')):
+            self.assertEqual(start_ready.StartReadyEnv().repo_slug, 'alex-dev/os')
+            self.assertEqual(
+                start_ready.default_start_ready_state_dir(),
+                pathlib.Path('/home/alex/.cache/om/claude-status/.start-ready'),
+            )
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(start_ready.StartReadyEnv().repo_slug, 'j3w1/os')
+
+    def test_priority_apply_ageing_passes_github_user_not_linux_owner(self):
+        import om_core as c
+        import om_roles_thin as roles_thin
+
+        captured = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env = start_ready.StartReadyEnv(repo_slug='alex-dev/os', state_dir=root / 'state')
+            selection = {'eligible': [{'number': 7, 'priority': 'unknown', 'objective': None}], 'excluded': []}
+            classified = {'restartable': [], 'excluded': []}
+
+            def fake_age(repo, row, now, *, run, owner, admitted, eligible):
+                captured.append((repo, owner))
+                return True
+
+            with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                    patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root), \
+                    patch.object(priority, 'age_waiting', side_effect=fake_age):
+                aged = priority._apply_ageing(1, env, None, selection, classified, lambda: True)
+            self.assertTrue(aged)
+            self.assertEqual(captured, [('alex-dev/os', 'alex-dev')])
+
+    def test_watch_priority_skips_cleanly_when_os_not_in_registered_repos(self):
+        import time
+        import om_core as c
+        import om_resume_stopped as resume
+
+        def fail_run(*_args, **_kwargs):
+            raise AssertionError('watch_priority must not invoke external commands when os is not registered')
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'config', return_value={'repos': ['app'], 'writable_profiles': []}), \
+                patch.object(resume, '_watch_restart_run_cmd', return_value=fail_run), \
+                patch.object(start_ready, '_start_ready_lock',
+                             side_effect=AssertionError('watch_priority must not take start-ready lock when os is unregistered')):
+            result = priority.watch_priority(7, time.monotonic() + 45)
+        self.assertEqual(result, {'ok': True, 'rows': [], 'omitted': 0, 'ageing': {'ok': True, 'aged': False}})
+
+
 if __name__ == '__main__':
     unittest.main()

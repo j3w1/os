@@ -9,7 +9,8 @@ import re
 import secrets
 import stat
 
-from om_core import OWNER, REPO
+import om_core as c
+from om_core import REPO
 from om_roles_thin import status_directory
 
 MAX_PLANS = 128
@@ -186,7 +187,7 @@ def _touches(line):
     for match in matches:
         name, number = match.groups()
         if name:
-            repository = name.lower() if '/' in name else f'{OWNER}/{name.lower()}'
+            repository = name.lower() if '/' in name else c.owner_repo(name.lower())
         elif repository is None or not re.fullmatch(r'[\s,]+', content[end:match.start()]):
             complete = False
             repository = None
@@ -538,7 +539,7 @@ def _github_issues(refs, call, issue_fields):
             if alias in failed:
                 continue
             result = data.get(alias)
-            if not isinstance(result, dict) or str(result.get('nameWithOwner')).lower() != repo:
+            if not isinstance(result, dict) or str(result.get('nameWithOwner')).lower() != repo.lower():
                 continue
             issue = result.get('issue')
             if (isinstance(issue, dict) and type(issue.get('number')) is int and issue['number'] == number

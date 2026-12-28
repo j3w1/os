@@ -22144,5 +22144,102 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertIn('answer what it waits on or re-dispatch', prompt)
 
 
+class CoordinatorLaunchGithubUserTests(unittest.TestCase):
+    def test_objective_tier_inputs_uses_github_user_not_linux_owner(self):
+        import om_core as c
+        import om_priority as priority
+        import om_roles_thin as roles_thin
+
+        worktree = pathlib.Path('/home/alex/worktrees/os/issue-42')
+        seen_repo_keys = []
+
+        def fake_read_log(_home, repo_key, objective):
+            seen_repo_keys.append((repo_key, objective))
+            return {
+                'worktree': str(worktree),
+                'repository': 'alex-dev/os',
+                'state': 'open',
+                'run': 'run_42',
+                'source': {'kind': 'issue', 'repository': 'alex-dev/os', 'number': 42},
+            }
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'HOME', pathlib.Path('/home/alex')), \
+                patch.object(launch, 'direct_worktree', return_value=('os', 'issue-42')), \
+                patch.object(om_pod_reads, 'read_objective_log', side_effect=fake_read_log), \
+                patch.object(priority, 'read_issue', return_value={'number': 42, 'title': 'T', 'body': 'B', 'labels': []}), \
+                patch.object(roles_thin, 'coordinator_issue_tier', return_value='standard'):
+            tier, texts = launch._coordinator_objective_tier_inputs(
+                worktree, {'source': 'issue', 'objective': 'issue-42', 'run': 'run_42'},
+            )
+        self.assertEqual(seen_repo_keys, [('alex-dev--os', 'issue-42')])
+        self.assertEqual((tier, texts), ('standard', ('T', 'B')))
+
+    def test_worktree_issue_uses_github_user_not_linux_owner(self):
+        import om_core as c
+        import om_start_ready as start_ready
+
+        worktree = pathlib.Path('/home/alex/worktrees/os/custom-task')
+        seen_repos = []
+
+        def fake_registered_issues(_tree, repo):
+            seen_repos.append(repo)
+            return set()
+
+        tree_resp = {'worktree': {
+            'path': str(worktree), 'hostId': 'local', 'isMainWorktree': False,
+            'displayName': 'Custom task', 'comment': '',
+        }}
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(launch, 'direct_worktree', return_value=('os', 'custom-task')), \
+                patch.object(launch, '_is_registered_repo', return_value=True), \
+                patch.object(launch, '_local_call', return_value=tree_resp), \
+                patch.object(start_ready, '_registered_issue_numbers', side_effect=fake_registered_issues):
+            result = launch._coordinator_worktree_issue(worktree)
+        self.assertEqual(seen_repos, ['alex-dev/os'])
+        self.assertEqual(result, ('os', None, 'standard'))
+
+    def test_sealed_coordinator_evidence_records_github_user_repository(self):
+        import types
+        import om_core as c
+        import om_orca_resume as resume
+        import om_roles_thin as roles_thin
+        import om_seat_report as sr
+
+        worktree = pathlib.Path('/home/alex/worktrees/os/issue-9')
+        pane = {
+            'handle': 'term_9', 'incarnationId': 'inc_9', 'connected': True,
+            'orphaned': False, 'executionHostId': 'local', 'worktreePath': str(worktree),
+            'agentIdentity': 'codex',
+        }
+        fake_obj = types.SimpleNamespace(
+            problem=None, repository='alex-dev/os', objective='issue-9',
+            worktree=str(worktree), branch='om/fix-9', run='run_9',
+        )
+        fake_guard = Mock()
+        fake_guard.pod_objectives.return_value = [fake_obj]
+        fake_guard.terminal_frame = {'result': {'terminals': [pane]}}
+        binding = {'handle': 'term_9', 'incarnationId': 'inc_9', 'worktreePath': str(worktree)}
+        receipt = {'terminal': binding, 'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'},
+                   'objective': 'issue-9', 'provider_session': 'sess_9'}
+        diag = {}
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(sr, '_NativeGuard', return_value=fake_guard), \
+                patch('om_admin_fam_pod.terminal_inventory_snapshot', return_value=([pane], 'rt_9', None)), \
+                patch.object(sr, '_active_workers_by_handle', return_value=({'by_handle': {}}, None)), \
+                patch.object(sr, '_read_run', return_value={'state': 'live', 'coordinator_handle': 'term_9'}), \
+                patch.object(launch, '_coordinator_home', return_value=(fake_obj, str(worktree))), \
+                patch.object(launch, '_normalize_coordinator_worktree', return_value=worktree), \
+                patch.object(launch, 'reserved_role_worktree_reason', return_value=None), \
+                patch.object(launch, '_find_coordinator_receipt', return_value=receipt), \
+                patch.object(launch, 'coordinator_terminal_binding', return_value=binding), \
+                patch.object(roles_thin, '_reopened_provider', return_value=({'pid': 1}, None)), \
+                patch.object(launch, '_live_coordinator_session', return_value='sess_9'), \
+                patch.object(resume, 'coordinator_binding', return_value=True):
+            found = launch.sealed_coordinator_evidence(Mock(), diagnostics=diag)
+        self.assertIn('term_9', found, diag)
+        self.assertEqual(found['term_9']['binding']['objective']['repository'], 'alex-dev/os')
+
+
 if __name__ == '__main__':
     unittest.main()
