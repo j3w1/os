@@ -3922,6 +3922,23 @@ class MoveTests(unittest.TestCase):
         self.assertTrue(any('github.com' in e for e in errs), errs)
         self.assertTrue(any('files.pythonhosted.org' in e for e in errs), errs)
 
+        # Total wall-clock budget bounds slow hosts: once total_timeout elapses, remaining hosts fail without probing.
+        clock = [100.0]
+        probed = []
+
+        def slow_urlopen(req, timeout=None):
+            probed.append((req.full_url, timeout))
+            clock[0] += 10.0
+            raise urllib.error.URLError('slow timeout')
+
+        with patch.object(m.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(m.urllib.request, 'urlopen', side_effect=slow_urlopen):
+            budget_errs = m.check_hermes_build_network(hermes_opt=hermes_opt, timeout=5, total_timeout=15.0)
+        self.assertEqual(len(budget_errs), len(m.HERMES_BUILD_HOSTS))
+        self.assertEqual(len(probed), 2)
+        self.assertEqual(probed[0][1], 5)
+        self.assertEqual(probed[1][1], 5.0)
+
         # forward() must call check_hermes_build_network() BEFORE quiesce() when stop is not done.
         state = dict(
             commit='a' * 40, home=str(self.root), owner='demo',
@@ -4175,6 +4192,33 @@ class MoveTests(unittest.TestCase):
                 m.main()
         self.assertNotIn('\n', str(ctx.exception))
         self.assertEqual(m.JOURNAL.read_text(), before_journal)
+
+        # Case 4: os-layout-move.service was stopped by --back, then back_preflight refuses ->
+        # refusal message must NOT falsely claim "(nothing changed)"; it must state that the running
+        # rename was stopped and how to continue or retry --back, leaving move.json resumable.
+        m.JOURNAL.write_text(json.dumps({
+            'commit': commit, 'home': str(self.root), 'owner': 'demo',
+            'backup': '0' * 64,  # mismatches before.tar so back_preflight refuses
+            'done': ['access', 'login', 'stop', 'backup', 'files'],
+            'attempted': ['access', 'login', 'stop', 'backup', 'files'],
+            'moves': [], 'accounts': [], 'branches': [], 'edits': [], 'access': [], 'targets': [], 'units': [],
+            'active': [], 'enabled': [],
+        }))
+        move_states4 = iter(['active', 'inactive'])
+        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), \
+                patch.object(m, 'unit_active', side_effect=lambda u: next(move_states4) if u == 'os-layout-move.service' else 'inactive'), \
+                patch.object(m, 'control'), \
+                patch.object(m.time, 'sleep'), \
+                patch.object(m, 'run', side_effect=AssertionError('must not dispatch back on preflight refusal')):
+            with self.assertRaises(ValueError) as ctx4:
+                m.main()
+        msg4 = str(ctx4.exception)
+        self.assertNotIn('(nothing changed)', msg4)
+        self.assertIn('The running rename was stopped', msg4)
+        self.assertIn('repeat --back', msg4)
+        self.assertNotIn('reversing', json.loads(m.JOURNAL.read_bytes()))
 
     def test_main_prints_clear_next_step_after_systemd_run(self):
         import io
