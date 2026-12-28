@@ -61,25 +61,27 @@ def render() -> str:
                     marks.append('mutating verb')
                 if spec.drains_orca:
                     marks.append('**ends live Orca sessions**')
-                summary = spec.summary + (' (' + '; '.join(marks) + ')' if marks else '')
+                summary = registry.render_help_text(spec.summary, example_domain=domain, public_defaults=True) + (
+                    ' (' + '; '.join(marks) + ')' if marks else ''
+                )
                 lines.append('| `omctl ' + cell(spec.name) + '` | ' + cell(summary) + ' | ' + options + ' | ' + who + ' |')
             lines.append('')
-            tasks = registry.workflows_for(group, role, example_domain=domain)
+            tasks = registry.workflows_for(group, role, example_domain=domain, public_defaults=True)
             if tasks:
                 lines += ['**Common tasks**', '', '| Task | Command |', '|---|---|']
                 lines += ['| ' + cell(t['task']) + ' | `' + cell(t['command']) + '` |' for t in tasks]
                 lines.append('')
     lines += ['#### Canonical examples', '']
     for spec in registry.REGISTRY:
-        examples = registry.examples_for(spec, example_domain=domain)
+        examples = registry.examples_for(spec, example_domain=domain, public_defaults=True)
         if examples:
             lines.append('- `' + spec.name + '`: ' + ', '.join('`' + e + '`' for e in examples))
     lines += ['', '### Detailed command help', '',
               'Descriptions, action-specific requirements and examples below use the same metadata as terminal help.', '',
               ' · '.join('[' + spec.name + '](#help-' + '-'.join(spec.path) + ')' for spec in registry.REGISTRY), '']
     for spec in registry.REGISTRY:
-        data = cli.help_data(spec.path, spec, spec.roles[0], example_domain=domain)
-        lines += ['<a id="help-' + '-'.join(spec.path) + '"></a>', '', '#### ' + spec.name, '', spec.summary, '',
+        data = cli.help_data(spec.path, spec, spec.roles[0], example_domain=domain, public_defaults=True)
+        lines += ['<a id="help-' + '-'.join(spec.path) + '"></a>', '', '#### ' + spec.name, '', data['summary'], '',
                   '```bash', ('sudo ' if spec.root is True else '') + data['usage'], '```', '',
                   '**Runs on:** ' + ', '.join(spec.roles) + (' · internal plumbing' if spec.internal else ''), '']
         lines += ['- ' + item for item in data['preconditions']] + ['']
@@ -106,7 +108,7 @@ def render() -> str:
         options = registry.HELP_OPTIONS[spec.path]
         if options:
             lines += ['| Option | Meaning |', '|---|---|']
-            lines += ['| `' + cell(opt) + '` | ' + cell(registry.option_description(spec.path, opt)) + ' |' for opt in options]
+            lines += ['| `' + cell(opt) + '` | ' + cell(registry.option_description(spec.path, opt, public_defaults=True)) + ' |' for opt in options]
             lines.append('')
         if data['examples']:
             lines += ['**Examples**', '', '```bash', *data['examples'], '```', '']
@@ -149,10 +151,10 @@ def _command_marks(spec, roles) -> str:
 def _command_row(spec, roles) -> str:
     from omctl import cli
 
-    data = cli.help_data(spec.path, spec, spec.roles[0], example_domain=public_example_domain())
+    data = cli.help_data(spec.path, spec, spec.roles[0], example_domain=public_example_domain(), public_defaults=True)
     choices = [f'{arg["name"].lower()}: ' + ' · '.join(arg['choices'])
                for arg in data['arguments'] if arg['choices']]
-    summary = spec.summary.rstrip('.')
+    summary = data['summary'].rstrip('.')
     if choices:
         summary += ''.join(f'<br><sub>{choice}</sub>' for choice in choices)
     summary = summary.replace("|", r"\|")

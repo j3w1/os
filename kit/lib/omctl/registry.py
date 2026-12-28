@@ -49,9 +49,10 @@ class ArgSpec:
         carries (it is styled where it is printed)."""
         from .style import PLAIN
         style = style or PLAIN
-        lines = ['  ' + style.label(self.label)] + style.wrap(self.help, indent=4)
+        help_text = render_help_text(self.help)
+        lines = ['  ' + style.label(self.label)] + style.wrap(help_text, indent=4)
         # An ACTION whose help already spells every choice would only say them twice.
-        if self.choices and not all(c in self.help.split(' | ') or c in self.help.split() for c in self.choices):
+        if self.choices and not all(c in help_text.split(' | ') or c in help_text.split() for c in self.choices):
             lines += style.wrap('Available: ' + ', '.join(self.choices), indent=4, hang=6)
         values = list(values)
         if values:
@@ -102,14 +103,14 @@ class CommandSpec:
     def required_args(self) -> tuple:
         return tuple(a for a in self.args if a.required)
 
-    def safety(self) -> tuple:
+    def safety(self, *, public_defaults=False) -> tuple:
         """Human lines about what running this costs. Used by help and the palette."""
         out = []
         if self.root is True:
             out.append('Needs an owner shell (sudo).' if self.path != ('host', 'update', 'apply')
                        else 'Installation needs sudo. The --check-only option needs neither sudo nor a terminal.')
         if self.root is False:
-            out.append('Runs as j3w1, never as root.')
+            out.append('Runs as {linux_user}, never as root.')
         if self.apply:
             out.append('Prints a plan; end the command with the word apply to change anything.')
         elif self.path == ('host', 'update', 'pins'):
@@ -135,7 +136,7 @@ class CommandSpec:
                        else 'Needs a real terminal.')
         if self.json:
             out.append('Supports --json.')
-        return tuple(out)
+        return tuple(render_help_text(line, public_defaults=public_defaults) for line in out)
 
 
 P = ArgSpec   # local shorthand keeps the table readable
@@ -211,7 +212,7 @@ REGISTRY = (
 
     # ---------- projects ----------
     CommandSpec(('projects', 'create'), 'Create a GitHub repository and its canonical project checkout.',
-                args=(P('PROJECT', 'New exact project name under GitHub account j3w1.'),),
+                args=(P('PROJECT', 'New exact project name under GitHub account {github_user}.'),),
                 delegate=_m('om_project_create', 'create'), root=False, apply=True, json=True),
     CommandSpec(('projects', 'list'), 'Registered repositories and their on-disk state.',
                 delegate=_m('om_projects', 'list'), json=True, root=None),
@@ -219,7 +220,7 @@ REGISTRY = (
                 args=(P('PROJECT', 'Local exact slug, not owner/repository.'),),
                 delegate=_m('om_projects', 'add-repo'), root=True, apply=True),
     CommandSpec(('projects', 'clone'), 'Register if needed and clone a GitHub project, or every registered one.',
-                args=(P('PROJECT', 'Exact repository name under GitHub account j3w1; leave it out with --all.',
+                args=(P('PROJECT', 'Exact repository name under GitHub account {github_user}; leave it out with --all.',
                         required=False),),
                 delegate=_m('om_project_create', 'clone'), root=False, apply=True, json=True),
     CommandSpec(('projects', 'migrate'), 'Migrate an occupied registration to a new name.',
@@ -249,7 +250,7 @@ REGISTRY = (
                         choices=('start', 'status', 'park', 'resume', 'reconcile', 'retire', 'reestablish',
                                  'switch', 'bring-back', 'relaunch-in-pane', 'adopt-this-tab')),),
                 handler='omctl.handlers:roles', root=True, json=True, apply=True,
-                warning='Only j3w1 starts it. Use SSH with sudo for start and the Director shell for relaunch-in-pane.'),
+                warning='Only {owner} starts it. Use SSH with sudo for start and the Director shell for relaunch-in-pane.'),
     CommandSpec(('tasks', 'roles', 'lead'), 'Start, inspect or recover one repository lead.',
                 args=(PROJECT, P('ACTION', 'start | status | park | resume | reconcile | retire | reestablish | switch | bring-back | adopt-this-tab',
                                  choices=('start', 'status', 'park', 'resume', 'reconcile', 'retire', 'reestablish',
@@ -262,27 +263,27 @@ REGISTRY = (
                 handler='omctl.handlers:roles_temporary', root=True, json=True, mutating=True),
     CommandSpec(('tasks', 'board', 'build'), 'Write local diagnostic Workboard datasets; the live board at / refuses agents.',
                 handler='omctl.handlers:board', json=True,
-                warning='Reads the monitor\'s generated rows, j3w1\'s steps and the pending cards; writes '
+                warning='Reads the monitor\'s generated rows, {owner}\'s steps and the pending cards; writes '
                         '~/.cache/om/board/ for local diagnostics. The private Workboard at / reads OS records directly.'),
-    CommandSpec(('tasks', 'board', 'step', 'add'), 'Put one step with typed parts for j3w1 on the board (at most 40 open).',
+    CommandSpec(('tasks', 'board', 'step', 'add'), 'Put one step with typed parts for {owner} on the board (at most 40 open).',
                 handler='omctl.handlers:board', json=True, mutating=True, root=None,
-                warning='The Director writes from its own tab (no sudo); j3w1 writes with sudo from their own SSH '
+                warning='The Director writes from its own tab (no sudo); {owner} writes with sudo from their own SSH '
                         'session; a lead mails the Director. Give 1 to 10 parts in order with --instruction TEXT, '
                         '--command WHERE|TEXT (non-empty WHERE) or --prompt TO|TEXT (non-empty TO). Never a secret value.'),
-    CommandSpec(('tasks', 'board', 'step', 'done'), 'Mark one of j3w1\'s board steps done.',
+    CommandSpec(('tasks', 'board', 'step', 'done'), 'Mark one of {owner}\'s board steps done.',
                 args=(P('STEP', 'The id the step was added with.'),), handler='omctl.handlers:board',
                 json=True, mutating=True, root=None),
-    CommandSpec(('tasks', 'board', 'step', 'drop'), 'Take one of j3w1\'s board steps off the board.',
+    CommandSpec(('tasks', 'board', 'step', 'drop'), 'Take one of {owner}\'s board steps off the board.',
                 args=(P('STEP', 'The id the step was added with.'),), handler='omctl.handlers:board',
                 json=True, mutating=True, root=None),
-    CommandSpec(('tasks', 'board', 'step', 'list'), 'List j3w1\'s board steps, open ones first.',
+    CommandSpec(('tasks', 'board', 'step', 'list'), 'List {owner}\'s board steps, open ones first.',
                 handler='omctl.handlers:board', json=True),
     CommandSpec(('tasks', 'wake'), 'Mail this agent’s own Run once, at a time or when a CI run ends.',
                 handler='omctl.handlers:wake', json=True, mutating=True,
                 warning='Choose exactly one: --at with a timezone (within seven days), or --ci-run in your registered repository (or a registered repository named by --repo). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due or after the CI run completes with any conclusion, reporting run id, SHA, conclusion and failing jobs (a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting wakes per Run, not counting finished CI runs; no list and no cancel.'),
     CommandSpec(('tasks', 'operation', 'request'), 'Request a typed operation as this verified native caller.',
                 handler='omctl.handlers:operation', json=True, mutating=True,
-                warning='JSON on stdin: capability, args, client_ref and exactly one authority: {"request": ID}, {"duty": NAME} or {"card": "one-line reason"}. A card admits nothing: it asks j3w1 on Telegram for an operation on the confirmation list, and OS runs it after their tap.'),
+                warning='JSON on stdin: capability, args, client_ref and exactly one authority: {"request": ID}, {"duty": NAME} or {"card": "one-line reason"}. A card admits nothing: it asks {owner} on Telegram for an operation on the confirmation list, and OS runs it after their tap.'),
     CommandSpec(('tasks', 'operation', 'show'), 'Read the exact existing operation of this native caller.',
                 args=(P('OPERATION', 'Exact OS operation reference.'),), handler='omctl.handlers:operation', json=True),
     CommandSpec(('tasks', 'operation', 'capabilities'), 'List typed operations available to this verified native caller.',
@@ -304,7 +305,7 @@ REGISTRY = (
                 handler='omctl.handlers:owner_requests', json=True),
     CommandSpec(('tasks', 'status'), 'The generated OS status status view, read from its cache.',
                 handler='omctl.handlers:owner_requests', json=True),
-    CommandSpec(('tasks', 'afk'), 'Read or toggle AFK mode; stays on until j3w1 ends it.',
+    CommandSpec(('tasks', 'afk'), 'Read or toggle AFK mode; stays on until {owner} ends it.',
                 args=(P('ACTION', 'status | on | off | select (defaults to status).', choices=('status', 'on', 'off', 'select'), required=False),),
                 handler='omctl.handlers:owner_requests', json=True, mutating=True),
     CommandSpec(('tasks', 'resolve-request'), 'Retire a resolved question, or take over or retire an orphaned answer.',
@@ -612,7 +613,7 @@ FOR_REQUEST_HELP = ('From the owner’s SSH session with sudo, mail the command 
 
 OPTION_HELP = {
     '--first-review': 'Print the first-review profile for a Standard, Complex or unproved coordinator tier.',
-    '--mobile': 'Show Orca\'s native phone QR in j3w1\'s own terminal, without a restart or mode switch.',
+    '--mobile': 'Show Orca\'s native phone QR in {owner}\'s own terminal, without a restart or mode switch.',
     '--at <ISO-8601-time>': 'Self-set wake time with explicit timezone, within seven days.',
     '--ci-run <ID>': 'Self-set wake when this GitHub Actions run in the caller’s registered repository (or --repo) completes (any conclusion, mailed once via Watch with run id, SHA, conclusion and failing jobs).',
     '--repo <repository>': 'Registered OS project name or owner/repo slug for --ci-run when outside that project’s worktree.',
@@ -692,11 +693,11 @@ OPTION_HELP = {
                        'Use only real choices and let --recommend supply the recommendation mark.',
     '--kind <kind>': 'Use review-cap to build a decision card from Pod status, or pod-scope to ask a scope question.',
     '--option-types <types>': 'One AFK type per option, in order and comma-separated: progress, park, drop, hold, stop, '
-                              'or owner for a choice only j3w1 can make. AFK answers with progress options only.',
+                              'or owner for a choice only {owner} can make. AFK answers with progress options only.',
     '--afk-exclusions <flags>': 'With --option-types or --kind: none, or comma-separated flags that keep the card for '
-                                'j3w1: money, secrets, replace, drained, default-password, waiver, data-integrity.',
+                                '{owner}: money, secrets, replace, drained, default-password, waiver, data-integrity.',
     '--plain-summary <text>': 'Required for review-cap: 2–4 short plain lines on what is wrong, with no file paths.',
-    '--known-limit <text>': 'For review-cap, describe the limit j3w1 would have to waive to ship.',
+    '--known-limit <text>': 'For review-cap, describe the limit {owner} would have to waive to ship.',
     '--second-cap': 'For review-cap, mark a repeated cap decision for the same issue. With several findings, '
                     'use QUESTION and --recommend N together to recommend an offered Split and retry or One more round.',
     '--no-split': 'For review-cap, omit Split and retry when the work cannot be split.',
@@ -725,7 +726,7 @@ OPTION_HELP = {
     '--post-tldr <text>': 'With --post-kind plan_so_far: single-line TL;DR summary shown in Needs-you.',
     '--post-evidence <relpath>': 'With --post-kind plan_so_far: relative .md path under ~/evidence opened at /files/evidence/<relpath>.',
     '--readback': 'Read an exact existing optionless question as its verified sender. Creates and sends nothing.',
-    '--new-question': 'Create the card even when earlier j3w1 answers match this subject, recording that earlier answers were shown.',
+    '--new-question': 'Create the card even when earlier {owner} answers match this subject, recording that earlier answers were shown.',
     '--help': 'Print command help without sending a card.',
     '--recommend <N>': 'Required for ordinary questions. Mark one offered option with ★; '
                        'one-based (1 is the first). While AFK mode is on, it also decides which typed option AFK applies. '
@@ -737,19 +738,19 @@ OPTION_HELP = {
                                      '--html choice and tap update ID on retry; moves ★ to the new --recommend choice.',
     '--expires-in <seconds>': 'Expire this question after 60 seconds to seven days; no expiry by default.',
     '--id <id>': 'The step id: 1 to 64 of a-z, 0-9, ., _ and -; adding it again while open replaces the step.',
-    '--title <text>': 'What j3w1 does, one line of at most 200 characters.',
+    '--title <text>': 'What {owner} does, one line of at most 200 characters.',
     '--why <text>': 'Why and when, one line of at most 300 characters.',
-    '--instruction <text>': 'One instruction part j3w1 reads and does (repeatable, ordered with --command and --prompt).',
+    '--instruction <text>': 'One instruction part {owner} reads and does (repeatable, ordered with --command and --prompt).',
     '--command <where|text>': 'One shell command or typed word part (repeatable, ordered): WHERE|TEXT with non-empty '
                               'WHERE (for example "on dev, in your own SSH shell|sudo systemctl reboot"). '
                               'Use --instruction for prose.',
-    '--prompt <to|text>': 'One prompt part j3w1 pastes to an agent (repeatable, ordered): TO|TEXT with non-empty TO '
+    '--prompt <to|text>': 'One prompt part {owner} pastes to an agent (repeatable, ordered): TO|TEXT with non-empty TO '
                           'naming the agent or tab (for example "Director tab|Check the release status").',
-    '--expect <text>': 'What j3w1 should see when it worked, one line.',
+    '--expect <text>': 'What {owner} should see when it worked, one line.',
     '--from <role>': 'Who needs the step, e.g. "os lead"; default: the writer.',
     '--release <commit>': 'Bind the step to this OS release commit (40 lowercase hexadecimal digits).',
     '--note <text>': 'One line saying what happened, kept with the done or dropped step.',
-    '--words <text>': 'j3w1\'s exact AFK start words (required for tasks afk on).',
+    '--words <text>': '{owner}\'s exact AFK start words (required for tasks afk on).',
     '--card <id>': 'The exact owner question ID named by the AFK selection wake.',
     '--window <id>': 'The exact active window ID named by the AFK selection wake.',
     '--limit <n>': 'List at most N files (default 400), shared fairly across the folders; the total is always counted.',
@@ -953,7 +954,7 @@ ACTION_HELP = {
     },
     ('tasks', 'roles', 'director'): {
         'start': (True, True, ('--json', '--model <model>', '--effort <level>', '--handoff <file>'),
-                  'From j3w1\'s SSH terminal only: start the one Director on the lead default route, with an optional admitted handoff.'),
+                  'From {owner}\'s SSH terminal only: start the one Director on the lead default route, with an optional admitted handoff.'),
         'status': (False, True, ('--json',), 'Read the Director record and native status.'),
         'park': (True, True, ('--json',), 'End the idle Director session gracefully and park its role.'),
         'resume': (True, True, ('--json', '--model <model>', '--effort <level>'), 'Resume the Director binding; per-session choices require normal exit before relaunch.'),
@@ -1054,7 +1055,7 @@ ACTION_HELP = {
     ('host', 'browser'): {
         'status': (False, True, ('--instance <name>', '--json'), 'Units, profile, key store, controller, agents\' MCP registration, versions, disk '
                    'and memory of OM Browser.'),
-        'setup': (True, False, ('--instance <name>',), 'Create the key store credential and folders, seed the j3w1 profile once, enable the units, '
+        'setup': (True, False, ('--instance <name>',), 'Create the key store credential and folders, seed the {linux_user} profile once, enable the units, '
                   'register the MCP server with Claude Code and Codex.'),
         'start': (True, False, ('--instance <name>',), 'Start the OM Browser units: display, key store, browser and controller.'),
         'stop': (True, False, ('--instance <name>',), 'Stop the browser gracefully; it stays stopped until started or the machine boots.'),
@@ -1374,7 +1375,7 @@ HELP_NOTES = {
     ('projects', 'migrate'): ('Two populated registrations are never merged. A registered target is absorbed only after all of its managed roots are independently verified empty.',),
     ('tasks', 'remove'): ('Dirty or uninspectable worktrees are refused; the Git branch is kept.',),
     ('tasks', 'start-ready'): (
-        'Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly '
+        'Use `--dry-run` for a read-only preview of open GitHub issues in `{github_user}/os` labeled exactly '
         '`ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live '
         '`os` lead to start one explicit issue under serialized lock and capacity/memory/pause guards '
         'on the first eligible step of the issue tier (label `deep` selects high effort, otherwise medium; '
@@ -1386,7 +1387,7 @@ HELP_NOTES = {
         'The command rejects `--json` and `apply`.',
     ),
     ('tasks', 'resume-stopped'): (
-        'Use `--dry-run` for a read-only preview of open `j3w1/os` Pod objectives classified as '
+        'Use `--dry-run` for a read-only preview of open `{github_user}/os` Pod objectives classified as '
         'restartable, actionable, stale, or excluded (waits, holds, active seats, or unavailable evidence), '
         'or `--objective ID` from the verified live `os` lead to resume one stopped or quota-exhausted '
         'coordinator in its existing objective and Run. Flags are exclusive and strict: all other flags and '
@@ -1431,7 +1432,7 @@ HELP_NOTES = {
 EXAMPLES = {
     ('tasks', 'wake'): ('omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json',
                         'omctl tasks wake --ci-run 123456789 --json',
-                        'omctl tasks wake --ci-run 123456789 --repo j3w1/os --json'),
+                        'omctl tasks wake --ci-run 123456789 --repo {github_user}/os --json'),
     ('secrets', 'configure'): ('sudo omctl secrets configure /root/private-vault-bundle.json',
                                'sudo omctl secrets configure /root/private-vault-bundle.json apply'),
     ('secrets', 'status'): ('omctl secrets status',),
@@ -1466,8 +1467,8 @@ EXAMPLES = {
                               'omctl secrets proposal wait password-manager p0123456789abcdef --wait 600'),
     ('secrets', 'note'): ('omctl secrets note password-manager EXAMPLE_DEMO apply',
                           'omctl secrets note password-manager EXAMPLE_DEMO --stdin apply'),
-    ('secrets', 'import'): ('omctl secrets import password-manager /home/j3w1/passwords.csv',
-                            'omctl secrets import password-manager /home/j3w1/passwords.csv --sha256 HEX apply'),
+    ('secrets', 'import'): ('omctl secrets import password-manager {home}/passwords.csv',
+                            'omctl secrets import password-manager {home}/passwords.csv --sha256 HEX apply'),
     ('secrets', 'sync'): ('omctl secrets sync on password-manager github.com vercel neon',
                           'omctl secrets sync on password-manager github.com vercel neon --all apply',
                           'omctl secrets sync now password-manager github.com apply'),
@@ -1538,7 +1539,7 @@ EXAMPLES = {
     ('projects', 'migrate'): ('sudo omctl projects migrate old-name new-name apply',),
     ('projects', 'rename'): ('sudo omctl projects rename wrong-name correct-name apply',),
     ('projects', 'unregister'): ('sudo omctl projects unregister wrong-name apply',),
-    ('projects', 'orca-default'): ('sudo omctl projects orca-default /home/j3w1/worktrees',),
+    ('projects', 'orca-default'): ('sudo omctl projects orca-default {home}/worktrees',),
     ('tasks', 'list'): ('omctl tasks list os',),
     ('tasks', 'roles', 'director'): ('omctl tasks roles director status --json',
                                       'omctl tasks roles director start --handoff HANDOFF-20261107-0100.md --json',
@@ -1551,8 +1552,8 @@ EXAMPLES = {
     ('tasks', 'roles', 'temporary'): (
         'sudo omctl tasks roles temporary',
         'sudo omctl tasks roles temporary --json',
-        'sudo omctl tasks roles temporary --record --role coordinator --seat coordinator:j3w1/os:issue-751 '
-        '--route claude/claude-sonnet-5-6/medium --issue j3w1/os#751 --json',
+        'sudo omctl tasks roles temporary --record --role coordinator --seat coordinator:{github_user}/os:issue-751 '
+        '--route claude/claude-sonnet-5-6/medium --issue {github_user}/os#751 --json',
     ),
     ('tasks', 'board', 'build'): ('omctl tasks board build --json', 'omctl tasks board build --details --json'),
     ('tasks', 'board', 'step', 'add'): (
@@ -1610,7 +1611,7 @@ EXAMPLES = {
                         'omctl agents run apply {domain} codex'),
 
     ('preview', 'list'): ('omctl preview list',),
-    ('preview', 'apply'): ('omctl preview apply /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml',),
+    ('preview', 'apply'): ('omctl preview apply {home}/dev/ce-preview-smoke/.om/deploy.yaml',),
     ('preview', 'down'): ('omctl preview down ce-preview-smoke',
                          'omctl preview down ce-preview-smoke apply'),
     ('host', 'context'): ('omctl host context --json',),
@@ -1630,7 +1631,7 @@ EXAMPLES = {
                          'omctl host hermes chat --project {domain} --task fix-footer',
                          'sudo omctl host hermes restart apply',
                          'sudo omctl host hermes preserve apply',
-                         'sudo omctl host hermes restore --import /home/j3w1/hermes-export --target scratch apply'),
+                         'sudo omctl host hermes restore --import {home}/hermes-export --target scratch apply'),
     ('host', 'admin'): ('omctl host admin status',
                         'omctl host admin capabilities',
                         'sudo omctl host admin ops --all',
@@ -1734,10 +1735,13 @@ OPTION_CONTEXT = {
 }
 
 
-def option_description(path, option, role=None):
+def option_description(path, option, role=None, *, public_defaults=False):
     if option not in OPTION_HELP:       # a value option named without its placeholder: '--commit' for '--commit <sha>'
         option = next((k for k in OPTION_HELP if k.split()[0] == option), option)
-    return OPTION_CONTEXT.get(tuple(path), {}).get(option, OPTION_HELP[option])
+    return render_help_text(
+        OPTION_CONTEXT.get(tuple(path), {}).get(option, OPTION_HELP[option]),
+        public_defaults=public_defaults,
+    )
 
 
 ACTION_NOTES = {
@@ -1748,11 +1752,11 @@ ACTION_NOTES = {
         'stop': 'Applying needs sudo; asks DRAINED when running.',
         'restart': 'Applying needs sudo; asks DRAINED when running.',
         'activate': 'Applying needs sudo; asks DRAINED when running. No change if nothing is staged.',
-        'pair': 'pair --mobile runs as j3w1 in an owner terminal, without apply, sudo or a restart; an unused offer expires after 10 minutes. '
+        'pair': 'pair --mobile runs as {linux_user} in an owner terminal, without apply, sudo or a restart; an unused offer expires after 10 minutes. '
                 'pair mobile apply needs sudo and asks DRAINED when running; desktop reads the current offer.',
         'pair-complete': 'Applying needs sudo; asks DRAINED when running.',
-        'skills': 'Run as j3w1, never sudo. Without apply runs the skill installer dry-run.',
-        'repos': 'Run as j3w1, never sudo, with Orca running. Adds each cloned registered project with orca repo add '
+        'skills': 'Run as {linux_user}, never sudo. Without apply runs the skill installer dry-run.',
+        'repos': 'Run as {linux_user}, never sudo, with Orca running. Adds each cloned registered project with orca repo add '
                  'and sets its worktree base to ~/worktrees; clone first with projects clone --all apply.',
         'update': 'Apply from an owner admin shell; asks DRAINED when running. Supports --json for both the plan and apply result.',
         'update-recover': 'Apply from an owner admin shell; recovery may end sessions and ask DRAINED. Supports --json for both the plan and apply result.',
@@ -1784,7 +1788,7 @@ ACTION_NOTES = {
                    'browser stopped and asks RESTORE-BROWSER.',
     },
     ('host', 'hermes'): {
-        'chat': 'Run as j3w1 from an SSH owner shell. Everything after -- goes to the native hermes CLI, '
+        'chat': 'Run as {linux_user} from an SSH owner shell. Everything after -- goes to the native hermes CLI, '
                 'e.g. chat -- auth add openai-codex or chat -- model.',
         'start': 'Applying needs sudo. Never restarts Orca.',
         'stop': 'Applying needs sudo. OS, Pod and Orca keep working without Hermes.',
@@ -1856,23 +1860,81 @@ WORKFLOWS = {
 }
 
 
-def workflows_for(group, role, *, example_domain=None):
+HELP_PLACEHOLDERS = ('{owner}', '{linux_user}', '{github_user}', '{home}', '{domain}')
+
+
+def public_help_values(*, example_domain=None) -> dict:
+    import om_settings
+    defaults = om_settings.fallback_values()
+    domain = example_domain if example_domain is not None else next(
+        setting.default for setting in om_settings.SETTINGS if not setting.section and setting.key == 'domain'
+    )
+    return {
+        'owner': str(defaults['owner_name']),
+        'linux_user': str(defaults['linux_user']),
+        'github_user': str(defaults['github_user']),
+        'home': str(defaults['home']),
+        'domain': str(domain),
+    }
+
+
+def _help_values(*, example_domain=None, public_defaults=False) -> dict:
+    if public_defaults:
+        return public_help_values(example_domain=example_domain)
+    import om_settings
+    snap = om_settings.core_snapshot()
+    domain = example_domain if example_domain is not None else str(snap['domain'])
+    return {
+        'owner': str(snap['owner_name']),
+        'linux_user': str(snap['linux_user']),
+        'github_user': str(snap['github_user']),
+        'home': str(snap['home']),
+        'domain': str(domain),
+    }
+
+
+def render_help_text(text: str, *, example_domain=None, public_defaults=False) -> str:
+    if not isinstance(text, str) or '{' not in text:
+        return text
+    values = _help_values(example_domain=example_domain, public_defaults=public_defaults)
+    for key, val in values.items():
+        token = '{' + key + '}'
+        if token in text:
+            text = text.replace(token, val)
+    return text
+
+
+def render_help_value(value, *, example_domain=None, public_defaults=False):
+    if isinstance(value, str):
+        return render_help_text(value, example_domain=example_domain, public_defaults=public_defaults)
+    if isinstance(value, list):
+        return [render_help_value(v, example_domain=example_domain, public_defaults=public_defaults) for v in value]
+    if isinstance(value, tuple):
+        return tuple(render_help_value(v, example_domain=example_domain, public_defaults=public_defaults) for v in value)
+    if isinstance(value, dict):
+        return {k: render_help_value(v, example_domain=example_domain, public_defaults=public_defaults)
+                for k, v in value.items()}
+    return value
+
+
+def workflows_for(group, role, *, example_domain=None, public_defaults=False):
     if group in WORKFLOWS:
-        return [{'task': task, 'command': command} for task, command, roles in WORKFLOWS[group] if role in roles]
+        return [{'task': render_help_text(task, example_domain=example_domain, public_defaults=public_defaults),
+                 'command': render_help_text(command, example_domain=example_domain, public_defaults=public_defaults)}
+                for task, command, roles in WORKFLOWS[group] if role in roles]
     # Every other group gets its first canonical example per public command.
-    return [{'task': spec.summary, 'command': examples[0]}
+    return [{'task': render_help_text(spec.summary, example_domain=example_domain, public_defaults=public_defaults),
+             'command': examples[0]}
             for spec in REGISTRY if spec.path[0] == group and role in spec.roles and not spec.internal
-            and (examples := examples_for(spec, example_domain=example_domain))]
+            and (examples := examples_for(spec, example_domain=example_domain, public_defaults=public_defaults))]
 
 
-def examples_for(spec: CommandSpec, role=None, *, example_domain=None) -> tuple:
+def examples_for(spec: CommandSpec, role=None, *, example_domain=None, public_defaults=False) -> tuple:
     examples = EXAMPLES.get(spec.path, ())
-    if any('{domain}' in example for example in examples):
-        if example_domain is None:
-            from om_core import DOMAIN
-            example_domain = DOMAIN
-        return tuple(example.replace('{domain}', example_domain) for example in examples)
-    return examples
+    return tuple(
+        render_help_text(example, example_domain=example_domain, public_defaults=public_defaults)
+        for example in examples
+    )
 
 
 VALUE_OPTIONS = frozenset({'--instance', '--pid', '--profile', '--from', '--resolver', '--role', '--client-ref',

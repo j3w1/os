@@ -42,8 +42,8 @@ from types import MappingProxyType
 import om_agents
 import om_pm_api as pmapi
 import om_vault_api as vaultapi
-from om_core import DEV_HOST, EDGE_HOST, _DEPLOY
-from omctl.registry import PINS_UNAVAILABLE
+from om_core import DEV_HOST, EDGE_HOST, HOME, OWNER, _DEPLOY
+from omctl.registry import PINS_UNAVAILABLE, render_help_value
 
 TEST_NET_1 = IPv4Network((bytes((192, 0, 2, 0)), 24))  # RFC 5737
 
@@ -65,7 +65,7 @@ FAMILIES = {
 }
 PROFILES = {
     'broker-read': 'the Hermes broker itself, reading root-owned OS records; no unit, no credential',
-    'owner-confined': 'a transient unit as j3w1 under the worker invariant (NoNewPrivileges, no ~/.ssh, no bus)',
+    'owner-confined': f'a transient unit as {OWNER} under the worker invariant (NoNewPrivileges, no ~/.ssh, no bus)',
     'govx': 'a transient om-govx unit: a dynamic uid of its own, credentials only via LoadCredential',
     'root': 'a transient root unit running root-owned OS code over protected bytes',
     'internal': 'the admission service itself: records only',
@@ -365,14 +365,16 @@ class Capability:
         # Ephemeral inputs are listed with the inputs (that is what Hermes reads), marked as such.
         inputs = {k: _field_doc(v) for k, v in self.inputs.items()}
         inputs.update({k: dict(_field_doc(v), ephemeral=True) for k, v in (self.ephemeral_in or {}).items()})
-        return {'id': self.id, 'family': self.family, 'summary': self.summary, 'class': self.cls,
-                'class_name': CLASS_NAMES[self.cls], 'status': self.status,
-                'implemented': bool(self.implemented), 'planned': self.planned,
-                'inputs': inputs, 'ephemeral_output': self.ephemeral_out,
-                'targets': self.targets, 'profile': self.profile,
-                'audience': list(self.audience), 'dependencies': list(self.dependencies), 'locks': list(self.locks),
-                'effect': self.effect, 'readback': self.readback, 'idempotency': self.idempotency,
-                'cancel': self.cancel, 'peers': list(self.peers), 'notice': self.notice, 'note': self.note}
+        return render_help_value(
+            {'id': self.id, 'family': self.family, 'summary': self.summary, 'class': self.cls,
+             'class_name': CLASS_NAMES[self.cls], 'status': self.status,
+             'implemented': bool(self.implemented), 'planned': self.planned,
+             'inputs': inputs, 'ephemeral_output': self.ephemeral_out,
+             'targets': self.targets, 'profile': self.profile,
+             'audience': list(self.audience), 'dependencies': list(self.dependencies), 'locks': list(self.locks),
+             'effect': self.effect, 'readback': self.readback, 'idempotency': self.idempotency,
+             'cancel': self.cancel, 'peers': list(self.peers), 'notice': self.notice, 'note': self.note},
+        )
 
 
 def _field_doc(spec: Field) -> dict:
@@ -618,13 +620,16 @@ _PM_CERT_HOST = re.compile(r'(?:\[[0-9a-fA-F:.]{2,45}\]|[0-9a-fA-F]{0,4}:[0-9a-f
 _PM_ENTRY_ID = 'e0123456789abcdef'
 _TITLE = F('line', max=256)
 _NUMBER = F('int', min=1, max=10_000_000)
-_REPO = F('repo', help='j3w1/<name>: any of the owner\'s repositories.')
+_REPO = F('repo', help='{github_user}/<name>: any of the owner\'s repositories.')
 _PROJECT = F('project')
 _TASK = F('regex', pattern=SLUG)
 _SHA = F('regex', pattern=SHA)
 _OPID = F('regex', pattern=OP)
 _OBSERVE = ('hermes', 'monitor', 'owner')
-_GH_DEPS = ('https://api.github.com (TLS, no proxy, no redirects)', 'GET /user readback == j3w1')
+_GH_DEPS = ('https://api.github.com (TLS, no proxy, no redirects)', 'GET /user readback == {github_user}')
+_OWNER_OS = f'{GITHUB_USER}/os'
+_OWNER_POD = f'{GITHUB_USER}/pod'
+_PM_GITHUB = f'/personal/github/{GITHUB_USER}/'
 _EDGE_DEPS = ('Restricted gateway SSH credential with pinned host key', 'ce-edge/v1')
 
 
@@ -681,15 +686,15 @@ CAPABILITIES = (
     # ---- G: GitHub through the owner's existing login, by REST only ----
     Capability('github.identity', 'G', 'Which GitHub account the executor acts as, and its token scopes (names only).',
                'O', 'required', {}, 'api.github.com', 'govx', 'read only: GET /user',
-               'login must equal j3w1; X-OAuth-Scopes names recorded', audience=('github-native',),
+               'login must equal {github_user}; X-OAuth-Scopes names recorded', audience=('github-native',),
                dependencies=_GH_DEPS, idempotency='read', positive=({},), negative=(({'token': 'x'}, 'unknown_key'),),
                implemented='M1', note='Every GitHub row performs this readback first and refuses another login.'),
     Capability('github.main', 'G', 'Read the exact current GitHub main commit for a registered work programme.',
                'O', 'required', {'repo': _REPO}, 'the owner\'s repositories', 'govx',
                'read only: GET /repos/REPO/git/ref/heads/main', 'the exact commit object id and repository',
                audience=('github-native',), dependencies=_GH_DEPS, peers=_OBSERVE, idempotency='read',
-               positive=({'repo': 'j3w1/os'},),
-               negative=(({'repo': 'someone/else'}, 'repo'), ({'repo': 'j3w1/pod', 'ref': '../x'}, 'unknown_key')),
+               positive=({'repo': _OWNER_OS},),
+               negative=(({'repo': 'someone/else'}, 'repo'), ({'repo': _OWNER_POD, 'ref': '../x'}, 'unknown_key')),
                implemented='PES163'),
     Capability('github.read', 'G', 'Read a repository, issue, pull request, comments, reviews, review comments, a file at '
                'a ref, checks or Actions runs.',
@@ -703,30 +708,30 @@ CAPABILITIES = (
                'the owner\'s repositories', 'govx', 'read only: fixed GET endpoint templates',
                'the API response, bounded and paginated', audience=('github-native',), dependencies=_GH_DEPS,
                idempotency='read',
-               positive=({'repo': 'j3w1/os', 'kind': 'issue', 'number': 62},
-                         {'repo': 'j3w1/os', 'kind': 'file', 'path': 'README.md', 'ref': 'main'}),
+               positive=({'repo': _OWNER_OS, 'kind': 'issue', 'number': 62},
+                         {'repo': _OWNER_OS, 'kind': 'file', 'path': 'README.md', 'ref': 'main'}),
                negative=(({'repo': 'someone/else', 'kind': 'repo'}, 'repo'),
-                         ({'repo': 'j3w1/os', 'kind': 'issue'}, 'shape'),
-                         ({'repo': 'j3w1/os', 'kind': 'file', 'path': '../../etc/passwd', 'ref': 'main'}, 'format'),
-                         ({'repo': 'j3w1/os', 'kind': 'repo', 'route': '/repos/j3w1/x/hooks'}, 'unknown_key')),
+                         ({'repo': _OWNER_OS, 'kind': 'issue'}, 'shape'),
+                         ({'repo': _OWNER_OS, 'kind': 'file', 'path': '../../etc/passwd', 'ref': 'main'}, 'format'),
+                         ({'repo': _OWNER_OS, 'kind': 'repo', 'route': f'/repos/{GITHUB_USER}/x/hooks'}, 'unknown_key')),
                implemented='M1'),
     Capability('github.issue.comment', 'G', 'Comment on an issue or pull request.', 'M', 'required',
                {'repo': _REPO, 'number': _NUMBER, 'body': _TEXT}, 'the owner\'s repositories', 'govx',
                'POST /repos/{repo}/issues/{number}/comments with a <!-- om-op:ID --> marker',
                'comment id and html_url; reconciliation finds the marker', audience=('github-native',),
                dependencies=_GH_DEPS, locks=('repo:{repo}',), idempotency='marker',
-               positive=({'repo': 'j3w1/os', 'number': 62, 'body': 'Status: done.'},),
-               negative=(({'repo': 'j3w1/os', 'number': 62, 'body': 'token ghp_' + 'a' * 36}, 'secret_shaped'),
-                         ({'repo': 'j3w1/os', 'number': 62, 'body': 'x', 'labels': ['area:x']}, 'unknown_key'),
-                         ({'repo': 'j3w1/os', 'number': 0, 'body': 'x'}, 'range')),
+               positive=({'repo': _OWNER_OS, 'number': 62, 'body': 'Status: done.'},),
+               negative=(({'repo': _OWNER_OS, 'number': 62, 'body': 'token ghp_' + 'a' * 36}, 'secret_shaped'),
+                         ({'repo': _OWNER_OS, 'number': 62, 'body': 'x', 'labels': ['area:x']}, 'unknown_key'),
+                         ({'repo': _OWNER_OS, 'number': 0, 'body': 'x'}, 'range')),
                implemented='M1'),
     Capability('github.issue.create', 'G', 'Open an issue (no labels, assignees, milestones or Project fields).', 'M',
                'required', {'repo': _REPO, 'title': _TITLE, 'body': _TEXT}, 'the owner\'s repositories', 'govx',
                'POST /repos/{repo}/issues with a marker', 'issue number; the marker reconciles',
                audience=('github-native',), dependencies=_GH_DEPS, locks=('repo:{repo}',), idempotency='marker',
-               positive=({'repo': 'j3w1/os', 'title': 'Test', 'body': 'Body.'},),
-               negative=(({'repo': 'j3w1/os', 'title': 'a\nb', 'body': 'x'}, 'control_characters'),
-                         ({'repo': 'j3w1/os', 'title': 'x', 'body': 'x', 'assignees': ['j3w1']}, 'unknown_key')),
+               positive=({'repo': _OWNER_OS, 'title': 'Test', 'body': 'Body.'},),
+               negative=(({'repo': _OWNER_OS, 'title': 'a\nb', 'body': 'x'}, 'control_characters'),
+                         ({'repo': _OWNER_OS, 'title': 'x', 'body': 'x', 'assignees': [GITHUB_USER]}, 'unknown_key')),
                implemented='M2', note='Typed GitHub commands never set metadata. Use gh through owner.exec for '
                'workflow labels (docs/run/MAINTAIN.md#priority-queue).'),
     Capability('github.issue.edit', 'G', 'Edit an issue\'s title, body or open/closed state.', 'M', 'required',
@@ -735,9 +740,9 @@ CAPABILITIES = (
                'the owner\'s repositories', 'govx', 'PATCH /repos/{repo}/issues/{number}',
                'updated_at and the fields read back', audience=('github-native',), dependencies=_GH_DEPS,
                locks=('repo:{repo}',), idempotency='compare-before-write',
-               positive=({'repo': 'j3w1/os', 'number': 62, 'state': 'open'},),
-               negative=(({'repo': 'j3w1/os', 'number': 62}, 'shape'),
-                         ({'repo': 'j3w1/os', 'number': 62, 'state': 'locked'}, 'choice')),
+               positive=({'repo': _OWNER_OS, 'number': 62, 'state': 'open'},),
+               negative=(({'repo': _OWNER_OS, 'number': 62}, 'shape'),
+                         ({'repo': _OWNER_OS, 'number': 62, 'state': 'locked'}, 'choice')),
                implemented='M2'),
     Capability('git.push', 'git', 'Push one exact commit to a protected task branch, fast-forward only.', 'M',
                'required', {'project': _PROJECT, 'branch': F('regex', pattern=BRANCH), 'sha': _SHA,
@@ -758,8 +763,8 @@ CAPABILITIES = (
                'the owner\'s repositories', 'govx', 'POST /repos/{repo}/pulls with a marker',
                'PR number and head sha', audience=('github-native',), dependencies=_GH_DEPS, locks=('repo:{repo}',),
                idempotency='marker',
-               positive=({'repo': 'j3w1/os', 'head': 'hermes/x', 'base': 'main', 'title': 't', 'body': 'b'},),
-               negative=(({'repo': 'j3w1/os', 'head': 'main', 'base': 'main', 'title': 't', 'body': 'b'}, 'format'),),
+               positive=({'repo': _OWNER_OS, 'head': 'hermes/x', 'base': 'main', 'title': 't', 'body': 'b'},),
+               negative=(({'repo': _OWNER_OS, 'head': 'main', 'base': 'main', 'title': 't', 'body': 'b'}, 'format'),),
                implemented='M2'),
     Capability('github.pr.merge', 'G', 'Merge a pull request at the head OS planned, when its checks pass.', 'M', 'required',
                {'repo': _REPO, 'number': _NUMBER, 'expected_head_sha': _SHA,
@@ -768,8 +773,8 @@ CAPABILITIES = (
                'the owner\'s repositories; checks must pass', 'govx', 'PUT /repos/{repo}/pulls/{number}/merge with sha=expected_head_sha (GitHub rejects a moved head)',
                'merged=true and the merge commit', audience=('github-native',), dependencies=_GH_DEPS,
                locks=('repo:{repo}',), idempotency='merge-state',
-               positive=({'repo': 'j3w1/os', 'number': 1, 'expected_head_sha': 'b' * 40, 'method': 'merge'},),
-               negative=(({'repo': 'j3w1/os', 'number': 1, 'method': 'merge'}, 'missing'),),
+               positive=({'repo': _OWNER_OS, 'number': 1, 'expected_head_sha': 'b' * 40, 'method': 'merge'},),
+               negative=(({'repo': _OWNER_OS, 'number': 1, 'method': 'merge'}, 'missing'),),
                implemented='M2',
                note='Refuses a pull request whose required checks are not green unless override_failed_checks is set '
                     'and a consequence is given; OS then tells the owner before it merges.'),
@@ -781,15 +786,15 @@ CAPABILITIES = (
                'requested names absent and retained label rows unchanged', audience=('github-native',),
                dependencies=_GH_DEPS, peers=(), locks=('repo:{repo}',), idempotency='native readback',
                cancel='between-steps',
-               positive=({'repo': 'j3w1/os', 'names': ['area:legacy'], 'reason': '#991'},),
-               negative=(({'repo': 'j3w1/os', 'names': ['ready'], 'reason': '#991'}, 'protected_label'),),
+               positive=({'repo': _OWNER_OS, 'names': ['area:legacy'], 'reason': '#991'},),
+               negative=(({'repo': _OWNER_OS, 'names': ['ready'], 'reason': '#991'}, 'protected_label'),),
                implemented='M2'),
     Capability('github.actions.rerun_failed', 'G', 'Re-run the failed jobs of one Actions run.', 'M', 'optional',
                {'repo': _REPO, 'run_id': F('int', min=1, max=2**53)}, 'the owner\'s repositories', 'govx',
                'POST /repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs', 'the run attempt number',
                audience=('github-native',), dependencies=_GH_DEPS, locks=('repo:{repo}',), idempotency='run-attempt',
-               positive=({'repo': 'j3w1/os', 'run_id': 5},),
-               negative=(({'repo': 'j3w1/os', 'run_id': 0}, 'range'),), implemented='M2', repeatable=True),
+               positive=({'repo': _OWNER_OS, 'run_id': 5},),
+               negative=(({'repo': _OWNER_OS, 'run_id': 0}, 'range'),), implemented='M2', repeatable=True),
     Capability('github.attribution', 'G', 'Who GitHub says wrote one issue, pull request, comment or review.', 'O',
                'required', {'repo': _REPO, 'object': F('choice', choices=('issue', 'pull', 'issue_comment', 'review',
                                                                            'review_comment')),
@@ -800,12 +805,12 @@ CAPABILITIES = (
                'the owner\'s repositories', 'govx', 'read only: GET of the one object',
                'author login and numeric id, updated_at, content digest, whether it is the owner and whether it is a '
                'OS receipt', audience=('github-native',), dependencies=_GH_DEPS, idempotency='read',
-               positive=({'repo': 'j3w1/os', 'object': 'issue_comment', 'id': 5},
-                         {'repo': 'j3w1/os', 'object': 'issue', 'number': 62},
-                         {'repo': 'j3w1/os', 'object': 'review', 'id': 9, 'number': 3}),
-               negative=(({'repo': 'j3w1/os', 'object': 'commit', 'id': 5}, 'choice'),
-                         ({'repo': 'j3w1/os', 'object': 'issue', 'id': 5}, 'shape'),
-                         ({'repo': 'j3w1/os', 'object': 'review', 'id': 9}, 'shape')), implemented='4.0.0',
+               positive=({'repo': _OWNER_OS, 'object': 'issue_comment', 'id': 5},
+                         {'repo': _OWNER_OS, 'object': 'issue', 'number': 62},
+                         {'repo': _OWNER_OS, 'object': 'review', 'id': 9, 'number': 3}),
+               negative=(({'repo': _OWNER_OS, 'object': 'commit', 'id': 5}, 'choice'),
+                         ({'repo': _OWNER_OS, 'object': 'issue', 'id': 5}, 'shape'),
+                         ({'repo': _OWNER_OS, 'object': 'review', 'id': 9}, 'shape')), implemented='4.0.0',
                note='Admission runs it to verify a GitHub source: the numeric account id decides, never the text.'),
 
     # ---- D: this machine ----
@@ -814,7 +819,7 @@ CAPABILITIES = (
                peers=_OBSERVE, idempotency='read', positive=({}, {'sha': 'a' * 40}), negative=(({'sha': 'HEAD'}, 'format'),),
                implemented='M2'),
     Capability('dev.release.install', 'D', 'Install a reviewed OS release on dev once in an OS root unit: '
-               'propose an explicit candidate SHA for j3w1\'s Ship it card, then after merge request the exact '
+               'propose an explicit candidate SHA for {owner}\'s Ship it card, then after merge request the exact '
                'checked merged SHA on main (no check overrides or implicit latest for the Director); global '
                'release/transaction records alone do not settle a lost ship result.', 'M', 'required',
                {'sha': F('regex', required=False, pattern=SHA),
@@ -831,7 +836,7 @@ CAPABILITIES = (
                          {'override_failed_checks': True, 'consequence': 'The flaky e2e check failed; installing anyway.'}),
                negative=(({'sha': 'HEAD'}, 'format'), ({'override_failed_checks': True}, 'consequence')), implemented='M2',
                note='Director flow: propose one explicit 40-hex candidate sha (authority.card) to open a root-sealed '
-                    'Ship it / Decline card (oq-…); after j3w1 taps Ship it and the PR merges onto checked GitHub '
+                    'Ship it / Decline card (oq-…); after {owner} taps Ship it and the PR merges onto checked GitHub '
                     'main, submit one post-merge request with the exact merged 40-hex sha and authority.request '
                     'naming that answered card. Runs once in an OS root unit (om-govr-…) from a protected copy; '
                     'check overrides (override_failed_checks) and implicit latest main (omitted sha) are refused for '
@@ -842,7 +847,7 @@ CAPABILITIES = (
                {'plan_digest': F('regex', pattern=re.compile(r'sha256:[0-9a-f]{64}\Z')),
                 'only': F('list', required=False, min=1, max=8, pattern=ONLY_TOOL),
                 'reboot': F('bool', required=False,
-                            help='One-tap window: after packages, reboot if needed under j3w1\'s DRAINED card.')},
+                            help='One-tap window: after packages, reboot if needed under {owner}\'s DRAINED card.')},
                'this machine', 'root', 'omctl host update apply --system [--only TOOLS] against the same synced database the plan read',
                'installed versions read back', dependencies=('the protected tree', 'F-1 closure'),
                locks=('pkg:dev', 'release:dev'), idempotency='package-db', cancel='none',
@@ -894,7 +899,7 @@ CAPABILITIES = (
                'read only: Orca\'s terminals, runs, workers and automations through its own CLI as the owner',
                'state JSON', peers=_OBSERVE, idempotency='read', positive=({},),
                negative=(({'force': True}, 'unknown_key'),), implemented='4.1.0'),
-    Capability('dev.config.replace', 'D', 'Replace or retire hand-edited managed configuration files under j3w1\'s '
+    Capability('dev.config.replace', 'D', 'Replace or retire hand-edited managed configuration files under {owner}\'s '
                'verified REPLACE confirmation card and exact attached diff.', 'M', 'required',
                {}, f'hand-edited managed configuration files on {DEV_HOST}', 'root',
                're-verify the exact reviewed unified diff and owner card, save rollback copies, and apply each '
@@ -903,7 +908,7 @@ CAPABILITIES = (
                locks=('release:dev',), idempotency='config-ledger', cancel='none',
                positive=({},), negative=(({'force': True}, 'unknown_key'), ({'diff': 'x'}, 'unknown_key')),
                implemented='5.0.113',
-               note='Requires j3w1\'s verified REPLACE confirmation card (never standing delegation). Root computes '
+               note='Requires {owner}\'s verified REPLACE confirmation card (never standing delegation). Root computes '
                     'the exact unified diff and attaches it via owner.file.send; any file change before final '
                     'write refuses and requires a new card.'),
     Capability('dev.orca.maintain', 'D', 'Orca maintenance as one operation: drain, resume, restart or update.', 'D',
@@ -921,7 +926,7 @@ CAPABILITIES = (
                                        'soft-drain TTL; Pod\'s native TTL expires the Pod hold on its own, while '
                                        'paused automations never reopen automatically and the monitor only reports leftovers.'),
                 'drain': F('bool', required=False,
-                           help='restart/update only: true requires j3w1\'s verified DRAINED confirmation card listing '
+                           help='restart/update only: true requires {owner}\'s verified DRAINED confirmation card listing '
                                 'every live session that ends, re-checked at the actual stop.')},
                'orca-serve.service, its scheduled automations, and Pod coordinator drain holds', 'root',
                'pause enabled Orca automations (and hold Pod coordinator dispatch on drain), wait until no terminal is '
@@ -938,7 +943,7 @@ CAPABILITIES = (
                          ({'action': 'resume', 'drain': True}, 'drain')),
                implemented='4.1.0', notice='Orca maintenance:',
                note='Orca has no admission switch: OS pauses its enabled automations and reads every terminal again '
-                    'at the moment Orca stops. With drain:true on restart or update, j3w1\'s verified drain card lists '
+                    'at the moment Orca stops. With drain:true on restart or update, {owner}\'s verified drain card lists '
                     'every live session by plain name and count and binds the exact session census digest; any change '
                     'at the stop refuses. A drain ends panes only by stopping Orca and never parks, retires or edits '
                     'role records or receipts.'),
@@ -1100,7 +1105,7 @@ CAPABILITIES = (
                {'alias': _PM_ALIAS_READ, 'account': _PM_REF},
                'one account', 'root', 'read only, through the secrets broker (pm.tree and pm.audit)',
                'the account, its pending proposal and its last 20 audit entries', idempotency='read',
-               positive=({'account': '/personal/github/j3w1/'}, {'account': '00000000-0000-4000-8000-000000000003'}),
+               positive=({'account': _PM_GITHUB}, {'account': '00000000-0000-4000-8000-000000000003'}),
                negative=(({}, 'missing'), ({'account': 'github'}, 'format')), implemented='4.5.0'),
     Capability('secrets.pm.value', 'X', 'Read one Password Manager value into your own context (the Default unless '
                'entry names a history entry); returned once in `ephemeral`, never kept.', 'O', 'required',
@@ -1112,11 +1117,11 @@ CAPABILITIES = (
                'reply\'s `ephemeral` and never into the operation record, its result or a log (OD4, PoD#18)',
                'the account, field and entry it read, and whether that is the Default', idempotency='read',
                ephemeral_out='{"value": the exact text}',
-               positive=({'account': '/personal/github/j3w1/', 'field': 'PASSWORD'},
+               positive=({'account': _PM_GITHUB, 'field': 'PASSWORD'},
                          dict(_PM_DEMO, field='PASSWORD', entry=_PM_ENTRY_ID)),
-               negative=(({'account': '/personal/github/j3w1/'}, 'missing'),
-                         ({'account': '/personal/github/j3w1/', 'field': 'SECRET'}, 'choice'),
-                         ({'account': '/personal/github/j3w1/', 'field': 'PASSWORD', 'value': 'x'}, 'unknown_key')),
+               negative=(({'account': _PM_GITHUB}, 'missing'),
+                         ({'account': _PM_GITHUB, 'field': 'SECRET'}, 'choice'),
+                         ({'account': _PM_GITHUB, 'field': 'PASSWORD', 'value': 'x'}, 'unknown_key')),
                implemented='4.5.0',
                note='Read a value when a task needs it. To show the owner one, use secrets.reveal: exact and copyable.'),
     Capability('secrets.pm.password', 'X', 'Save a password or TOTP seed the owner types in reply to OS\'s Telegram '
@@ -1132,11 +1137,11 @@ CAPABILITIES = (
                'to a root step on its stdin, which hands it to the secrets broker (pm.write set; for an account that '
                'already has a Default, add_entry: never a Default change)',
                'the account\'s revision and the entry; never the value', idempotency='source',
-               positive=({'alias': 'password-manager', 'account': '/personal/github/j3w1/'},
+               positive=({'alias': 'password-manager', 'account': _PM_GITHUB},
                          {'alias': 'password-manager-dev', 'account': '/personal/example/demo', 'field': 'TOTP_SEED'}),
-               negative=(({'alias': 'password-manager', 'account': '/github/j3w1/'}, 'format'),
-                         ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'value': 'x'}, 'unknown_key'),
-                         ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'field': 'ACCOUNT'}, 'choice')),
+               negative=(({'alias': 'password-manager', 'account': f'/github/{GITHUB_USER}/'}, 'format'),
+                         ({'alias': 'password-manager', 'account': _PM_GITHUB, 'value': 'x'}, 'unknown_key'),
+                         ({'alias': 'password-manager', 'account': _PM_GITHUB, 'field': 'ACCOUNT'}, 'choice')),
                implemented='4.4.0',
                note='For a value the owner types to OS, not to you. A password the owner gave you goes in with '
                     'secrets.pm.entry.add; making one the Default is secrets.pm.default.propose.'),
@@ -1246,7 +1251,7 @@ CAPABILITIES = (
                'result per account (bulk sync, R7). seed-on and seed-off switch the TOTP seed of a synced account.', 'M', 'required',
                {'alias': _PM_ALIAS, 'action': F('choice', choices=pmapi.SYNC_ACTIONS),
                 'names': F('list', min=1, max=20, pattern=re.compile(r'[^\x00-\x1f\x7f]{1,200}\Z'),
-                           help='Sites, labels or paths (github.com, vercel, /personal/github/j3w1/).'),
+                           help='Sites, labels or paths (github.com, vercel, /personal/github/{github_user}/).'),
                 'all': F('bool', required=False, help='A name that matches several accounts takes them all.')},
                'the named accounts\' copies in Infisical', 'root',
                'pm.resolve, then one pm.sync per account through the secrets broker; one failure neither stops nor '
@@ -1287,7 +1292,7 @@ CAPABILITIES = (
                 'account': F('regex', required=False, pattern=_PM_REF.pattern, help='One account (path or id).'),
                 'limit': F('int', required=False, min=1, max=1000, help='Entries to return (default 100).')},
                'the Password Manager\'s audit', 'root', 'read only, through the secrets broker (pm.audit)',
-               'the entries', idempotency='read', positive=({}, {'account': '/personal/github/j3w1/', 'limit': 20}),
+               'the entries', idempotency='read', positive=({}, {'account': _PM_GITHUB, 'limit': 20}),
                negative=(({'limit': 0}, 'range'), ({'account': 'x'}, 'format')), implemented='4.5.0'),
     Capability('secrets.pm.removed', 'X', 'Removed accounts and history entries that can still be restored, and when '
                'each is purged.', 'O', 'required', {'alias': _PM_ALIAS_READ},
@@ -1321,14 +1326,14 @@ CAPABILITIES = (
                'one account in the Password Manager', 'root',
                'pm.write add_account through the secrets broker', 'the account\'s id and revision',
                idempotency='source',
-               positive=({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'GitHub j3w1',
-                          'username': 'j3w1', 'origins': ['https://github.com'], 'login_url': 'https://github.com/login'},
+               positive=({'alias': 'password-manager', 'account': _PM_GITHUB, 'label': f'GitHub {GITHUB_USER}',
+                          'username': GITHUB_USER, 'origins': ['https://github.com'], 'login_url': 'https://github.com/login'},
                          {'alias': 'password-manager', 'account': '/home/router/admin/', 'label': 'Router',
                           'origins': ['http://10.0.0.57']}),
-               negative=(({'alias': 'password-manager', 'account': '/personal/github/j3w1/'}, 'missing'),
-                         ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'x',
+               negative=(({'alias': 'password-manager', 'account': _PM_GITHUB}, 'missing'),
+                         ({'alias': 'password-manager', 'account': _PM_GITHUB, 'label': 'x',
                            'password': 'y'}, 'unknown_key'),
-                         ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'label': 'x',
+                         ({'alias': 'password-manager', 'account': _PM_GITHUB, 'label': 'x',
                            'origins': ['HTTPS://GitHub.com/']}, 'format'),
                          ({'alias': 'password-manager', 'account': '/personal/x/y/', 'label': 'x',
                            'origins': ['http://example.test']}, 'format'),
@@ -1344,14 +1349,14 @@ CAPABILITIES = (
                            help='Fields to remove; a note is cleared with secrets.pm.note.')},
                'one account\'s metadata', 'root', 'pm.write meta through the secrets broker',
                'the account\'s revision', idempotency='source',
-               positive=({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'username': 'j3w1-new'},
-                         {'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'clear': ['login_url']}),
-               negative=(({'alias': 'password-manager', 'account': '/personal/github/j3w1/'}, 'shape'),
-                         ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'username': 'a',
+               positive=({'alias': 'password-manager', 'account': _PM_GITHUB, 'username': f'{GITHUB_USER}-new'},
+                         {'alias': 'password-manager', 'account': _PM_GITHUB, 'clear': ['login_url']}),
+               negative=(({'alias': 'password-manager', 'account': _PM_GITHUB}, 'shape'),
+                         ({'alias': 'password-manager', 'account': _PM_GITHUB, 'username': 'a',
                            'clear': ['username']}, 'shape'),
-                         ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'clear': ['label']}, 'format'),
-                         ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'clear': ['note']}, 'moved'),
-                         ({'alias': 'password-manager', 'account': '/personal/github/j3w1/', 'note': 'n'}, 'moved')),
+                         ({'alias': 'password-manager', 'account': _PM_GITHUB, 'clear': ['label']}, 'format'),
+                         ({'alias': 'password-manager', 'account': _PM_GITHUB, 'clear': ['note']}, 'moved'),
+                         ({'alias': 'password-manager', 'account': _PM_GITHUB, 'note': 'n'}, 'moved')),
                implemented='4.4.0', note='A note is set or cleared with secrets.pm.note (notes are values: R5).'),
     Capability('secrets.pm.account.remove', 'X', 'Remove an account from the Password Manager; it stays restorable for '
                '30 days.', 'D', 'required', {'alias': _PM_ALIAS, 'account': _PM_ACCOUNT},
@@ -1383,7 +1388,7 @@ CAPABILITIES = (
                'sealed in memory and uploaded by the relay; Hermes never sees its bytes',
                'Telegram\'s message id and file id', idempotency='source',
                positive=({'path': '~/archive/os/report.txt'},
-                         {'path': '/home/j3w1/evidence/x/SUMMARY.md', 'caption': 'the summary'}),
+                         {'path': f'{HOME}/evidence/x/SUMMARY.md', 'caption': 'the summary'}),
                negative=(({}, 'missing'), ({'path': '~/a', 'extra': 1}, 'unknown_key')),
                implemented='4.1.0'),
 )

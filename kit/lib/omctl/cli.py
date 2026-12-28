@@ -144,7 +144,7 @@ def incomplete_guidance(prefix, role) -> str:
     rows = []
     for token in options:
         spec = registry.by_path(tuple(prefix) + (token,))
-        rows.append((token, spec.summary if spec else ''))
+        rows.append((token, registry.render_help_text(spec.summary) if spec else ''))
     return ('Pick one of:\n' + '\n'.join(PLAIN.columns(rows)) + '\n\nTry:\n  ' + PROG + ' help '
             + ' '.join(prefix)).rstrip()
 
@@ -339,43 +339,46 @@ def usage_for(spec) -> str:
     return usage
 
 
-def help_data(path, spec, role, *, example_domain=None):
+def help_data(path, spec, role, *, example_domain=None, public_defaults=False):
+    rt = lambda text: registry.render_help_text(text, example_domain=example_domain, public_defaults=public_defaults)
     base = {'schema_version': 1, 'host_role': role}
     if not path:
-        base.update(kind='catalog', commands=[_descriptor(s, role) for s in registry.REGISTRY
+        base.update(kind='catalog', commands=[dict(_descriptor(s, role), summary=rt(s.summary)) for s in registry.REGISTRY
                                                if len(s.path) == 1], groups={})
         if role == registry.DEV:
-            base['global_options'] = [{'name': registry.FOR_REQUEST_USAGE, 'description': registry.FOR_REQUEST_HELP}]
+            base['global_options'] = [{'name': registry.FOR_REQUEST_USAGE, 'description': rt(registry.FOR_REQUEST_HELP)}]
         for group in _all_children(()):
             if registry.by_path((group,)):
                 continue
             base['groups'][group] = {
-                'summary': _group_summary(group),
-                'workflows': registry.workflows_for(group, role, example_domain=example_domain),
-                'commands': [_descriptor(s, role) for s in registry.REGISTRY
+                'summary': rt(_group_summary(group)),
+                'workflows': registry.workflows_for(group, role, example_domain=example_domain,
+                                                    public_defaults=public_defaults),
+                'commands': [dict(_descriptor(s, role), summary=rt(s.summary)) for s in registry.REGISTRY
                              if s.path[0] == group]}
         return base
     if spec is None:
-        base.update(kind='group', path=list(path), summary=_group_summary(path[0]),
-                    workflows=registry.workflows_for(path[0], role, example_domain=example_domain),
-                    commands=[_descriptor(s, role) for s in registry.REGISTRY
+        base.update(kind='group', path=list(path), summary=rt(_group_summary(path[0])),
+                    workflows=registry.workflows_for(path[0], role, example_domain=example_domain,
+                                                     public_defaults=public_defaults),
+                    commands=[dict(_descriptor(s, role), summary=rt(s.summary)) for s in registry.REGISTRY
                               if len(s.path) == len(path) + 1 and s.path[:len(path)] == path])
         return base
-    args = [{'name': a.label, 'description': a.help, 'required': a.required,
+    args = [{'name': a.label, 'description': rt(a.help), 'required': a.required,
              'repeating': a.repeating, 'choices': list(a.choices)} for a in spec.args]
     variants = []
     if spec.path == ('auth', 'login'):
         for provider, (options, effect) in registry.PROVIDER_HELP.items():
             variants.append({'when': {'PROVIDER': provider}, 'mutates': True,
                              'requires_apply': True, 'supports_json': False,
-                             'options': [{'name': o, 'description': registry.option_description(spec.path, o, role)}
+                             'options': [{'name': o, 'description': registry.option_description(spec.path, o, role, public_defaults=public_defaults)}
                                          for o in options], 'effect': effect})
     elif spec.path in registry.ACTION_HELP:
         for action, (mutates, supports_json, options, effect) in registry.ACTION_HELP[spec.path].items():
             variants.append({'when': {'ACTION': action}, 'mutates': mutates,
                              'requires_apply': mutates and not spec.internal and action != registry.ADOPT_ROLE_TAB,
                              'supports_json': supports_json,
-                             'options': [{'name': o, 'description': registry.option_description(spec.path, o, role)}
+                             'options': [{'name': o, 'description': registry.option_description(spec.path, o, role, public_defaults=public_defaults)}
                                          for o in options], 'effect': effect})
         if spec.path == ('host', 'orca'):
             pair = next(v for v in variants if v['when'] == {'ACTION': 'pair'})
@@ -385,22 +388,22 @@ def help_data(path, spec, role, *, example_domain=None):
                              'options': [], 'effect': 'Read the current desktop pairing offer.'})
             variants.append({'when': {'ACTION': 'pair', '--mobile': 'present'},
                              'mutates': True, 'requires_apply': False, 'supports_json': False,
-                             'options': [{'name': '--mobile', 'description': registry.option_description(spec.path, '--mobile', role)}],
+                             'options': [{'name': '--mobile', 'description': registry.option_description(spec.path, '--mobile', role, public_defaults=public_defaults)}],
                              'effect': 'Show Orca\'s native mobile QR without restarting.'})
     elif spec.path == ('tasks', 'start-ready'):
         variants.append({'when': {'--dry-run': 'present'}, 'mutates': False,
                          'requires_apply': False, 'supports_json': False,
                          'options': [{'name': '--dry-run',
-                                      'description': registry.option_description(spec.path, '--dry-run', role)}],
+                                      'description': registry.option_description(spec.path, '--dry-run', role, public_defaults=public_defaults)}],
                          'effect': registry.START_READY_DRY_RUN_EFFECT})
         variants.append({'when': {'--issue': '<number>'}, 'mutates': True,
                          'requires_apply': False, 'supports_json': False,
                          'options': [{'name': '--issue <number>',
-                                      'description': registry.option_description(spec.path, '--issue <number>', role)}],
+                                      'description': registry.option_description(spec.path, '--issue <number>', role, public_defaults=public_defaults)}],
                          'effect': registry.START_READY_ISSUE_EFFECT})
         for flag in ('--freeze-window', '--cleanup-window', '--release-window'):
             option = flag + ' <name>'
-            effect = registry.option_description(spec.path, option, role)
+            effect = registry.option_description(spec.path, option, role, public_defaults=public_defaults)
             variants.append({'when': {flag: '<name>'}, 'mutates': True,
                              'requires_apply': False, 'supports_json': False,
                              'options': [{'name': option, 'description': effect}], 'effect': effect})
@@ -421,30 +424,32 @@ def help_data(path, spec, role, *, example_domain=None):
             variants.append({'when': when, 'mutates': op['mutates'],
                              'requires_apply': op['gated'] and not spec.internal,
                              'supports_json': op['json'],
-                             'options': [{'name': o, 'description': registry.option_description(spec.path, o, role)}
+                             'options': [{'name': o, 'description': registry.option_description(spec.path, o, role, public_defaults=public_defaults)}
                                          for o in options], 'effect': op['effect']})
     for variant in variants:
+        variant['effect'] = rt(variant['effect'])
         action = variant['when'].get('ACTION')
         if action:
-            variant['notes'] = registry.ACTION_NOTES.get(spec.path, {}).get(action, '')
+            variant['notes'] = rt(registry.ACTION_NOTES.get(spec.path, {}).get(action, ''))
     usage = usage_for(spec)
-    safety = [line for line in spec.safety()
+    safety = [line for line in spec.safety(public_defaults=public_defaults)
               if spec.path not in registry.ACTION_HELP or
               (not line.startswith('Prints a plan;') and line != 'Supports --json.')]
     if spec.path in registry.MUTATING_SIMPLE:
         safety.append('Prints a plan; ' + (
             'put the word apply right after the verb to change anything.' if spec.path in registry.AGENT_LAUNCH
             else 'end the command with the word apply to change anything.'))
-    base.update(kind='command', path=list(path), summary=spec.summary, usage=usage,
+    base.update(kind='command', path=list(path), summary=rt(spec.summary), usage=usage,
                 arguments=args, operations=variants,
-                examples=list(registry.examples_for(spec, role, example_domain=example_domain)),
-                warnings=([spec.warning] if spec.warning else [])
-                    + list(registry.HELP_NOTES.get(spec.path, ())),
+                examples=list(registry.examples_for(spec, role, example_domain=example_domain,
+                                                    public_defaults=public_defaults)),
+                warnings=([rt(spec.warning)] if spec.warning else [])
+                    + [rt(note) for note in registry.HELP_NOTES.get(spec.path, ())],
                 roles=list(spec.roles), available_here=role in spec.roles,
                 internal=spec.internal, preconditions=safety,
-                exit_behavior=registry.EXIT_HELP.get(spec.path,
+                exit_behavior=rt(registry.EXIT_HELP.get(spec.path,
                     '0: successful read, plan, or action; 1: warning/partial when reported; '
-                    '2: usage or operation error; 3: explicit refusal; 130: interrupted.'))
+                    '2: usage or operation error; 3: explicit refusal; 130: interrupted.')))
     return base
 
 
@@ -478,7 +483,8 @@ def top_help(role: str, short=False, style: Style = PLAIN) -> str:
     _section(lines, 'Usage', 'usage', style, style.columns(usage, left=style.command, cap=40))
     if role == registry.DEV:
         _section(lines, 'Owner SSH', 'options', style, style.columns([
-            ('sudo ' + PROG + ' ' + registry.FOR_REQUEST_USAGE + ' COMMAND [ARGS]', registry.FOR_REQUEST_HELP),
+            ('sudo ' + PROG + ' ' + registry.FOR_REQUEST_USAGE + ' COMMAND [ARGS]',
+             registry.render_help_text(registry.FOR_REQUEST_HELP)),
         ], left=style.command))
     groups = []
     for group in registry.groups(role):
@@ -486,7 +492,7 @@ def top_help(role: str, short=False, style: Style = PLAIN) -> str:
         # group line, so `update` never advertises whichever single subcommand
         # this role happens to expose.
         spec = registry.by_path((group,))
-        groups.append((group, spec.summary if spec else _group_summary(group)))
+        groups.append((group, registry.render_help_text(spec.summary) if spec else _group_summary(group)))
     _section(lines, 'Groups', 'group', style, style.columns(groups, left=style.command))
     if short:
         lines += [style.icon('next') + 'Discover: ' + style.command(PROG + ' help <group> [<command>]')
@@ -533,7 +539,7 @@ def group_help(prefix, role: str, short=False, style: Style = PLAIN) -> str:
     lines = [style.title(PROG + ' ' + ' '.join(prefix), 'group')]
     lines += style.wrap(_group_summary(prefix[0])) + ['']
     here = registry.children(prefix, role)
-    rows = [(token, spec.summary if (spec := registry.by_path(tuple(prefix) + (token,)))
+    rows = [(token, registry.render_help_text(spec.summary) if (spec := registry.by_path(tuple(prefix) + (token,)))
              else 'Inspect with: omctl help ' + ' '.join((*prefix, token))) for token in here]
     if here:
         _section(lines, 'Commands', 'command', style, style.columns(rows, left=style.command))
@@ -542,7 +548,7 @@ def group_help(prefix, role: str, short=False, style: Style = PLAIN) -> str:
     # A group's summary describes the whole group, so a group that silently hides
     # its edge half reads as though those commands were dropped. The owner drives
     # edge from here; say what is there and where.
-    other = [(spec.path[-1], spec.summary + '  [' + ', '.join(spec.roles) + ']')
+    other = [(spec.path[-1], registry.render_help_text(spec.summary) + '  [' + ', '.join(spec.roles) + ']')
              for spec in registry.REGISTRY
              if spec.path[:len(prefix)] == tuple(prefix) and len(spec.path) == len(prefix) + 1
              and role not in spec.roles]
@@ -604,7 +610,7 @@ def _safety_rows(spec):
     if spec.root is True:
         rows.append(('sudo', 'Needs an owner shell (sudo).'))
     elif spec.root is False:
-        rows.append(('sudo', 'Runs as j3w1, never as root.'))
+        rows.append(('sudo', registry.render_help_text('Runs as {linux_user}, never as root.')))
     if spec.confirm:
         rows.append(('warn', 'Asks for the exact word ' + spec.confirm + ' on a terminal.'))
     if spec.drains_orca:
@@ -635,7 +641,7 @@ def leaf_help(spec, short=False, style: Style = PLAIN, role=None) -> str:
     usage = usage_for(spec)
     sudo = 'sudo ' if spec.root is True else ''
     lines = [style.title(PROG + ' ' + spec.name, 'command')]
-    lines += style.wrap(spec.summary) + ['']
+    lines += style.wrap(registry.render_help_text(spec.summary)) + ['']
     _section(lines, 'Usage', 'usage', style, ['  ' + style.command(sudo + usage)])
     if short:
         lines.append(style.icon(_mode_line(spec)[0]) + _mode_line(spec)[1])
@@ -643,14 +649,15 @@ def leaf_help(spec, short=False, style: Style = PLAIN, role=None) -> str:
         if names:
             lines += style.wrap('Options: ' + ', '.join(names), indent=0, hang=2)
         if spec.path in registry.HELP_NOTES:
-            lines += style.wrap('Note: ' + registry.HELP_NOTES[spec.path][0], indent=0, hang=6)
+            lines += style.wrap('Note: ' + registry.render_help_text(registry.HELP_NOTES[spec.path][0]), indent=0, hang=6)
         lines += [style.icon('next') + 'Full help: ' + style.command(PROG + ' help ' + spec.name)]
         lines += [''] + elsewhere(spec, role, style) if elsewhere(spec, role, style) else []
         lines.append(agent_pointer(spec.path, style))
         return '\n'.join(lines) + '\n'
     if spec.warning:
         _section(lines, 'WARNING', 'warn', style,
-                 [style.paint(line, 'warn') for line in style.wrap(' '.join(spec.warning.splitlines()))])
+                 [style.paint(line, 'warn')
+                  for line in style.wrap(' '.join(registry.render_help_text(spec.warning).splitlines()))])
     safety = []
     for icon, text in _safety_rows(spec):
         safety += style.wrap(style.icon(icon) + text)
@@ -659,7 +666,7 @@ def leaf_help(spec, short=False, style: Style = PLAIN, role=None) -> str:
              ['  ' + style.command(e) for e in registry.examples_for(spec, role)])
     notes = []
     for note in registry.HELP_NOTES.get(spec.path, ()):
-        notes += style.wrap(note) + ['']
+        notes += style.wrap(registry.render_help_text(note)) + ['']
     _section(lines, 'Important notes', 'notes', style, notes[:-1])
     args = []
     for arg in spec.args:
@@ -671,13 +678,13 @@ def leaf_help(spec, short=False, style: Style = PLAIN, role=None) -> str:
             display = 'pair mobile' if spec.path == ('host', 'orca') and action == 'pair' else action
             # --json is already said by the JSON note.
             extra = [o for o in options if o != '--json']
-            text = (effect + ' ' + (('Internal helper; executes directly.' if spec.internal
+            text = (registry.render_help_text(effect) + ' ' + (('Internal helper; executes directly.' if spec.internal
                                      else 'Its own verb.' if action in (registry.GATE, registry.ADOPT_ROLE_TAB)
                                      else 'Plan, then apply.')
                                     if mutates else 'Read only.')
                     + (' Supports --json.' if supports_json else '')
                     + (' Options: ' + ', '.join(extra) + '.' if extra else '')
-                    + (' ' + registry.ACTION_NOTES.get(spec.path, {}).get(action, '')).rstrip())
+                    + (' ' + registry.render_help_text(registry.ACTION_NOTES.get(spec.path, {}).get(action, ''))).rstrip())
             rows.append((display, text))
         if spec.path == ('host', 'orca'):
             rows.append(('pair desktop', 'Reads the current offer (also when the target is omitted). Read only.'))
@@ -685,7 +692,7 @@ def leaf_help(spec, short=False, style: Style = PLAIN, role=None) -> str:
     if spec.path == ('auth', 'login'):
         rows = []
         for provider, (options, effect) in registry.PROVIDER_HELP.items():
-            rows.append((provider, effect + (' Options: ' + ', '.join(options) + '.' if options else '')))
+            rows.append((provider, registry.render_help_text(effect) + (' Options: ' + ', '.join(options) + '.' if options else '')))
         _section(lines, 'Behavior by provider', 'actions', style,
                  ['  Every provider prints a plan until the command ends with the word apply.']
                  + style.columns(rows, left=style.command))
@@ -693,9 +700,9 @@ def leaf_help(spec, short=False, style: Style = PLAIN, role=None) -> str:
     _section(lines, 'Options', 'options', style,
              style.columns([(o, registry.option_description(spec.path, o, role)) for o in options], left=style.flag)
              if options else ['  None.'])
-    _section(lines, 'Exit codes', 'exit', style, style.wrap(registry.EXIT_HELP.get(
+    _section(lines, 'Exit codes', 'exit', style, style.wrap(registry.render_help_text(registry.EXIT_HELP.get(
         spec.path, '0 success or plan; 1 warning or partial where reported; 2 usage or operation '
-                   'error; 3 explicit refusal; 130 interrupted.')))
+                   'error; 3 explicit refusal; 130 interrupted.'))))
     lines += elsewhere(spec, role, style)
     lines.append(agent_pointer(spec.path, style))
     return '\n'.join(lines).rstrip() + '\n'
