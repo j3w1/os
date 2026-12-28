@@ -3943,33 +3943,25 @@ def _sanitize_diag_token(raw: str, limit: int) -> str:
     return cleaned or 'unknown'
 
 
-def _standing_census_diag(proc: pathlib.Path, pid: int, *, budget) -> tuple[str, str]:
-    """Best-effort short process name and cgroup unit for refusal diagnostics only; never alters a decision."""
-    comm, unit = 'unknown', 'unknown'
-    if not isinstance(pid, int) or pid <= 0 or budget.clock() >= budget.deadline:
-        return comm, unit
+def _standing_census_diag(proc: pathlib.Path, pid: int, start_ticks: str | None, *, budget) -> tuple[str, str]:
+    """Report names only if the same process survived both diagnostic reads."""
+    unknown = ('unknown', 'unknown')
+    if not start_ticks or budget.clock() >= budget.deadline:
+        return unknown
     pdir = proc / str(pid)
     try:
         raw_comm = budget.call((pdir / 'comm').read_text, encoding='ascii', errors='replace')
-        trimmed = raw_comm[:-1] if raw_comm.endswith('\n') else raw_comm
-        if trimmed:
-            comm = _sanitize_diag_token(trimmed, 15)
+        comm = _sanitize_diag_token(raw_comm.removesuffix('\n'), 15)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
-    if budget.clock() >= budget.deadline:
-        return comm, unit
+        comm = 'unknown'
     try:
-        raw_cg = budget.call((pdir / 'cgroup').read_text, encoding='ascii', errors='replace')
-        for cg_line in raw_cg.splitlines():
-            _, _, cg_path = cg_line.partition('::')
-            if cg_path:
-                seg = cg_path.rstrip('/').rsplit('/', 1)[-1]
-                if seg:
-                    unit = _sanitize_diag_token(seg, 20)
-                    break
+        group = _proc_v2_cgroup(pdir, budget=budget)
+        current = budget.call(_stat_identity, pdir, pid, allow_exiting=True)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
-    return comm, unit
+        return unknown
+    if current['start_ticks'] != start_ticks:
+        return unknown
+    return comm, _sanitize_diag_token((group or '').rstrip('/').rsplit('/', 1)[-1], 20)
 
 
 def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
@@ -3992,20 +3984,20 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
     retain_pipe_candidates = bool(installer_process and installer_process.get('output_pipe'))
     field = 'stat'
 
-    def failure(message, pid, cause):
+    def failure(message, pid, cause, start_ticks=None):
         error = RecordError(message)
-        if isinstance(pid, int) and pid > 0:
-            comm, unit = _standing_census_diag(proc, pid, budget=budget)
+        if cause in ('permission_denied', 'unreadable') and isinstance(pid, int) and pid > 0:
+            comm, unit = _standing_census_diag(proc, pid, start_ticks, budget=budget)
             error.census = f'pid={pid} comm={comm} unit={unit} field={field} cause={cause}'
         else:
             error.census = f'pid={pid} field={field} cause={cause}'
         return error
 
-    def dead_group(path, pid, raw_stat):
+    def dead_group(path, pid, raw_stat, start_ticks):
         try:
             return read(_dead_owner_process_ok, path, pid, raw_stat)
         except PermissionError:
-            raise failure('The exiting owner process group could not be read.', pid, 'permission_denied') from None
+            raise failure('The exiting owner process group could not be read.', pid, 'permission_denied', start_ticks) from None
 
     def read_details(path, pid):
         nonlocal field
@@ -4082,7 +4074,7 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
             exiting_row = {'pid': pid, 'uid': info.st_uid, 'parent': int(fields[1]), 'start_ticks': fields[19]}
             if pid != recorded_pid and is_phone_container_process(path, exiting_row, budget=budget, allow_exiting=True):
                 continue
-            if not dead_group(path, pid, raw_stat):
+            if not dead_group(path, pid, raw_stat, fields[19]):
                 exiting.append((path, pid, fields[19]))
             continue
         row = {
@@ -4128,7 +4120,7 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
         except (FileNotFoundError, ProcessLookupError, Refused):
             if not still_owned(pid, row['start_ticks'], defer_exiting=not pid_slept):
                 continue
-            raise failure('A live owner process could not be inspected.', pid, 'unreadable') from None
+            raise failure('A live owner process could not be inspected.', pid, 'unreadable', row['start_ticks']) from None
         except RecordError as error:
             if str(error) == 'Process exited' and not still_owned(pid, row['start_ticks'], defer_exiting=not pid_slept):
                 continue
@@ -4143,7 +4135,7 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                                                   recorded_pid=recorded_pid, proc=proc, budget=budget)):
                 continue
             cause = 'permission_denied' if isinstance(error, PermissionError) else 'unreadable'
-            raise failure('A live owner process could not be inspected.', pid, cause) from None
+            raise failure('A live owner process could not be inspected.', pid, cause, row['start_ticks']) from None
         if (latest['pid'], latest['uid'], latest['start_ticks']) != (row['pid'], row['uid'], row['start_ticks']):
             raise failure('An owner process changed during inspection.', pid, 'identity_changed')
         if exe_info is None:
@@ -4192,16 +4184,16 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                     read(path.stat)
                 except (FileNotFoundError, ProcessLookupError):
                     continue
-                raise failure('The exiting owner process group could not be read.', pid, 'unreadable') from None
+                raise failure('The exiting owner process group could not be read.', pid, 'unreadable', start_ticks) from None
             except PermissionError:
-                raise failure('The exiting owner process group could not be read.', pid, 'permission_denied') from None
+                raise failure('The exiting owner process group could not be read.', pid, 'permission_denied', start_ticks) from None
             fields = raw_stat.rpartition(')')[2].split()
             if len(fields) < 20 or not raw_stat.startswith(f'{pid} (') or not re.fullmatch(r'[0-9]+', fields[19]):
                 raise failure('Malformed /proc stat.', pid, 'malformed')
             if fields[19] != start_ticks:
                 raise failure('An exiting owner process changed during inspection.', pid, 'identity_changed')
             field = 'threads'
-            if not dead_group(path, pid, raw_stat):
+            if not dead_group(path, pid, raw_stat, fields[19]):
                 still_exiting.append((path, pid, start_ticks))
         exiting = still_exiting
     return entries
@@ -5002,7 +4994,7 @@ def _standing_session_conflict(entry, code):
 
 
 def _standing_path_reference(entry, session, *, budget):
-    """An argument may mention the session as a directory in a tool output path."""
+    """Allow a session directory or an exact transcript filename at the end of an argument."""
     from om_orca_restart import MAX_ENV
 
     try:
@@ -5013,8 +5005,8 @@ def _standing_path_reference(entry, session, *, budget):
     if (executable.st_dev, executable.st_ino) != entry['exe_id']:
         raise RecordError('A session helper changed executables during verification.')
     session = session.lower()
-    path_component = re.compile(r'(?<=/)' + re.escape(session) + r'(?=/|\.jsonl\Z)')
-    return all(session not in path_component.sub('', word.lower()) for word in words)
+    path_component = re.compile(r'(?<=/)(?i:' + re.escape(session) + r')(?=/|\.jsonl\Z)', re.ASCII)
+    return all(session not in path_component.sub('', word).lower() for word in words)
 
 
 def _standing_pty_sessions(record, *, budget):

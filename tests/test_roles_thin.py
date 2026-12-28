@@ -6695,7 +6695,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 rt.standing_role_process(self.record, proc=self.proc)
         self.assertTrue(rechecked)
         self.assertEqual(held.exception.code, 'rebind_process_unverified')
-        self.assertEqual(held.exception.conflict, 'pid=226 field=argv cause=unreadable')
+        self.assertEqual(held.exception.conflict, 'pid=226 comm=unknown unit=orca-serve.service field=argv cause=unreadable')
 
     def test_census_exit_proof_rejects_pid_reuse_during_task_listing(self):
         from om_admin_fam_pod import LauncherScan
@@ -7176,12 +7176,12 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 raise PermissionError('Fixture manager cwd is unreadable')
             return readlink(path, *args, **kwargs)
 
-        def assert_held(pin, pid=230, sessions=None):
+        def assert_held(pin, pid=230, sessions=None, *, comm='unknown'):
             with self.assertRaises(rt.RoleProblem) as held:
                 rt.standing_role_process(self.record, proc=self.proc, user_manager=pin, ssh_sessions=sessions)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
             self.assertRegex(held.exception.conflict,
-                             rf'^pid={pid} comm=unknown unit=[A-Za-z0-9._-]{{1,20}} field=cwd cause=permission_denied$')
+                             rf'^pid={pid} comm={comm} unit=[A-Za-z0-9._-]{{1,20}} field=cwd cause=permission_denied$')
 
         def stat_change(path, index, value):
             words = (path / 'stat').read_text().split()
@@ -7195,7 +7195,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                     saved = source.read_bytes()
                     try:
                         source.write_bytes(data.encode())
-                        assert_held(identity, int(path.name), **kwargs)
+                        comm = 'lookalike' if file == 'comm' else ('_sd-pam_' if path == pam else 'sshd-session')
+                        assert_held(identity, int(path.name), comm=comm, **kwargs)
                     finally:
                         source.write_bytes(saved)
 
@@ -7236,7 +7237,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                   cwd=self.root, tty=0, start_ticks='552')
             (child / 'cgroup').write_text(unit)
             (child / 'comm').write_text('(sd-pam)\n')
-            assert_held(identity, 232)
+            assert_held(identity, 232, comm='_sd-pam_')
             shutil.rmtree(child)
 
             stub = self.add_proc(241, 240, exe=self.shell_bin, cmdline=[f'sshd-session: {rt.c.OWNER}@pts/2'],
@@ -7253,7 +7254,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 proof = rt.standing_role_process(self.record, proc=self.proc, user_manager=identity,
                                                  ssh_sessions=sessions)
                 self.assertEqual(proof['process']['pid'], 222)
-                assert_held(identity, 241)   # A session name and process title are insufficient.
+                assert_held(identity, 241, comm='sshd-session')   # A session name and process title are insufficient.
                 rejects_each(stub, (
                     ('SSH scope', 'cgroup', f'0::/user.slice/user-{uid}.slice/session-10.scope\n'),
                     ('SSH comm', 'comm', 'lookalike\n'),
@@ -7263,12 +7264,13 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                     ('SSH session', 'stat', stat_change(stub, 5, 241)),
                     ('SSH start ordering', 'stat', stat_change(stub, -1, 552)),
                 ), sessions=sessions)
-                assert_held(identity, 241, {'240': {'start_ticks': '555', 'scope': 'session-9.scope'}})
+                assert_held(identity, 241, {'240': {'start_ticks': '555', 'scope': 'session-9.scope'}},
+                            comm='sshd-session')
                 original_title = (stub / 'cmdline').read_bytes()
                 (stub / 'comm').write_text('sshd\n')
                 (stub / 'cmdline').write_bytes(f'sshd: {rt.c.OWNER}@pts/2\0'.encode())
                 try:
-                    assert_held(identity, 241, sessions)
+                    assert_held(identity, 241, sessions, comm='sshd')
                 finally:
                     (stub / 'comm').write_text('sshd-session\n')
                     (stub / 'cmdline').write_bytes(original_title)
@@ -7310,7 +7312,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                     rt.standing_role_process(self.record, proc=self.proc, user_manager=identity,
                                              ssh_sessions=sessions)
                 self.assertRegex(held.exception.conflict,
-                                 r'^pid=241 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
+                                 r'^pid=241 comm=sshd-session unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
 
     def test_standing_role_process_honors_bounded_scan_seconds_without_weakening_process_cap(self):
         import om_admin_fam_pod as pod_fam
@@ -7372,7 +7374,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                         rt.standing_role_process(self.record, proc=self.proc)
                     self.assertEqual(held.exception.code, 'rebind_process_unverified')
                     field = 'fd cause=unreadable' if claim == 'unreadable fd' else 'environ cause=permission_denied'
-                    self.assertEqual(held.exception.conflict, f'pid=230 field={field}')
+                    self.assertEqual(held.exception.conflict, f'pid=230 comm=unknown unit=orca-serve.service field={field}')
                     (other / 'cmdline').write_bytes(b'sh\0')
                     (other / 'fd/3').unlink(missing_ok=True)
                     (other / 'cwd').unlink()
@@ -7842,7 +7844,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=222 field=argv cause=unreadable')
+            self.assertEqual(held.exception.conflict, 'pid=222 comm=unknown unit=orca-serve.service field=argv cause=unreadable')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
     def test_standing_census_retries_ended_and_refuses_unreadable_seat_or_spoofed_processes(self):
@@ -8050,7 +8052,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=222 field=argv cause=unreadable')
+            self.assertEqual(held.exception.conflict, 'pid=222 comm=unknown unit=orca-serve.service field=argv cause=unreadable')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
             # 2. Target role PID with persistent cwd permission_denied still refuses fail-closed.
