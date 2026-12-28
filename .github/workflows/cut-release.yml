@@ -68,6 +68,8 @@ jobs:
       prev_tag: ${{ steps.select.outputs.prev_tag }}
       prev_version: ${{ steps.select.outputs.prev_version }}
       prev_sha: ${{ steps.select.outputs.prev_sha }}
+      notes_prev_tag: ${{ steps.select.outputs.notes_prev_tag }}
+      notes_prev_sha: ${{ steps.select.outputs.notes_prev_sha }}
       run_id: ${{ steps.select.outputs.run_id }}
       run_url: ${{ steps.select.outputs.run_url }}
       installer_files_changed: ${{ steps.select.outputs.installer_files_changed }}
@@ -189,8 +191,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           TAG: ${{ needs.resolve.outputs.tag }}
-          PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
-          PREV_SHA: ${{ needs.resolve.outputs.prev_sha }}
+          PREV_TAG: ${{ needs.resolve.outputs.notes_prev_tag }}
+          PREV_SHA: ${{ needs.resolve.outputs.notes_prev_sha }}
           SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           set -euo pipefail
