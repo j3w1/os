@@ -1180,11 +1180,9 @@ kit/templates/ce-gov*
 docs/agents/ROLES.md
 ```
 
-Protected files stand in a second list, `.pod/deep-review-paths.txt`, with its rule and a reason for each name. It adds
-to the paths above and repeats none of them.
-`ce_review_risk.py --pod` answers `review-deep` or `review-fast` for Pod from both lists and the ten-path rule.
-It is read from the target base, so a change never judges itself, and anything it cannot read answers `review-deep`.
-It takes effect when `.pod/config.yaml` names it as `review_risk`.
+Every change needs the deep review, except one of fewer than ten files that are all texts, tests or pictures.
+`ce_review_risk.py --pod` answers this for Pod with the rule of the target base, so a change never judges itself; it
+takes effect when `.pod/config.yaml` names it as `review_risk`.
 
 ## Stop, pause and resume
 

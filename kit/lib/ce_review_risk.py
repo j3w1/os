@@ -1,7 +1,7 @@
 """Check a committed candidate against the installed review-cap risk paths.
 
 With --pod it is the project's review_risk command: it answers which review Pod's gate demands. Pod runs the copy
-of the target base, and both path lists come from there too, so a change never judges itself:
+of the target base, which holds the rule itself, so a change never judges itself:
     python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE:kit/lib/ce_review_risk.py")" --pod
 """
 
@@ -19,9 +19,17 @@ FAST_CHECK_PYTHON = '/usr/bin/python3'
 FAST_CHECKER = '/usr/local/lib/ce-dev/lib/ce_review_risk.py'
 # Read from Git and run with -c, this program has no file of its own.
 POLICY = Path(globals().get('__file__', FAST_CHECKER)).resolve().parents[1] / 'docs/agents/ROLES.md'
-DEEP_PATHS = '.pod/deep-review-paths.txt'
-HEADING = re.compile(r'\[[A-Z][A-Za-z ]*\]')
-PATTERN = re.compile(r'[A-Za-z0-9._@+*-]+(?:/[A-Za-z0-9._@+*-]+)*')
+# Every change needs the deep review, except one that touches only these texts, tests and pictures (#169). No program
+# is named here. A * also matches across folders. A picture or page that can hold script (svg, html, js) is program.
+LIGHT = ('README.md', 'docs/*.md', 'tests/test_*.py', 'tests/ui/*.mjs', '*.css', '*.png', '*.woff2', 'SHA256SUMS')
+# In a light place, but it decides something: what agents obey, and the tests and helpers that check a release,
+# an install or a review, or that decide what the other tests report.
+NEVER_LIGHT = (
+    'kit/templates/*', 'docs/agents/*', 'docs/secure/*',
+    'tests/test_ci_*', 'tests/test_deep_review_*', 'tests/test_docs.py', 'tests/test_inventory.py', 'tests/test_tools.py',
+    'tests/test_release_*', 'tests/test_*install*', 'tests/test_*update.py', 'tests/test_protected_*',
+    'tests/test_*guard.py', 'tests/test_ver*',
+    'tests/ui/harness.mjs', 'tests/ui/*check*', 'tests/ui/compact-layout.mjs', 'tests/ui/live-alignment.mjs')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 
 
@@ -34,25 +42,6 @@ def risk_paths(policy):
     if not closing or not patterns:
         raise ValueError('review-risk-paths block is incomplete or empty')
     return patterns
-
-
-def deep_paths(text):
-    """The patterns by heading. A list with one wrong line is no list."""
-    groups = {}
-    current = None
-    for line in text.splitlines():
-        if not line or line.startswith('#'):
-            continue
-        if HEADING.fullmatch(line) and line[1:-1] not in groups:
-            current = groups[line[1:-1]] = []
-        elif current is None or not PATTERN.fullmatch(line) or not {'.', '..'}.isdisjoint(line.split('/')):
-            raise ValueError('invalid line in ' + DEEP_PATHS)
-        else:
-            current.append(line)
-    patterns = [pattern for found in groups.values() for pattern in found]
-    if not groups or not all(groups.values()) or len(patterns) != len(set(patterns)):
-        raise ValueError('empty or repeated part in ' + DEEP_PATHS)
-    return groups
 
 
 def git(*args, cwd=None):
@@ -103,18 +92,24 @@ def first_review_profile(base, candidate, *, issue_tier=None):
     return 'review-deep' if len(paths) >= 10 or matching_paths(paths, patterns) else 'review-fast'
 
 
+def is_light(path):
+    return bool(matching_paths([path], LIGHT)) and not matching_paths([path], NEVER_LIGHT)
+
+
 def pod_answer(base, candidate):
-    """review-fast only when both lists and the whole change could be read and nothing in it needs more."""
+    """review-fast only for fewer than ten plain files, all light, each new or changed in place."""
     try:
         if not COMMIT.fullmatch(base) or not COMMIT.fullmatch(candidate):
             raise ValueError('Pod names both commits in full')
-        policy, listed = (git('cat-file', 'blob', f'{base}:{path}').decode('utf-8')
-                          for path in ('docs/agents/ROLES.md', DEEP_PATHS))
-        patterns = risk_paths(policy) + [pattern for found in deep_paths(listed).values() for pattern in found]
-        paths = changed_paths(base, candidate)
+        git('merge-base', '--is-ancestor', base, candidate)
+        # --raw also shows the kind of file. Without rename detection a rename is a deletion and a new file.
+        parts = os.fsdecode(git('diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--no-relative',
+                                '--ignore-submodules=none', base, candidate, '--')).split('\0')[:-1]
+        light = [new == '100644' and old in (':000000', ':100644') and is_light(path)
+                 for (old, new, *_), path in zip(map(str.split, parts[::2]), parts[1::2], strict=True)]
     except (OSError, ValueError, subprocess.SubprocessError):
         return 'review-deep'
-    return 'review-deep' if len(paths) >= 10 or matching_paths(paths, patterns) else 'review-fast'
+    return 'review-fast' if 0 < len(light) < 10 and all(light) else 'review-deep'
 
 
 def main():

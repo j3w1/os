@@ -1245,6 +1245,7 @@ Use `--repo OWNER/REPO`, `--title` and `--body` or `--notes` as appropriate.
 `--body-file`, `--notes-file` and REST `gh api repos/OWNER/REPO/… --input -`
 keep the inspected bytes in memory until the CLI reads them. Public REST writes
 are limited to explicit issue, pull request, comment, review and release fields.
+`PATCH repos/OWNER/REPO` may change only `pull_request_creation_policy`, alone.
 Repository protection `PUT` writes (`interaction-limits`, `actions/permissions`,
 `actions/permissions/workflow`, `actions/permissions/fork-pr-contributor-approval`)
 and `POST`/`PUT` `rulesets` writes with `--input` are also permitted with fixed
