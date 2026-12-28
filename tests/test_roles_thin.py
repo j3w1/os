@@ -4717,6 +4717,8 @@ class LeadParentTests(unittest.TestCase):
                     selector = words[-1]
                     row = (test.dir_row if selector == rt.lead_parent()
                            else test.lead_row if selector in ('path:' + test.lead, 'id:' + test.lead_row['id'])
+                           else getattr(test, 'other_row', None)
+                           if getattr(test, 'other_row', None) and selector == 'id:' + test.other_row['id']
                            else None)
                     if row is not None:
                         return {'ok': True, 'result': {'worktree': dict(row)}}
@@ -4836,7 +4838,8 @@ class LeadParentTests(unittest.TestCase):
             adapter.apply_missing_parent.assert_not_called()
 
     def test_another_parent_is_reported_never_replaced(self):
-        self.parent_lead({'id': self.OTHER + '::/home/j3w1/worktrees/pod/other', 'instanceId': 'inst-other'})
+        self.other_row = {'id': self.OTHER + '::/home/j3w1/worktrees/pod/other', 'instanceId': 'inst-other'}
+        self.parent_lead(self.other_row)
         native = self.native()
         res, err = self.start(native)
         self.assertEqual(res['record']['state'], 'running')          # best effort; the start stands
@@ -12458,7 +12461,20 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 self.assertTrue(any('lead acme' in w and exc_cls.__name__ in w for w in rec_lstat.get('warnings') or []),
                                 rec_lstat.get('warnings'))
 
-            # Folder still exists on disk even though Orca says selector_not_found -> untouched, warning
+            # No Orca runtime on child show -> unknown, untouched, truthful warning
+            no_rt_native = self._native('acme', rows)
+            no_rt_native.live = True
+            no_rt_native.pane = native.pane
+            no_rt_native.runs = native.runs
+            self._set_parent(self.acme_lead_row, dead_row)
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_no_rt = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=no_rt_native)
+            self.assertNotIn('sidebar_parent', rec_no_rt)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], dead_row['id'])
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w and 'runtime unverified' in w
+                                for w in rec_no_rt.get('warnings') or []), rec_no_rt.get('warnings'))
+
+            # Folder still exists on disk even though Orca says selector_not_found -> untouched, truthful warning
             dead_dir.mkdir(parents=True, exist_ok=True)
             self._set_parent(self.acme_lead_row, dead_row)
             self.acme_lead_row['parentWorktreeId'] = None
@@ -12466,7 +12482,8 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                 rec_disk = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
             self.assertNotIn('sidebar_parent', rec_disk)
             self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
-            self.assertTrue(any('lead acme' in w for w in rec_disk.get('warnings') or []), rec_disk.get('warnings'))
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w and 'its folder still exists' in w
+                                for w in rec_disk.get('warnings') or []), rec_disk.get('warnings'))
 
     def test_dead_parent_rereads_child_before_set_and_refuses_parent_set_in_meantime(self):
         self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
