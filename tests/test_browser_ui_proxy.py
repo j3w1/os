@@ -14,7 +14,8 @@ import support  # noqa: F401
 import om_ws
 import om_browser_instances as instances
 from om_browser_ui import server, settings as ui_settings, web
-from test_browser_ui import Harness, HOST, ORIGIN, OWNER_NODE, PEER, SETTINGS, read_response, request_bytes
+from test_browser_ui import (GATEWAY, Harness, HOST, ORIGIN, OWNER_NODE, PEER, SETTINGS,
+                             read_response, request_bytes, setUpModule)
 
 NAME = ui_settings.PRIVATE_NAMES[0]
 PRIVATE_ORIGIN = 'https://' + NAME
@@ -80,7 +81,7 @@ class ProxyParserTests(unittest.IsolatedAsyncioTestCase):
         ]
         cases += [('bad family', preface(valid[16:], family=f)) for f in (0, 0x01, 0x10, 0x12, 0x20, 0x22, 0x31, 0xff)]
         cases += [('invalid authority', proxy_frame(tlvs=tlv(2, host))) for host in
-                  (b'', b'LOCALHOST', b'Browser.dev.example.com', b'localhost', b'a..b', b'-a.b', b'a-.b',
+                  (b'', b'LOCALHOST', f'Browser.{NAME}'.encode('ascii'), b'localhost', b'a..b', b'-a.b', b'a-.b',
                    b'a.b.', b'a.b:443', b'a.b/x', b'a.b\0', b'a.\xff', b'a.b\r\n', b'a' * 64 + b'.b',
                    (b'a' * 63 + b'.') * 3 + b'b' * 62)]
         for cause, data in cases:
@@ -206,14 +207,14 @@ class ProxyConnectionTests(ProxyHarness):
 
         with patch.object(server, 'KEEPALIVE_HEAD_TIMEOUT', .02), self.assertLogs('om_browser_ui', level='WARNING') as logged:
             # More distinct owner addresses than the lifetime refusal-log budget. None of these
-            # normal keep-alive closes may consume the slots PoD#2's self/ce-edge warnings need.
+            # normal keep-alive closes may consume the slots PoD#2's self/gateway warnings need.
             await asyncio.gather(*(expire('100.101.102.' + str(n)) for n in range(10, 80)))
-            for source in (SETTINGS['self_addresses'][0], SETTINGS['refused_peers']['ce-edge'][0]):
+            for source in (SETTINGS['self_addresses'][0], SETTINGS['refused_peers'][GATEWAY][0]):
                 self.assertEqual((await self.call('GET', '/', source=source))[0], 403)
         self.assertEqual(len(logged.records), 2)
         self.assertTrue(all(record.levelname == 'WARNING' for record in logged.records))
         self.assertIn('refused a request that came from this machine', logged.output[0])
-        self.assertIn('refused a request that came from ce-edge', logged.output[1])
+        self.assertIn(f'refused a request that came from {GATEWAY}', logged.output[1])
 
     async def test_first_request_heads_have_a_deadline_even_when_partly_sent(self):
         self.assertEqual(server.FIRST_HEAD_TIMEOUT, 10)
@@ -377,7 +378,7 @@ class ProxyIdentityTests(ProxyHarness):
             ('host', PEER, HOST, NAME, OWNER_NODE),
             ('authority', PEER, 'unknown.example', 'unknown.example', OWNER_NODE),
             ('tagged', PEER, NAME, NAME, dict(OWNER_NODE, tags=['tag:ci'])),
-            ('kit', PEER, NAME, NAME, dict(OWNER_NODE, hostname='ce-edge')),
+            ('kit', PEER, NAME, NAME, dict(OWNER_NODE, hostname=GATEWAY)),
             ('failed whois', PEER, NAME, NAME, None),
         ]
         for index, (cause, source, host, authority, node) in enumerate(cases):
@@ -435,7 +436,7 @@ class ProxyIdentityTests(ProxyHarness):
         self.assertEqual(self.whois_clients, [])
         logs = '\n'.join(self.log.lines)
         self.assertIn('from this machine', logs)
-        self.assertIn('from ce-edge', logs)
+        self.assertIn(f'from {GATEWAY}', logs)
 
     async def test_another_login_is_refused_before_host_check(self):
         self.node = dict(OWNER_NODE, login='another@example.com')
@@ -479,7 +480,7 @@ class ProxyIframeTests(ProxyHarness):
     settings = dict(ProxyHarness.settings, frame_ancestors=[ORIGIN])
 
     async def test_an_allowed_same_site_frame_reuses_the_named_origins_session(self):
-        ancestor = 'https://fixture.dev.example.com'
+        ancestor = f'https://fixture.{NAME}'
         settings = dict(self.settings, frame_ancestors=[ancestor])
         with patch.object(ui_settings.Source, 'current', return_value=settings):
             cookie, csrf = await self.session()

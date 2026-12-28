@@ -20,6 +20,7 @@ from unittest.mock import patch
 import support  # noqa: F401
 from support import ROOT
 import om_browser_agents as A
+import om_core
 import om_browser_instances as I
 import om_hermes_paths as hp
 
@@ -144,7 +145,7 @@ class Homes:
         return self
 
     def register(self, **kw):
-        with patch.dict(os.environ, {'ORCA_CODEX_HOME': '/home/j3w1/.config/orca/codex-runtime-home/home'}):
+        with patch.dict(os.environ, {'ORCA_CODEX_HOME': f'{om_core.HOME}/.config/orca/codex-runtime-home/home'}):
             return A.register(runner=runner, claude_cli=str(self.bin / 'claude'), codex_cli=str(self.bin / 'codex'),
                               agy_cli=str(self.bin / 'agy'), claude_dir=self.claude, codex_home=self.codex,
                               agy_dir=self.agy, **kw)
@@ -374,8 +375,8 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn('CLAUDE_CONFIG_DIR=' + str(h.claude), seen[0])
 
     def test_the_canonical_homes(self):
-        self.assertEqual(str(A.CLAUDE_HOME), '/home/j3w1/.local/state/claude')
-        self.assertEqual(str(A.CODEX_HOME), '/home/j3w1/.local/state/codex')
+        self.assertEqual(str(A.CLAUDE_HOME), f'{om_core.HOME}/.local/state/claude')
+        self.assertEqual(str(A.CODEX_HOME), f'{om_core.HOME}/.local/state/codex')
         self.assertEqual(A.ADAPTER, '/usr/local/lib/om/bin/om-browser-mcp')
 
 
