@@ -66,10 +66,10 @@ class RetainedBoundaryTests(unittest.TestCase):
         # Also verify active deployment settings substitute cleanly on both browser and non-browser units.
         active_browser = I.render((support.ROOT / 'kit/templates/om-browser.service').read_text(), I.MAIN)
         self.assertIn(f'{c.HOME}/Downloads/om-browser', active_browser)
-        active_relay = om_settings.render_unit_template(
-            (support.ROOT / 'kit/templates/om-telegram-relay.service').read_text()
+        active_audit = om_settings.render_unit_template(
+            (support.ROOT / 'kit/templates/om-project-audit.service').read_text()
         )
-        self.assertIn(f'User={c.OWNER}', active_relay)
+        self.assertIn(f'User={c.OWNER}', active_audit)
 
     def test_old_and_new_orca_are_agents_without_owner_default_or_audience_shortcuts(self):
         cgroup='0::/om.slice/om-workloads.slice/orca-serve.service'
