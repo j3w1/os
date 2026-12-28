@@ -151,26 +151,28 @@ no owner tap. Release decisions follow the [OS evening release](../run/MAINTAIN.
    before the cap requires a decision from j3w1. At that decision point, apply the guard for another
    review on the same scope. At the cap, tell the lead and do not start a third round until the lead
    confirms eligibility and the coordinator records the Delegated round, or j3w1 decides.
-   The first time the cap would otherwise need his decision, take one automatic extra round for a
-   narrow fix with no send, money, data or security risk.
+   The first time the cap would otherwise need his decision, take one automatic extra round for a fix
+   of any size with no send, money, data or security risk (card `oq-79e56478e0e4e85d2e4a4400`). It
+   waives no finding and merges nothing sooner. If that round fails too, send the card.
    Before recording it, run the [risk-path check](#automatic-review-risk-paths) on the committed
-   candidate. A match requires the decision card even at the first cap decision. When the risk-path
-   check forbids the automatic round while `auto_round_left` is `1`, the job's own coordinator runs
+   candidate. A match requires the decision card even at the first cap decision. When a risk or the
+   risk-path check forbids the automatic round while `auto_round_left` is `1`, the job's own coordinator runs
    `pod record --auto-round-not-allowed "WHY"` first (and then `pod record --nothing-to-cut "WHY"`
    if `rescope_left` is also `1` and nothing can honestly be cut), then sends the review-cap card
    (or the same card with the next `--revision`) so it binds to Pod.
-   In Pod 0.23.44, this requires j3w1's `review_auto_round` preference to be `true` (default `false`)
-   and `pod status --json` to show `review_rounds.auto_round_left` as `1`. Pod shows `0`
-   when no required finding is open or more than two separate problems are. The coordinator runs
-   `pod record --auto-round --why TEXT` once per objective. In `TEXT`, explain why the fix is narrow and
-   safe, label the round **Delegated**, and cite j3w1's standing answer “Auto first round”
+   This requires j3w1's `review_auto_round` preference to be `true` (default `false`)
+   and `pod status --json` to show `review_rounds.auto_round_left` as `1`. Pod offers the round for every
+   kind of change; OS is narrower on purpose and keeps the risk limit above. If Pod refuses the automatic
+   round, send the card. The coordinator runs
+   `pod record --auto-round --why TEXT` once per objective. In `TEXT`, explain what was corrected and why the
+   fix is safe, label the round **Delegated**, and cite j3w1's standing answer “Auto first round”
    (standing authorization).
    The record admits the next review dispatch through Pod's cap. The lead lists the Delegated round
    in one line of the release notice. Until the policy and Pod mechanism ship, the lead handles the
    rule by hand within the existing dispatch gate.
 
-   Send j3w1 a card on the second cap decision for the same issue, or at the cap when the scope
-   grows or any risk class applies. If the automatic round is unavailable when Pod requires j3w1's
+   Send j3w1 a card on the second cap decision for the same issue, or at the cap when any risk
+   class applies. If the automatic round is unavailable when Pod requires j3w1's
    decision, use the same card. Show the review rounds so far, the findings trend, and the options
    **Ship with a known limit**, **Split**, **One more round**, and **Park**. Advisory findings never
    trigger a card. A new objective for the same issue does not restore the Delegated round.
@@ -619,8 +621,10 @@ standing duty and generic delivered WorkRecords handover requests; each needs j3
 tap on an ordinary [confirmation card](#concierge-intake-and-direct-routing) the Director asks for (or
 j3w1's own SSH command).
 `dev.release.install` is also on the confirmation list and refused under standing duty and generic delivered handover
-requests, and follows its own ship card rule: the Director proposes a root-sealed `Ship it` / `Decline` card (`oq-…`)
-for the exact candidate SHA. After the PR merges, the Director requests the one
+requests, and follows its own ship card rule: on published-release hosts the Director proposes a root-sealed
+`Ship it` / `Decline` card (`oq-…`) bound to the published release tag, commit SHA (verified on `main`, even if
+newer commits landed afterward), archive SHA-256 and manifest digest; on legacy checkout hosts the card seals the
+exact candidate SHA and approved `main` base. After approval (and PR merge on checkout hosts), the Director requests the one
 post-merge dev install with the exact merged SHA and `"authority":{"request":"oq-…"}` through `ce-govr`.
 Distinguish that governed typed enforcement from the operating rule: plain agent questions and working sudo in
 a Director Orca tab grant no direct post-merge install under the Standing Orders, even though raw
@@ -739,7 +743,7 @@ exact Lab workspace with its `.analyst` record left behind—or a same-runtime p
 even with a retained tab—is reported `CLOSED` (never `OWED`), while an exact present Lab workspace
 with verified Lab lineage, a live Run and no tab is `OWED` for Director attention; open Lab
 objectives without a matching `.analyst` receipt and wrong or reparented workspace instances are
-reported `UNKNOWN`. A live seat without OS's settings reads `DRIFTED`. Each seat's row names its Run, says
+reported `UNKNOWN`. A live seat without OS's settings reads `DRIFTED`. An Analyst launch that blocks more MCP servers than OS currently requires (with every required block present and every allowed setting unchanged) counts as verified and notes `blocks N more than required`; a missing required block or any other setting difference still reads `DRIFTED`, and a lead with other fences than OS requires reads `UNKNOWN` until it is started again. Each seat's row names its Run, says
 `STALLED` when mail there has waited 15 minutes, and says `unread_mail=unreadable` when that read failed,
 as `omctl tasks coordinators resume-all` does.
 

@@ -208,11 +208,16 @@ def _read_current_run(guard: _NativeGuard, handle: str, run_id: str, expected_ru
     return roles.current_run_view(reply, run_id, expected_runtime) if isinstance(reply, dict) else None
 
 
+LIVE_WORKER_TERMINAL_STATES = ('active', 'reclaimable', 'retained', 'release_pending', 'release_unknown')
+
+
 def _active_workers_by_handle(guard: _NativeGuard, expected_runtime: str) -> tuple[dict | None, str | None]:
-    """Same-runtime active workers via existing Orca paging and scope validators, failing closed."""
+    """Same-runtime live workers (active plus non-released live terminals) via Orca paging, failing closed."""
     page_error: list[str | None] = [None]
+    counts: dict | None = None
 
     def read(*words):
+        nonlocal counts
         reply = guard.orca(*words, full_only=True)
         if not isinstance(reply, dict) or not reply.get('ok'):
             page_error[0] = str((reply or {}).get('code') or 'worker_list_unavailable')
@@ -221,6 +226,12 @@ def _active_workers_by_handle(guard: _NativeGuard, expected_runtime: str) -> tup
         if not rt or rt != expected_runtime:
             page_error[0] = 'mixed_runtime' if rt else 'worker_runtime_missing'
             return {'ok': False, 'code': page_error[0], 'message': page_error[0]}
+        if counts is None and '--terminal-state' in words:
+            idx = words.index('--terminal-state')
+            if idx + 1 < len(words) and words[idx + 1] == 'active':
+                raw_counts = (reply.get('result') or {}).get('counts')
+                if isinstance(raw_counts, dict):
+                    counts = raw_counts
         return reply
 
     rows, _ = maint._pages(
@@ -229,6 +240,16 @@ def _active_workers_by_handle(guard: _NativeGuard, expected_runtime: str) -> tup
     )
     if rows is None:
         return None, page_error[0] or 'worker_list_incomplete'
+    if isinstance(counts, dict):
+        for state in LIVE_WORKER_TERMINAL_STATES[1:]:
+            if type(counts.get(state)) is int and counts[state] > 0:
+                extra_rows, _ = maint._pages(
+                    read, ('orchestration', 'worker-list', '--environment', 'local', '--terminal-state', state),
+                    'workers', limit=100, pages=200,
+                )
+                if extra_rows is None:
+                    return None, page_error[0] or 'worker_list_incomplete'
+                rows.extend(extra_rows)
 
     by_handle: dict[str, list[tuple[str | None, str | None]]] = {}
     unverified_worktrees: set[str] = set()
@@ -243,12 +264,15 @@ def _active_workers_by_handle(guard: _NativeGuard, expected_runtime: str) -> tup
                     ('completed', 'succeeded'), ('completed', 'unsupervised'),
                     ('failed', 'failed'), ('failed', 'stopped'), ('failed', 'abandoned'))):
             continue
-        if row.get('terminalState') != 'active' and row.get('dispatchStatus') not in ('dispatched', 'running', 'active'):
+        if (row.get('terminalState') not in LIVE_WORKER_TERMINAL_STATES
+                and row.get('dispatchStatus') not in ('dispatched', 'running', 'active')):
             continue
         if res.get('endpointId') is not None and res['endpointId'] != expected_runtime:
             # A worker of an earlier Orca start in a reply of this one. Its handle names no tab any more: say so, go on.
-            old.append({'handle': res.get('terminalHandle') or row.get('agentTerminalHandle'),
-                        'worktree_id': res.get('worktreeId'), 'run': row.get('runId')})
+            if (row.get('terminalState') == 'active'
+                    or row.get('dispatchStatus') in ('dispatched', 'running', 'active')):
+                old.append({'handle': res.get('terminalHandle') or row.get('agentTerminalHandle'),
+                            'worktree_id': res.get('worktreeId'), 'run': row.get('runId')})
             continue
         valid_h = {h for h in handles if isinstance(h, str) and roles.HANDLE.fullmatch(h)}
         proj = row.get('projection')
@@ -263,7 +287,10 @@ def _active_workers_by_handle(guard: _NativeGuard, expected_runtime: str) -> tup
         if (len(valid_h) == 1 and all(isinstance(h, str) and h in valid_h for h in handles)
                 and (raw_res is None or isinstance(raw_res, dict))
                 and isinstance(run_id, str) and roles.RUN.fullmatch(run_id) and ws_ok and inc_ok):
-            by_handle.setdefault(next(iter(valid_h)), []).append((next(iter(ws_ids), None), w_inc))
+            entry = (next(iter(ws_ids), None), w_inc)
+            bucket = by_handle.setdefault(next(iter(valid_h)), [])
+            if entry not in bucket:
+                bucket.append(entry)
             continue
         scopes = {wid for wid in ws_ids if '::/' in wid}
         if len(scopes) == 1 and ws_ok:
@@ -962,11 +989,13 @@ def _one_row_per_coordinator(rows, other_runs, run_reader, worktrees):
             kept.extend(jobs)
             continue
         (home, started_for), = homes.items()
-        first = coord.coordinator_first_job(jobs, home, started_for)
+        matched_home = [w for w in worktrees or () if w['host_id'] == 'local' and not w.get('is_archived') and _same_path(w['path'], home)]
+        live_branch = matched_home[0]['branch'] if len(matched_home) == 1 else None
+        first = coord.coordinator_first_job(jobs, home, started_for, branch=live_branch)
         if others := [row.objective for row in jobs if row is not first]:
             same_seat[first.repository, first.objective] = others
         if not _same_path(first.worktree, home):    # The launch record proves the folder; its branch is no job's.
-            branch = next((w['branch'] for w in worktrees or () if w['host_id'] == 'local' and _same_path(w['path'], home)), None)
+            branch = live_branch or next((w['branch'] for w in worktrees or () if w['host_id'] == 'local' and _same_path(w['path'], home)), None)
             first = dataclasses.replace(first, worktree=home, branch=branch)
         kept.append(first)
     return kept, same_seat
@@ -1042,6 +1071,8 @@ def _check_claude_launch(seat, record, launches):
         else:
             settings_unverified = True
     flags = roles.role_mcp_flags(role, 'claude')
+    extra_blocked = 0
+    valid_extra_mcp = lambda rule: isinstance(rule, str) and bool(re.fullmatch(r'mcp__[A-Za-z0-9._:/-]+', rule))
     if flags:
         fenced = flags[0] in options and all(options.get(flag) == value
                                              for flag, value in zip(flags[1::2], flags[2::2]))
@@ -1061,8 +1092,20 @@ def _check_claude_launch(seat, record, launches):
                         reason='claude_settings_unverified')
         if not settings_unverified and not problems:
             expected = coord.claude_seat_settings(role, route, seat['project'], projection, topic=record['topic'])
+            expected_perms = expected.get('permissions') if isinstance(expected.get('permissions'), dict) else None
+            actual_perms = settings.get('permissions') if isinstance(settings.get('permissions'), dict) else None
+            expected_deny = expected_perms.get('deny') if expected_perms else None
+            actual_deny = actual_perms.get('deny') if actual_perms else None
+            compare_expected = dict(expected, statusLine=settings['statusLine'])
+            if (isinstance(expected_deny, list) and isinstance(actual_deny, list)
+                    and all(isinstance(r, str) for r in actual_deny)
+                    and len(actual_deny) == len(set(actual_deny))
+                    and all(r in actual_deny for r in expected_deny)
+                    and all(valid_extra_mcp(r) for r in actual_deny if r not in expected_deny)):
+                compare_expected['permissions'] = dict(expected_perms, deny=actual_deny)
+                extra_blocked = len(set(actual_deny) - set(expected_deny))
             # The callback already matched above, including the previous supported refresh interval.
-            if settings != dict(expected, statusLine=settings['statusLine']):
+            if settings != compare_expected:
                 problems.append('Analyst launch settings differ')
         pane = launch.get('terminal') or record.get('terminal')
         if pane:
@@ -1081,6 +1124,9 @@ def _check_claude_launch(seat, record, launches):
     if problems:
         seat.update(status='DRIFTED', reason='claude_launch_settings_drifted', detail=', '.join(problems),
                     command=None, next_step='Report to the authorized operator for guarded recovery.')
+    elif not settings_unverified and extra_blocked > 0:
+        note = f'blocks {extra_blocked} more than required'
+        seat['detail'] = '; '.join(filter(None, (seat.get('detail'), note)))
     return seat
 
 

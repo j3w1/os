@@ -293,11 +293,17 @@ Expires 19:02.
 | 3 | `owner.exec` with exactly `{"argv":["omctl","projects","add" or "unregister",SLUG,"apply"],"as":"root"}`; no other `owner.exec` shape | 24 hours |
 | 4 | `admin.resolve`, only when its preview selects `resolve_without_role` for `ordinary_unknown` or `cancelled_or_advanced` | 24 hours |
 
-- **Release installation.** A proposal names the exact candidate. A matching owner tap and a checked merge into main are both required.
-  The approved base and candidate must be the exact parents of the merge. The operator must supply the merged commit.
-  Admission binds the requester, operation, epoch and current role to a single authorization. Stop, expiry, withdrawal,
-  a different candidate or missing evidence prevents installation. A failed or interrupted step must be reconciled
-  against the protected release record before any retry.
+- **Release installation.** On a host that installs published OS releases, a ship card binds the published release tag,
+  commit SHA, archive SHA-256 and manifest digest, and shows the version, short commit and published-release wording on
+  the card. The commit must be on GitHub's `main` (verified by GitHub compare; it need not be the current tip), its
+  GitHub build attestation and checks on that exact commit must pass, and all four bound values are rechecked at
+  admission and again directly before the install. Old checkout-format cards are refused on published-release hosts.
+  On a legacy host that still installs from a checkout, a proposal names the exact candidate, a matching owner tap and
+  a checked merge into `main` are both required, the approved base and candidate must be the exact parents of the merge,
+  and the operator must supply the merged commit. In both modes, admission binds the requester, operation, epoch and
+  current role to a single authorization; Stop, expiry, withdrawal, a moved tag, a different archive/manifest/candidate
+  or missing evidence prevents installation, and a failed or interrupted step must be reconciled against the protected
+  release record before any retry.
 
 - **Who asks.** The Director (role record `director`) for every class. A repository lead only for class 4,
   and only for an operation of its own repository. An Analyst, a coordinator, a worker
@@ -1629,7 +1635,7 @@ a coordinator in a reserved role worktree (lead, Director, or Analyst workspaces
 with `reserved_role_worktree` so the lead can drop or move them. A listed pane key can survive after its place is gone. `resume` checks `orca agent show` before
 it calls a coordinator asleep. It never wakes one, because Orca would start it without OS's settings: it holds with
 `coordinator_asleep` and names `sudo omctl host orca resume-owed apply`. That command closes the sleeping tab and
-starts the same conversation with its settings. Finished rows with `places: []` and no connected pane remain in the diagnostic
+starts the same conversation with its settings; an Antigravity coordinator starts a new conversation. Finished rows with `places: []` and no connected pane remain in the diagnostic
 output with `orca_cli_no_dead_agent_prune`. Retiring those rows requires an Orca command that can remove a
 session by ID after verifying it has no place or live process ([Orca #62600](https://github.com/stablyai/orca/issues/62600)).
 The roles report uses connected terminal panes as its live inventory. A Pod job that a standing role runs on its own
@@ -1699,7 +1705,10 @@ never displaced, and per-pane deduplication and the per-objective handoff cap pr
   verified receipt without a manual trust answer or mutating `~/.gemini/antigravity-cli/settings.json`). The launcher sets
   `CE_BROWSER_SCOPE=none`, cleans up the seat's folder on launch failure without following the link, and proves zero
   configured MCP servers (`agy mcp list`) and seat-agent discovery (`agy agent`) before `os.execve` (refusing fail-closed
-  with `coordinator_mcp_scope_unenforceable` if isolation cannot be proved). `--gemini_dir` is missing from `agy --help`;
+  with `coordinator_mcp_scope_unenforceable` if isolation cannot be proved). `agy mcp list` covers only the seat's own
+  folder and does not list a repository's servers. That those do not start rests on the seat's agent and deny rules,
+  measured with `agy` 1.6.4 and a dummy server. Repeat that measurement when `agy` changes how agents inherit MCP
+  servers. `--gemini_dir` is missing from `agy --help`;
   if a later `agy` drops it, the start is refused and the reason names the option. A second `agy` that a seat starts by
   hand in its shell uses the normal settings, not the seat's.
 - **Claude (`claude-opus-5-6/medium`)**: launches directly with no owner card (`exception_card: null`, no `⚑` badge),
@@ -1978,6 +1987,12 @@ Before sending `/exit` or closing a restored tab, recovery checks whether the ow
 processes needed to rule out another copy of the conversation. The new tab checks again. If
 `analyst_session_live` names unreadable processes, save remote work, end the SSH login and repeat
 the command. Running recovery as root still leaves the new tab running as the owner.
+
+The command waits up to 15 seconds for an old session to finish exiting or Orca's tab list to settle
+before starting the new session, so one run may take up to about 30 seconds. If
+`analyst_attempt_pending` or `terminal_list_incomplete` still appears after that, check the Analyst
+tab to confirm the old session has exited and no new session is already starting, then repeat the
+command once it settles.
 
 An idle shell in a separate tab stays open during recovery when its prompt is empty and it has
 no agent, Run or child process. Inspect any tab named in a refusal. In Claude, leave the input
@@ -2745,7 +2760,7 @@ day ago gets no summary, and neither does one that a new AFK start replaced befo
 type the options as above; the applied option's text becomes the recorded scope. **Fix this one point and
 ship** is recorded in Pod as one more round. **Ship with a known limit** needs a waiver, so it always waits.
 A review-cap card binds when Pod reports the pending decision with its exact failed reviews.
-When `auto_round_left` is `1` and the risk-path check forbids the automatic round, the job's own
+When `auto_round_left` is `1` and a risk or the risk-path check forbids the automatic round, the job's own
 coordinator runs `pod record --auto-round-not-allowed "WHY"` first (and then
 `pod record --nothing-to-cut "WHY"` if `rescope_left` is also `1` and nothing can honestly be cut),
 then sends the card (or the same card with the next `--revision`) so it binds to Pod.
@@ -2871,7 +2886,7 @@ applies only that exact reviewed diff, keeping rollback copies).
 | Row | What runs | Done when |
 |---|---|---|
 | `dev.release.plan` | Reads verified objects only: the installed release, the commit's version (GitHub's `main` when none is named), every changed path and the maintenance plan, with their digests | The plan itself |
-| `dev.release.install` | From the Director, only an explicit merged 40-hex `sha` bound to a `Ship it` card (`oq-…`, [pre-merge or install-only](#confirmation-cards)), verified on GitHub's `main` (`not_github_main`) with passing checks (`checks_pending`, `no_checks`, `checks_failing`) and run from a protected copy of that commit in `ce-govr-…` (`update apply --no-pull`). `current` when already installed. Owner SSH does not run `dev.release.install` via `sudo omctl host admin` (a typed planner contract does not create an owner CLI subcommand); j3w1's executable owner SSH workflow is `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT` | `release.json` names the commit, and the release transaction is `complete`; global release/transaction records alone do not settle a lost ship result |
+| `dev.release.install` | From the Director, only an explicit merged 40-hex `sha` bound to a `Ship it` card (`oq-…`, [published-release or legacy checkout](#confirmation-cards)), verified on GitHub's `main` (`not_github_main`; on published-release hosts any commit on `main` via GitHub compare, bound to tag, commit, archive SHA-256 and manifest digest with build attestation; on checkout hosts current `main` with two-parent ancestry) with passing checks on that commit (`checks_pending`, `no_checks`, `checks_failing`) and run from a protected copy of that commit in `ce-govr-…` (`update apply --no-pull`). `current` when already installed. Owner SSH does not run `dev.release.install` via `sudo omctl host admin` (a typed planner contract does not create an owner CLI subcommand); j3w1's executable owner SSH workflow is `omctl host update plan` and `sudo omctl host update apply --commit FULL_COMMIT` | `release.json` names the commit, and the release transaction is `complete`; global release/transaction records alone do not settle a lost ship result |
 | `dev.system.maintain` | `update apply --system --no-pull` from a protected copy of the installed commit; Orca keeps running. With `only`, `update apply --only TOOLS --no-pull`: no Arch upgrade, and `only: [hermes]` updates OM Hermes alone | `machine-update-status.json` reads `accepted`, scope `system` |
 | `dev.config.replace` | Applies the exact reviewed `REPLACE` diff from j3w1's verified confirmation card (full diff attached via `owner.file.send`) through the real guarded managed-file writers and retirements, preserving rollback copies; refuses any changed diff or stale tap | Exact diff SHA-256 applied, rollback copies saved, and managed ledger updated |
 | `dev.pins.publish` | Publishing tool versions is not set up yet. | It comes with a pull request in part 6. |

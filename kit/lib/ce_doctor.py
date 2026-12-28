@@ -20,7 +20,8 @@ import socket
 
 import ce_projects
 from ce_agent import ACCEPTANCE, EXPECTED_TEST_CHECKS, source_hashes
-from ce_core import (DEV_HOST, DEV_VCPU, CLAUDE_TMP_BASE, edge_summary, edge_call, EDGE_SSH, ORCA_ROOT, HOME, LOCAL_REG, as_owner, boot_id, REPO, capture, inspectable,
+from ce_core import (DEV_HOST, DEV_VCPU, CLAUDE_TMP_BASE, edge_summary, edge_call, EDGE_SSH,
+                     edge_ssh_unavailable_for_root, gateway_configured, ORCA_ROOT, HOME, LOCAL_REG, as_owner, boot_id, REPO, capture, inspectable,
                      iso_now, name, local_time, records, utc_parse)
 from ce_firewall import table as firewall_table, violations as firewall_violations
 from ce_tailnet import INGRESS
@@ -68,6 +69,22 @@ def auth_rows():
     levels = {auth.AUTHENTICATED: 'PASS', auth.NOT_TESTED: 'NOT_TESTED', auth.NA: 'NOT_TESTED'}
     return [(levels.get(r['state'], 'WARN'), 'auth:' + r['id'], r['state'] + ': ' + r['detail'])
             for r in auth.check()['providers']]
+
+
+def edge_rows():
+    """Gateway health rows for `omctl host check --edge`."""
+    if not gateway_configured():
+        return [('INFO', 'edge:reachable', 'not configured')]
+    reason = edge_ssh_unavailable_for_root('omctl host check --edge')
+    if reason:
+        return [('NOT_TESTED', 'edge:reachable', reason)]
+    try:
+        summary = edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))
+    except (OSError, ValueError):
+        return [('WARN', 'edge:reachable', 'the gateway did not answer')]
+    return [('NOT_TESTED' if code is None else 'WARN' if code else 'PASS', 'edge:' + check,
+             'unknown' if code is None else 'failed' if code else 'passed')
+            for check, code in summary['checks'].items()]
 
 def hermes_observation(cgroup=pathlib.Path('/proc/self/cgroup')):
     """An OM Hermes observation unit sees the system bus, so it runs only root-owned code."""
@@ -576,14 +593,7 @@ def check_rows(*, monitor=False, full=False, auth=False, edge=False):
     if auth:
         for row in auth_rows(): add(*row)
     if edge:
-        try:
-            summary = edge_summary(lambda op, params: edge_call(op, params, argv=owner(EDGE_SSH)))
-        except (OSError, ValueError):
-            add('WARN', 'edge:reachable', 'the gateway did not answer')
-        else:
-            for check, code in summary['checks'].items():
-                add('NOT_TESTED' if code is None else 'WARN' if code else 'PASS', 'edge:'+check,
-                    'unknown' if code is None else 'failed' if code else 'passed')
+        for row in edge_rows(): add(*row)
     if full:
         rc,_=capture(['curl','--fail','--silent','--max-time','15','--output','/dev/null','https://archlinux.org'])
         test(rc==0,'https-egress','Arch HTTPS probe','WARN')

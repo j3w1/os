@@ -288,6 +288,13 @@ EDGE_API = 'ce-edge/v1'
 EDGE_LIMIT = 1024 * 1024
 
 
+def edge_ssh_unavailable_for_root(command: str) -> str | None:
+    """Under sudo/root, local EDGE_SSH cannot use the owner's ~/.ssh (and sandboxes must not widen it)."""
+    if os.geteuid() != 0:
+        return None
+    return f"cannot check the gateway under sudo (root does not read the owner's ~/.ssh); run `{command}` without sudo"
+
+
 def edge_request(op, params, *, check=False):
     data = json.dumps(dict(api_version=EDGE_API, op=op, params=params, check=check),
                       allow_nan=False, separators=(',', ':')).encode()
@@ -321,8 +328,15 @@ def edge_reply(data):
     return reply['result']
 
 
+def gateway_configured() -> bool:
+    """Whether deployment settings name an enabled gateway host."""
+    return bool(_DEPLOY['gateway']['enabled'] and EDGE_HOST)
+
+
 def edge_call(op, params, *, check=False, argv=None, env=None, timeout=120):
     """One bounded exchange. A transport error cannot establish whether a change happened."""
+    if not gateway_configured():
+        raise ValueError('No gateway is configured on this server.')
     import selectors
     data = edge_request(op, params, check=check)
     deadline = time.monotonic() + timeout

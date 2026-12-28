@@ -3611,6 +3611,85 @@ class DrainCardTests(CardCase):
         census_plain = run_census(proc_plain, {4242, 4243, 4250, 4260})
         self.assertEqual(census_plain['tty_sessions'], 3)
 
+    def test_antigravity_command_terminals_count_to_their_tab_only_with_an_unbroken_chain_154(self):
+        """Process chains as seen on a live server (names, sessions and terminals; numbers shortened).
+
+        Each case runs the real process census and then the whole count before a stop, with two awake tabs:
+        Claude in terminal 34820 and Antigravity (`agy`, 4246) in terminal 34821."""
+        import ce_orca_maintenance as om
+        import ce_orca_window as ow
+
+        # pid: (name, parent, group, session, terminal, terminal's foreground group, start)
+        tabs = {4242: ('orca-terminal-h', 1, 4242, 4242, 0, -1, 10),
+                4243: ('zsh', 4242, 4243, 4243, 34820, 4245, 20),
+                4245: ('claude', 4243, 4245, 4243, 34820, 4245, 25),
+                4244: ('zsh', 4242, 4244, 4244, 34821, 4246, 21),
+                4246: ('agy', 4244, 4246, 4244, 34821, 4246, 26)}
+        bash = ('bash', 4246, 4250, 4250, 34840, 4250, 40)
+        without_agy = {pid: row for pid, row in tabs.items() if pid != 4246}
+        without_agy[4244] = ('zsh', 4242, 4244, 4244, 34821, 4244, 21)
+
+        def count(name, procs):
+            proc = self.tmp / ('proc_154_' + name)
+            for pid, (comm, parent, pgrp, session, tty, tpgid, start) in procs.items():
+                (proc / str(pid)).mkdir(parents=True)
+                (proc / str(pid) / 'stat').write_text(
+                    f'{pid} ({comm}) S {parent} {pgrp} {session} {tty} {tpgid} ' + '0 ' * 13 + f'{start} 0 0\n')
+            with (patch.object(pathlib.Path, 'is_file', return_value=True),
+                  patch.object(ow, 'cgroup_tree', return_value=set(procs)),
+                  patch.object(om, '_claude_binary', return_value=False),
+                  patch.object(om, '_coordinator_launcher', return_value=False)):
+                seen = self.real_cgroup_census(self.service_state['ControlGroup'], proc=proc)
+            with patch.object(om, '_cgroup_session_census', return_value=seen):
+                try:
+                    return seen, om.drain_census(self.orca, store=self.store, settle_s=0), ''
+                except om.DrainCensusError as error:
+                    return seen, None, str(error)
+
+        counted = {
+            'bash_first': {4250: bash, 4251: ('python3', 4250, 4250, 4250, 34840, 4250, 41)},
+            'python_first': {4250: ('python3', 4246, 4250, 4250, 34840, 4250, 40),
+                             4251: ('MainThread', 4250, 4250, 4250, 34840, 4250, 41)},
+            'git_children': {4250: bash,
+                             4251: ('python3', 4250, 4250, 4250, 34840, 4250, 41),
+                             4252: ('git', 4251, 4250, 4250, 34840, 4250, 42),
+                             4253: ('git', 4252, 4250, 4250, 34840, 4250, 43),
+                             4254: ('git-remote-http', 4253, 4250, 4250, 34840, 4250, 44)},
+        }
+        for name, command in counted.items():
+            with self.subTest(counted=name):
+                seen, done, refusal = count(name, {**tabs, **command})
+                self.assertEqual(refusal, '')
+                self.assertEqual(seen['tty_leaders'], {4243, 4244})
+                self.assertEqual(done['count'], 2)
+
+        more = 'more active terminal sessions (3) than Orca listed (2)'
+        refused = {
+            # The agent ended and its command lives on: the kernel gave the command another parent.
+            'agent_ended_parent_init': ({**without_agy, 4250: ('bash', 1, *bash[2:])}, {4243, 4244, 4250}, more),
+            'agent_ended_parent_orca': ({**without_agy, 4250: ('bash', 4242, *bash[2:])}, {4243, 4244, 4250}, more),
+            # An agent that started after the command did not start it: its process number was used again.
+            'parent_younger': ({**tabs, 4246: (*tabs[4246][:6], 50), 4250: bash}, {4243, 4244, 4250}, more),
+            # A command that opens a second terminal: only the first one hangs on the agent itself.
+            'nested_terminal': ({**tabs, 4250: bash,
+                                 4251: ('script', 4250, 4250, 4250, 34840, 4250, 41),
+                                 4260: ('sh', 4251, 4260, 4260, 34841, 4260, 42)}, {4243, 4244, 4260}, more),
+            # An agent started by hand under strace, below a Claude seat.
+            'strace_agent': ({**tabs,
+                              4270: ('_', 4245, 4270, 4270, 0, -1, 40),
+                              4271: ('timeout', 4270, 4271, 4270, 0, -1, 41),
+                              4272: ('python3', 4271, 4271, 4270, 0, -1, 42),
+                              4280: ('strace', 4272, 4280, 4280, 34841, 4280, 43),
+                              4281: ('agy', 4280, 4280, 4280, 34841, 4280, 44)}, {4243, 4244, 4280},
+                             'Unattributed background agent session(s) in Orca cgroup cannot be listed on the card: agy:4281'),
+        }
+        for name, (procs, leaders, words) in refused.items():
+            with self.subTest(refused=name):
+                seen, done, refusal = count(name, procs)
+                self.assertIsNone(done)
+                self.assertEqual(seen['tty_leaders'], leaders)
+                self.assertIn(words, refusal)
+
     def test_drain_census_names_unattributed_tty_sessions_safely(self):
         import ce_orca_maintenance as om
         import ce_orca_window as ow
@@ -4159,6 +4238,107 @@ class DrainCardTests(CardCase):
               patch.object(relay, '_admission', side_effect=fake_admission)):
             relay.tick_owner_requests(deliver=False, force=True)
         return sent, self.requests.get(card_id)
+
+    def test_orca_only_claim_measures_restart_facts_before_publishing_drain_list(self):
+        import ce_orca_maintenance as om
+        import ce_owner_requests as owner_requests
+        import ce_telegram_relay as telegram
+
+        facts = {'current_version': '1.4.250', 'target_version': '1.4.251', 'measured_minutes': 4}
+        args = {'action': 'update', 'drain': True, 'target': 'reviewed'}
+
+        def make_near_limit_card(tag):
+            # Build ordinary short names that sit just under _DRAIN_FOLD_LIMIT without restart_facts,
+            # then cross _DRAIN_FOLD_LIMIT once version + duration lines are attached.
+            row_template = lambda n: f'Claude in worktree-tab-{n:03d} (issue-{3100 + n} drain row for host check)'
+            names = [row_template(i) for i in range(1, 46)]
+
+            def measure(items, step):
+                probe_census = self._census_for_names(items, runtime=f'rt-{tag}-{step}')
+                with patch.object(om, 'drain_census', return_value=probe_census):
+                    probe = self.propose('dev.orca.maintain', args, reason='Near limit ' + tag + '.',
+                                         client_ref=f'drain-probe-{tag}-{step}')
+                probe_row = self.requests.get(probe['card'])
+                length = telegram._utf16_len(
+                    telegram._TelegramHTML(telegram.Relay._update_restart_card_html(probe_row, include_names_fold=True)).text
+                )
+                self.requests.retire(probe['card'], 'closed')
+                return length
+
+            base_len = measure(names, 'p1')
+            while om._DRAIN_FOLD_LIMIT - base_len > 90:
+                names.append(row_template(len(names) + 1))
+                base_len = measure(names, f'p{len(names)}')
+            gap = om._DRAIN_FOLD_LIMIT - base_len - 10
+            self.assertGreater(gap, 0)
+            filler = (' word' * 30)[:max(0, gap - 18)].strip()
+            names.append(f'Claude in tab end {filler}' if filler else 'Claude in tab end')
+            census = self._census_for_names(names, runtime='rt-' + tag)
+            with patch.object(om, 'drain_census', return_value=census):
+                prop = self.propose('dev.orca.maintain', args, reason='Near limit ' + tag + '.',
+                                    client_ref='drain-near-' + tag)
+            row = self.requests.get(prop['card'])
+            self.assertFalse(om.drain_names_need_workboard(row))
+            self.assertTrue(om.drain_names_need_workboard({**row, 'restart_facts': facts}))
+            return prop['card'], names, census
+
+        # Part 1: publish_drain_list runs BEFORE claim_card returns, using the exact measured facts snapshot.
+        card1, names1, census1 = make_near_limit_card('ok')
+        order = []
+        orig_publish = om.publish_drain_list
+        orig_claim = owner_requests.Requests.claim_card
+
+        def tracked_publish(*pargs, **pkwargs):
+            order.append('publish')
+            return orig_publish(*pargs, **pkwargs)
+
+        def tracked_claim(req_self, *cargs, **ckwargs):
+            result = orig_claim(req_self, *cargs, **ckwargs)
+            order.append('claim_returned')
+            return result
+
+        fact_calls = [0]
+
+        def once_facts(*fargs, **fkwargs):
+            fact_calls[0] += 1
+            if fact_calls[0] > 1:
+                raise AssertionError('restart_card_facts called more than once during claim')
+            return dict(facts)
+
+        with (patch.object(om, 'restart_card_facts', side_effect=once_facts),
+              patch.object(om, 'publish_drain_list', side_effect=tracked_publish),
+              patch.object(owner_requests.Requests, 'claim_card', tracked_claim)):
+            sent1, row1 = self._deliver_card_via_relay(card1)
+        self.assertEqual(fact_calls[0], 1)
+        self.assertEqual(order, ['publish', 'claim_returned'], row1.get('delivery'))
+        self.assertEqual(len(sent1), 1)
+        self.assertIn('All names: Workboard', sent1[0]['body'])
+        self.assertIn('1.4.250', sent1[0]['body'])
+        self.assertIn('1.4.251', sent1[0]['body'])
+        loaded = om.read_drain_list(owner_requests.workboard_card_id(card1), directory=self.drain_list_dir)
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded['names'], names1)
+        self.assertEqual(loaded['digest'], census1['digest'])
+
+        # Part 2: if publishing the drain list fails, claim refuses/closes the card and sends nothing.
+        card2, _, _ = make_near_limit_card('fail')
+        with (patch.object(om, 'restart_card_facts', return_value=dict(facts)),
+              patch.object(om, 'publish_drain_list', side_effect=OSError('disk full')),
+              self.assertRaisesRegex(adm.Refusal, 'No DRAINED card was sent')):
+            self.as_relay({'v': 1, 'op': 'owner.card.claim', 'id': card2})
+        row2 = self.requests.get(card2)
+        self.assertEqual(row2['state'], 'closed')
+        self.assertEqual(row2['card']['status'], 'refused')
+
+        # Part 3: unreadable restart_facts does not stop the card; it is measured and sent without them.
+        card3, names3, _ = make_near_limit_card('unreadable')
+        with patch.object(om, 'restart_card_facts', side_effect=OSError('facts unreadable')):
+            sent3, _ = self._deliver_card_via_relay(card3)
+        self.assertEqual(len(sent3), 1)
+        self.assertIn('<blockquote expandable>', sent3[0]['body'])
+        self.assertIn(names3[-1], sent3[0]['body'])
+        self.assertNotIn('All names: Workboard', sent3[0]['body'])
+        self.assertIsNone(om.read_drain_list(owner_requests.workboard_card_id(card3), directory=self.drain_list_dir))
 
     def test_drain_card_pages_complete_list_for_23_and_80_plus_rows_and_refuses_drift(self):
         import ce_orca_maintenance as om

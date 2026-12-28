@@ -2711,6 +2711,51 @@ class RestrictedNetworkTests(unittest.TestCase):
         self.assertIn('not tested', acceptance)
         self.assertNotIn('FAILED', acceptance)
 
+    def test_gateway_checks_under_sudo_report_not_tested_and_name_unprivileged_command(self):
+        import ce_doctor as doctor
+        from ce_dev import net_probes as probes
+
+        with patch('ce_core.os.geteuid', return_value=0), \
+                patch.object(probes, 'edge_call', side_effect=AssertionError('must not probe gateway as root')):
+            p = probes.edge_checks()
+        self.assertEqual(p.level, probes.NA)
+        self.assertIn('omctl net status', p.summary)
+        self.assertIn('without sudo', p.summary)
+
+        def no_edge(*a, **kw):
+            raise AssertionError('must not probe gateway as root')
+
+        mocked_doctor = dict(
+            capture=lambda *a, **kw: (1, ''),
+            privileged=list,
+            deferred_rows=lambda: [],
+            standalone_acceptance=lambda: ('INFO', 'mocked'),
+            tool_rows=lambda *a: [],
+            install_row=lambda *a: ('INFO', 'install', 'mocked'),
+            records=lambda *a: [],
+            oom_row=lambda *a, **kw: ('INFO', 'oom', 'mocked'),
+            node_row=lambda *a, **kw: ('INFO', 'node', 'mocked'),
+            edge_call=no_edge,
+        )
+        with patch('ce_core.os.geteuid', return_value=0), \
+                patch.multiple(doctor, **mocked_doctor), \
+                patch('ce_network.query', return_value={'healthy': True}), \
+                patch('ce_toolchain.observe', return_value={'state': 'unknown', 'reason': 'mocked'}), \
+                patch('ce_tailnet.firewall', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
+                patch('ce_tailnet.listener', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
+                patch('ce_orca.status', return_value={'service': {}, 'errors': [], 'context': None, 'inspected': False,
+                                                      'pending_activation': None, 'detail': 'mocked', 'scope': 'mocked'}), \
+                patch('ce_projects.audit', return_value=[]), \
+                patch('ce_hermes.doctor_rows', return_value=[]), \
+                patch('ce_browser.doctor_rows', return_value=[]), \
+                patch('ce_orca_restart.baseline_row', return_value=None):
+            rows = doctor.check_rows(edge=True)
+        edge_rows = [r for r in rows if r['check'] == 'edge:reachable']
+        self.assertEqual(len(edge_rows), 1)
+        self.assertEqual(edge_rows[0]['level'], 'NOT_TESTED')
+        self.assertIn('omctl host check --edge', edge_rows[0]['detail'])
+        self.assertIn('without sudo', edge_rows[0]['detail'])
+
 
 class TaskStateTests(unittest.TestCase):
     def test_tasks_carry_their_working_state(self):
@@ -2843,6 +2888,49 @@ class WorkspaceConditionTests(unittest.TestCase):
         ids = {x['id'] for x in conds}
         self.assertIn('orca-inactive', ids)
         self.assertIn('workspace-missing-dir', ids)
+
+    def test_gateway_enabled_fleet_keeps_edge_machine_and_probes(self):
+        from ce_dev import net_machines as machines, net_probes as probes
+        ok_probe = probes.Probe('stub', probes.OK, 'ok', data={})
+        edge_probe = probes.Probe('edge', probes.WARN, 'nginx down',
+                                  data={'link': 'up', 'checks': {'nginx-active': '1', 'tls-renewal': '0', 'expiry': '0'}})
+        other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
+                 'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews', 'workstation')
+        with patch.object(machines, 'GATEWAY_ENABLED', True), patch.object(machines, 'EDGE_HOST', 'ce-edge'):
+            fleet = machines.fleet()
+            self.assertIn('ce-edge', fleet)
+            self.assertEqual(fleet['ce-edge'].kind, 'ssh')
+            with contextlib.ExitStack() as stack:
+                for name in other:
+                    stack.enter_context(patch.object(probes, name, return_value=ok_probe))
+                edge_call = stack.enter_context(patch.object(probes, 'edge_checks', return_value=edge_probe))
+                machines.snapshot(fleet, None)
+            edge_call.assert_called_once()
+            conds = machines.conditions(fleet)
+            self.assertIn({'id': 'edge-nginx-down', 'machine': 'ce-edge', 'detail': 'nginx not active'}, conds)
+
+    def test_gateway_free_fleet_omits_edge_machine_and_probes(self):
+        from ce_dev import net_machines as machines, net_probes as probes
+        ok_probe = probes.Probe('stub', probes.OK, 'ok', data={})
+        other = ('tailscale', 'context', 'doctor', 'projects_check', 'projects', 'tasks', 'orca',
+                 'orca_clients', 'lifecycle', 'dns', 'internet', 'agents', 'resources', 'previews', 'workstation')
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            with self.subTest(enabled=enabled, edge_host=edge_host), \
+                    patch.object(machines, 'GATEWAY_ENABLED', enabled), \
+                    patch.object(machines, 'EDGE_HOST', edge_host):
+                fleet = machines.fleet()
+                self.assertIn(machines.DEV_HOST, fleet)
+                self.assertNotIn('', fleet)
+                self.assertNotIn('ce-edge', fleet)
+                self.assertFalse(any(m.kind == 'ssh' for m in fleet.values()))
+                with contextlib.ExitStack() as stack:
+                    for name in other:
+                        stack.enter_context(patch.object(probes, name, return_value=ok_probe))
+                    edge_call = stack.enter_context(patch.object(probes, 'edge_checks', return_value=ok_probe))
+                    machines.snapshot(fleet, None)
+                edge_call.assert_not_called()
+                conds = machines.conditions(fleet)
+                self.assertFalse(any(c['id'].startswith(('edge-', 'gateway-')) for c in conds))
 
 
 class ReportTests(unittest.TestCase):

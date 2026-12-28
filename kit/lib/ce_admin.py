@@ -3435,9 +3435,7 @@ class Admin:
         ship = op.get('ship_card')
         args = op.get('args') or {}
         source = op.get('source') or {}
-        required_keys = decisions.SHIP_BINDING_FIELDS | decisions.SHIP_RECEIPT_FIELDS
-        if (not isinstance(ship, dict)
-                or ship.keys() not in (required_keys, required_keys | {'merge'})
+        if (not decisions.valid_ship_card_keys(ship)
                 or type(ship.get('answered_at')) not in (int, float)
                 or not math.isfinite(ship['answered_at']) or ship['answered_at'] <= 0
                 or type(ship.get('answer_date')) is not int or ship['answer_date'] <= 0
@@ -3447,7 +3445,8 @@ class Admin:
                 or op.get('client_ref') != 'card:' + ship['id']
                 or set(args) != {'sha'} or not isinstance(args.get('sha'), str)
                 or decisions._SHA.fullmatch(args['sha']) is None
-                or ('merge' in ship and ship['merge'] != args['sha'])):
+                or ('merge' in ship and ship['merge'] != args['sha'])
+                or (decisions.is_ship_release_binding(ship) and ship['commit'] != args['sha'])):
             raise Refusal('card_changed', 'The sealed release-ship card binding is malformed; no effect starts.')
         if op.get('cancel'):
             raise Refusal('stopped', 'Administration was stopped or the operation was cancelled; no effect starts.')

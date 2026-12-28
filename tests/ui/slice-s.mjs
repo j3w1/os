@@ -368,7 +368,11 @@ async function startServer(route, mode) {
   await new Promise((done, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', done); });
   const base = 'http://127.0.0.1:' + server.address().port;
   return {
-    base, uploads, saves, signIns, controls, close: () => new Promise(done => server.close(done)),
+    base, uploads, saves, signIns, controls,
+    close: () => new Promise(done => {
+      server.closeAllConnections?.();
+      server.close(done);
+    }),
     setStopControlAvailable(available) { stopControlAvailable = available; },
     setWorkboardReachable(reachable) { workboardReachable = reachable; },
     showAccounts(visible) {

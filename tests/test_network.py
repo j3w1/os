@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import support
 from support import ROOT
+import ce_access as access
 import ce_core as c
 import ce_firewall as fw
 import ce_network as n
@@ -128,6 +129,89 @@ class FirewallTests(unittest.TestCase):
     def test_missing_orca_tailscale_rule(self):
         d=self.make('dev');d['nftables']=[x for x in d['nftables'] if '6768' not in json.dumps(x)];self.assertTrue(fw.violations(d,'dev'))
 
+    def test_gateway_enabled_rules_stay_byte_identical(self):
+        expected_nft = (
+            '#!/usr/bin/nft -f\n'
+            '# OS owns only its inet table. Never flush another component\'s rules.\n'
+            'destroy table inet ce_dev\n'
+            'table inet ce_dev {\n'
+            '  chain input {\n'
+            '    type filter hook input priority 10; policy drop;\n'
+            '    iifname "lo" accept\n'
+            '    ct state established,related accept\n'
+            '    ct state invalid drop\n'
+            '    ip protocol icmp accept\n'
+            '    meta l4proto ipv6-icmp accept\n'
+            '    udp sport 67 udp dport 68 accept\n'
+            '    udp sport 547 udp dport 546 accept\n'
+            '    iifname "tailscale0" tcp dport {22,6768} accept\n'
+            '    ip saddr 192.0.2.63 tcp dport 20000-20999 accept\n'
+            '    udp dport 41641 accept\n'
+            '  }\n'
+            '  chain forward { type filter hook forward priority 10; policy drop; }\n'
+            '  chain output { type filter hook output priority 10; policy accept; }\n'
+            '}\n'
+        )
+        preview_rule = fw.signature(fw.rule(
+            fw.match(fw.payload('ip', 'saddr'), '192.0.2.63'),
+            fw.match(fw.payload('tcp', 'dport'), {'range': list(fw.PREVIEW_PORTS)}),
+        ))
+        with patch.object(access, 'GATEWAY_ENABLED', True), patch.object(access, 'EDGE_LAN', '192.0.2.63'), \
+                patch.object(fw, 'GATEWAY_ENABLED', True), patch.object(fw, 'EDGE_LAN', '192.0.2.63'):
+            self.assertEqual(access.nft_text('dev'), expected_nft)
+            required, allowed = fw.expectations('dev')
+            self.assertIn(preview_rule, required)
+            self.assertIn(preview_rule, allowed)
+            self.assertEqual(fw.violations(self.make('dev'), 'dev'), [])
+
+    def test_gateway_free_keeps_preview_ports_closed(self):
+        expected_nft = (
+            '#!/usr/bin/nft -f\n'
+            '# OS owns only its inet table. Never flush another component\'s rules.\n'
+            'destroy table inet ce_dev\n'
+            'table inet ce_dev {\n'
+            '  chain input {\n'
+            '    type filter hook input priority 10; policy drop;\n'
+            '    iifname "lo" accept\n'
+            '    ct state established,related accept\n'
+            '    ct state invalid drop\n'
+            '    ip protocol icmp accept\n'
+            '    meta l4proto ipv6-icmp accept\n'
+            '    udp sport 67 udp dport 68 accept\n'
+            '    udp sport 547 udp dport 546 accept\n'
+            '    iifname "tailscale0" tcp dport {22,6768} accept\n'
+            '    udp dport 41641 accept\n'
+            '  }\n'
+            '  chain forward { type filter hook forward priority 10; policy drop; }\n'
+            '  chain output { type filter hook output priority 10; policy accept; }\n'
+            '}\n'
+        )
+        gateway_preview = fw.rule(
+            fw.match(fw.payload('ip', 'saddr'), '192.0.2.63'),
+            fw.match(fw.payload('tcp', 'dport'), {'range': list(fw.PREVIEW_PORTS)}),
+        )
+        open_preview = fw.rule(
+            fw.match(fw.payload('tcp', 'dport'), {'range': list(fw.PREVIEW_PORTS)}),
+        )
+        for enabled, edge_lan in ((False, ''), (False, '192.0.2.63'), (True, '')):
+            with self.subTest(enabled=enabled, edge_lan=edge_lan), \
+                    patch.object(access, 'GATEWAY_ENABLED', enabled), patch.object(access, 'EDGE_LAN', edge_lan), \
+                    patch.object(fw, 'GATEWAY_ENABLED', enabled), patch.object(fw, 'EDGE_LAN', edge_lan):
+                text = access.nft_text('dev')
+                self.assertEqual(text, expected_nft)
+                self.assertNotIn('20000', text)
+                self.assertNotIn('20999', text)
+                self.assertNotIn('ip saddr', text)
+
+                required, allowed = fw.expectations('dev')
+                self.assertFalse(any('20000' in r or '20999' in r for r in required | allowed))
+                self.assertEqual(fw.violations(self.make('dev'), 'dev'), [])
+
+                for extra in (gateway_preview, open_preview):
+                    table_data = self.make('dev')
+                    table_data['nftables'].append({'rule': {'table': 'ce_dev', 'chain': 'input', 'expr': extra}})
+                    self.assertTrue(fw.violations(table_data, 'dev'))
+
 
 class TailnetTests(unittest.TestCase):
     def test_explicit_probe_covers_every_registered_online_workstation_only(self):
@@ -232,6 +316,46 @@ class TailnetTests(unittest.TestCase):
         self.assertEqual(result['global_v4'], '198.51.100.53:42521')
         with self.assertRaises(ValueError):
             tailnet.parse_netcheck('warning only')
+
+    def test_expected_ingress_stays_identical_with_public_ipv4_and_stays_closed_when_empty(self):
+        raw = json.dumps({'BackendState': 'Running', 'Peer': {}})
+        with patch.object(tailnet, 'PUBLIC_IPV4', '198.51.100.53'), \
+                patch.object(tailnet, 'DEV_LAN', '192.0.2.66'), \
+                patch.object(tailnet, 'capture', return_value=(0, raw)), \
+                patch.object(tailnet, 'listener', return_value={'status': 'PASS'}), \
+                patch.object(tailnet, 'firewall', return_value={'status': 'PASS'}):
+            self.assertEqual(
+                tailnet.status()['expected_external_ingress'],
+                '198.51.100.53:41641/udp -> 192.0.2.66:41641/udp',
+            )
+
+        with patch.object(tailnet, 'PUBLIC_IPV4', ''), \
+                patch.object(tailnet, 'DEV_LAN', '192.0.2.66'), \
+                patch.object(tailnet, 'capture', return_value=(0, raw)), \
+                patch.object(tailnet, 'listener', return_value={'status': 'PASS'}), \
+                patch.object(tailnet, 'firewall', return_value={'status': 'PASS'}):
+            ingress = tailnet.status()['expected_external_ingress']
+            self.assertEqual(ingress, 'none (no public IPv4 configured)')
+            self.assertFalse(ingress.startswith(':'))
+            for bad in ('0.0.0.0', '*', 'any', '->', '41641'):
+                self.assertNotIn(bad, ingress)
+
+    def test_browser_ui_server_guards_edge_classification_behind_gateway_enabled(self):
+        from ce_browser_ui import server as ui_server
+
+        enabled_deploy = dict(c._DEPLOY, gateway=dict(c._DEPLOY['gateway'], enabled=True, host='ce-edge'))
+        with patch.object(c, '_DEPLOY', enabled_deploy), patch.object(c, 'EDGE_HOST', 'ce-edge'):
+            self.assertEqual(ui_server._gateway_host(), 'ce-edge')
+            self.assertEqual(ui_server.client_class('ce-edge'), 'edge')
+
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            deploy = dict(c._DEPLOY, gateway=dict(c._DEPLOY['gateway'], enabled=enabled, host=edge_host))
+            with self.subTest(enabled=enabled, edge_host=edge_host), \
+                    patch.object(c, '_DEPLOY', deploy), patch.object(c, 'EDGE_HOST', edge_host):
+                self.assertEqual(ui_server._gateway_host(), '')
+                self.assertEqual(ui_server.client_class(''), 'other')
+                self.assertEqual(ui_server.client_class('ce-edge'), 'other')
+                self.assertEqual(ui_server.client_class('ce-edge', owner=True), 'tailnet-owner')
 
 
 if __name__ == '__main__':

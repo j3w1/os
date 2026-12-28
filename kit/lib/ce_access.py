@@ -1,9 +1,10 @@
 """Two-phase SSH/nftables policy changes, with bounded automatic rollback."""
 import argparse,json,pathlib,socket,time,uuid
-from ce_core import EDGE_LAN,ENTRY,HOSTS,INSTALLED,ROLES,VAR,WORKSTATIONS,atomic,capture,run,lock,require_host
+from ce_core import EDGE_LAN,ENTRY,HOSTS,INSTALLED,ROLES,VAR,WORKSTATIONS,_DEPLOY,atomic,capture,run,lock,require_host
 from ce_dev.style import echo
 from ce_manage import confirm
 from ce_policy import sshd_violations
+GATEWAY_ENABLED=bool(_DEPLOY['gateway']['enabled'])
 STATE=VAR/'access-transaction'
 SSH=pathlib.Path('/etc/ssh/sshd_config');DROP=pathlib.Path('/etc/ssh/sshd_config.d/00-ce-dev.conf');NFT=pathlib.Path('/etc/nftables.conf')
 
@@ -30,7 +31,10 @@ ClientAliveCountMax 5
 
 def nft_text(role):
     table=role_table(role)
-    allowed={'dev':'    iifname "tailscale0" tcp dport {22,6768} accept\n    ip saddr '+EDGE_LAN+' tcp dport 20000-20999 accept\n',
+    dev_allowed='    iifname "tailscale0" tcp dport {22,6768} accept\n'
+    if GATEWAY_ENABLED and EDGE_LAN:
+        dev_allowed+='    ip saddr '+EDGE_LAN+' tcp dport 20000-20999 accept\n'
+    allowed={'dev':dev_allowed,
              'edge':'    iifname "tailscale0" tcp dport 22 accept\n    tcp dport {80,443} accept\n'}[role]
     return '''#!/usr/bin/nft -f
 # OS owns only its inet table. Never flush another component's rules.
