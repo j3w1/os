@@ -1035,7 +1035,7 @@ class StandingOrdersTests(unittest.TestCase):
         '`omctl tasks add PROJECT TASK [BASE] [--branch BRANCH | --branch-prefix PREFIX]` '
         '`[--parent SELECTOR | --no-parent] [--display-name NAME] [apply]`',
         'Resolve ambiguity explicitly.',
-        'No nested worktrees, second checkout root, ~/Dev, ~/repos, ~/.om-systems or private Orca '
+        'No nested worktrees, second checkout root, ~/Dev, ~/repos, ~/.ce-systems or private Orca '
         'worktrees elsewhere. Never move files, projects or worktrees by hand to pass a check.',
         'Restricted agents stay inside their assigned registered project/worktree.',
         'References: /home/j3w1/reference (read-only during coding).',
