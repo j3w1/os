@@ -3597,6 +3597,13 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             ('Fix & run', None),
             ('Fix\\lock', None),
             ('~tilde~', None),
+            ('\u3164', None),
+            ('\u115f', None),
+            ('\u1160', None),
+            ('\uffa0', None),
+            ('\U00013441', None),
+            ('\U00013442', None),
+            ('Fix \u3164 lock', None),
         )
         for raw, expected in reason_table:
             with self.subTest(reason=raw):
@@ -3614,13 +3621,21 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[])
 
         fenced_smuggle = '```md\n## Heading inside fence\n```\n\nUrgent: fake'
+        comment_smuggle = '<!--\n## Pull requests\n-->\nUrgent: fake'
         # Table of (body, expected_or_None_for_error) for strict Urgent: extraction.
         extract_table = (
             (urgent_notes, 'Fix lock'),
             (routine_notes, ''),
             ('', ''),
             ('Previous\n\n```md\nUrgent: example\n```\n\n## Pull requests', ''),
+            ('Previous\n\n```md\n<!-- unclosed inside fence\n```\n\n## Pull requests', ''),
+            ('Previous\n\nUse `<!--` in a line\n\n## Pull requests', ''),
+            ('Previous\n\nUrgently needed fix\n\n## Pull requests', ''),
+            ('Previous\n\nUrgent repairs in installer\n\n## Pull requests', ''),
+            ('Previous\n\nNot urgent: minor cleanup\n\n## Pull requests', ''),
+            ('Previous\n\nFixes an urgent: edge case\n\n## Pull requests', ''),
             (f'Previous\n\n{fenced_smuggle}\n\n## Pull requests', 'fake'),
+            (f'Previous\n\n{comment_smuggle}\n\n## Pull requests', 'fake'),
             (None, None),
             (123, None),
             ('Previous\n\n Urgent: fake\n\n## Pull requests', None),
@@ -3629,10 +3644,30 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             ('Previous\n\nUrgent:\u200b fix\n\n## Pull requests', None),
             ('Previous\n\nUrgent&#58; Repair\n\n## Pull requests', None),
             ('Previous\n\nUrgent&#x3a; Repair\n\n## Pull requests', None),
+            ('Previous\n\nUrgent&#xff1a; Repair\n\n## Pull requests', None),
+            ('Previous\n\nＵｒｇｅｎｔ： Repair\n\n## Pull requests', None),
             ('Previous\n\n\u200bUrgent: Repair\n\n## Pull requests', None),
             ('Previous\n\nUrgent\u200b: Repair\n\n## Pull requests', None),
             ('Previous\n\nUrgent\ufe0f: Repair\n\n## Pull requests', None),
+            ('Previous\n\nUrgent\\: Repair\n\n## Pull requests', None),
+            ('Previous\n\nUr<!--x-->gent: Repair\n\n## Pull requests', None),
+            ('Previous\n\nUr<!-->gent: Repair\n\n## Pull requests', None),
+            ('Previous\n\nUr<!--\n-->gent: Repair\n\n## Pull requests', None),
+            ('Previous\n\n**Urgent:** Repair\n\n## Pull requests', None),
+            ('Previous\n\n<span>Urgent</span>: Repair\n\n## Pull requests', None),
+            ('Previous\n\n<span title="a > b">Urgent:</span> Repair\n\n## Pull requests', None),
+            ('Previous\n\n[Urgent](https://example.com): Repair\n\n## Pull requests', None),
+            ('Previous\n\n[Urgent][ref]: Repair\n\n## Pull requests', None),
+            ('Previous\n\n> Urgent: Repair\n\n## Pull requests', None),
+            ('Previous\n\n- Urgent: Repair\n\n## Pull requests', None),
+            ('Previous\n\n<!--\nUrgent: hidden\n-->\n\n## Pull requests', None),
+            ('Previous\n\n<!-- unclosed comment\n\n## Pull requests', None),
+            ('Previous\n\nUrgent: Fix lock\n<!-- unclosed\n\n## Pull requests', None),
             ('Previous\n\nUrgent: **&nbsp;**\n\n## Pull requests', None),
+            ('Previous\n\nUrgent: \u3164\n\n## Pull requests', None),
+            ('Previous\n\nUrgent: \u115f\n\n## Pull requests', None),
+            ('Previous\n\nUrgent: \u1160\n\n## Pull requests', None),
+            ('Previous\n\nUrgent: \uffa0\n\n## Pull requests', None),
             ('Previous\n\nUrgent: one\n Urgent:\ttwo\n\n## Pull requests', None),
             ('Previous\n\nUrgent: one\nUrgent: two\n\n## Pull requests', None),
         )
@@ -3651,18 +3686,41 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             'Urgent:\u200b fix',
             'Urgent&#58; Repair',
             'Urgent&#x3a; Repair',
+            'Urgent&#xff1a; Repair',
+            'Ｕｒｇｅｎｔ： Repair',
             '\u200bUrgent: Repair',
             'Urgent\u200b: Repair',
             'Urgent\ufe0f: Repair',
+            'Urgent\\: Repair',
+            'Ur<!--x-->gent: Repair',
+            'Ur<!-->gent: Repair',
+            '**Urgent:** Repair',
+            '<span>Urgent</span>: Repair',
+            '<span title="a > b">Urgent:</span> Repair',
+            '[Urgent](https://example.com): Repair',
+            '[Urgent][ref]: Repair',
+            '> Urgent: Repair',
+            '- Urgent: Repair',
         )
         for forged in forged_lines:
             with self.subTest(forged_headline=forged), self.assertRaises(build_release.ReleaseError):
                 build_release.render_notes(repo='j3w1/os', tag='v0.6.631', commit=SHA_B, prs=[], headline=forged)
             with self.subTest(forged_text=forged), self.assertRaises(build_release.ReleaseError):
                 build_release.render_notes(repo='j3w1/os', tag='v0.6.631', commit=SHA_B, prs=[], release_text=f'Summary\n\n{forged}')
-        for smuggle in (fenced_smuggle, '## Section\n\nUrgent: fake', '## Section\n\nUrgent&#58; Repair'):
+        for smuggle in (fenced_smuggle, '## Section\n\nUrgent: fake', '## Section\n\nUrgent&#58; Repair', 'Ur<!--\n-->gent: Repair'):
             with self.subTest(smuggle=smuggle), self.assertRaises(build_release.ReleaseError):
                 build_release.render_notes(repo='j3w1/os', tag='v0.6.631', commit=SHA_B, prs=[], release_text=smuggle)
+        harmless_lines = (
+            'Urgently needed fix',
+            'Urgent repairs in installer',
+            'Not urgent: minor cleanup',
+            'Fixes an urgent: edge case',
+        )
+        for harmless in harmless_lines:
+            with self.subTest(harmless=harmless):
+                rendered = build_release.render_notes(
+                    repo='j3w1/os', tag='v0.6.631', commit=SHA_B, prs=[], headline=harmless, release_text=harmless)
+                self.assertEqual(build_release.extract_urgent_reason(rendered, strict=True), '')
 
         digest = 'a' * 64
         with tempfile.TemporaryDirectory() as tmp:
@@ -3719,10 +3777,19 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                 ({}, ['--headline', 'Urgent:Fix lock']),
                 ({}, ['--headline', 'Urgent&#58; Repair']),
                 ({}, ['--headline', '\u200bUrgent: Repair']),
+                ({}, ['--headline', 'Urgent\\: Repair']),
+                ({}, ['--headline', 'Ur<!--x-->gent: Repair']),
+                ({}, ['--headline', '[Urgent](https://example.com): Repair']),
+                ({}, ['--headline', '**Urgent:** Repair']),
                 ({'OS_RELEASE_TEXT': 'Summary\n\n Urgent: forged'}, ['--headline', 'Normal']),
                 ({'OS_RELEASE_TEXT': fenced_smuggle}, ['--headline', 'Normal']),
                 ({'OS_RELEASE_TEXT': 'Summary\n\nUrgent&#58; Repair'}, ['--headline', 'Normal']),
                 ({'OS_RELEASE_TEXT': 'Summary\n\n\u200bUrgent: Repair'}, ['--headline', 'Normal']),
+                ({'OS_RELEASE_TEXT': 'Summary\n\nUrgent\\: Repair'}, ['--headline', 'Normal']),
+                ({'OS_RELEASE_TEXT': 'Summary\n\nUr<!--x-->gent: Repair'}, ['--headline', 'Normal']),
+                ({'OS_RELEASE_TEXT': 'Summary\n\n[Urgent](https://example.com): Repair'}, ['--headline', 'Normal']),
+                ({'OS_URGENT_REASON': '\u3164'}, ['--headline', 'Normal']),
+                ({'OS_URGENT_REASON': '\u115f'}, ['--headline', 'Normal']),
             ):
                 with self.subTest(cli_forged=(cli_env, cli_extra)), \
                      patch.dict(os.environ, cli_env, clear=False), \
@@ -3732,6 +3799,16 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                         'render-notes', '--tag', 'v0.6.631', '--prev-tag', 'v0.6.630', '--commit', tag_sha,
                         '--prs-json', str(prs_file), *cli_extra,
                     ]), 1)
+
+            harmless_out = root / 'harmless-notes.md'
+            with patch.dict(os.environ, {'OS_RELEASE_TEXT': 'Urgently needed fix\n\nUrgent repairs in installer'}, clear=False), \
+                 patch.object(build_release, 'site_pages_reminder', return_value='ok'), \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(build_release.main([
+                    'render-notes', '--tag', 'v0.6.631', '--prev-tag', 'v0.6.630', '--commit', tag_sha,
+                    '--prs-json', str(prs_file), '--headline', 'Not urgent: minor cleanup', '--out', str(harmless_out),
+                ]), 0)
+            self.assertEqual(build_release.extract_urgent_reason(harmless_out.read_text(encoding='utf-8'), strict=True), '')
 
             patch_body = {}
             def ok_ship_api(ep, *, method='GET', body=None, **kw):
@@ -3762,7 +3839,12 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                 (urgent_notes, urgent_notes.replace('\nOS 0.6.631', '\n Urgent:\ttwo\n\nOS 0.6.631'), 'multiple "Urgent: "'),
                 (routine_notes.replace('\nOS 0.6.631', '\nUrgent:Fix lock\n\nOS 0.6.631'), routine_notes, 'malformed "Urgent:"'),
                 (routine_notes.replace('\nOS 0.6.631', '\nUrgent&#58; Repair\n\nOS 0.6.631'), routine_notes, 'malformed "Urgent:"'),
+                (routine_notes.replace('\nOS 0.6.631', '\nUrgent\\: Repair\n\nOS 0.6.631'), routine_notes, 'malformed "Urgent:"'),
+                (routine_notes.replace('\nOS 0.6.631', '\nUr<!--x-->gent: Repair\n\nOS 0.6.631'), routine_notes, 'malformed "Urgent:"'),
+                (routine_notes.replace('\nOS 0.6.631', '\nUrgent: \u3164\n\nOS 0.6.631'), routine_notes, 'Urgent reason must be one plain line'),
+                (routine_notes.replace('\nOS 0.6.631', '\n<!-- unclosed\n\nOS 0.6.631'), routine_notes, 'unclosed HTML comment'),
                 (routine_notes, routine_notes.replace('\nOS 0.6.631', f'\n{fenced_smuggle}\n\nOS 0.6.631'), 'urgent header.*prepare again'),
+                (routine_notes, routine_notes.replace('\nOS 0.6.631', f'\n{comment_smuggle}\n\nOS 0.6.631'), 'urgent header.*prepare again'),
                 (None, routine_notes, 'missing or unreadable'),
                 (123, routine_notes, 'missing or unreadable'),
             ):
@@ -3781,7 +3863,11 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                         asset_sha256=digest, commit=SHA_B, notes=new_notes, prev_tag='v0.6.630', api_request=bad_ship_api)
                 self.assertEqual(patched, [])
 
-            for post_body, err_re in ((other_urgent, 'Post-ship release 101 urgent header'), (None, 'missing or unreadable')):
+            for post_body, err_re in (
+                (other_urgent, 'Post-ship release 101 urgent header'),
+                (routine_notes.replace('\nOS 0.6.631', '\nUrgent\\: Repair\n\nOS 0.6.631'), 'malformed "Urgent:"'),
+                (None, 'missing or unreadable'),
+            ):
                 mutated_post = {'done': False}
                 def post_mismatch_api(ep, *, method='GET', body=None, **kw):
                     if (method, ep) == ('GET', 'repos/j3w1/os/releases/101'):
