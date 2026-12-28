@@ -794,14 +794,15 @@ def find_release(note, now) -> dict:
                 kept, skip = _select_github_release(tag, tags[tag]), 0
                 break
             except (ValueError, RecursionError) as exc:
-                error = error or f'{tag}: {exc}'[:300]
+                error = error or f'{tag}: {exc}'
                 kept = None if kept and kept['tag'] == tag else kept
         else:
             skip = skip + LOOK_TAGS - 1 if skip + LOOK_TAGS < len(above) else 0
-    except ValueError as exc:
-        error = str(exc)[:300]
+    except Exception as exc:       # nothing may cost the wait
+        error = str(exc) or type(exc).__name__
     if error is None:
         return dict(NOTE, release=kept, next_look=now)
+    error = ''.join(char if char.isprintable() else ' ' for char in error[:300])
     return dict(release=kept, error=error, failures=min(failures + 1, 1000), failing_since=note['failing_since'] or now,
                 next_look=now + (min(LOOK_WAIT_S, 300 * 2 ** min(failures, 10)) if failures else 0), skip=skip)
 
