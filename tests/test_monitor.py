@@ -3890,7 +3890,7 @@ class WatchStandstillTests(WatchCase):
 
         def call(args, **kwargs):
             if args[:3] == ['gh', 'api', 'graphql']:
-                if self.queries and getattr(self, 'before_reread', None):
+                if '--slurp' in args and any('--slurp' in q for q in self.queries) and getattr(self, 'before_reread', None):
                     self.before_reread()
                 self.queries.append(args)
                 joined = ' '.join(args)
@@ -4599,7 +4599,7 @@ class WatchStandstillTests(WatchCase):
                 {'id': 'ci-' + str(n), 'status': 'COMPLETED', 'completedAt': self.stamp(T0 - 3700)}]})
         self.watch(0)
         self.assertEqual(self.notices()[0].count('last Pod record'), 35)
-        self.assertEqual(len(self.queries), 5)  # two repositories (list+checks, list), only the affected one reread (+2)
+        self.assertEqual(len(self.queries), 6)  # two repositories (2 reads each), only the affected one reread (+2)
         self.assertFalse([c for c in self.orca.calls if c[:3] == ('gh', 'run', 'list')])
 
     def test_first_sighting_of_a_registered_job_without_a_lead_starts_health_tracking(self):

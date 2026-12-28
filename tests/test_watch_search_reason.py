@@ -214,20 +214,16 @@ class WatchSearchReasonTests(_StandstillHarness):
         self.assertEqual(ctx.exception.kind, 'no_time_left')
         self.assertEqual(self.queries, [])
 
-        # Also prove Watch state and plain-word message for no_time_left (not timeout).
+        # Also prove Watch state and plain-word message for no_time_left (not timeout)
+        # with a nondecreasing monotonic clock so the affected reread stops at the 50 s gate.
         now_m = {'t': base}
 
-        def reset_for_pass(native):
-            now_m['t'] = base
-            return (self.worktrees, list(self.orca.live.values()))
-
         def advance_after_gate(project):
-            now_m['t'] = base + 85.0  # 15 s left: past 10 s floor, under 22 s needed for both reads
+            now_m['t'] = max(now_m['t'], base + 85.0)  # 15 s left: past 10 s floor, under 22 s needed for both reads
             return 'j3w1/' + project
 
         with (patch.object(st, 'admission_deadline', return_value=base + 100.0),
               patch.object(mon.time, 'monotonic', side_effect=lambda: now_m['t']),
-              patch.object(self.monitor, '_watch_pane_inventory', side_effect=reset_for_pass),
               patch('ce_hermes_broker.canonical_origin_repository', side_effect=advance_after_gate)):
             self.watch(0)
         self.assertEqual(self.queries, [])
@@ -250,7 +246,7 @@ class WatchSearchReasonTests(_StandstillHarness):
 
         self.graphql_handler = flake_once
         self.watch(0)
-        self.assertEqual(calls['n'], 2)
+        self.assertEqual(calls['n'], 3)  # R1 fail, R1 retry ok, R2 ok
         self.assertEqual(self.record()['seen']['standstill:fixture:complete'], self.clock())
         self.assertNotIn('fixture', self.record().get('standstill_search', {}))
 
@@ -333,6 +329,117 @@ class WatchSearchReasonTests(_StandstillHarness):
                 for body in self.notices('run_lead'):
                     self.assertNotIn('Nobody on it — PR #77', body)
 
+    def test_owned_quiet_pr_with_null_object_is_unknown_never_complete(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        head = support.git(self.logs[0]['worktree'], 'rev-parse', 'HEAD').stdout.strip()
+        self.orca.objectives[0] = dataclasses.replace(self.job, pr=78)
+        self.add_pr(78, head, branch=self.job.branch)
+        self.commit_replies[head] = None  # missing object (null) in Read 2 for an owned PR
+        self.watch(0)
+        self.watch(3600)
+        self.assertNotIn('standstill:fixture:complete', self.record()['seen'])
+        for body in self.notices('run_lead'):
+            self.assertNotIn('task · last Pod record', body)
+
+        # Contrast: when no PR in Read 1 has that head, null is a genuine unpushed local commit.
+        self.search.update(nodes=[], issueCount=0)
+        self.orca.objectives[0] = dataclasses.replace(self.job, pr=None)
+        self.watch(60)
+        self.assertEqual(self.record()['seen']['standstill:fixture:complete'], self.clock())
+
+    def test_skipped_sweep_and_missing_lead_preserve_saved_failure_until_recovery(self):
+        self.coord['state'] = 'working'
+        self.watch(0)
+        self.graphql_handler = lambda a, k: (None, b'', b'TimeoutExpired')
+        self.watch(3600)
+        self.assertEqual(self.record()['standstill_search']['fixture']['kind'], 'timeout')
+
+        # Subsequent sweep skipped at 50 s time-budget gate must NOT erase the saved failure.
+        self.graphql_handler = None
+        with patch.object(st, 'admission_deadline', return_value=time.monotonic() + 40.0):
+            self.watch(60)
+        self.assertEqual(self.record()['standstill_search']['fixture']['kind'], 'timeout')
+
+        # Missing lead must NOT erase the saved failure either.
+        saved_lead = self.roles.pop()
+        self.watch(60)
+        self.assertEqual(self.record()['standstill_search']['fixture']['kind'], 'timeout')
+
+        # Proven healthy search clears the saved failure.
+        self.roles.append(saved_lead)
+        self.watch(60)
+        self.assertNotIn('fixture', self.record().get('standstill_search', {}))
+
+    def test_malformed_standstill_search_entries_dropped_without_losing_watch_state(self):
+        self.watch(0)
+        path = self.store.root / 'watch.json'
+        doc = st.read_json(path)
+        doc['rows']['wake:keep'] = {
+            'state': 'waiting', 'run': 'run_lead', 'epoch': self.epoch,
+            'checked': 0, 'due': T0 + 3600,
+        }
+        doc['standstill_search'] = {
+            'bad_list': {'kind': ['timeout'], 'seconds': 1.0, 'tries': 1, 'at': T0},
+            'bad_dict': {'kind': {'x': 1}, 'seconds': 1.0, 'tries': 1, 'at': T0},
+            'bad_huge': {'kind': 'timeout', 'seconds': 10 ** 400, 'tries': 1, 'at': T0},
+            'good': {'kind': 'timeout', 'seconds': 2.5, 'tries': 2, 'at': T0},
+        }
+        st.write_atomic(path, st.canonical(doc))
+        loaded = mon.watch_change(self.store, lambda w: w, T0)
+        self.assertEqual(set(loaded['standstill_search']), {'good'})
+        self.assertIn('wake:keep', loaded['rows'])
+        self.assertIn('standstill:fixture:complete', loaded['seen'])
+
+    def test_nonzero_exit_with_graphql_errors_envelope_is_graphql_error(self):
+        secret = 'SECRET_GQL_EXIT1_TOKEN'
+        # Read 1: exit 1 with GraphQL errors JSON -> graphql_error (not refused).
+        self.graphql_handler = lambda a, k: (
+            1, json.dumps([{'errors': [{'message': secret}], 'data': {}}]).encode(), b'gh: graphql error'
+        )
+        with self.assertRaises(mon._GitHubSearchError) as ctx1:
+            mon._open_work(self.orca, 'j3w1/fixture', set(), deadline=time.monotonic() + 60.0)
+        self.assertEqual(ctx1.exception.kind, 'graphql_error')
+        self.assertNotIn(secret, ctx1.exception.message())
+
+        # Read 2: exit 1 with GraphQL errors JSON -> graphql_error (not refused).
+        self.add_pr(91, 'd' * 40, branch='unowned/gql')
+        calls = {'n': 0}
+
+        def r1_ok_r2_gql_err(args, kwargs):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                return self.default_graphql(args)
+            return 1, json.dumps({'errors': [{'message': secret}], 'data': None}).encode(), b'gh: graphql error'
+
+        self.graphql_handler = r1_ok_r2_gql_err
+        with self.assertRaises(mon._GitHubSearchError) as ctx2:
+            mon._open_work(self.orca, 'j3w1/fixture', set(), deadline=time.monotonic() + 60.0)
+        self.assertEqual(ctx2.exception.kind, 'graphql_error')
+        self.assertNotIn(secret, ctx2.exception.message())
+
+    def test_default_branch_only_read2_keeps_checks_out_of_read1(self):
+        self.default_ref = {'name': 'main', 'target': {
+            'oid': 'e' * 40,
+            'associatedPullRequests': {'nodes': []},
+            'checkSuites': {'totalCount': 0, 'nodes': []},
+        }}
+        self.queries.clear()
+        items, branch, commits, pr_heads = mon._open_work(
+            self.orca, 'j3w1/fixture', set(), deadline=time.monotonic() + 60.0,
+        )
+        self.assertEqual(items, {})
+        self.assertEqual(branch, self.default_ref)
+        self.assertEqual(commits, {})
+        self.assertEqual(pr_heads, set())
+        self.assertEqual(len(self.queries), 2)
+        q1 = ' '.join(self.queries[0][0])
+        q2 = ' '.join(self.queries[1][0])
+        for forbidden in ('commits(last:1)', 'statusCheckRollup', 'checkSuites', 'checkRuns', 'defaultBranchRef'):
+            self.assertNotIn(forbidden, q1)
+        self.assertNotIn('search(', q2)
+        self.assertIn('defaultBranchRef', q2)
+        self.assertNotIn('fragment checks', q2)
+
     def test_two_reads_match_old_shape_on_realistic_repo_size(self):
         # Build 36 open PRs (20 owned active, 11 owned quiet, 5 unowned incl. 1 fork) + 36 open issues.
         self.orca.objectives.clear()
@@ -381,10 +488,14 @@ class WatchSearchReasonTests(_StandstillHarness):
             self.commit_replies[oid] = {'oid': oid, 'statusCheckRollup': rollup}
             old_items[i] = dict(node, commits={'nodes': [{'commit': {'oid': oid, 'statusCheckRollup': rollup}}]})
 
-        # 11 owned quiet PRs (last_at = T0 - 4000, local git HEAD -> Read 2 MUST query them!)
+        # 11 owned quiet PRs (last_at = T0 - 4000, unique local git HEAD -> Read 2 MUST query all 11!)
         for i in range(21, 32):
             branch = f'orca/quiet-{i}'
-            wt = str(support.git_repo(self.tmp / f'q-{i}'))
+            wt_path = support.git_repo(self.tmp / f'q-{i}')
+            (wt_path / f'quiet-{i}.txt').write_text(f'unique-{i}\n', encoding='utf-8')
+            support.git(wt_path, 'add', f'quiet-{i}.txt')
+            support.git(wt_path, 'commit', '-m', f'unique quiet {i}')
+            wt = str(wt_path)
             head = support.git(wt, 'rev-parse', 'HEAD').stdout.strip()
             quiet_heads.add(head)
             row = dataclasses.replace(self.job, objective=f'quiet-{i}', pr=i, worktree=self.FIXTURE + f'/q-{i}',
@@ -439,8 +550,13 @@ class WatchSearchReasonTests(_StandstillHarness):
         q2 = ' '.join(self.queries[1][0])
         self.assertNotIn('commits(last:1)', q1)
         self.assertNotIn('statusCheckRollup', q1)
+        self.assertNotIn('checkSuites', q1)
+        self.assertNotIn('checkRuns', q1)
+        self.assertNotIn('defaultBranchRef', q1)
         self.assertNotIn('search(', q2)
         queried_oids = set(re.findall(r'h([a-f0-9]{40}):object', q2))
+        self.assertEqual(len(quiet_heads), 11)
+        self.assertEqual(len(queried_oids), 16)
         self.assertEqual(queried_oids, quiet_heads | unowned_oids)
         self.assertTrue(queried_oids.isdisjoint(active_oids))
 
