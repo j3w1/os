@@ -59,6 +59,14 @@ PRIVATE_WHY = re.compile(
 PRIVATE_CARD_TEXT = re.compile(
     r'(?i)\b(?:ce[12q]:|oq-[a-f\d]{24}\b|op-[a-f\d]{12}\b|(?:term|run|ctx|task)_[\w-]+|tg://|'
     r'(?:t|telegram)\.me/)|/home/[^/\s]+/(?:worktrees|dev)/')
+
+
+def _is_private_card_text(plain: str) -> bool:
+    """True when text contains private IDs or worktree/dev paths under /home or the configured home."""
+    if PRIVATE_CARD_TEXT.search(plain):
+        return True
+    home_str = str(c.validated_home(om_settings.core_snapshot()['home']))
+    return bool(re.search(re.escape(home_str) + r'/(?:worktrees|dev)/', plain))
 ISSUE_WHY = (
     r'map(.why = ((.body // "") | split("\n") | map(sub("\r$"; "")) | '
     r'[range(length) as $i | .[$i] as $line | '
@@ -339,7 +347,7 @@ def _owner_card_title(row, decision, *, full=False):
         return ('Settle an operation whose outcome is unknown' if decision['capability'] == 'admin.resolve'
                 else 'Confirm ' + decision['capability'])
     plain = unescape(unquote(question)).replace(chr(96), '').replace('\\', '')
-    if not issue_why(question) or PRIVATE_CARD_TEXT.search(plain):
+    if not issue_why(question) or _is_private_card_text(plain):
         raise ValueError('Owner card question cannot be displayed')
     card = row['card']
     sender = _dict(_dict(row.get('source')).get('observed'))
@@ -495,7 +503,7 @@ def _owner_answer_text(row, value):
                _dict(row.get('delivery')).get('rebound_run'), _dict(row.get('delivery')).get('rebound_from_run'),
                *(sender.get(key) for key in ('handle', 'incarnationId', 'worktreePath', 'tabId', 'leafId')))
     if (not _is_valid_utf8(value) or sanitize(value)[0] != value or sanitize(plain)[0] != plain
-            or PRIVATE_WHY.search(plain) or PRIVATE_CARD_TEXT.search(plain)
+            or PRIVATE_WHY.search(plain) or _is_private_card_text(plain)
             or any(isinstance(item, str) and item and item in plain for item in private)
             or re.search(r'(?<!\d)' + str(card['owner']) + r'(?!\d)', plain)):
         raise ValueError('Owner answer text is private or unreadable')

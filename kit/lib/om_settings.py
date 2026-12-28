@@ -678,6 +678,33 @@ def render_example() -> str:
     return '\n'.join(lines) + '\n'
 
 
+def render_policy_identity(text: str) -> str:
+    """Resolve default owner and home references in a shipped policy or tool guide.
+
+    Preserves upstream product repository references (j3w1/os, j3w1/pod, j3w1/theme)
+    and theme names while rendering owner prose, waiting-on-<owner> tokens, and home paths.
+    """
+    settings = core_snapshot()
+    defaults = fallback_values()
+    source_home = re.escape(defaults['home'])
+    source_owner = re.escape(defaults['owner_name'])
+    identity = (
+        rf'(?P<upstream>(?:https://github\.com/)?{source_owner}/(?:os|pod|theme)\b)'
+        rf'|(?P<home>{source_home}(?=/))'
+        rf'|(?P<waiting_on>waiting-on-{source_owner}(?![\w-]))'
+        rf'|(?P<owner_name>(?<![\w-]){source_owner}(?![\w-]| [Tt]heme\b))'
+    )
+
+    def _sub(match: re.Match) -> str:
+        if match.lastgroup == 'upstream':
+            return match.group(0)
+        if match.lastgroup == 'waiting_on':
+            return 'waiting-on-' + settings['owner_name'].lower()
+        return settings[match.lastgroup]
+
+    return re.sub(identity, _sub, text)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] not in ('check', 'render'):
