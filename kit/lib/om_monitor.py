@@ -5101,7 +5101,7 @@ def profile(admin_state) -> dict | None:
     return dict(PROFILE, **{k: v for k, v in m.items() if k in PROFILE and k != 'interval_s'}) if m.get('state') == 'active' else None
 
 
-def watch_new_release(admin_state, state, now):
+def look_for_release(admin_state, state, now):
     """Look once for a newer release while the owner lets OS install by itself."""
     if not st.installs_on(admin_state):
         state.pop('found_release', None)
@@ -10901,7 +10901,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             current_boot = st.boot_id()
             findings, covers, extra = self.collect(state)
             step_done('checks')
-            watch_new_release(admin_state, state, now)
+            look_for_release(admin_state, state, now)
             disk_out = None
             disk_forecasts: dict[str, dict] = {}
             if self._disk_check is not None or self.collectors is None:

@@ -135,27 +135,27 @@ class WatchTests(unittest.TestCase):
         for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'}):
             state = {'found_release': {'release': release(9)}}
             with self.subTest(value=value), patch.object(om_kit, 'find_release') as find:
-                om_monitor.watch_new_release({'installs': value}, state, 5)
+                om_monitor.look_for_release({'installs': value}, state, 5)
                 find.assert_not_called()
                 self.assertNotIn('found_release', state)
         state = {}
         with patch.object(om_kit, 'find_release', return_value={'release': None}) as find:
-            om_monitor.watch_new_release({}, state, 5)
+            om_monitor.look_for_release({}, state, 5)
             find.assert_not_called()
-            om_monitor.watch_new_release({'installs': {'state': 'on'}}, state, 5)
+            om_monitor.look_for_release({'installs': {'state': 'on'}}, state, 5)
             find.assert_called_once_with(None, 5)
         self.assertEqual(state, {'found_release': {'release': None}})
 
     def test_a_failure_of_the_search_never_stops_the_round(self):
         state = {'found_release': {'release': None}}
         with patch.object(om_kit, 'find_release', side_effect=RuntimeError('unexpected')):
-            om_monitor.watch_new_release({'installs': {'state': 'on'}}, state, 5)
+            om_monitor.look_for_release({'installs': {'state': 'on'}}, state, 5)
         self.assertEqual(state, {'found_release': {'release': None}})
 
     def test_the_round_itself_makes_the_look(self):
         source = (support.ROOT / 'kit/lib/om_monitor.py').read_text()
         body = source[source.index('    def sweep(self) -> dict:'):source.index('\ndef main(')]
-        self.assertEqual(body.count('watch_new_release(admin_state, state, now)'), 1)
+        self.assertEqual(body.count('look_for_release(admin_state, state, now)'), 1)
 
 
 if __name__ == '__main__':
