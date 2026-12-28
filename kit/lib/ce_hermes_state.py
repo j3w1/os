@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 
 import ce_hermes_paths as hp
 
@@ -70,24 +71,22 @@ EXCLUSION_REASONS = {'credential': ('.env', 'user.env', 'auth.json', 'auth.lock'
                                     'platforms/whatsapp/session/', 'platforms/pairing/', 'pairing/'),
                      'original media': ('audio_cache/', 'image_cache/'),
                      'runtime': RUNTIME}
-#: Readable Git files: persona, curated memory, skills and personal scripts.
-READABLE = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
-#: Where an unmodified skill file comes from, so a preservation can leave it out and a restore can
-#: rebuild it: the running Hermes release's bundled skills (what Hermes's own skills sync copies
-#: into skills/) and CE's installed seed. These trees are the provenance; nothing else is. Hermes's
-#: skills/.bundled_manifest and CE's .ce-seed.json stay personal state, so update and deletion
-#: tracking survive a restore.
+#: The encrypted parts of a backup (os#263). Their names are fixed: no name of a file or database leaves them.
+PARTS = ('databases', 'personal', 'sessions', 'supporting')
+#: Persona, curated memory, skills and personal scripts.
+PERSONAL = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
+#: The home's symlinks, as one file inside `supporting`. The name is reserved: a home that uses it is refused.
+LINKS = '.ce-links.json'
+#: Where a restore of a version 2 copy rebuilds the unmodified skill files that copy left out: the running
+#: Hermes release's bundled skills and CE's installed seed. Hermes's skills/.bundled_manifest and CE's
+#: .ce-seed.json are personal state, so update and deletion tracking survive a restore.
 SKILL_SOURCES = {'hermes': pathlib.Path('/opt/ce-hermes/current/src/skills'),
                  # Official optional skills install at the same relative path they have here.
                  'hermes-optional': pathlib.Path('/opt/ce-hermes/current/src/optional-skills'),
                  'ce': pathlib.Path('/usr/local/lib/ce-dev/templates/hermes-seed/skills')}
-#: Skill files an earlier preservation proved unmodified stock and that have not changed since,
-#: though the installed release has moved on (a skill Hermes stopped updating because another of
-#: its files was edited, or one upstream dropped). Kept exactly, in their own encrypted component.
+#: Version 2 copies only: skill files an earlier release shipped, in their own component.
 STOCK_EARLIER = 'skills-earlier'
-#: Names that must never reach the readable tree, wherever they appear.
-GIT_NAMES = ('.git', '.gitattributes', '.gitmodules', '.gitignore', '.lfsconfig')
-SIDE_FILES = ('-wal', '-shm', '-journal')
+SIDE_FILES = ('.db-wal', '.db-shm', '.db-journal')
 
 
 def under(rel: str, rules) -> str | None:
@@ -102,20 +101,19 @@ def under(rel: str, rules) -> str | None:
 def classify(rel: str) -> tuple[str, str]:
     """(class, detail) for one path relative to HERMES_HOME.
 
-    Classes: excluded, readable, db (one encrypted component each), sessions, supporting.
-    A path nothing names goes to the encrypted supporting component, never to Git as text."""
+    Classes: excluded, db, personal, sessions, supporting; the detail is the rule or the encrypted part.
+    A path nothing names goes to `supporting`."""
     rule = under(rel, EXCLUDED)
     if rule:
         return 'excluded', rule
-    if rel.endswith(SIDE_FILES) or rel.endswith(('.lock', '.pid', '.sock')):
+    if rel.endswith(SIDE_FILES) or (rel.endswith(('.lock', '.pid', '.sock')) and not under(rel, PERSONAL)):
         return 'excluded', 'runtime side file'
     if rel.endswith('.db'):
-        return 'db', 'db-' + rel.replace('/', '__')
+        return 'db', 'databases'
     if rel.startswith('sessions/'):
         return 'sessions', 'sessions'
-    parts = rel.split('/')
-    if not any(p in GIT_NAMES or p.startswith('.git') for p in parts) and under(rel, READABLE):
-        return 'readable', rel
+    if under(rel, PERSONAL):
+        return 'personal', 'personal'
     return 'supporting', 'supporting'
 
 
@@ -142,21 +140,28 @@ def source_file(source: str, rel: str) -> pathlib.Path | None:
     return path
 
 
-def provenance(rel: str, digest: str) -> str | None:
-    """Which installed source holds exactly this file ('hermes' or 'ce'), or None: personal."""
-    for source in SKILL_SOURCES:
-        path = source_file(source, rel)
-        try:
-            if path is not None and _sha256(path) == digest:
-                return source
-        except OSError:
-            continue
-    return None
+class Said(ValueError):
+    """This program's own words: a class and a count, safe to show. `names` goes to the file only root reads."""
+    names = ()
 
 
-def walk(root: pathlib.Path):
-    """Every entry under root, sorted, never following a symlink."""
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+def unfit(names) -> Said:
+    error = Said(str(len(names)) + ' file(s) or folder(s) cannot be backed up or restored as they are')
+    error.names = names
+    return error
+
+
+def safe_error(e) -> str:
+    """The one text of a failure that may leave a backup or a version 3 restore: never the text of an error,
+    because the system's, SQLite's and tar's name files."""
+    if isinstance(e, Said):
+        return str(e)
+    return type(e).__name__ + (': ' + e.strerror if isinstance(e, OSError) and e.strerror else '')
+
+
+def walk(root: pathlib.Path, onerror=None):
+    """Every entry under root, sorted, never following a symlink. `onerror` gets a folder that cannot be read."""
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror, followlinks=False):
         dirnames.sort()
         for name in sorted(filenames) + [d for d in dirnames if (pathlib.Path(dirpath) / d).is_symlink()]:
             p = pathlib.Path(dirpath) / name
@@ -168,7 +173,13 @@ def inventory(root: pathlib.Path | None = None) -> dict:
     entries are errors: an incomplete capture never advances the remote."""
     root = HERMES_HOME if root is None else root
     rows, errors = [], []
-    for p, rel in walk(root):
+
+    def folder(error):
+        # Only a folder left out as a whole may stay closed: a rule for a file name says nothing about a folder.
+        rel = os.path.relpath(error.filename, root)
+        if not (under(rel, EXCLUDED) or '').endswith('/'):
+            errors.append(rel + ': unreadable folder')
+    for p, rel in walk(root, folder):
         try:
             st = p.lstat()
         except OSError as e:
@@ -180,39 +191,38 @@ def inventory(root: pathlib.Path | None = None) -> dict:
         elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
             errors.append(rel + ': special file')
             continue
-        if stat.S_ISLNK(st.st_mode) and cls == 'readable':
-            cls, why = 'supporting', 'supporting'
         if cls != 'excluded' and stat.S_ISREG(st.st_mode) and not os.access(p, os.R_OK):
             errors.append(rel + ': unreadable')
             continue
-        row = {'path': rel, 'class': cls, 'component': why, 'bytes': st.st_size, 'link': stat.S_ISLNK(st.st_mode)}
-        if cls == 'readable' and rel.startswith('skills/') and stat.S_ISREG(st.st_mode):
-            # An unmodified stock or CE skill file is not personal state: it is rebuilt from its
-            # source at restore. An edited one stays readable, and is scanned like any other.
-            digest = _sha256(p)
-            source = provenance(rel, digest)
-            if source:
-                row.update({'class': 'reconstructible', 'component': source, 'sha256': digest})
-        rows.append(row)
+        rows.append({'path': rel, 'class': cls, 'component': why, 'bytes': st.st_size, 'link': stat.S_ISLNK(st.st_mode)})
     return {'rows': rows, 'errors': errors}
 
 
 # ---------- databases ----------
 
+#: How long a database may stay locked by someone else; SQLite's own backup would wait for ever.
+BUSY_SECONDS = 30
+
+
 def backup_db(source: pathlib.Path, dest: pathlib.Path):
     """A consistent copy through SQLite's backup API, WAL included; never a file copy."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    src = sqlite3.connect('file:' + str(source) + '?mode=ro', uri=True, timeout=30)
+    deadline = time.monotonic() + BUSY_SECONDS
+
+    def progress(status, _remaining, _total):
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+            raise sqlite3.OperationalError('the database is busy')
+    src = sqlite3.connect(source.as_uri() + '?mode=ro', uri=True, timeout=BUSY_SECONDS)
     try:
         out = sqlite3.connect(str(dest))
         try:
-            src.backup(out)
+            src.backup(out, progress=progress)
             out.execute('PRAGMA journal_mode=DELETE')
         finally:
             out.close()
     finally:
         src.close()
-    check = sqlite3.connect('file:' + str(dest) + '?mode=ro', uri=True)
+    check = sqlite3.connect(dest.as_uri() + '?mode=ro', uri=True)
     try:
         if check.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
             raise ValueError('integrity_check failed for the copy of ' + str(source))
@@ -240,16 +250,19 @@ def tar_bytes(members) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w', format=tarfile.GNU_FORMAT) as tar:
         for name, path in sorted(members):
-            st = path.lstat()
             info = tarfile.TarInfo(name)
             info.mtime, info.uid, info.gid, info.uname, info.gname = 0, 0, 0, '', ''
-            if stat.S_ISLNK(st.st_mode):
-                info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(path), 0o777
-                tar.addfile(info)
-            else:
-                info.size, info.mode = st.st_size, 0o755 if st.st_mode & 0o100 else 0o644
-                with open(path, 'rb') as f:
-                    tar.addfile(info, f)
+            try:
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(path), 0o777
+                    tar.addfile(info)
+                else:
+                    info.size, info.mode = st.st_size, 0o755 if st.st_mode & 0o100 else 0o644
+                    with open(path, 'rb') as f:
+                        tar.addfile(info, f)
+            except OSError as e:
+                raise unfit([name + ': ' + type(e).__name__]) from None
     return buf.getvalue()
 
 
@@ -993,120 +1006,128 @@ def backup(dest: pathlib.Path) -> dict:
     return {'databases': copied}
 
 
-#: Plaintext scratch for the encrypted stores: the snapshot unit's private /tmp.
+#: Plaintext copies of the databases: the snapshot unit's private /tmp, removed however the capture ends.
 CAPTURE_TMP = pathlib.Path('/tmp/ce-hermes-capture')
 
 
+#: The longest path a backup takes, in bytes: a restore puts its folder before it, and Linux ends a path at 4096.
+LONGEST = 3800
+#: The only entries a restore writes below INERT_DIR.
+INERT_ENTRY = re.compile(r'cron/restored-inert/[1-9][0-9]{0,8}/(jobs\.json|deliveries\.db)')
+
+
+def clean(rel) -> bool:
+    """A path a version 3 copy may hold: relative, normal, below the home and no credential."""
+    return (isinstance(rel, str) and '\0' not in rel and rel not in ('', '.') and not rel.startswith('/')
+            and '..' not in pathlib.PurePosixPath(rel).parts and str(pathlib.PurePosixPath(rel)) == rel
+            and under(rel, EXCLUSION_REASONS['credential']) is None)
+
+
+def check_shape(held, links):
+    """What the four parts hold together, before a backup is sealed and before a restore makes a link: every path has
+    one place, none lies below a file or a link, the folders Hermes and env protection need stay folders, and nothing
+    is in the way of what the restore itself writes. Nothing is repaired: what does not fit is refused."""
+    if not isinstance(links, list) or not all(
+            isinstance(row, dict) and set(row) == {'path', 'target'} and clean(row['path'])
+            and isinstance(row['target'], str) and row['target'] and '\0' not in row['target'] for row in links):
+        raise Said('The list of links is malformed')
+    linked = [row['path'] for row in links]
+    paths = {*held, *linked}
+    files = {*paths, LINKS, 'cron/jobs.json'}
+    odd = {rel for rel in paths if len(os.fsencode(rel)) > LONGEST
+           or any(str(parent) in files for parent in pathlib.PurePosixPath(rel).parents)
+           or rel.startswith(INERT_DIR + '/') and (rel in linked or not INERT_ENTRY.fullmatch(rel))}
+    odd |= paths & {'cron', 'profiles', INERT_DIR, LINKS} | set(linked) & {'.op.env', *RESTORED_INERT} | set(linked) & set(held)
+    odd |= {rel for rel in linked if linked.count(rel) > 1}
+    if odd:
+        raise unfit([rel + ': its place or its name is one a restore cannot give back' for rel in sorted(odd)])
+
+
+def search_check(db):
+    """What the search probe says, or False when it fails. That never stops a version 3 backup or restore: Hermes derives
+    its search index from the messages, which are all kept, and can build it again."""
+    try:
+        return search_probe(db)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def read_part(name: str, entry: dict, plain: bytes) -> list:
+    """The members of one plain part: exactly what its manifest entry says, and nothing but clean plain files."""
+    with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
+        members = tar.getmembers()
+    if (entry['digest'] != 'tar:' + hashlib.sha256(plain).hexdigest() or entry['files'] != len(members)
+            or len({m.name for m in members}) != len(members) or not all(m.isfile() and clean(m.name) for m in members)):
+        raise Said('The part ' + name + ' does not hold what its manifest records')
+    return members
+
+
 def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
-    """Build the readable tree and one encrypted component per store into `staging`.
+    """Seal the four encrypted parts into `staging`. The answer names nothing of the home but what cannot be read.
 
-    Plaintext of the encrypted stores exists only in this unit's private /tmp. A component
-    is reused only when its logical digest and the published recipient fingerprint match.
-
-    `previous` holds the published recipient fingerprint, components, and `proven`:
-    {path: [sha256, source]} for every skill file proved to be unmodified stock."""
-    proven = previous.get('proven', {})
+    A part is reused only when its plain archive is byte for byte the published one, for the same recipient.
+    `previous` holds the published recipient fingerprint and components."""
     reusable = (previous.get('components', {})
                 if previous.get('recipient_sha256') == hp.recipient_sha256(recipient) else {})
     inv = inventory()
     if inv['errors']:
         return {'complete': False, 'errors': inv['errors']}
-    readable_dir, payload = staging / 'readable', staging / 'payload'
-    readable_dir.mkdir(parents=True)
-    payload.mkdir()
-    tmp = CAPTURE_TMP
-    tmp.mkdir(mode=0o700, exist_ok=True)
-    groups: dict[str, list] = {}
-    readable, excluded, links, rebuilt, earlier = [], [], [], [], []
-    for row in inv['rows']:
-        rel, cls = row['path'], row['class']
-        if cls == 'excluded':
-            excluded.append({'path': rel, 'rule': row['component']})
-            continue
-        if cls == 'reconstructible':
-            rebuilt.append({'path': rel, 'sha256': row['sha256'], 'source': row['component']})
-            continue
-        if cls == 'readable':
-            data = (HERMES_HOME / rel).read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
-            before = proven.get(rel)
-            if rel.startswith('skills/') and isinstance(before, list) and before[:1] == [digest]:
-                groups.setdefault(STOCK_EARLIER, []).append(rel)
-                earlier.append({'path': rel, 'sha256': digest, 'source': before[1]})
-                continue
-            (readable_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-            (readable_dir / rel).write_bytes(data)
-            entry = {'path': rel, 'sha256': digest, 'bytes': len(data)}
-            if (HERMES_HOME / rel).stat().st_mode & 0o100:
-                entry['executable'] = True
-            readable.append(entry)
-            continue
-        if row['link']:
-            # Recorded, never archived: restore recreates it, so extraction never meets a link.
-            links.append({'path': rel, 'target': os.readlink(HERMES_HOME / rel)})
-            continue
-        groups.setdefault(row['component'], []).append(rel)
-    components = {}
-    for name, rels in sorted(groups.items()):
-        if name.startswith('db-') and len(rels) == 1:
-            copy = tmp / (name + '.sqlite')
-            backup_db(HERMES_HOME / rels[0], copy)
-            digest = 'rows:' + db_digest(copy)
-            plain = None
-            members = [(rels[0], copy)]
-        else:
-            members = [(rel, HERMES_HOME / rel) for rel in rels]
-            plain = tar_bytes(members)
-            digest = 'tar:' + hashlib.sha256(plain).hexdigest()
-        entry = {'digest': digest, 'paths': rels, 'file': 'payload/' + name + '.tar.zst.age'}
-        before = reusable.get(name)
-        if isinstance(before, dict) and before.get('digest') == digest:
-            entry['reused'] = True
-        else:
-            seal(plain if plain is not None else tar_bytes(members), recipient, staging / entry['file'])
-            entry['bytes'] = (staging / entry['file']).stat().st_size
-        components[name] = entry
-    shutil.rmtree(tmp, ignore_errors=True)
-    config = HERMES_HOME / 'config.yaml'
-    if config.is_file() and not config.is_symlink():
-        sanitized = sanitize_config(config.read_text())
-        (readable_dir / 'config.yaml.sanitized').write_text(sanitized)
-        readable.append({'path': 'config.yaml.sanitized', 'sha256': hashlib.sha256(sanitized.encode()).hexdigest(),
-                         'bytes': len(sanitized.encode())})
-    return {'complete': True, 'errors': [], 'readable': readable, 'components': components,
-            'excluded': excluded, 'links': links, 'reconstructible': rebuilt, 'stock_earlier': earlier}
-
-
-SECRETISH = ('key', 'token', 'secret', 'password', 'passwd', 'auth', 'cookie', 'credential', 'env', 'header')
-
-
-def sanitize_config(text: str) -> str:
-    """Non-secret preferences only: any key that could carry a credential is dropped."""
-    doc = yaml_load(text) or {}
-
-    def clean(value):
-        if isinstance(value, dict):
-            return {k: clean(v) for k, v in value.items()
-                    if not any(s in str(k).lower() for s in SECRETISH)}
-        if isinstance(value, list):
-            return [clean(v) for v in value]
-        return value
+    (staging / 'payload').mkdir(parents=True)
+    shutil.rmtree(CAPTURE_TMP, ignore_errors=True)
+    CAPTURE_TMP.mkdir(mode=0o700)
+    members: dict[str, list] = {name: [] for name in PARTS}
+    links, failed, components, search = [], [], {}, True
+    captured = {row['path'] for row in inv['rows'] if row['class'] == 'db' and not row['link']}
     try:
-        import yaml
-    except ModuleNotFoundError as error:
-        if error.name != 'yaml':
-            raise
-        from ruamel.yaml import YAML
-        parser = YAML(typ='safe', pure=True)
-        parser.version = (1, 1)
-        parser.default_flow_style = False
-        parser.sort_base_mapping_type_on_output = True
-        out = io.StringIO()
-        parser.dump(clean(doc), out)
-        sanitized = out.getvalue()
-    else:
-        sanitized = yaml.safe_dump(clean(doc), sort_keys=True)
-    return '# Sanitized copy of config.yaml; keys that could carry credentials were removed.\n' + sanitized
+        for number, row in enumerate(inv['rows']):
+            rel, source = row['path'], HERMES_HOME / row['path']
+            if row['class'] == 'excluded':
+                # SQLite's copy covers the side files of a database it copied. Any other file of such a name is data.
+                if (row['component'] != 'runtime side file' or not rel.endswith(SIDE_FILES)
+                        or rel.rpartition('-')[0] in captured):
+                    continue
+                row['component'] = 'supporting'
+            if row['link']:
+                try:
+                    links.append({'path': rel, 'target': os.readlink(source)})
+                except OSError as e:
+                    failed.append(rel + ': ' + type(e).__name__)
+                continue
+            if row['class'] == 'db':
+                copy = CAPTURE_TMP / (str(number) + '.sqlite')
+                try:
+                    backup_db(source, copy)
+                    if rel == SESSION_DB:
+                        search = search_check(copy)
+                except (OSError, ValueError, sqlite3.Error) as e:
+                    if (getattr(e, 'errno', None) == errno.ENOSPC
+                            or getattr(e, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL):
+                        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)) from None
+                    failed.append(rel + ': the database is busy or damaged (' + type(e).__name__ + ')')
+                source = copy
+            members[row['component']].append((rel, source))
+        if failed:
+            raise unfit(failed)
+        check_shape([rel for rows in members.values() for rel, _ in rows], links)
+        listed = CAPTURE_TMP / 'links.json'
+        listed.write_text(json.dumps(sorted(links, key=lambda row: row['path'])))
+        members['supporting'].append((LINKS, listed))
+        for name in PARTS:
+            plain = tar_bytes(members[name])
+            entry = {'file': 'payload/' + name + '.tar.zst.age', 'files': len(members[name]),
+                     'digest': 'tar:' + hashlib.sha256(plain).hexdigest()}
+            # The restore's own check, on these very bytes: what it would refuse is never sealed.
+            read_part(name, entry, plain)
+            before = reusable.get(name)
+            if isinstance(before, dict) and before.get('digest') == entry['digest']:
+                entry['reused'] = True
+            else:
+                seal(plain, recipient, staging / entry['file'])
+                entry.update(bytes=(staging / entry['file']).stat().st_size, sha256=_sha256(staging / entry['file']))
+            components[name] = entry
+    finally:
+        shutil.rmtree(CAPTURE_TMP, ignore_errors=True)
+    return {'complete': True, 'errors': [], 'components': components, 'search': bool(search)}
 
 
 # ---------- restore: the plaintext, the search and lineage probe, inert queues ----------
@@ -1131,10 +1152,10 @@ COMPONENT_FILE = re.compile(r'payload/[A-Za-z0-9._-]+\.tar\.zst\.age\Z')
 
 
 def _token_char(ch: str) -> bool:
-    """What FTS5's default unicode61 tokenizer keeps inside a token: categories L*, N* and Co."""
+    """What FTS5's default unicode61 tokenizer keeps inside a token: categories L*, N*, Co and combining accents (M*)."""
     import unicodedata
     category = unicodedata.category(ch)
-    return category[0] in 'LN' or category == 'Co'
+    return category[0] in 'LNM' or category == 'Co'
 
 
 def probe_word(text) -> str | None:
@@ -1579,6 +1600,104 @@ def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) 
             'inert': inert, 'verified': verified, 'validated': checked.get('validated')}
 
 
+# ---------- a version 3 copy: read into a new folder, never into the live home ----------
+
+def copy_problem(manifest) -> str | None:
+    """Why a manifest is not exactly what a version 3 backup writes, or None: no other field is accepted."""
+    fields = {'file', 'digest', 'bytes', 'files', 'sha256'}
+    if (not isinstance(manifest, dict) or manifest.get('schema_version') != 3
+            or set(manifest) != {'schema_version', 'layout', 'recipient_sha256', 'components'}
+            or not re.fullmatch('[0-9a-f]{64}', str(manifest['recipient_sha256']))):
+        return 'its manifest does not have the fields of version 3'
+    parts = manifest['components']
+    if not isinstance(parts, dict) or set(parts) != set(PARTS) or not all(
+            isinstance(c, dict) and set(c) == fields and c['file'] == 'payload/' + name + '.tar.zst.age'
+            and all(type(c[key]) is int and c[key] >= 0 for key in ('bytes', 'files'))
+            and re.fullmatch('tar:[0-9a-f]{64}', str(c['digest'])) and re.fullmatch('[0-9a-f]{64}', str(c['sha256']))
+            for name, c in parts.items()):
+        return 'it does not hold exactly the four parts of version 3'
+    return None
+
+
+def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = None) -> dict:
+    """Decrypt a version 3 copy into `dest`, a new and empty folder, and read every file back. Without `dest` it goes
+    to a private folder and is removed again. Saved jobs and queued deliveries come back as data only."""
+    manifest = json.loads((payload / 'manifest.json').read_text())
+    problem = copy_problem(manifest)
+    if problem:
+        raise Said('This is no version 3 copy: ' + problem)
+    home = RESTORE_TMP if dest is None else dest
+    if dest is None:
+        shutil.rmtree(home, ignore_errors=True)
+    if os.path.lexists(home) and (home.is_symlink() or not home.is_dir() or any(home.iterdir())):
+        raise Said('The folder to restore into is not new and empty; nothing was written')
+    home.mkdir(mode=0o700, exist_ok=True)
+    written, databases, links = {}, [], None
+    try:
+        for name, entry in sorted(manifest['components'].items()):
+            try:
+                plain = _decrypt(payload / entry['file'], identity, name)
+            except (ValueError, subprocess.CalledProcessError):
+                raise Said('The part ' + name + ' does not decrypt with this key') from None
+            members = read_part(name, entry, plain)
+            databases += [m.name for m in members if name == 'databases']
+            with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
+                for m in members:
+                    data, mode, path = tar.extractfile(m).read(), 0o700 if m.mode & 0o100 else 0o600, home / m.name
+                    if (name, m.name) == ('supporting', LINKS):
+                        links = json.loads(data)         # from the checked bytes; it never lies on the disk
+                        continue
+                    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with open(path, 'xb') as f:          # a second place for one path stops here
+                        f.write(data)
+                    os.chmod(path, mode)
+                    written[m.name] = (hashlib.sha256(data).hexdigest(), mode)
+        if links is None:
+            raise Said('The copy has no list of links')
+        check_shape(written, links)
+        for rel in databases:
+            con = sqlite3.connect((home / rel).as_uri() + '?mode=ro', uri=True)
+            try:
+                if con.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                    raise Said('A restored database is damaged')
+            finally:
+                con.close()
+        probe = search_check(home / SESSION_DB) if SESSION_DB in written else None
+        # Old jobs and deliveries end where nothing runs them, in a folder no earlier restore used.
+        used = [int(rel.split('/')[2]) for rel in written if re.match(INERT_DIR + '/[0-9]{1,9}/', rel)]
+        folder, jobs = INERT_DIR + '/' + str(max(used, default=0) + 1) + '/', None
+        empty = hp.INERT_JOBS_TEXT.encode()
+        for rel in RESTORED_INERT:
+            if rel in written and written[rel][0] != hashlib.sha256(empty).hexdigest():
+                final = folder + pathlib.PurePosixPath(rel).name
+                (home / final).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.rename(home / rel, home / final)
+                written[final] = written.pop(rel)
+                jobs = count_jobs(home / final) if rel == 'cron/jobs.json' else jobs
+        if 'cron/jobs.json' not in written:
+            (home / 'cron').mkdir(mode=0o700, exist_ok=True)
+            (home / 'cron/jobs.json').write_bytes(empty)
+            os.chmod(home / 'cron/jobs.json', 0o600)
+            written['cron/jobs.json'] = (hashlib.sha256(empty).hexdigest(), 0o600)
+        for row in links:
+            (home / row['path']).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (home / row['path']).symlink_to(row['target'])
+
+        def stop(error):
+            raise error
+        found = {rel: os.readlink(p) if p.is_symlink() else (_sha256(p), stat.S_IMODE(p.stat().st_mode))
+                 for p, rel in walk(home, stop)}
+        wanted = {**written, **{row['path']: row['target'] for row in links}}
+        wrong = sum(found.get(rel) != wanted.get(rel) for rel in {*found, *wanted})
+        if wrong:
+            raise Said(str(wrong) + ' restored file(s) or link(s) differ from the backup')
+        return {'files': len(written), 'links': len(links), 'databases': len(databases), 'jobs': jobs,
+                'kept': sum(rel.startswith(folder) for rel in written), 'probe': probe}
+    finally:
+        if dest is None:
+            shutil.rmtree(home, ignore_errors=True)
+
+
 # ---------- the protected environment's files ----------
 #
 # Hermes (or the owner, through Hermes) edits user.env; root renders effective.env from it in
@@ -2009,19 +2128,26 @@ def main(argv=None) -> int:
         elif cmd == 'capture':
             previous = json.loads(pathlib.Path(args[2]).read_text()) if len(args) > 2 else {}
             result = capture(pathlib.Path(args[0]), args[1], previous)
-        elif cmd in ('restore-check', 'restore-apply'):
+        elif cmd in ('restore-check', 'restore-apply', 'restore-copy'):
             identity = sys.stdin.read()
             if not identity.startswith('AGE-SECRET-KEY-'):
-                raise ValueError('expected an age identity on stdin')
-            result = (restore_check(pathlib.Path(args[0]), identity) if cmd == 'restore-check'
-                      else restore_apply(pathlib.Path(args[0]), identity, pathlib.Path(args[1])))
+                raise Said('expected an age identity on stdin')
+            if cmd == 'restore-copy':
+                result = read_copy(pathlib.Path(args[0]), identity, pathlib.Path(args[1]) if len(args) > 1 else None)
+            elif json.loads((pathlib.Path(args[0]) / 'manifest.json').read_text()).get('schema_version') == 3:
+                raise Said('a version 3 copy is restored only into a new folder')
+            else:
+                result = (restore_check(pathlib.Path(args[0]), identity) if cmd == 'restore-check'
+                          else restore_apply(pathlib.Path(args[0]), identity, pathlib.Path(args[1])))
         else:
-            print('usage: ce-assist-state seed|compat|backup|inventory|capture|restore-check|restore-apply|effective|guarded|'
+            print('usage: ce-assist-state seed|compat|backup|inventory|capture|restore-check|restore-apply|restore-copy|effective|guarded|'
                   'messaging-skips|telegram-ready|migrate-env|retire-delivery|protect-paths|render-env',
                   file=sys.stderr)
             return 2
     except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.CalledProcessError, tarfile.TarError) as e:
         result = {'error': type(e).__name__ + ': ' + str(e)[:400]}
+        if cmd in ('inventory', 'capture', 'restore-copy'):
+            result = {'error': safe_error(e), 'names': list(getattr(e, 'names', ()))}
         if cmd == 'retire-delivery' and isinstance(e, DeliveryRetirementRefused):
             result['refused'] = e.code
         print(json.dumps(result))
