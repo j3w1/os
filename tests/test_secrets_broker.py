@@ -135,7 +135,7 @@ import om_pm_api as api
 import om_password_manager as pm
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UIDS = {'j3w1': 1000, 'om-telegram': 965}
+UIDS = {support.c.OWNER: 1000, 'om-telegram': 965}
 
 
 def _getpwnam(name):

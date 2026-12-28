@@ -42,7 +42,7 @@ VALUES = (PW1, PW2, PW3, NOTE, SEED)
 TOKENS = ('sntl-pw1', 'sntl-pw2', 'sntl-pw3', 'sntl-note', SEED)
 NOW = 1_790_000_000.0
 EXAMPLE = '/web/example-test/user1/'
-UIDS = {'j3w1': 1000, 'om-telegram': 965}
+UIDS = {support.c.OWNER: 1000, 'om-telegram': 965}
 
 #: Kernel facts of each served context: (cgroup, uid, NoNewPrivileges). om_context.classify and om_pm_api.principal
 #: map them; the broker's facts() checks uid and NNP.

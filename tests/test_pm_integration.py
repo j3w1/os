@@ -179,7 +179,7 @@ class Wiring:
                 (s, 'exchange', self.exchange), (s, 'protected_json', lambda *a, **k: copy.deepcopy(self.catalog)),
                 (s, 'Client', lambda endpoint: FakeClient(self.server)), (s, 'require_host', Mock()),
                 (cli, 'inspect', self.cli_facts), (cli, 'sleep', self.tick), (cli, 'clock', lambda: self.mono[0]),
-                (cli, 'pwd', types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_name='j3w1'))),
+                (cli, 'pwd', types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_name=support.c.OWNER))),
                 (cli.resource, 'setrlimit', Mock())):
             self.enterContext(patch.object(target, name, value))
         self.addCleanup(lambda: self.assertEqual(self.crashes, [], 'the broker side failed unexpectedly'))
