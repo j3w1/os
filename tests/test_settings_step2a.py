@@ -969,6 +969,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertNotIn('Traceback', result.stderr)
 
     def test_only_accept_can_bootstrap_role_detection_from_a_protected_return_record(self):
+        import om_owner_requests
         from omctl import cli
 
         self.addCleanup(settings.clear_return_snapshot)
@@ -997,7 +998,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     self.assertEqual(cli.run(['host', 'update', 'accept', action]), 0)
                     self.assertEqual(run.call_args.args[0].handler, 'om_kit:host_update_accept')
                     self.assertEqual(run.call_args.args[1], [] if action == 'plan' else ['apply'])
-            with patch('om_owner_requests.run_owner_command', return_value=0) as owner:
+            with patch.object(om_owner_requests, 'run_owner_command', return_value=0) as owner:
                 self.assertEqual(cli.run(['--for-request', 'req-123', 'host', 'update', 'accept', 'apply']), 0)
                 self.assertEqual(owner.call_args.args[:2], ('req-123', 'omctl host update accept'))
                 child = owner.call_args.args[2][2:]
@@ -1052,7 +1053,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     settings.load_core()
         journal.write_text(json.dumps(old))
         with self._fstat_with(path=journal):
-            with patch.object(os, 'geteuid', return_value=1000), self.assertRaises(settings.SettingsError):
+            nonroot = os.getuid() or 1001
+            with patch.object(os, 'geteuid', return_value=nonroot), self.assertRaises(settings.SettingsError):
                 settings.activate_return_snapshot(journal)
             self.assertIsNone(settings._RETURN_SNAPSHOT)
             self.assertTrue(settings.activate_return_snapshot(journal))

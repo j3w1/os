@@ -453,6 +453,7 @@ class ReleaseDownloadTests(unittest.TestCase):
         self.net = self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=self.read))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
+        self.enterContext(patch('om_install.settings_preflight'))
         self.enterContext(patch.dict(os.environ))
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
@@ -1121,6 +1122,7 @@ class OfflineCutTests(ProtectedCase):
         self.enterContext(patch.object(inst, 'as_owner', side_effect=lambda argv: argv))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
+        self.enterContext(patch('om_install.settings_preflight'))
         self.enterContext(patch.object(om_kit, 'source_root', side_effect=AssertionError('no checkout')))
         self.enterContext(patch.object(om_kit, 'prepare_checkout', side_effect=AssertionError('no pull')))
         self.net = self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=AssertionError('no network')))
@@ -1216,6 +1218,7 @@ class CheckoutDowngradeGuardTests(ProtectedCase):
         self.enterContext(patch('om_core.as_owner', side_effect=lambda argv: argv))
         self.enterContext(patch.object(cli, 'detect_role', return_value='dev'))
         self.enterContext(patch('om_hold.assert_no_hold'))
+        self.enterContext(patch('om_install.settings_preflight'))
         self.enterContext(patch.object(inst, 'verified_source', return_value=True))
         self.enterContext(patch.object(om_release.Transaction, 'load', return_value=None))
 
