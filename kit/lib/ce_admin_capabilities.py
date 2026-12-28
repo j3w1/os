@@ -32,7 +32,9 @@ The catalogue uses deployment settings and performs no operations on its targets
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import re
+from ce_core import GITHUB_USER
 from dataclasses import dataclass
 from ipaddress import IPv4Network
 from types import MappingProxyType
@@ -77,7 +79,12 @@ SWITCH_FRONT_MARGIN_SECONDS = 120
 SWITCH_BATCH_MAX = 8
 
 ID = re.compile(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}\Z')
-REPO_FULL = re.compile(r'j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z')
+@lru_cache(maxsize=4)
+def _repo_pattern(github_user: str) -> re.Pattern[str]:
+    return re.compile(re.escape(github_user) + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z')
+
+
+REPO_FULL = _repo_pattern(GITHUB_USER)
 PROJECT = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
 SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 SHA = re.compile(r'[0-9a-f]{40}\Z')
@@ -208,8 +215,8 @@ def check_field(name: str, spec: Field, value, ctx: dict):
             raise Invalid('format', name + ' has an invalid format.')
         return value
     if k == 'repo':
-        if not isinstance(value, str) or not REPO_FULL.fullmatch(value):
-            raise Invalid('repo', name + ' must be j3w1/<name>.')
+        if not isinstance(value, str) or not _repo_pattern(GITHUB_USER).fullmatch(value):
+            raise Invalid('repo', f'{name} must be {GITHUB_USER}/<name>.')
         return value
     if k == 'project':
         if not isinstance(value, str) or not PROJECT.fullmatch(value) or value not in ctx.get('projects', ()):
@@ -1448,7 +1455,7 @@ def _work_capabilities():
         'kind': Field('choice', required=False, choices=('new-task', 'change', 'question', 'maintenance', 'project-less')),
         'references': Field('list', required=False, min=0, max=8,
             pattern=re.compile(r'(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}|T[1-9][0-9]*(?:\.[1-9][0-9]*)?'
-                               r'|https://github\.com/j3w1/[A-Za-z0-9._-]+/(?:issues|pull)/[1-9][0-9]*)\Z')),
+                               r'|https://github\.com/' + re.escape(GITHUB_USER) + r'/[A-Za-z0-9._-]+/(?:issues|pull)/[1-9][0-9]*)\Z')),
         'condition': Field('line', required=False, max=700),
         'urgency': Field('choice', required=False, choices=('normal', 'urgent')),
     }
