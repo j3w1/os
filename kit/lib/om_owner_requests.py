@@ -26,6 +26,7 @@ import om_admin_store as st
 import om_settings
 from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE
 from om_redact import credential_literals
+from om_shared_fmt import display_tz, zone_suffix
 
 
 def _owner_name() -> str:
@@ -1768,16 +1769,16 @@ def recommendation(row):
     return index, ' '.join(label.split())
 
 
-#: Asia/Shanghai, which has no daylight saving time: the zone j3w1 reads times in.
-CHINA = datetime.timezone(datetime.timedelta(hours=8))
+CHINA = display_tz()
 
 
 # Display words for a confirm card (om_decisions): here beside `recommendation`, because the relay renders
 # cards and imports only this module. They read root's row and decide nothing.
 def expiry_words(row):
-    """`Expires 19:02` in China time; the weekday is added when that is another day than the card's own."""
-    made = datetime.datetime.fromtimestamp(row['created_at'], CHINA)
-    ends = datetime.datetime.fromtimestamp(row['expires_at'], CHINA)
+    """Add the weekday when the expiry falls on a different local day than creation."""
+    tz = display_tz()
+    made = datetime.datetime.fromtimestamp(row['created_at'], tz)
+    ends = datetime.datetime.fromtimestamp(row['expires_at'], tz)
     day = '' if ends.date() == made.date() else ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[ends.weekday()] + ' '
     return 'Expires ' + day + '%02d:%02d.' % (ends.hour, ends.minute)
 
@@ -6015,10 +6016,10 @@ class Service:
         if not missing_card_receipt(row, observed_at) or not active(row):
             return row
         # The card can settle before Orca accepts the notice, so report the observed state and time.
-        observed_time = datetime.datetime.fromtimestamp(observed_at, CHINA).strftime('%H:%M')
+        observed_time = datetime.datetime.fromtimestamp(observed_at, display_tz()).strftime('%H:%M')
         detail = card_failure_detail(row['card']).removeprefix('Not delivered. ')
         body = (f'Telegram card {ident} / {row["reference"]} revision {row["revision"]}. '
-                f'Not delivered. No confirmed Telegram delivery at {observed_time} China time. {detail} '
+                f'Not delivered. No confirmed Telegram delivery at {observed_time}{zone_suffix()}. {detail} '
                 'If the card has been answered, closed or replaced since then, no action is needed. '
                 f'Otherwise, check whether {_owner_name()} received it. If it did not arrive and is still needed, use a new revision.')
         try:

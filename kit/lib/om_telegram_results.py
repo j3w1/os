@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import om_admin_store as st
 import om_settings
+from om_shared_fmt import MONTHS, display_tz, zone_suffix
 from om_owner_requests import (
     Refused, check_owner_wording, check_post_format, markdown_to_owner_html, owner_text_style_warnings,
     owner_wording_fixes, plain_owner_html_fix, post_format_fixes,
@@ -1324,7 +1325,7 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
         # The old alias could format its body for the lead before falling back to the Director.
         legacy_body = body_text
     subject = 'CE owner handover' + (f' (tg:{update_id})' if update_id is not None else '')
-    mailbox_body = f'{full_body}\nTelegram sent {mailbox_time} China time.' if mailbox_time else None
+    mailbox_body = f'{full_body}\nTelegram sent {mailbox_time}{zone_suffix()}.' if mailbox_time else None
     if prior_attempt:
         if selection is not None:
             prior_run = selection['run']
@@ -1756,12 +1757,10 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
         mailbox_time = None
         if (action == 'prefix' and is_default_delivery and not is_bot_reply and not fds
                 and req.get('media') is None and retry_request == source_request):
-            from om_shared_fmt import CHINA, MONTHS
-
             stamp = req['ingress']['message'].get('date')
             if type(stamp) is int and stamp > 0:
                 try:
-                    sent = dt.datetime.fromtimestamp(stamp, CHINA)
+                    sent = dt.datetime.fromtimestamp(stamp, display_tz())
                 except (ValueError, OverflowError, OSError):
                     pass
                 else:
