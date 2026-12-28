@@ -1,6 +1,6 @@
 # Log in to the provider accounts
 
-Every login runs in a direct owner SSH shell on the development host as `j3w1`, one provider at a time:
+Every login runs in a direct owner SSH shell on the development host as the configured owner user, one provider at a time:
 finish one, leave its screen, then start the next. `omctl agents status` must not show a worker
 or an Orca descendant. Device codes are approved on a **registered owner workstation**; no local browser, loopback callback or
 token on the command line is ever used, and no login silently switches to API billing.
@@ -60,7 +60,7 @@ codex login status
 vercel whoami --json --non-interactive
 ```
 
-- **GitHub** must answer as `j3w1`. The login also runs `gh auth setup-git --hostname github.com`,
+- **GitHub** must answer as the configured GitHub account (`github_user`). The login also runs `gh auth setup-git --hostname github.com`,
   so Git uses the GitHub CLI's credentials. A right identity with a missing helper is
   `POLICY_DENIED`; `heal apply` then reruns only `setup-git`, which changes no token. `GH_TOKEN`,
   then `GITHUB_TOKEN`, override the stored login; the check names the winner without its value. Use
@@ -158,7 +158,7 @@ account. `GEMINI_API_KEY` is usage-billed and is never substituted silently.
 
 OM Hermes signs in to Codex inside its own account with
 `omctl host hermes chat -- auth add openai-codex` ([HERMES.md](HERMES.md#set-it-up)). It never
-reads `j3w1`'s login and allows no other provider or API key. As `j3w1` the check cannot see
+reads the owner's login and allows no other provider or API key. As the configured owner user the check cannot see
 `/home/om-hermes`, so the row is `NOT_TESTED`; `sudo omctl host hermes status` shows whether
 the credential is present.
 
