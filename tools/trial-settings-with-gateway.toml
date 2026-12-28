@@ -1,0 +1,62 @@
+# Agreed second-owner trial settings (Variant B: with gateway; invented RFC 5737/2606 values only).
+owner_name = "alex"
+linux_user = "alex"
+home = "/home/alex"
+machine_name = "anvil"
+time_zone = "Europe/Berlin"
+locale = "en_US.UTF-8"
+keyboard = "us"
+domain = "north.test"
+web_address = "ui.north.test"
+github_user = "alex-dev"
+projects = []
+workstations = ["desk-a", "desk-b"]
+dev_vcpu = 24
+dev_lan = "192.0.2.20"
+esxi_lan = "192.0.2.10"
+public_ipv4 = "198.51.100.20"
+
+[tailscale]
+login = "alex@north.test"
+
+[preview]
+address = "previews.north.test"
+
+[gateway]
+enabled = true
+host = "gate-1"
+lan = "192.0.2.21"
+ssh_user = ""
+ssh_host_key = ""
+
+[telegram]
+enabled = false
+owner_id = ""
+digest_job = ""
+previous_digest_job = ""
+
+[phone]
+enabled = false
+
+[om_browser]
+enabled = true
+
+[backups]
+enabled = false
+repo = ""
+branch = "main"
+age_recipient = ""
+
+[passwords]
+enabled = false
+environment = "prod"
+
+[secrets]
+main_project = "vault-north"
+
+[accounts]
+doctl_context = "north-ops"
+
+[disk]
+home_device = ""
+swap = false

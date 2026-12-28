@@ -34,10 +34,12 @@ import om_browser_preserve as P
 import om_hermes_paths as hp
 import om_hermes_preserve as pr
 import om_manage
+import om_core
 from om_browser_ui import settings as ui_settings
 import test_hermes_preserve as hermes_tests
 from omctl import model
 
+STATE_REPO = f'{om_core.GITHUB_USER}/private-state'
 AGE = all(shutil.which(t) for t in ('age', 'age-keygen', 'zstd'))
 #: The real checks and systemd-creds calls, kept before any test patches the seams.
 WORKER_WRITABLE = P.worker_writable
@@ -172,7 +174,7 @@ class Machine:
         self.bin = r / 'bin'
         self.bin.mkdir()
         self.paths = {L: dict(HOME=self.home, DATA=self.home / '.local/share/om-browser',
-                              PROFILE=self.home / '.local/share/om-browser/profiles/j3w1',
+                              PROFILE=self.home / '.local/share/om-browser/profiles' / om_core.OWNER,
                               SESSION=self.home / '.local/share/om-browser/session',
                               STATE=self.home / '.local/state/om-browser', DOWNLOADS=self.home / 'Downloads/om-browser',
                               DBUS_DAEMON=self.bin / 'dbus-daemon', KEYRING_DAEMON=self.bin / 'gnome-keyring-daemon',
@@ -212,7 +214,7 @@ class Machine:
         e(patch.object(ui_settings, 'PATH', self.root / 'etc/om/browser-ui.json'))
         e(patch.object(ui_settings, 'OWNER_UID', os.getuid()))
         e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
-            {'state_repo': 'j3w1/private-state', **self.settings}, age_recipient=self.recipient or ''))))
+            {'state_repo': STATE_REPO, **self.settings}, age_recipient=self.recipient or ''))))
         e(patch.object(om_manage, 'confirm', side_effect=lambda message, phrase: self.events.append(('confirm', phrase))))
         real_popen, real_run = subprocess.Popen, subprocess.run
 
@@ -256,13 +258,13 @@ class Machine:
         """A CE profile that ran Chromium 154, its session with a login keyring, and the credential."""
         p = L.PROFILE
         p.mkdir(parents=True)
-        files = {'Local State': json.dumps({'profile': {'info_cache': {'Default': {'name': 'j3w1'}}}}),
+        files = {'Local State': json.dumps({'profile': {'info_cache': {'Default': {'name': om_core.OWNER}}}}),
                  'Last Version': '154.0.8037.97', 'Default/Cookies': COOKIE, 'Default/Preferences': '{}',
                  'Default/Sessions/Session_1': 'tabs', 'Default/Cache/Cache_Data/data_0': 'http cache',
                  'Default/Local Storage/leveldb/LOCK': '', '.org.chromium.Chromium.x1': 'half',
                  'Crashpad/pending/a.dmp': 'dump'}
         if marker:
-            files[L.MARKER] = json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': 'j3w1'})
+            files[L.MARKER] = json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': om_core.OWNER})
         for rel, text in files.items():
             (p / rel).parent.mkdir(parents=True, exist_ok=True)
             (p / rel).write_text(text)
@@ -292,7 +294,7 @@ class Machine:
         return d
 
     def workstation_probe(self, backup, identity, recipient) -> pathlib.Path:
-        """What Export-BrowserRestore.ps1 does on laptop-1: decrypt with the owner's identity, re-encrypt
+        """What Export-BrowserRestore.ps1 does on the workstation: decrypt with the owner's identity, re-encrypt
         at once to the transport recipient (here in memory), and write the file to copy back."""
         plain = subprocess.run(['age', '-d', '-i', str(identity), str(backup)], capture_output=True, check=True).stdout
         out = self.home / ('browser-import-' + os.urandom(3).hex() + '.age')
@@ -379,7 +381,6 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.m.events, [], 'every refusal comes before anything is stopped or read')
 
     def test_worker_writable_folders_come_from_the_registry_and_the_host_convention(self):
-        import om_core
         cfg = {'repos': ['os'], 'writable_profiles': ['.config/gh']}
         with patch.object(om_core, 'config', return_value=cfg):
             for rel, expected in (('worktrees/os/x.age', True), ('dev/os/x.age', True),
@@ -534,7 +535,7 @@ class BackupTests(unittest.TestCase):
         m = json.loads(members['manifest.json'])
         self.assertEqual((m['kind'], m['schema'], m['om_version'], m['chromium_last_version'], m['profile_name'],
                           m['keyrings'], m['keyring_secret']),
-                         (P.KIND, 1, '4.4.0', '154.0.8037.97', 'j3w1', ['login.keyring'], True))
+                         (P.KIND, 1, '4.4.0', '154.0.8037.97', om_core.OWNER, ['login.keyring'], True))
         files = [n for n, data in members.items() if data is not None and n.split('/')[0] in P.TOPS]
         self.assertEqual(m['files'], len(files))
         self.assertEqual(m['bytes'], sum(len(members[n]) for n in files))
@@ -599,7 +600,7 @@ class RestoreTests(unittest.TestCase):
                      'om-browser-tls-renew.service', 'om-browser-tls-renew.timer'):
             self.assertIn(name, P.STOP_ALL.split(), 'restore guidance must prevent socket/timer reactivation')
 
-    """Backup with the owner's recipient; the laptop-1 step re-encrypts to the transport key; import here."""
+    """Backup with the owner's recipient; the workstation step re-encrypts to the transport key; import here."""
 
     def setUp(self):
         self.m = Machine().__enter__()
@@ -983,7 +984,14 @@ class RepositoryTests(hermes_tests.ApplyCase):
     beside a real OM Hermes preservation on main."""
 
     def setUp(self):
-        super().setUp()
+        # ApplyCase supplies its own repository literal before Machine can supply our settings.
+        validate = hp.validate_settings
+
+        def browser_settings(data, repos=None):
+            return validate(dict(data, state_repo=STATE_REPO), repos)
+
+        with patch.object(hp, 'validate_settings', browser_settings):
+            super().setUp()
         import om_hermes_update as upd
         self.m = Machine().__enter__()
         self.addCleanup(self.m.__exit__, None, None, None)
@@ -996,6 +1004,10 @@ class RepositoryTests(hermes_tests.ApplyCase):
         e(patch.object(hp, 'DEPLOY_KEY', deploy))
         e(patch.object(pr, 'private', return_value=True))
         e(patch.object(upd, 'management', return_value=contextlib.nullcontext()))
+
+    def apply(self):
+        repo = self.settings['state_repo']
+        return pr.apply(self.settings, {'remote_head': pr.remote_head(repo, 'main')})
 
     def publish(self, *extra):
         return run_main('backup', *extra, 'apply')
@@ -1042,7 +1054,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
     def test_the_plan_names_the_branch_and_the_cost_and_changes_nothing(self):
         code, out = run_main('backup')
         self.assertEqual(code, 0)
-        for words in ('to j3w1/private-state, branch om-browser', 'a new branch', '(private)',
+        for words in (f'to {STATE_REPO}, branch om-browser', 'a new branch', '(private)',
                       'main, OM Hermes\'s branch, is never touched', 'GitHub meters LFS storage and bandwidth',
                       'unknown until the first backup apply', 'stopped gracefully for the copy'):
             self.assertIn(words, out)
@@ -1294,8 +1306,9 @@ class ExportScriptTests(unittest.TestCase):
     script = (support.ROOT / 'machines/windows/Export-BrowserRestore.ps1').read_text()
 
     def test_printed_export_command_names_the_configured_repository(self):
-        command = next(line for line in P.export_steps(repo='j3w1/restore-fixture').splitlines() if 'pwsh -NoProfile' in line)
-        self.assertIn('-Repository j3w1/restore-fixture', command)
+        repo = f'{om_core.GITHUB_USER}/restore-fixture'
+        command = next(line for line in P.export_steps(repo=repo).splitlines() if 'pwsh -NoProfile' in line)
+        self.assertIn(f'-Repository {repo}', command)
         for option in ('-Recipient ', '-Identity ', '-Out ', '-Apply'):
             self.assertIn(option, command)
 

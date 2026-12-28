@@ -13,7 +13,6 @@ import base64
 import contextlib
 import gzip
 import hashlib
-import hashlib
 import json
 import logging
 import os
@@ -34,6 +33,8 @@ from unittest.mock import Mock, patch
 
 import support  # noqa: F401  (kit/lib on the path)
 from support import ROOT
+import importlib.util
+import om_core
 import om_ws
 import om_browser_ui
 from om_browser_ui import rfb, server, settings as ui_settings, web
@@ -42,6 +43,26 @@ import zlib
 from om_browser_ctl.control import Control, Session
 from om_browser_ctl.facade import UiFacade
 from om_browser_ctl.peers import Principal
+
+GATEWAY = om_core.EDGE_HOST or 'test-gateway'
+
+
+def setUpModule():
+    """Exercise both kit machines even when the deployment has no gateway."""
+    gateway = dict(om_core._DEPLOY['gateway'], enabled=True, host=GATEWAY, lan=om_core.EDGE_LAN or '192.0.2.21')
+    unittest.enterModuleContext(patch.object(om_core, '_DEPLOY', dict(om_core._DEPLOY, gateway=gateway)))
+    unittest.enterModuleContext(patch.object(om_core, 'EDGE_HOST', GATEWAY))
+    unittest.enterModuleContext(patch.object(om_core, 'EDGE_LAN', gateway['lan']))
+    unittest.enterModuleContext(patch.object(om_core, 'HOSTS', dict(om_core.HOSTS, edge=GATEWAY)))
+    # Compute the import-time lists with the real settings module without replacing
+    # Source and Invalid, which the server and other tests already imported.
+    spec = ui_settings.__spec__
+    configured = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(configured)
+    for module in (ui_settings, server):
+        unittest.enterModuleContext(patch.multiple(
+            module, KIT_PEERS=configured.KIT_PEERS, KIT_MACHINES=configured.KIT_MACHINES))
+
 
 LOGIN = 'owner@example.com'
 HOST = 'dev.example.ts.net'
@@ -55,7 +76,7 @@ PEER = '100.64.0.3'
 OWNER_NODE = {'name': 'owners-phone.tail0000.ts.net.', 'hostname': "Owner's phone", 'tags': [], 'login': LOGIN}
 SETTINGS = {'schema_version': 1, 'owner_login': LOGIN, 'origin': ORIGIN, 'port': 443, 'frame_ancestors': [],
             'self_addresses': ['100.64.0.10', 'fd7a:115c:a1e0::1', '127.0.0.1', '::1'],
-            'refused_peers': {'ce-edge': ['100.64.0.16']}}
+            'refused_peers': {GATEWAY: ['100.64.0.16']}}
 SERVER_INIT = struct.pack('>HH', 1024, 768) + bytes(16) + struct.pack('>I', 4) + b'ce47'
 UI = ROOT / 'kit' / 'browser' / 'ui'
 #: The Passwords page's ids (om_pm_store's forms), a proposal's old password and its nonce (which never reaches a page).
@@ -666,7 +687,7 @@ class OneFrameTests(unittest.TestCase):
     """#526 slice 2: every page has the one frame: the switch with this place marked and back to this place."""
 
     def render(self, name, instance, **kw):
-        main = dict(SETTINGS, names=['dev.example.com'])
+        main = dict(SETTINGS, names=[om_core.VIEWER_NAME])
         app = server.App(SimpleNamespace(), main, instance=instance)
         return app.assets.page(name, 'fixture-csrf', LOGIN, instance=instance, **kw).decode()
 
@@ -810,7 +831,7 @@ class OneFrameHttpTests(Harness):
             self.assertNotIn(b'id="om-board"', body, path)
 
     async def test_main_agents_serves_the_agent_map(self):
-        main_cfg = dict(SETTINGS, names=['dev.example.com'])
+        main_cfg = dict(SETTINGS, names=[om_core.VIEWER_NAME])
         main_app = server.App(self.facade, main_cfg, instance=instances.MAIN)
         writer = SimpleNamespace(write=Mock(), drain=AsyncMock())
         req = web.Request('GET', '/agents', {}, b'')
@@ -820,15 +841,15 @@ class OneFrameHttpTests(Harness):
         self.assertNotIn(b'id="om-board"', writer.write.call_args.args[0])
     async def test_main_viewer_probe_moves_to_browser(self):
         nonce = 'a' * 32
-        main_cfg = dict(SETTINGS, names=['dev.example.com'])
+        main_cfg = dict(SETTINGS, names=[om_core.VIEWER_NAME])
         main_app = server.App(self.facade, main_cfg, transport='proxy', instance=instances.MAIN)
         with patch.object(server, 'tailscale_addresses', return_value={'100.64.0.10': 'this machine'}):
             for app, cfg, host, target, expected_proof in (
-                    (main_app, main_cfg, 'dev.example.com', '/browser', nonce + ':main'),
-                    (main_app, main_cfg, 'dev.example.com', '/', None)):
+                    (main_app, main_cfg, om_core.VIEWER_NAME, '/browser', nonce + ':main'),
+                    (main_app, main_cfg, om_core.VIEWER_NAME, '/', None)):
                 with self.subTest(instance=app.instance.name, target=target):
                     req = web.Request('GET', target, {'host': host, web.VIEWER_PROBE_HEADER: nonce}, b'')
-                    req.proxy = ui_settings.address('100.64.0.10'), 'dev.example.com'
+                    req.proxy = ui_settings.address('100.64.0.10'), om_core.VIEWER_NAME
                     with self.assertRaises(web.HTTPError) as caught:
                         await app.identity(req, cfg)
                     self.assertEqual(caught.exception.status, 403)
@@ -957,7 +978,7 @@ class ViewerSelfOriginTests(Harness):
         from test_browser_ui_proxy import NAME, proxy_frame
 
         source = '100.64.0.18'
-        self.fake_whois = lambda client: dict(OWNER_NODE, hostname='forge') if client == source else dict(OWNER_NODE)
+        self.fake_whois = lambda client: dict(OWNER_NODE, hostname=om_core.DEV_HOST) if client == source else dict(OWNER_NODE)
 
         async def request(path):
             if self.transport == 'serve':
@@ -1343,7 +1364,7 @@ class RefusalLogTests(Harness):
         request.proxy = ui_settings.address(PEER), HOST
 
         async def address_refresh_during_probe(*args):
-            app.started_addresses[PEER] = 'ce-edge'
+            app.started_addresses[PEER] = GATEWAY
             return {}
 
         with patch.object(asyncio, 'to_thread', address_refresh_during_probe):
@@ -3432,7 +3453,7 @@ VALUE_ANSWERS = ('/api/pm/value', '/api/pm/proposal')
 class PasswordsPageMatrixTests(Harness):
     """Every endpoint the Passwords page added passes the same checks the existing ones do: the session, X-OM-CSRF,
     the exact Origin for a POST, Sec-Fetch-Site, and the identity checks that refuse Orca and Hermes on dev (this
-    machine's addresses) and ce-edge; a refused request never reaches the facade."""
+    machine's addresses) and the gateway; a refused request never reaches the facade."""
 
     async def send(self, method, path, doc, **kw):
         if path == '/api/pm/import':
@@ -3454,7 +3475,7 @@ class PasswordsPageMatrixTests(Harness):
             'another login': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'login': 'intruder@example.com'},
             'Orca or Hermes on dev': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '100.64.0.10'},
             'loopback on dev': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '127.0.0.1'},
-            'ce-edge': {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '100.64.0.16'},
+            GATEWAY: {'cookie': cookie, 'csrf': csrf, 'origin': ORIGIN, 'forwarded_for': '100.64.0.16'},
         }
         post_only = {
             'no origin': {'cookie': cookie, 'csrf': csrf},
@@ -3474,7 +3495,7 @@ class PasswordsPageMatrixTests(Harness):
 
     async def test_a_node_whois_names_as_a_kit_machine_is_refused(self):
         cookie, csrf = await self.session()
-        self.fake_whois = lambda client: dict(OWNER_NODE, name='forge.tail0000.ts.net.', hostname='forge')
+        self.fake_whois = lambda client: dict(OWNER_NODE, name=f'{om_core.DEV_HOST}.tail0000.ts.net.', hostname=om_core.DEV_HOST)
         statuses = []
         for method, path, doc in NEW_ENDPOINTS:
             with self.subTest(path=path):
@@ -5192,7 +5213,7 @@ globalThis.window = {
   removeEventListener() {},
   confirm: () => true,
 };
-globalThis.location = { protocol: 'https:', host: 'dev.example.com', origin: 'https://dev.example.com', pathname: '/browser', search: '', hash: '' };
+globalThis.location = { protocol: 'https:', host: process.argv[2], origin: 'https://' + process.argv[2], pathname: '/browser', search: '', hash: '' };
 globalThis.history = { replaceState() {}, pushState() {} };
 globalThis.matchMedia = window.matchMedia;
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
@@ -5314,13 +5335,13 @@ console.log(JSON.stringify({
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_text(text)
             (root / 'static/viewer.js').write_text((UI / 'static' / 'viewer.js').read_text())
-            p = subprocess.run(['node', str(root / 'run.mjs')], capture_output=True, text=True,
+            p = subprocess.run(['node', str(root / 'run.mjs'), om_core.VIEWER_NAME], capture_output=True, text=True,
                                timeout=60, cwd=d, env={'PATH': os.environ.get('PATH', '/usr/bin'), 'HOME': d})
         self.assertEqual(p.returncode, 0, p.stderr[-2000:])
         out = json.loads(p.stdout.strip().splitlines()[-1])
         self.assertIsNone(out['failed'])
         self.assertEqual(out['vncState'], {
-            'url': 'wss://dev.example.com/ws/vnc',
+            'url': f'wss://{om_core.VIEWER_NAME}/ws/vnc',
             'scaleViewport': True, 'clipViewport': False, 'viewOnly': True, 'dragViewport': False,
         })
         self.assertTrue(out['presenceStarted'])

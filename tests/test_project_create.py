@@ -23,7 +23,7 @@ import om_project_create as pc
 REAL_ORCA_SYNC = pc.orca_sync    # Base stubs it; OrcaSyncTests exercises the real one with Orca's apply mocked
 import om_projects as projects
 
-ABSENT = "GraphQL: Could not resolve to a Repository with the name 'j3w1/{}'. (repository)"
+ABSENT = f"GraphQL: Could not resolve to a Repository with the name '{c.GITHUB_USER}/{{}}'. (repository)"
 TOKEN = 'ghp_' + 'A' * 36
 HEAD = 'a' * 40
 MUTATING = ('projects', 'init', 'commit', 'create', 'push', 'clone', 'delete', 'rm')
@@ -35,7 +35,7 @@ class FakeHost:
 
     def __init__(self, home, config, entry):
         self.home, self.config, self.entry = home, config, entry
-        self.login = 'j3w1'
+        self.login = c.GITHUB_USER
         self.identity = True
         self.sudo = True
         self.remote = {}          # name -> {'name', 'visibility', 'main'}
@@ -119,13 +119,13 @@ class FakeHost:
             self.expect(args[args.index('--source') + 1] == str(self.root(repo))
                         and args[args.index('--remote') + 1] == 'origin', args)
             self.remote[repo] = {'name': repo, 'visibility': (self.injected('visibility') or (0, vis))[1], 'main': None}
-            self.git[repo]['origin'] = 'https://github.com/j3w1/' + repo + '.git'
-            return 0, 'https://github.com/j3w1/' + repo
+            self.git[repo]['origin'] = f'https://github.com/{c.GITHUB_USER}/' + repo + '.git'
+            return 0, f'https://github.com/{c.GITHUB_USER}/' + repo
         if args[:3] == ['gh', 'repo', 'clone'] or args[:2] == ['git', 'clone']:
             if self.injected('clone'): return self.injected('clone')
             target = pathlib.Path(args[-1]); repo = target.name
             (target / '.git').mkdir(parents=True)
-            self.git[repo] = {'init': True, 'head': HEAD, 'origin': 'git@github.com:j3w1/' + repo + '.git'}
+            self.git[repo] = {'init': True, 'head': HEAD, 'origin': f'git@github.com:{c.GITHUB_USER}/' + repo + '.git'}
             return 0, ''
         if args[0] == 'git' and args[1] == '-C':
             return self.git_c(self._repo_of(args[2]), pathlib.Path(args[2]), args[3:])
@@ -230,7 +230,7 @@ class CreatePlanTests(Base):
                                        'status', 'activation_pending'})
         self.assertEqual((result['action'], result['repo'], result['visibility'], result['initialize']),
                          ('create', 'demo-radio', 'private', 'readme'))
-        self.assertEqual((result['remote'], result['path']), ('j3w1/demo-radio', str(self.home / 'dev/demo-radio')))
+        self.assertEqual((result['remote'], result['path']), (f'{c.GITHUB_USER}/demo-radio', str(self.home / 'dev/demo-radio')))
         self.assertEqual(result['status'], 'planned')
         self.assertTrue(result['activation_pending'])
         self.assertEqual([s['id'] for s in result['steps']], [s['id'] for s in pc.stages('create', 'readme')])
@@ -304,7 +304,7 @@ class AuthorityTests(Base):
 
     def test_github_signed_in_as_someone_else(self):
         self.host.login = 'someone-else'
-        self.both('github', 'someone-else, not j3w1')
+        self.both('github', f'someone-else, not {c.GITHUB_USER}')
 
     def test_github_unreachable_is_not_identity(self):
         self.host.fail['gh-user'] = (1, 'error connecting to api.github.com')
@@ -417,7 +417,7 @@ class CreateApplyTests(Base):
         self.assertEqual(self.host.remote['demo-radio']['main'], HEAD)
         self.assertTrue(result['activation_pending'])
         create = next(a for a in self.host.calls if a[:3] == ['gh', 'repo', 'create'])
-        self.assertEqual(create, ['gh', 'repo', 'create', 'j3w1/demo-radio', '--private', '--source',
+        self.assertEqual(create, ['gh', 'repo', 'create', f'{c.GITHUB_USER}/demo-radio', '--private', '--source',
                                   str(self.home / 'dev/demo-radio'), '--remote', 'origin'])
         self.assertNotIn('--push', create)
 
@@ -491,7 +491,7 @@ class PartialFailureTests(Base):
         detail = self.step(result, 'create-remote')['detail']
         self.assertNotIn(TOKEN, detail)
         self.assertIn('REDACTED', detail)
-        self.assertIn('gh repo view j3w1/demo-radio', detail)
+        self.assertIn(f'gh repo view {c.GITHUB_USER}/demo-radio', detail)
 
     def test_push_failure_keeps_remote_and_commit(self):
         result = self.failed_at('push', 'push', 'fatal: unable to access')
@@ -629,7 +629,7 @@ class ProgressRecordTests(Base):
         self.assertEqual(self.step(result, 'create-remote')['status'], 'failed')
         self.assertIn('may or may not have taken effect', detail)
         self.assertIn('nothing was undone', detail)
-        self.assertIn('gh repo view j3w1/demo-radio', detail)
+        self.assertIn(f'gh repo view {c.GITHUB_USER}/demo-radio', detail)
         self.assertEqual((self.step(result, 'push')['status'], self.step(result, 'verify')['status']),
                          ('not-run', 'not-run'))
         path, saved = self.only_record()
@@ -745,10 +745,10 @@ class CommandLineTests(Base):
             pc.main(['demo-radio', '--private'])
 
     def test_origin_matching_is_exact(self):
-        good = ('https://github.com/j3w1/x.git', 'https://github.com/j3w1/x', 'git@github.com:j3w1/x.git',
-                'ssh://git@github.com/j3w1/x.git')
-        bad = ('https://github.com/j3w1/xy.git', 'https://github.com/other/x.git', 'https://evil.example/j3w1/x.git',
-               'https://github.com/j3w1/x.git.evil', 'file:///tmp/x')
+        good = (f'https://github.com/{c.GITHUB_USER}/x.git', f'https://github.com/{c.GITHUB_USER}/x', f'git@github.com:{c.GITHUB_USER}/x.git',
+                f'ssh://git@github.com/{c.GITHUB_USER}/x.git')
+        bad = (f'https://github.com/{c.GITHUB_USER}/xy.git', 'https://github.com/other/x.git', f'https://evil.example/{c.GITHUB_USER}/x.git',
+               f'https://github.com/{c.GITHUB_USER}/x.git.evil', 'file:///tmp/x')
         for url in good: self.assertTrue(pc.origin_matches(url, 'x'), url)
         for url in bad: self.assertFalse(pc.origin_matches(url, 'x'), url)
 
@@ -795,7 +795,7 @@ class OrcaSyncTests(Base):
         self.assertTrue(line.startswith('Orca: `omctl host orca repos apply` is owed ('), line)
         with patch.object(os, 'geteuid', return_value=0), \
                 patch.object(om_orca, 'repos_apply', side_effect=AssertionError('never as root')):
-            self.assertIn('is owed (run it as j3w1', REAL_ORCA_SYNC('demo-tagging-app'))
+            self.assertIn(f'is owed (run it as {c.OWNER}', REAL_ORCA_SYNC('demo-tagging-app'))
 
 
 class CloneTests(Base):
@@ -815,7 +815,7 @@ class CloneTests(Base):
         result = pc.execute('clone', 'demo-tagging-app')
         self.assertEqual(result['status'], 'complete', result)
         self.assertEqual(self.host.verbs(), ['register', 'clone'])
-        self.assertIn(['gh', 'repo', 'clone', 'j3w1/demo-tagging-app', str(self.home / 'dev/demo-tagging-app')],
+        self.assertIn(['gh', 'repo', 'clone', f'{c.GITHUB_USER}/demo-tagging-app', str(self.home / 'dev/demo-tagging-app')],
                       self.host.calls)
         self.assertTrue(result['activation_pending'])
 
@@ -874,7 +874,7 @@ class CloneTests(Base):
         with patch.object(c, 'capture', side_effect=wiki):
             result = pc.execute('clone', 'demo-tagging-app.wiki')
         self.assertEqual((result['status'], result['visibility']), ('complete', 'private'), result)
-        self.assertIn(['git', 'clone', '--quiet', 'https://github.com/j3w1/demo-tagging-app.wiki.git',
+        self.assertIn(['git', 'clone', '--quiet', f'https://github.com/{c.GITHUB_USER}/demo-tagging-app.wiki.git',
                        str(self.home / 'dev/demo-tagging-app.wiki')], self.host.calls)
 
     def test_legacy_clone_entry_delegates(self):

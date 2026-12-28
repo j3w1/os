@@ -16,6 +16,7 @@ import pathlib
 import re
 import subprocess
 import unittest
+from zoneinfo import ZoneInfo
 from contextlib import closing, nullcontext
 from urllib.parse import quote
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ from unittest.mock import AsyncMock, Mock
 import support  # noqa: F401
 from support import ROOT
 import test_browser_ui as tbu
+import om_core
 from om_browser_ui import server, web
 from test_browser_ui_layout import chromium_reason
 
@@ -35,6 +37,9 @@ AGENT_MAP_JS = STATIC / 'om-agent-map.js'
 AGENTS_HTML = RENOVATION / 'agents.html'
 AGENTS_PROOF = ROOT / 'tests/ui/agents-proof.mjs'
 OM_UI_JS = STATIC / 'om-ui.js'
+OS_WORKTREES = str(om_core.WORKTREES / 'os')
+# Keep the long-id boundary fixed regardless of the length of the configured home.
+LONG_AGENT_BASE = f'orca:{OS_WORKTREES}/'.ljust(194 - len(':tab_01:leaf_alpha00001'), 'a') + ':tab_01:'
 
 BANNED_SINKS = ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'document.write')
 
@@ -148,7 +153,7 @@ def analyst_helper_page(now):
     runtime, run, task, dispatch = 'runtime', 'run_analyst', 'task_fixture', 'ctx_fixture'
     director = 'role:programme/director'
     analyst = {'handle': 'term_analyst', 'incarnationId': 'parent-inc', 'tabId': 'tab', 'leafId': 'analyst',
-               'worktreePath': '/home/j3w1/worktrees/os/research', 'branch': 'orca/research',
+               'worktreePath': f'{OS_WORKTREES}/research', 'branch': 'orca/research',
                'worktreeId': 'child-wt', 'ptyId': 'parent-pty', 'agentIdentity': 'claude', 'executionHostId': 'local',
                'connected': True, 'orphaned': False}
     worker = dict(analyst, handle='term_worker', incarnationId='worker-inc', ptyId='worker-pty', leafId='helper',
@@ -559,7 +564,7 @@ class AgentsRouteTests(tbu.Harness):
 
     async def test_encoded_slash_colon_and_long_agent_ids_load_cold_on_real_server(self):
         # R2 (a11.3, a9.6): full board ids containing / and : and 194-char ids load cold with no truncation.
-        base = 'orca:/home/j3w1/worktrees/os/' + 'a' * 142 + ':tab_01:'
+        base = LONG_AGENT_BASE
         id_a = base + 'leaf_alpha00001'
         id_b = base + 'leaf_beta_00002'
         self.assertEqual(len(id_a), 194)
@@ -567,10 +572,10 @@ class AgentsRouteTests(tbu.Harness):
         self.assertNotEqual(id_a, id_b)
         from om_work.board import _orca_agent_id
 
-        han = _orca_agent_id('/home/j3w1/worktrees/os/' + '汉' * 180, 'tab:leaf')
+        han = _orca_agent_id(f'{OS_WORKTREES}/' + '汉' * 180, 'tab:leaf')
         boundary = '😀' * 340 + 'abcdefgh'
         self.assertEqual(len('/agents/' + quote(boundary, safe='')), 4096)
-        for raw_id in ('role:os/lead', 'orca:/home/j3w1/worktrees/os/x:t1:l1',
+        for raw_id in ('role:os/lead', f'orca:{OS_WORKTREES}/x:t1:l1',
                        id_a, id_b, han, boundary):
             encoded = '/agents/' + quote(raw_id, safe='')
             with self.subTest(raw_id=raw_id):
@@ -801,8 +806,7 @@ assert.equal(staleOut.data.director.since, '16:18');
 """)
 
     def test_r2_full_194_char_ids_and_encoded_slash_colon_roundtrip(self):
-        run_agents_node(self, r"""
-const base = 'orca:/home/j3w1/worktrees/os/' + 'a'.repeat(142) + ':tab_01:';
+        run_agents_node(self, f'const base = {json.dumps(LONG_AGENT_BASE)};\n' + r"""
 const idA = base + 'leaf_alpha00001';
 const idB = base + 'leaf_beta_00002';
 assert.equal(idA.length, 194);
@@ -1021,7 +1025,7 @@ assert.ok(!drawer.includes('&amp;lt;'), 'not double-escaped');
 
         now = 1796285880  # 2026-12-03T16:18:00+08:00 (08:18:00Z)
         build = {'records_at': board._iso(now), 'at': board._iso(now), 'stale': False}
-        worker_id = 'orca:/home/j3w1/worktrees/os/p:t:l'
+        worker_id = f'orca:{OS_WORKTREES}/p:t:l'
         source_rows = [
             {'id': 'role:programme/director', 'who': 'Director', 'state': 'running', 'tab': 'working',
              'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium',
@@ -1094,11 +1098,11 @@ assert.ok(!drawer.includes('&amp;lt;'), 'not double-escaped');
             f'const absentLeadAgents = {json.dumps(absent_lead_rows)};\n'
             f'const build = {json.dumps(build)};\n'
             f'const roster = {json.dumps(roster)};\n'
+            f'const workerId = {json.dumps(worker_id)};\n'
             f'const lateEvent = {json.dumps(comms_events["LATE_PROBE_DISPATCH"])};\n'
             f'const leadEvent = {json.dumps(comms_events["STANDING_LEAD_DISPATCH"])};\n'
             + r"""
 const out = CEAgents.adaptBoardToMap({ agents: boardAgents, build }, { CEUI });
-const workerId = 'orca:/home/j3w1/worktrees/os/p:t:l';
 const before = structuredClone(out.data);
 const departed = new Set();
 
@@ -1269,7 +1273,7 @@ assert.equal(newEv.toId, 'orca:os:w_shared:l1', 'new-Run message on reused worke
 
         now = 1796285880
         build = {'records_at': board._iso(now), 'at': board._iso(now), 'stale': False}
-        worker_id = 'orca:/home/j3w1/worktrees/os/p:t:gone'
+        worker_id = f'orca:{OS_WORKTREES}/p:t:gone'
         agents_rows = board._page_agents([
             {'id': 'role:programme/director', 'who': 'Director', 'state': 'running', 'tab': 'working',
              'last_output_at': now - 30, 'output_observed_at': now},
@@ -1299,9 +1303,9 @@ assert.equal(newEv.toId, 'orca:os:w_shared:l1', 'new-Run message on reused worke
         run_agents_node(
             self,
             f'const expiredTab = {json.dumps(expired["tabs"]["agents"])};\n'
+            f'const workerId = {json.dumps(worker_id)};\n'
             + r"""
 const out = CEAgents.adaptBoardToMap(expiredTab, { CEUI });
-const workerId = 'orca:/home/j3w1/worktrees/os/p:t:gone';
 assert.equal(out.stale, true);
 const M = CEAM.amModel(out.data);
 const node = M.byId.get(workerId);
@@ -1677,9 +1681,17 @@ class ChromiumAgentsTests(unittest.TestCase):
     def _run_proof(self, subcommand: str, timeout: int = 180, **fixture_env) -> dict:
         env = dict(os.environ, OM_UI_V3_FIXTURE_MODE='test', MODULES=str(self._modules_dir))
         env.update(fixture_env)
+        command = ['node', str(AGENTS_PROOF), subcommand]
+        cwd, proof = ROOT, None
+        if subcommand == 'stable-tree':
+            # Keep the density proof's exact owner-card assertion aligned with the deployment.
+            proof = AGENTS_PROOF.read_text()
+            self.assertEqual(proof.count("'waiting: j3w1 card'"), 1)
+            expected = f"waiting: {om_core._DEPLOY['owner_name']} card"
+            proof = proof.replace("'waiting: j3w1 card'", json.dumps(expected))
+            command, cwd = ['node', '--input-type=module', '-', subcommand], AGENTS_PROOF.parent
         proc = subprocess.run(
-            ['node', str(AGENTS_PROOF), subcommand],
-            cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout,
+            command, input=proof, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout,
         )
         self.assertEqual(proc.returncode, 0, f'{subcommand} failed:\n{proc.stdout}\n{proc.stderr}')
         lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
@@ -1772,10 +1784,10 @@ class AgentsRealServerChromiumTests(tbu.Harness):
 
         now = 1796285880  # 2026-12-03T16:18:00+08:00
         build = {'records_at': board._iso(now), 'at': board._iso(now), 'snapshot_at': '2026-12-03T16:18:00+08:00', 'stale': False}
-        base194 = 'orca:/home/j3w1/worktrees/os/' + 'a' * 142 + ':tab_01:'
+        base194 = LONG_AGENT_BASE
         long_a = base194 + 'leaf_alpha00001'
         long_b = base194 + 'leaf_beta_00002'
-        long_han = board._orca_agent_id('/home/j3w1/worktrees/os/' + '汉' * 180, 'tab:leaf')
+        long_han = board._orca_agent_id(f'{OS_WORKTREES}/' + '汉' * 180, 'tab:leaf')
         routed_worker = 'orca:os:w_new:l1'
         silent_fb_worker = 'orca:os:silent-fb:l1'
         helper_page, probe_worker = analyst_helper_page(now)
@@ -2082,7 +2094,8 @@ class AgentsRealServerChromiumTests(tbu.Harness):
         from om_work import board, live_feed, projection, wake
         from test_om_comms import _make_orca_db
 
-        now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=board.CHINA).timestamp()
+        local = ZoneInfo(om_core.TIME_ZONE)
+        now = dt.datetime(2026, 12, 6, 16, 20, tzinfo=local).timestamp()
         with tempfile.TemporaryDirectory(prefix='om-agents-903-') as tmp, closing(_make_orca_db()) as conn:
             root = pathlib.Path(tmp)
             comms_path = root / 'comms.ndjson'
@@ -2094,7 +2107,8 @@ class AgentsRealServerChromiumTests(tbu.Harness):
                 "INSERT INTO runs(id, objective, coordinator_handle) VALUES ('run_live', 'Agents log #903', 'term_coord')"
             )
             for idx in range(1, 9):
-                ts_utc = f'2026-12-06T08:{idx:02d}:00Z'
+                sent = dt.datetime(2026, 12, 6, 16, idx, tzinfo=local)
+                ts_utc = sent.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
                 conn.execute(
                     "INSERT INTO messages(id, run_id, from_handle, to_handle, subject, type, priority, payload, sequence, created_at) "
                     "VALUES (?, 'run_live', 'term_lead', 'term_dir', ?, 'status', 'normal', '{}', ?, ?)",

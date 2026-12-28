@@ -20,20 +20,21 @@ import om_core
 import om_browser_instances as instances
 from om_browser_ui import settings as ui_settings
 
-ORIGIN = 'https://forge.tail0000.ts.net'
+ORIGIN = f'https://{om_core.DEV_HOST}.tail0000.ts.net'
+VIEWER = om_core._DEPLOY['web_address']
 
 
 def settings_doc(**changes):
     doc = {'schema_version': 1, 'owner_login': 'owner@example.com', 'origin': ORIGIN, 'port': 443,
            'frame_ancestors': [], 'self_addresses': ['100.64.0.10', '127.0.0.1', '::1'],
-           'refused_peers': {'ce-edge': ['100.64.0.16']}}
+           'refused_peers': {name: ['100.64.0.16'] for name in ui_settings.KIT_PEERS}}
     doc.update(changes)
     return doc
 
 
 class NamesSettingsTests(unittest.TestCase):
     def test_retired_names_are_not_viewer_settings_or_certificate_slots(self):
-        for retired in ('browser.dev.example.com',):
+        for retired in (f'browser.{om_core.PREVIEW_DOMAIN}',):
             with self.subTest(retired=retired):
                 with self.assertRaises(ui_settings.Invalid):
                     ui_settings.checked(settings_doc(names=[retired]))
@@ -48,8 +49,8 @@ class NamesSettingsTests(unittest.TestCase):
     def test_the_uis_copy_of_the_private_name_is_om_cores(self):
         self.assertEqual(ui_settings.PRIVATE_NAMES[:1], (om_core.VIEWER_NAME,))
         self.assertEqual(ui_settings.PRIVATE_NAMES, om_core.VIEWER_NAMES)
-        self.assertEqual(om_core.VIEWER_NAME, 'dev.example.com')
-        self.assertEqual(om_core.VIEWER_NAMES, ('dev.example.com',))
+        self.assertEqual(om_core.VIEWER_NAME, VIEWER)
+        self.assertEqual(om_core.VIEWER_NAMES, (VIEWER,))
 
     def test_private_name_cannot_select_another_port_or_arbitrary_origin(self):
         source = settings_doc(origin=ORIGIN + ':8443', port=8443, names=[om_core.VIEWER_NAME])
@@ -64,7 +65,8 @@ class NamesSettingsTests(unittest.TestCase):
         for name in om_core.VIEWER_NAMES:
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'reserved'):
                 om_core.preview_hostname(name)
-        self.assertEqual(om_core.preview_hostname('fixture.dev.example.com'), 'fixture.dev.example.com')
+        fixture = f'fixture.{om_core.PREVIEW_DOMAIN}'
+        self.assertEqual(om_core.preview_hostname(fixture), fixture)
 
     def test_a_file_without_names_stays_valid_and_serves_only_its_origin(self):
         doc = ui_settings.checked(settings_doc())
@@ -74,15 +76,15 @@ class NamesSettingsTests(unittest.TestCase):
 
     def test_the_private_name_is_its_own_origin_on_the_origins_port(self):
         doc = ui_settings.checked(settings_doc(names=[om_core.VIEWER_NAME]))
-        self.assertEqual(ui_settings.origins(doc), ['https://dev.example.com'])
+        self.assertEqual(ui_settings.origins(doc), [f'https://{VIEWER}'])
         moved = ui_settings.checked(settings_doc(origin=ORIGIN + ':8443', port=8443, names=[om_core.VIEWER_NAME]))
-        self.assertEqual(ui_settings.origins(moved), ['https://dev.example.com:8443'])
+        self.assertEqual(ui_settings.origins(moved), [f'https://{VIEWER}:8443'])
         self.assertEqual(ui_settings.origins(ui_settings.checked(settings_doc(names=[]))), [ORIGIN])
         self.assertEqual(ui_settings.origins(ui_settings.checked(settings_doc(origin=None))), [])
 
     def test_names_refuses_anything_but_the_one_private_name(self):
-        for bad in (['example.dev.example.com'], [om_core.VIEWER_NAME, om_core.VIEWER_NAME], om_core.VIEWER_NAME,
-                    [om_core.VIEWER_NAME.upper()], [None], ['forge.tail0000.ts.net']):
+        for bad in ([f'example.{om_core.PREVIEW_DOMAIN}'], [om_core.VIEWER_NAME, om_core.VIEWER_NAME], om_core.VIEWER_NAME,
+                    [om_core.VIEWER_NAME.upper()], [None], [f'{om_core.DEV_HOST}.tail0000.ts.net']):
             with self.subTest(bad=bad), self.assertRaises(ui_settings.Invalid):
                 ui_settings.checked(settings_doc(names=bad))
         with self.assertRaises(ui_settings.Invalid):
@@ -197,7 +199,7 @@ class CertificateStoreTests(unittest.TestCase):
         self.assertEqual(certs.current('dev', root=self.root)['version'], current.name)
         self.assertEqual((current / certs.CHAIN).read_text(), chain)
         self.assertEqual((current / certs.KEY).read_text(), key)
-        for name in ('public.example', '../dev', 'dev.example.com/../../dev'):
+        for name in ('public.example', '../dev', f'{VIEWER}/../../dev'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 certs.name_label(name)
         for path in (self.root, self.root / 'dev', current):

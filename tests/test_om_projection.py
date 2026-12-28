@@ -14,8 +14,11 @@ import types
 import unittest
 from contextlib import ExitStack
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 import support  # noqa: F401
+import om_settings
+from om_core import GITHUB_USER, HOME, OWNER as LINUX_USER, PREVIEW_DOMAIN, TIME_ZONE
 from om_work import projection as proj
 from om_browser_ui import server as ui_server
 
@@ -360,7 +363,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                     ([], set(), False),
                     ([objective], {'os#183'}, False),
                     ([replace(pending, objective='issue-2051')], set(), True),
-                    ([replace(pending, objective='damaged', repository='j3w1--os', problem='log_damaged')],
+                    ([replace(pending, objective='damaged', repository=f'{GITHUB_USER.lower()}--os', problem='log_damaged')],
                      {'os#183', 'os#205'}, True),
                 ):
                     with self.subTest(live=live):
@@ -371,7 +374,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                         updated_rows = by_id(updated['work'])
                         self.assertEqual({row['id'] for row in updated['work'] if row.get('pod_objective')}, expected)
                         self.assertEqual(updated_rows['os#205']['url'],
-                                         'https://github.com/j3w1/os/issues/205')
+                                         f'https://github.com/{GITHUB_USER}/os/issues/205')
                         self.assertEqual(updated_rows['os#205']['stage'], 'paused')
                         self.assertIs(updated['build'][0]['pod_inventory_observed'], True)
                         self.assertEqual(any(gap.startswith('Pod: ') for gap in updated['build'][0]['gaps']), missing)
@@ -1531,7 +1534,7 @@ class PublishFingerprintAndCacheTests(unittest.TestCase):
                         'parts': [{'kind': 'command', 'where': 'on dev', 'text': 'omctl version'}],
                         'expect': '', 'from': 'director', 'by': 'Director',
                         'created': ob._iso(snapshot_at - 600),
-                        'status': 'done', 'closed': ob._iso(snapshot_at - 300), 'closed_by': 'j3w1',
+                        'status': 'done', 'closed': ob._iso(snapshot_at - 300), 'closed_by': om_settings.core_snapshot()['owner_name'],
                         'note': 'Verified ok',
                     },
                 ]), None),
@@ -2499,10 +2502,9 @@ class ServerDirectReadTests(unittest.TestCase):
 
     def test_r9_refresh_drop_folder_tmpfiles_and_controller_sandbox(self):
         root = pathlib.Path(__file__).resolve().parent.parent
-        import om_settings
         tmpfiles = om_settings.render_unit_template((root / 'kit/templates/om-admin.tmpfiles').read_text())
-        self.assertIn('d /run/om-admin/om 0750 root j3w1 -', tmpfiles)
-        self.assertIn('d /run/om-admin/om-refresh 0770 root j3w1 -', tmpfiles)
+        self.assertIn(f'd /run/om-admin/om 0750 root {LINUX_USER} -', tmpfiles)
+        self.assertIn(f'd /run/om-admin/om-refresh 0770 root {LINUX_USER} -', tmpfiles)
         controller = (root / 'kit/templates/om-browser-controller.service').read_text()
         self.assertIn('ProtectSystem=strict', controller)
         self.assertIn('ReadWritePaths=@I_RUNTIME@ -/run/om-admin/om-refresh', controller)
@@ -3571,10 +3573,10 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
             objectives = pod.pod_objectives_home(env={}, home=home)
-            namespace = objectives / pod.key('j3w1/fixture')
+            namespace = objectives / pod.key(f'{GITHUB_USER}/fixture')
             namespace.mkdir(parents=True)
 
-            def record(objective, slug, number, title=None, repo='j3w1/fixture'):
+            def record(objective, slug, number, title=None, repo=f'{GITHUB_USER}/fixture'):
                 source = {'kind': 'issue', 'repository': repo, 'number': number}
                 if title is not None:
                     source['title'] = title
@@ -3593,7 +3595,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             record('issue-987', 'shared-task', 987, 'Fourth task')
             record('issue-988', 'shared-task', 988, 'Fifth task')
             record('issue-983', 'number-only', 983)
-            record('issue-984', 'wrong-repo', 984, 'Wrong repository', repo='j3w1/elsewhere')
+            record('issue-984', 'wrong-repo', 984, 'Wrong repository', repo=f'{GITHUB_USER}/elsewhere')
             rows = [{'worktree': f'fixture/{slug}', 'usd': 8.60} for slug in
                     ('old-task', 'number-only', 'shared-task', 'wrong-repo', 'issue-985')]
             _label_historical_usage_worktrees(rows, {}, objectives, home=home, owner_uid=os.getuid())
@@ -3638,7 +3640,7 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
 
         now = 1_795_764_600.0
         repo = 'os'
-        remote = f'{c.OWNER}/{repo}'
+        remote = f'{c.GITHUB_USER}/{repo}'
         cases = (
             ('chat-reselect-886', 886, [('issue-886-live', 886), ('issue-886-pane', 886)]),
             ('inbox-691', 691, [('issue-691-binding', 691)]),
@@ -4991,7 +4993,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             pod_dir = base / '.local/state/pod'
             for i in range(225):
                 (pod_dir / f'{i:04x}_legacy').mkdir(parents=True)
-            obj_dir = pod_dir / 'objectives/j3w1--os'
+            obj_dir = pod_dir / f'objectives/{GITHUB_USER.lower()}--os'
             obj_dir.mkdir(parents=True)
             obj_log = obj_dir / 'om-hot-rebuild-590-33.jsonl'
             obj_log.write_text('{"event":"opened","objective":"om-hot-rebuild-590-33"}\n', encoding='utf-8')
@@ -5254,7 +5256,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             store = st.Store(base / 'admin', base / 'anchor')
             store.init()
             pod_dir = base / 'pod'
-            obj_repo = pod_dir / 'objectives/j3w1--os'
+            obj_repo = pod_dir / f'objectives/{GITHUB_USER.lower()}--os'
             obj_repo.mkdir(parents=True)
             (obj_repo / 'obj1.jsonl').write_text('{"event":"opened"}\n', encoding='utf-8')
             pod_cfg = base / 'pod.yaml'
@@ -5387,8 +5389,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             )
             self.assertIn('pod-objectives:truncated', inc_files)
 
-            (pod_dir / 'objectives/j3w1--second-repo').mkdir()
-            (pod_dir / 'objectives/j3w1--third-repo').mkdir()
+            (pod_dir / f'objectives/{GITHUB_USER.lower()}--second-repo').mkdir()
+            (pod_dir / f'objectives/{GITHUB_USER.lower()}--third-repo').mkdir()
             _toks, _q, inc_repos = proj._input_fingerprint_parts(
                 store, pod_dir=pod_dir, monitor_dir=mon_dir, pod_config=pod_cfg,
                 orca_db=orca_db, roster_path=roster_path, pod_max_repos=2,
@@ -5564,7 +5566,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                   patch.object(proj, '_default_build', side_effect=fake_build),
                   patch.object(om_st, 'refresh', return_value={'status': 'generated', 'at': int(now[0])})):
                 # Initial wake + mid-build event arriving while build #1 is in flight
-                obj_log = base / '.local/state/pod/objectives/j3w1--os/race.jsonl'
+                obj_log = base / f'.local/state/pod/objectives/{GITHUB_USER.lower()}--os/race.jsonl'
                 obj_log.parent.mkdir(parents=True, exist_ok=True)
                 obj_log.write_text('{"event":"opened"}\n', encoding='utf-8')
                 wake.request_wake(wake_path, reason='initial')
@@ -5775,13 +5777,13 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             now = [1_790_000_000.0]
 
             open_issues = [{
-                'number': 590, 'title': 'Hot rebuild', 'url': 'https://github.com/j3w1/os/issues/590',
-                'repository': {'nameWithOwner': 'j3w1/os'}, 'labels': [],
+                'number': 590, 'title': 'Hot rebuild', 'url': f'https://github.com/{GITHUB_USER}/os/issues/590',
+                'repository': {'nameWithOwner': f'{GITHUB_USER}/os'}, 'labels': [],
                 'createdAt': '2026-11-20T00:00:00Z', 'updatedAt': '2026-11-27T00:00:00Z', 'why': 'Speed',
             }]
             closed_issues = [{
-                'number': 513, 'title': 'Retired role', 'url': 'https://github.com/j3w1/os/issues/513',
-                'repository': {'nameWithOwner': 'j3w1/os'},
+                'number': 513, 'title': 'Retired role', 'url': f'https://github.com/{GITHUB_USER}/os/issues/513',
+                'repository': {'nameWithOwner': f'{GITHUB_USER}/os'},
                 'createdAt': '2026-11-20T00:00:00Z', 'updatedAt': '2026-11-26T00:00:00Z',
                 'closedAt': '2026-11-26T12:00:00Z', 'why': '',
             }]
@@ -6002,8 +6004,8 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 'updated_at': now[0] - 400.0,
                 'github': {'status': 'ok', 'observed_at': now[0] - 400.0, 'attempted_at': now[0] - 400.0,
                            'error': None, 'rows': [{'number': 1, 'title': 'old-issue',
-                                                    'url': 'https://github.com/j3w1/os/issues/1',
-                                                    'repository': {'nameWithOwner': 'j3w1/os'},
+                                                    'url': f'https://github.com/{GITHUB_USER}/os/issues/1',
+                                                    'repository': {'nameWithOwner': f'{GITHUB_USER}/os'},
                                                     'labels': [], 'createdAt': '2026-11-20T00:00:00Z',
                                                     'updatedAt': '2026-11-20T00:00:00Z', 'why': ''}]},
                 'closed': {'status': 'ok', 'observed_at': now[0] - 400.0, 'attempted_at': now[0] - 400.0,
@@ -6104,7 +6106,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 self.assertEqual(doc_merged['sleeping_work']['total'], 2)
 
                 # Mid-hot-rebuild event is NOT lost because om.json is stamped with the pre-build fingerprint!
-                obj_log = base / '.local/state/pod/objectives/j3w1--os/race.jsonl'
+                obj_log = base / f'.local/state/pod/objectives/{GITHUB_USER.lower()}--os/race.jsonl'
                 obj_log.parent.mkdir(parents=True, exist_ok=True)
                 obj_log.write_text('{"event":"opened"}\n', encoding='utf-8')
                 now[0] += 5.0
@@ -6382,7 +6384,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
             ops_dir.mkdir(exist_ok=True)
             pod_dir = base / 'pod'
             obj_dir = pod_dir / 'objectives'
-            repo_dir = obj_dir / 'j3w1--os'
+            repo_dir = obj_dir / f'{GITHUB_USER.lower()}--os'
             repo_dir.mkdir(parents=True)
             pub_path = base / 'om/om.json'
             mon_dir = base / 'monitor'
@@ -7678,7 +7680,7 @@ class HotRebuildAndConcurrencyTests(unittest.TestCase):
                 run_id='run_1', task_id='task_1', dispatch_id='ctx_1', runtime_epoch='rt-1',
                 assignee_handle='term_1', worker_terminal_handle='term_1',
                 pane_key='tab-1:leaf-1', process_incarnation='pty-1:inc-1',
-                worktree_id='wt-1::/home/j3w1/worktrees/os/wt-1',
+                worktree_id=f'wt-1::{HOME}/worktrees/os/wt-1',
             )
 
             def write_comp(*, at_ts: float, producer=prod_a, full_verified: bool = True,
@@ -7924,7 +7926,7 @@ class SeatAbsencePublishedReadbackTests(unittest.TestCase):
                 records.change(rec['role'], rec['project'], lambda r, src=rec: r.update(src), create=rec)
             stored_roles = records.rows()
 
-            unrecorded_wt = '/home/j3w1/worktrees/theme/unrecorded-tab'
+            unrecorded_wt = f'{HOME}/worktrees/theme/unrecorded-tab'
             dir_pane = {
                 'handle': director['terminal'], 'incarnationId': director['incarnation'], 'ptyId': 'pty-dir',
                 'tabId': 't-dir', 'leafId': 'l-dir', 'worktreePath': director['worktree'],
@@ -9122,7 +9124,7 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
                 'id': ident,
                 'project': 'os',
                 'type': 'ephemeral',
-                'hostname': f'{ident}.dev.example.com',
+                'hostname': f'{ident}.{PREVIEW_DOMAIN}',
                 'port': 20050,
                 'access': 'public',
                 'ttl_minutes': 60,
@@ -9342,7 +9344,7 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
             reg.mkdir()
             (reg / 'alpha.json').write_text(json.dumps({
                 'id': 'alpha', 'project': 'os', 'type': 'ephemeral',
-                'hostname': 'alpha.dev.example.com', 'port': 20050, 'access': 'public',
+                'hostname': f'alpha.{PREVIEW_DOMAIN}', 'port': 20050, 'access': 'public',
                 'ttl_minutes': 60,
                 'expires_at': dt.datetime.fromtimestamp(now + 1800, dt.timezone.utc).isoformat(),
             }), encoding='utf-8')
@@ -9600,6 +9602,11 @@ class ResidentAgentsProjectionRegressionTests(unittest.TestCase):
                         self.assertIsNone(pool.get('forecast'))
 
 
+def _log_time(minute):
+    event = datetime.datetime(2026, 12, 6, 8, minute, tzinfo=datetime.timezone.utc)
+    return event.astimezone(ZoneInfo(TIME_ZONE)).strftime('%H:%M')
+
+
 class AgentsLogProjectionTests(unittest.TestCase):
     """#903: real comms ring -> projection publish/readback, stale omission, and no fingerprint churn."""
 
@@ -9610,7 +9617,7 @@ class AgentsLogProjectionTests(unittest.TestCase):
         from om_work import board as ob
         from om_work import live_feed
 
-        t_now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=proj.CHINA).timestamp()
+        t_now = dt.datetime(2026, 12, 6, 8, 20, tzinfo=dt.timezone.utc).timestamp()
         with tempfile.TemporaryDirectory(prefix='om-proj-log-') as tmp:
             root = pathlib.Path(tmp)
             publish_path = root / 'om.json'
@@ -9666,7 +9673,7 @@ class AgentsLogProjectionTests(unittest.TestCase):
             self.assertFalse(fresh['tabs']['agents']['build']['stale'])
             self.assertEqual(
                 fresh['tabs']['agents'].get('log'),
-                [['16:15', 'role:os/lead', 'status', '↑', 'retained hello', 'msg_p1', 1]],
+                [[_log_time(15), 'role:os/lead', 'status', '↑', 'retained hello', 'msg_p1', 1]],
             )
 
             expired = proj.read_published(publish_path, now=t_now + proj.MAX_AGE_S + 30.0)
@@ -9683,7 +9690,7 @@ class AgentsLogProjectionTests(unittest.TestCase):
         from om_work import board as ob
         from om_work import live_feed, wake
 
-        t_now = dt.datetime(2026, 12, 6, 16, 20, 0, tzinfo=proj.CHINA).timestamp()
+        t_now = dt.datetime(2026, 12, 6, 8, 20, tzinfo=dt.timezone.utc).timestamp()
         with tempfile.TemporaryDirectory(prefix='om-proj-comp-') as tmp:
             root = pathlib.Path(tmp)
             publish_path = root / 'om.json'
@@ -9796,8 +9803,8 @@ class AgentsLogProjectionTests(unittest.TestCase):
             self.assertEqual(
                 unavailable_comp['tabs']['agents'].get('log'),
                 [
-                    ['16:14', 'orca:os:w_pod', 'status', '↑', 'pod anchored update', 'msg_pod', 2],
-                    ['16:13', 'role:os/lead', 'status', '↑', 'lead still proved', 'msg_lead', 1],
+                    [_log_time(14), 'orca:os:w_pod', 'status', '↑', 'pod anchored update', 'msg_pod', 2],
+                    [_log_time(13), 'role:os/lead', 'status', '↑', 'lead still proved', 'msg_lead', 1],
                 ],
             )
 
@@ -9815,8 +9822,8 @@ class AgentsLogProjectionTests(unittest.TestCase):
             self.assertEqual(
                 without_comp['tabs']['agents'].get('log'),
                 [
-                    ['16:14', 'orca:os:w_pod', 'status', '↑', 'pod anchored update', 'msg_pod', 2],
-                    ['16:13', 'role:os/lead', 'status', '↑', 'lead still proved', 'msg_lead', 1],
+                    [_log_time(14), 'orca:os:w_pod', 'status', '↑', 'pod anchored update', 'msg_pod', 2],
+                    [_log_time(13), 'role:os/lead', 'status', '↑', 'lead still proved', 'msg_lead', 1],
                 ],
             )
 
@@ -10222,13 +10229,13 @@ class IdleAndFolderModelProjectionTests(unittest.TestCase):
         from om_work import board
 
         coord = {
-            'node': 'orca:/home/j3w1/worktrees/os/issue-1017:t0:l0',
+            'node': f'orca:{HOME}/worktrees/os/issue-1017:t0:l0',
             'role': 'coordinator', 'status': 'working', 'state': 'working',
             'connected': 'yes', 'handle': 'term_coord_1017', 'run': 'run_1017',
             'project': 'os', 'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium',
         }
         worker_codex = {
-            'node': 'orca:/home/j3w1/worktrees/os/issue-1017:t1:l1',
+            'node': f'orca:{HOME}/worktrees/os/issue-1017:t1:l1',
             'role': 'builder', 'assigned_role': 'builder', 'status': 'idle', 'state': 'done', 'connected': 'yes',
             'handle': 'term_worker_1017', 'project': 'os',
             'agent': 'codex', 'kind': 'codex', 'model': '', 'effort': '', 'model_source': 'no launch observed',

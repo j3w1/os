@@ -18,6 +18,7 @@ import unittest
 
 import support  # noqa: F401
 import om_browser_instances as I
+import om_core
 
 class TemplateIsolationTests(unittest.TestCase):
     def test_main_controller_cannot_connect_to_admission(self):
@@ -123,6 +124,20 @@ class TemplateIsolationTests(unittest.TestCase):
                     old = "# Anyone may connect: the owner's sessions and Orca (j3w1),"
                     self.assertEqual(expected.count(old), 1)
                     expected = expected.replace(old, "# Anyone may connect: the owner's sessions and Orca,", 1)
+                if name == 'om-browser-tls-renew.timer':
+                    # os#2 c1: comment-only gateway rewording (approved by OS lead, msg_3f740cbc893f).
+                    old = "# Away from ce-edge's wildcard renewal at 04:00;"
+                    self.assertEqual(expected.count(old), 1)
+                    expected = expected.replace(old, "# Away from the gateway's wildcard renewal at 04:00;", 1)
+                # Only the deployment fields in the historic bytes vary. The complete rendered
+                # document, including every confinement directive, must still match.
+                display = om_core._DEPLOY['owner_name']
+                expected = (expected.replace('/home/j3w1', str(om_core.HOME))
+                            .replace('User=j3w1\n', f'User={om_core.OWNER}\n')
+                            .replace('Group=j3w1\n', f'Group={om_core.OWNER}\n')
+                            .replace('0700 j3w1 j3w1 -', f'0700 {om_core.OWNER} {om_core.OWNER} -')
+                            .replace('on the j3w1 profile', f'on the {display} profile')
+                            .replace("nothing else of j3w1's", f"nothing else of {display}'s"))
                 self.assertEqual(I.render((templates / name).read_text(), I.MAIN).encode(), expected.encode())
 
     def test_main_templates_are_staged(self):
@@ -145,7 +160,7 @@ class AdmissionIsolationTests(unittest.TestCase):
         import om_context
         import om_peer
         from om_browser_ctl import peers
-        uids = {'j3w1': 1000, 'om-hermes': 999, 'om-telegram': 998, 'root': 0}
+        uids = {om_core.OWNER: 1000, 'om-hermes': 999, 'om-telegram': 998, 'root': 0}
         for instance in (I.MAIN,):
             cgroup = '0::/om.slice/' + instance.slice + '/' + instance.unit() + '/child'
             facts = {'uids': [1000] * 4, 'no_new_privileges': 1, 'cgroup': cgroup}
@@ -162,10 +177,10 @@ class AdmissionIsolationTests(unittest.TestCase):
         facts = {'uids': [1000] * 4, 'no_new_privileges': 1,
                  'cgroup': '0::/om.slice/om-browser.slice/om-browser.service'}
         with patch.object(om_peer, 'proc_facts', return_value=facts.copy()):
-            self.assertEqual(peers.Facts({'j3w1': 1000}, instance=I.MAIN)(123, 1000)['principal'], 'native_host')
+            self.assertEqual(peers.Facts({om_core.OWNER: 1000}, instance=I.MAIN)(123, 1000)['principal'], 'native_host')
         with patch.object(om_peer, 'proc_facts', return_value=dict(facts, no_new_privileges=0)):
             with self.assertRaises(om_peer.Refusal):
-                peers.Facts({'j3w1': 1000})(123, 1000)
+                peers.Facts({om_core.OWNER: 1000})(123, 1000)
 
     def test_vault_label_helpers_are_anchored_and_certificate_windows_are_main_only(self):
         import om_pm_api as api
@@ -242,7 +257,8 @@ class RegistryTests(unittest.TestCase):
              str(m.downloads), m.mcp_name, m.hermes_name, str(m.settings), str(m.ui_settings), str(m.policies),
              str(m.credential), m.context, m.controller_context, m.tls_port, m.cookie_suffix, m.argv),
             ('om-browser', 'om-browser.slice', 'om-browser', '/run/om-browser', '/run/om-browser-api', ':47',
-             '/home/j3w1/.local/share/om-browser', '/home/j3w1/.local/state/om-browser', '/home/j3w1/Downloads/om-browser',
+             f'{om_core.HOME}/.local/share/om-browser', f'{om_core.HOME}/.local/state/om-browser',
+             f'{om_core.HOME}/Downloads/om-browser',
              'om-browser', 'om-browser', '/etc/om/browser.json', '/etc/om/browser-ui.json',
              '/etc/om/browser-policies', '/etc/om/browser/keyring.cred', 'CE BROWSER',
              'CE BROWSER CONTROLLER', 443, '', ''))
@@ -609,7 +625,7 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
         dp = cap.dropin_text()
         self.assertIn('Requires=' + cap.MOUNT_UNIT + '\n', dp)
         self.assertIn('After=' + cap.MOUNT_UNIT + '\n', dp)
-        self.assertIn('RequiresMountsFor=/home/j3w1/Downloads/om-browser\n', dp)
+        self.assertIn(f'RequiresMountsFor={om_core.HOME}/Downloads/om-browser\n', dp)
 
     def test_stage_d_hold_blocks_release_apply(self):
         import om_hold
@@ -627,9 +643,9 @@ class StageDControllerSocketTemplateTests(unittest.TestCase):
         import stat
         import om_hold
         expected_conditions = (
-            'ConditionPathIsSymbolicLink=!/home/j3w1',
-            'ConditionPathIsSymbolicLink=!/home/j3w1/.local',
-            'ConditionPathIsSymbolicLink=!/home/j3w1/.local/state',
+            f'ConditionPathIsSymbolicLink=!{om_core.HOME}',
+            f'ConditionPathIsSymbolicLink=!{om_core.HOME}/.local',
+            f'ConditionPathIsSymbolicLink=!{om_core.HOME}/.local/state',
         )
         ctl_tpl = (support.ROOT / 'kit/templates/om-browser-controller.service').read_text()
         main_ctl = I.render(ctl_tpl, I.MAIN)

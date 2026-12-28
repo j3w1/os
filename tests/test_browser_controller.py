@@ -34,6 +34,7 @@ import support  # noqa: F401  (kit/lib on the path; owner guard)
 from support import ROOT
 from celive import requires_live
 
+import om_core
 import om_peer
 import om_browser_instances as instances
 from om_browser_ctl import Config, auth, control, desktop, engine, files, peers, policy, server, tools
@@ -472,7 +473,7 @@ def fast_engine():
 # ======================================================================================================
 
 class PrincipalTests(unittest.TestCase):
-    UIDS = {'j3w1': 1000, 'om-hermes': 961, 'om-telegram': 962, 'root': 0}
+    UIDS = {om_core.OWNER: 1000, 'om-hermes': 961, 'om-telegram': 962, 'root': 0}
 
     def kind(self, cgroup, nnp, uid, uids=None):
         return peers.principal_of({'uids': [uid] * 4, 'no_new_privileges': nnp, 'cgroup': cgroup}, uids or self.UIDS)
@@ -1615,7 +1616,7 @@ class SocketTests(unittest.TestCase):
             (proc / str(os.getpid()) / 'status').write_text('Name:\tpython3\nUid:\t{0}\t{0}\t{0}\t{0}\nNoNewPrivs:\t1\n'
                                                             .format(os.getuid()))
             (proc / str(os.getpid()) / 'cgroup').write_text('0::/om.slice/om-workloads.slice/orca-serve.service\n')
-            h.ctl._facts = peers.Facts({'j3w1': os.getuid(), 'om-hermes': None, 'om-telegram': None, 'root': 0}, proc)
+            h.ctl._facts = peers.Facts({om_core.OWNER: os.getuid(), 'om-hermes': None, 'om-telegram': None, 'root': 0}, proc)
             h.ctl.peer_factory = h.ctl._pin
             c = await h.client('anything')
             hello = await c.call({'v': 1, 'op': 'mcp.hello', 'client': {'name': 'x'}, 'hints': {'agent': 'owner, really'}})
@@ -1803,7 +1804,7 @@ class CdpTests(unittest.TestCase):
                 try:
                     a = await h.agent('orca_agent')
                     for suffix in ('/', '/browser'):
-                        url = 'https://dev.example.com' + suffix
+                        url = f'https://{om_core.VIEWER_NAME}' + suffix
                         for name, args in (
                             ('browser_navigate', {'url': url}),
                             ('browser_tabs', {'action': 'new', 'url': url}),
@@ -1814,21 +1815,21 @@ class CdpTests(unittest.TestCase):
                                 result = await a.tool(name, args)
                                 self.assertEqual(refusal(result), 'private_site')
                                 self.assertEqual(payload(result)['message'],
-                                                 'Owner-only pages on dev.example.com refuse agents with 403. '
+                                                 f'Owner-only pages on {om_core.VIEWER_NAME} refuse agents with 403. '
                                                  'That is a stop: report it, and do not look for another way in.')
                     self.assertFalse(any(call['params']['method'] == 'Target.createTarget'
                                          for call in h.calls('cdp.send')))
-                    self.assertFalse(any('dev.example.com' in call['arguments'].get('url', '')
+                    self.assertFalse(any(om_core.VIEWER_NAME in call['arguments'].get('url', '')
                                          for call in h.tool_calls()))
-                    for url in ('https://preview.dev.example.com/', 'https://example.com/',
-                                'https://site.test/dev.example.com'):
+                    for url in (f'https://preview.{om_core.VIEWER_NAME}/', f'https://pr-42.{om_core.PREVIEW_DOMAIN}/',
+                                f'https://{om_core.DOMAIN}/', f'https://site.test/{om_core.VIEWER_NAME}'):
                         self.assertFalse((await a.tool('browser_navigate', {'url': url})).get('isError'))
                     blocked = ('### Error\nError: browserBackend.callTool: net::ERR_BLOCKED_BY_ADMINISTRATOR '
                                'at https://site.test/redirect')
                     result = await a.tool('browser_navigate', {'url': 'https://site.test/redirect', 'fail_text': blocked})
                     self.assertTrue(result['isError'])
                     self.assertIn(blocked, result['content'][0]['text'])
-                    self.assertIn('Owner-only pages on dev.example.com refuse agents with 403. '
+                    self.assertIn(f'Owner-only pages on {om_core.VIEWER_NAME} refuse agents with 403. '
                                   'That is a stop: report it, and do not look for another way in.',
                                   result['content'][-1]['text'])
                     self.assertTrue(result['content'][-1]['text'].startswith(
@@ -1878,12 +1879,12 @@ class CdpTests(unittest.TestCase):
                 for method in ('Network.getAllCookies', 'Network.getCookies', 'Storage.getCookies'):
                     self.assertFalse((await a.tool('browser_cdp', {'target': 'browser', 'method': method})).get('isError'))
                 for method, params in (('Extensions.loadUnpacked', {'path': '/x'}),
-                                       ('Page.navigate', {'url': 'file:///home/j3w1/.local/share/om-browser'}),
+                                       ('Page.navigate', {'url': f'file://{om_core.HOME}/.local/share/om-browser'}),
                                        ('Target.createTarget', {'url': ' FILE:///missing-fixture-290'}),
                                        ('Page.navigate', {'url': 'fi\tle:///missing-fixture-290'}),
                                        ('Page.navigate', {'url': '\x01view-source:file:///missing-fixture-290'}),
                                        ('Page.navigate', {'url': 'view-source: file:///missing-fixture-290'}),
-                                       ('DOM.setFileInputFiles', {'files': ['/home/j3w1/dev/x/.env'], 'backendNodeId': 1}),
+                                       ('DOM.setFileInputFiles', {'files': [f'{om_core.HOME}/dev/x/.env'], 'backendNodeId': 1}),
                                        ('Input.dispatchDragEvent', {'type': 'drop', 'x': 1, 'y': 1,
                                                                     'data': {'items': [], 'files': ['/etc/passwd']}})):
                     with self.subTest(method):
@@ -2354,12 +2355,12 @@ class AuthTests(unittest.TestCase):
                 ctl = await h.start()
                 a = await h.agent('orca_agent')
                 session = next(s for s in ctl.sessions.values() if s.kind == 'mcp')
-                wait = await ctl.auth.register(kind='code', account='/dev/github/j3w1', task_label='review PR 12',
-                                               service_label='GitHub', account_label='j3w1', session=session,
+                wait = await ctl.auth.register(kind='code', account=f'/dev/github/{om_core.GITHUB_USER}', task_label='review PR 12',
+                                               service_label='GitHub', account_label=om_core.GITHUB_USER, session=session,
                                                target_id='T1', loader_id='L1', expires_in_s=300)
                 self.assertEqual(h.relay.requests[0], {'v': 1, 'op': 'auth.request', 'request_id': wait.request_id,
                                                        'kind': 'code', 'task_label': 'review PR 12', 'service_label': 'GitHub',
-                                                       'account_label': 'j3w1', 'expires_in_s': 300})
+                                                       'account_label': om_core.GITHUB_USER, 'expires_in_s': 300})
                 status = payload(await a.tool('browser_status'))
                 self.assertEqual(status['auth_waits'][0]['state'], 'pending')
                 relay = await h.client('relay')
@@ -3828,7 +3829,7 @@ class ProgramTests(unittest.TestCase):
 
     def test_the_controller_unit(self):
         u = unit('om-browser-controller.service')
-        for key, value in (('User', 'j3w1'), ('Group', 'j3w1'), ('SupplementaryGroups', 'om-browser om-browser-auth'),
+        for key, value in (('User', om_core.OWNER), ('Group', om_core.OWNER), ('SupplementaryGroups', 'om-browser om-browser-auth'),
                            ('Slice', 'om-browser.slice'), ('NoNewPrivileges', 'yes'), ('Type', 'notify'),
                            ('ProtectSystem', 'strict'), ('ProtectHome', 'tmpfs'), ('PrivateTmp', 'yes'),
                            ('PrivateNetwork', 'yes'), ('Restart', 'on-failure'), ('KillMode', 'mixed'),
@@ -3849,8 +3850,8 @@ class ProgramTests(unittest.TestCase):
             self.assertNotIn(absent, u)
         self.assertIn('/run/om-browser/X11:/tmp/.X11-unix', u['BindPaths'])
         binds = ' '.join(u['BindPaths'] + u['BindReadOnlyPaths'])
-        for path in ('/home/j3w1/.local/state/om-browser', '/home/j3w1/Downloads/om-browser', '/home/j3w1/dev',
-                     '/home/j3w1/worktrees', '/home/j3w1/.npm-global/om-browser-engine'):
+        for path in (f'{om_core.HOME}/.local/state/om-browser', f'{om_core.HOME}/Downloads/om-browser', f'{om_core.HOME}/dev',
+                     f'{om_core.HOME}/worktrees', f'{om_core.HOME}/.npm-global/om-browser-engine'):
             self.assertIn(path, binds)
         self.assertNotIn('.ssh', binds)
         self.assertNotIn('.local/share/om-browser', binds, 'the controller never touches the profile')
@@ -3859,7 +3860,7 @@ class ProgramTests(unittest.TestCase):
             self.assertIn(item, env)
         cfg = Config()
         self.assertEqual((cfg.display, str(cfg.xauthority), str(cfg.engine_modules)),
-                         (':47', '/run/om-browser/xauth', '/home/j3w1/.npm-global/om-browser-engine/current/node_modules'))
+                         (':47', '/run/om-browser/xauth', f'{om_core.HOME}/.npm-global/om-browser-engine/current/node_modules'))
         self.assertEqual(cfg.engine, ROOT / 'kit/browser/engine/engine.js')
         self.assertTrue(cfg.guide.is_file())
 
@@ -3869,10 +3870,11 @@ class ProgramTests(unittest.TestCase):
 
         import om_browser_instances as I
         raw = I.render((ROOT / 'kit/templates/om-browser-controller.service').read_text(), I.MAIN)
-        exact = 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports'
+        home = om_core.HOME
+        state_root = home / '.local/state'
+        reports_path = state_root / 'om/reports'
+        exact = f'BindReadOnlyPaths=-{reports_path}'
         self.assertEqual(raw.splitlines().count(exact), 1, 'exact single read-only reports bind line')
-        state_root = pathlib.PurePosixPath('/home/j3w1/.local/state')
-        reports_path = pathlib.PurePosixPath('/home/j3w1/.local/state/om/reports')
         path_directives = (
             'BindPaths', 'BindReadOnlyPaths', 'ReadWritePaths', 'ReadOnlyPaths',
             'ExecPaths', 'NoExecPaths', 'TemporaryFileSystem', 'StateDirectory',
@@ -3926,7 +3928,7 @@ class ProgramTests(unittest.TestCase):
                             if overlaps_state(source) or overlaps_state(dest):
                                 if source != dest or options:
                                     raise AssertionError(f'remapped or option-bearing state bind forbidden: {key}={token}')
-                                if key == 'BindReadOnlyPaths' and token == '-/home/j3w1/.local/state/om/reports' and source == reports_path:
+                                if key == 'BindReadOnlyPaths' and token == f'-{reports_path}' and source == reports_path:
                                     reports_seen += 1
                                 elif key == 'BindPaths' and source == inst_state:
                                     inst_state_seen += 1
@@ -3951,22 +3953,22 @@ class ProgramTests(unittest.TestCase):
         base_rendered = instances.render(raw, instances.MAIN)
         self.assertIn('\n[Install]\n', base_rendered)
         for bad_label, extra_line in (
-            ('ancestor-home', 'BindReadOnlyPaths=-/home/j3w1'),
-            ('ancestor-dot-local', 'BindReadOnlyPaths=-/home/j3w1/.local'),
-            ('ancestor-state-root', 'BindReadOnlyPaths=-/home/j3w1/.local/state'),
-            ('ancestor-om', 'BindReadOnlyPaths=-/home/j3w1/.local/state/om'),
-            ('ancestor-space-before-eq', 'BindReadOnlyPaths =-/home/j3w1/.local/state'),
-            ('ancestor-spaces-around-eq', 'BindReadOnlyPaths = -/home/j3w1/.local/state/om'),
-            ('ancestor-indent-tab-eq', '  BindReadOnlyPaths\t=\t-/home/j3w1/.local'),
-            ('ancestor-continuation', 'BindReadOnlyPaths = \\\n    -/home/j3w1/.local/state'),
-            ('sibling-state-dir', 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/other'),
-            ('remapped-reports-dest', 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports:/tmp/reports'),
-            ('remapped-source-to-state', 'BindPaths=/tmp/src:/home/j3w1/.local/state/om/reports'),
-            ('remapped-options', 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports:/home/j3w1/.local/state/om/reports:rbind'),
-            ('writable-reports', 'BindPaths=-/home/j3w1/.local/state/om/reports'),
-            ('other-state-on-main', 'BindPaths=-/home/j3w1/.local/state/other-records'),
-            ('readwrite-ancestor', 'ReadWritePaths=/home/j3w1/.local'),
-            ('readonly-ancestor', 'ReadOnlyPaths=/home/j3w1/.local/state'),
+            ('ancestor-home', f'BindReadOnlyPaths=-{home}'),
+            ('ancestor-dot-local', f'BindReadOnlyPaths=-{home}/.local'),
+            ('ancestor-state-root', f'BindReadOnlyPaths=-{state_root}'),
+            ('ancestor-om', f'BindReadOnlyPaths=-{state_root}/om'),
+            ('ancestor-space-before-eq', f'BindReadOnlyPaths =-{state_root}'),
+            ('ancestor-spaces-around-eq', f'BindReadOnlyPaths = -{state_root}/om'),
+            ('ancestor-indent-tab-eq', f'  BindReadOnlyPaths\t=\t-{home}/.local'),
+            ('ancestor-continuation', f'BindReadOnlyPaths = \\\n    -{home}/.local/state'),
+            ('sibling-state-dir', f'BindReadOnlyPaths=-{state_root}/om/other'),
+            ('remapped-reports-dest', f'BindReadOnlyPaths=-{reports_path}:/tmp/reports'),
+            ('remapped-source-to-state', f'BindPaths=/tmp/src:{reports_path}'),
+            ('remapped-options', f'BindReadOnlyPaths=-{reports_path}:{reports_path}:rbind'),
+            ('writable-reports', f'BindPaths=-{reports_path}'),
+            ('other-state-on-main', f'BindPaths=-{state_root}/other-records'),
+            ('readwrite-ancestor', f'ReadWritePaths={home}/.local'),
+            ('readonly-ancestor', f'ReadOnlyPaths={state_root}'),
         ):
             mutated = base_rendered.replace('\n[Install]\n', f'\n{extra_line}\n\n[Install]\n', 1)
             with self.subTest(rejected=bad_label), self.assertRaises(AssertionError):

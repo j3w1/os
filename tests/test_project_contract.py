@@ -214,7 +214,7 @@ class GuardTests(unittest.TestCase):
     def worktree_main(self, argv, findings):
         commands = []
         with patch.object(om_worktree, 'require_host'), patch('os.geteuid', return_value=1000), \
-             patch('pwd.getpwuid', return_value=type('U', (), {'pw_name': 'j3w1'})()), \
+             patch('pwd.getpwuid', return_value=type('U', (), {'pw_name': c.OWNER})()), \
              patch.object(om_worktree, 'config', return_value={'repos': ['demo']}), \
              patch.object(om_worktree, 'run', side_effect=lambda cmd, **k: commands.append(list(cmd))), \
              patch.object(om_worktree, 'capture', return_value=(0, '')), \

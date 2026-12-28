@@ -176,7 +176,7 @@ class TaskTests(unittest.TestCase):
     def test_review_cap_card_uses_open_findings_and_recommends_the_narrow_fix(self):
         status = {
             'objective': 'issue-82', 'state': 'open',
-            'source': 'j3w1/os#82 Retry guard on owner requests',
+            'source': f'{c.GITHUB_USER}/os#82 Retry guard on owner requests',
             'review_rounds': {'failed': 2, 'cap': 2, 'rescope_left': 0, 'auto_round_left': 0},
             'open_required_findings': ['a4.1 (basis: reproduced) kit/lib/fixture.py:31: An ordinary retry fails'],
             'assignment_records': [
@@ -227,7 +227,7 @@ class TaskTests(unittest.TestCase):
         for title, short in titles.items():
             with self.subTest(title=title):
                 card = self.review_cap({
-                    'objective': 'issue-583', 'state': 'open', 'source': f'j3w1/theme#583 {title}'.strip(),
+                    'objective': 'issue-583', 'state': 'open', 'source': f'{c.GITHUB_USER}/theme#583 {title}'.strip(),
                     'review_rounds': {'failed': 2, 'cap': 2, 'rescope_left': 0, 'auto_round_left': 0},
                     'open_required_findings': ['a4.1 (basis: reproduced) src/menu.js:31: The menu closes'],
                 }, '--recommend', '1')
@@ -239,7 +239,7 @@ class TaskTests(unittest.TestCase):
     def test_review_cap_card_reads_a_finding_id_as_basis_and_a_withheld_automatic_round(self):
         """Pod 0.23.78: a basis can name the earlier finding, and more than two open findings leave no automatic round."""
         status = {
-            'objective': 'issue-82', 'state': 'open', 'source': 'j3w1/os#82 Retry guard on owner requests',
+            'objective': 'issue-82', 'state': 'open', 'source': f'{c.GITHUB_USER}/os#82 Retry guard on owner requests',
             'review_rounds': {'failed': 2, 'cap': 2, 'rescope_left': 0, 'auto_round_left': 0},
             'open_required_findings': ['a3.1 (basis: a2.1) kit/lib/fixture.py:31: Still fails on retry'],
         }
@@ -256,7 +256,7 @@ class TaskTests(unittest.TestCase):
         status = {
             'objective': 'issue-732',
             'state': 'open',
-            'source': 'j3w1/os#732 demo live image send: browser hand and restore',
+            'source': f'{c.GITHUB_USER}/os#732 demo live image send: browser hand and restore',
             'review_rounds': {'failed': 2, 'cap': 2, 'rescope_left': 0, 'auto_round_left': 0},
             'open_required_findings': [
                 'a3.1 kit/lib/om_sample_demo.py:1459-1461,6345,7514 (broken live image send): '
@@ -363,18 +363,18 @@ class TaskTests(unittest.TestCase):
         status = {
             'objective': 'issue-82',
             'state': 'open',
-            'source': 'j3w1/os#82 Fixture review-cap objective',
+            'source': f'{c.GITHUB_USER}/os#82 Fixture review-cap objective',
             'review_rounds': {'failed': 2, 'cap': 2},
             'open_required_findings': ['a1.1 kit/a.py: Fix it', 'a2.1 kit/b.py: Fix it too'],
             'pending_decisions': [{
                 'kind': 'review_cap',
-                'failed_reviews': ['j3w1--os/issue-82#1', 'j3w1--os/issue-82#2'],
+                'failed_reviews': [f'{c.GITHUB_USER}--os/issue-82#1', f'{c.GITHUB_USER}--os/issue-82#2'],
             }],
         }
         card = self.review_cap(status, '--second-cap', '--afk-exclusions', 'none')
         self.assertEqual(card['pod_card'], {
             'objective': 'issue-82', 'kind': 'review-cap', 'excluded': [],
-            'failed_reviews': ['j3w1--os/issue-82#1', 'j3w1--os/issue-82#2'],
+            'failed_reviews': [f'{c.GITHUB_USER}--os/issue-82#1', f'{c.GITHUB_USER}--os/issue-82#2'],
         })
         for bad_failures in ([], ['dup', 'dup'], [' ']):
             bad_status = {**status, 'pending_decisions': [{'kind': 'review_cap', 'failed_reviews': bad_failures}]}
@@ -394,7 +394,7 @@ class TaskTests(unittest.TestCase):
         unbound_status = {
             'objective': 'issue-270-c1c',
             'state': 'open',
-            'source': 'j3w1/theme#270 C1c fixture',
+            'source': f'{c.GITHUB_USER}/theme#270 C1c fixture',
             'review_rounds': {'failed': 2, 'cap': 2, 'rescope_left': 1, 'auto_round_left': 1},
             'open_required_findings': ['a1.1 kit/a.py: Fix it', 'a2.1 kit/b.py: Fix it too'],
             'pending_decisions': [],
@@ -469,7 +469,7 @@ class TaskTests(unittest.TestCase):
             **no_pending,
             'pending_decisions': [{
                 'kind': 'review_cap',
-                'failed_reviews': ['j3w1--theme/issue-270-c1c#1', 'j3w1--theme/issue-270-c1c#2'],
+                'failed_reviews': [f'{c.GITHUB_USER}--theme/issue-270-c1c#1', f'{c.GITHUB_USER}--theme/issue-270-c1c#2'],
             }],
         }
         with tempfile.TemporaryDirectory() as tmp:
@@ -477,7 +477,7 @@ class TaskTests(unittest.TestCase):
             store = Store(root / 'admin', root / 'instance')
             store.root.mkdir()
             requests = q.Requests(store)
-            seat_worktree = '/home/j3w1/worktrees/theme/coordinator'
+            seat_worktree = f'{c.HOME}/worktrees/theme/coordinator'
             source = {
                 'kind': 'orca',
                 'observed': {'handle': 'term_coord', 'incarnationId': 'inc_coord', 'worktreePath': seat_worktree,
@@ -511,7 +511,7 @@ class TaskTests(unittest.TestCase):
             self.assertEqual(ok_payload['request']['pod_card'], {
                 'objective': 'issue-270-c1c', 'kind': 'review-cap', 'excluded': [],
                 'index': 0, 'option': 'Split and retry', 'action': 'split',
-                'failed_reviews': ['j3w1--theme/issue-270-c1c#1', 'j3w1--theme/issue-270-c1c#2'],
+                'failed_reviews': [f'{c.GITHUB_USER}--theme/issue-270-c1c#1', f'{c.GITHUB_USER}--theme/issue-270-c1c#2'],
             })
 
             park_out, park_err = io.StringIO(), io.StringIO()
@@ -542,7 +542,7 @@ class TaskTests(unittest.TestCase):
             'open_required_findings': ['a1.1 kit/a.py: Fix it', 'a2.1 kit/b.py: Fix it too'],
             'pending_decisions': [{
                 'kind': 'review_cap',
-                'failed_reviews': ['j3w1--theme/issue-270-c1c#1', 'j3w1--theme/issue-270-c1c#2'],
+                'failed_reviews': [f'{c.GITHUB_USER}--theme/issue-270-c1c#1', f'{c.GITHUB_USER}--theme/issue-270-c1c#2'],
             }],
         }
         def draft(*case, flags=('--afk-exclusions', 'none')):
@@ -706,7 +706,7 @@ class TaskTests(unittest.TestCase):
 
         # Review-cap cards also run through the send-time style check when a summary leaks paths or line ranges.
         status = {
-            'objective': 'issue-732', 'state': 'open', 'source': 'j3w1/os#732 demo live image send',
+            'objective': 'issue-732', 'state': 'open', 'source': f'{c.GITHUB_USER}/os#732 demo live image send',
             'review_rounds': {'failed': 2, 'cap': 2},
             'open_required_findings': ['a3.1 kit/lib/om_sample_demo.py:1459: Broken'],
         }
@@ -1456,7 +1456,7 @@ class TaskTests(unittest.TestCase):
         new = om_settings.render_unit_template((templates / 'om-owner-requests.socket').read_text())
         service = om_settings.render_unit_template((templates / 'om-gov-admission@.service').read_text())
         self.assertIn('SocketGroup=om-admin\n', old)
-        self.assertIn('SocketGroup=j3w1\n', new)
+        self.assertIn(f'SocketGroup={c.OWNER}\n', new)
         self.assertIn('PassCredentials=yes', new)
         self.assertIn('CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n', service)
         self.assertIn('PrivateNetwork=yes', service)
@@ -2223,8 +2223,8 @@ class TaskTests(unittest.TestCase):
             self.assertEqual(credential_literals(sample), [], sample)
         code, _out, err_txt, exchange = self._run_ask_cli(
             'multiline-ok', 'Approve the rollout?', '--option', 'Yes', '--option', 'No', '--recommend', '1',
-            '--command', 'on dev|cd /home/j3w1/dev/os\ngit status --short',
-            '--command', 'on dev|rg -n "token|password" /home/j3w1/dev/os/tests',
+            '--command', f'on dev|cd {c.HOME}/dev/os\ngit status --short',
+            '--command', f'on dev|rg -n "token|password" {c.HOME}/dev/os/tests',
             '--command', r"on dev|rg -n 'Authorization\: Bearer [[:alnum:]_-]+' tests",
             '--command', 'on dev|API_TOKEN="$TOKEN" ./check',
             '--instruction', 'Run with password%3DHunter2%21x',
@@ -2591,7 +2591,7 @@ class ReviewCapAskerGuardTests(unittest.TestCase):
             'sender': dict(ATTRIBUTION),
             'pod_card': {
                 'objective': objective, 'kind': 'review-cap', 'excluded': [],
-                'failed_reviews': ['j3w1--fixture/issue-193#1', 'j3w1--fixture/issue-193#2'],
+                'failed_reviews': [f'{c.GITHUB_USER}--fixture/issue-193#1', f'{c.GITHUB_USER}--fixture/issue-193#2'],
             },
             'afk': {'types': ['progress', 'progress', 'stop'], 'excluded': []},
         }

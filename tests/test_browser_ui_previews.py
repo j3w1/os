@@ -13,9 +13,27 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import om_core
-from om_browser_ui import previews
+from om_browser_ui import previews, server
 import test_browser_ui as tbu
 from test_browser_ui_layout import CHROMIUM, chromium_reason
+
+
+EDGE = om_core.EDGE_HOST or 'test-gateway'
+
+
+def setUpModule():
+    # The public preview records include gateway routing and health observations.
+    gateway = dict(om_core._DEPLOY['gateway'], enabled=True, host=EDGE, lan=om_core.EDGE_LAN or '192.0.2.21')
+    unittest.enterModuleContext(patch.object(om_core, '_DEPLOY', dict(om_core._DEPLOY, gateway=gateway)))
+    unittest.enterModuleContext(patch.object(om_core, 'EDGE_HOST', EDGE))
+    unittest.enterModuleContext(patch.object(om_core, 'EDGE_LAN', gateway['lan']))
+    unittest.enterModuleContext(patch.object(om_core, 'HOSTS', dict(om_core.HOSTS, edge=EDGE)))
+    unittest.enterModuleContext(patch.object(server, 'KIT_PEERS', (EDGE,)))
+    unittest.enterModuleContext(patch.object(server, 'KIT_MACHINES', (om_core.DEV_HOST, EDGE)))
+
+
+class PreviewHarness(tbu.Harness):
+    settings = dict(tbu.SETTINGS, refused_peers={EDGE: ['100.64.0.16']})
 
 
 def _write_record(folder: pathlib.Path, filename: str, record: dict) -> pathlib.Path:
@@ -41,8 +59,8 @@ def _sample_record(
         'id': ident,
         'project': project,
         'type': kind,
-        'target': 'forge',
-        'hostname': hostname or f'{ident}.dev.example.com',
+        'target': om_core.DEV_HOST,
+        'hostname': hostname or f'{ident}.{om_core.PREVIEW_DOMAIN}',
         'port': port,
         'ttl_minutes': ttl_minutes,
         'health_path': '/healthz',
@@ -50,8 +68,8 @@ def _sample_record(
         'expires_at': expires_at,
         'command': ['/usr/bin/python3', '-m', 'http.server', '--secret-sentinel-cmd'],
         'working_directory': '.',
-        'cwd': '/home/j3w1/dev/secret-sentinel-cwd',
-        'root': '/home/j3w1/dev/secret-sentinel-root',
+        'cwd': f'{om_core.HOME}/dev/secret-sentinel-cwd',
+        'root': f'{om_core.HOME}/dev/secret-sentinel-root',
         'writable_paths': ['tmp'],
     }
     if extra:
@@ -71,8 +89,8 @@ class PreviewsReaderTests(unittest.TestCase):
             (reg / 'homes').mkdir()  # mirrors /var/lib/om-preview-local/homes
             _write_record(reg, 'example-pr41.json', _sample_record(
                 'example-pr41',
-                hostname='pr-41.dev.example.com',
-                project='example.com',
+                hostname=f'pr-41.{om_core.PREVIEW_DOMAIN}',
+                project=om_core.DOMAIN,
                 kind='ephemeral',
                 port=20014,
                 ttl_minutes=240,
@@ -175,7 +193,7 @@ class PreviewsReaderTests(unittest.TestCase):
             (reg / 'dir.json').mkdir()
             os.mkfifo(reg / 'pipe.json')  # non-regular FIFO with no writer: must never block
             _write_record(reg, 'reserved-host.json', _sample_record(
-                'reserved-host', hostname='browser.dev.example.com',
+                'reserved-host', hostname=f'browser.{om_core.PREVIEW_DOMAIN}',
             ))
             _write_record(reg, 'bad-port.json', _sample_record('bad-port', port=80))
             _write_record(reg, 'bool-port.json', _sample_record('bool-port', extra={'port': True}))
@@ -391,7 +409,7 @@ class PreviewsReaderTests(unittest.TestCase):
                     'ok-one': {
                         'identity': {
                             'id': 'ok-one', 'project': 'os', 'type': 'ephemeral',
-                            'hostname': 'ok-one.dev.example.com', 'port': 20001,
+                            'hostname': f'ok-one.{om_core.PREVIEW_DOMAIN}', 'port': 20001,
                             'access': 'public', 'ttl_minutes': 1440,
                             'expires_at': om_core.utc_parse(exp_iso).isoformat(),
                         },
@@ -403,7 +421,7 @@ class PreviewsReaderTests(unittest.TestCase):
                     'reused-id': {
                         'identity': {
                             'id': 'reused-id', 'project': 'os', 'type': 'ephemeral',
-                            'hostname': 'reused-id.dev.example.com', 'port': 20099,  # stale port!
+                            'hostname': f'reused-id.{om_core.PREVIEW_DOMAIN}', 'port': 20099,  # stale port!
                             'access': 'public', 'ttl_minutes': 1440,
                             'expires_at': om_core.utc_parse(exp_iso).isoformat(),
                         },
@@ -462,7 +480,7 @@ class PreviewsReaderTests(unittest.TestCase):
             self.assertEqual(sym_doc['reason'], 'symlink')
 
 
-class NoCollectorTests(tbu.Harness):
+class NoCollectorTests(PreviewHarness):
     """PoD#3 negative proofs: no reads without a request, no timers/threads/subprocesses in feature."""
 
     async def test_no_previews_page_open_never_reads_registry(self):
@@ -517,7 +535,7 @@ class NoCollectorTests(tbu.Harness):
         self.assertNotRegex(js_src, r'fixture|OM_UI_V3')
 
 
-class PreviewsRoutes(tbu.Harness):
+class PreviewsRoutes(PreviewHarness):
     """Normal browser route, auth, method, cache and status boundary tests."""
 
     async def test_list_and_detail_serve_the_same_mounted_page(self):
@@ -604,7 +622,7 @@ class PreviewsRoutes(tbu.Harness):
         self.assertEqual(data['reason'], 'not collected')
 
 @unittest.skipUnless(chromium_reason()[0] is not None, chromium_reason()[1] or '')
-class PreviewsChromium(tbu.Harness):
+class PreviewsChromium(PreviewHarness):
     """Guarded live Chromium proof over real local-registry directories and the private site server."""
 
     async def run_scenario(self, scenario):
@@ -619,9 +637,10 @@ class PreviewsChromium(tbu.Harness):
         # Keep the registry routes used by previews.mjs with the matching lifetimes and ports.
         items = {row['id']: row for row in fixture['items']}
         rows = [
-            dict(items['preview-1'], id='ce-preview-smoke', hostname='ce-preview-smoke.dev.example.com', project='os'),
-            dict(items['preview-2'], id='app-pr41', hostname='pr-41.dev.example.com', project='example.com'),
-            items['preview-3'], items['preview-4'],
+            dict(items['preview-1'], id='ce-preview-smoke', hostname=f'ce-preview-smoke.{om_core.PREVIEW_DOMAIN}', project='os'),
+            dict(items['preview-2'], id='app-pr41', hostname=f'pr-41.{om_core.PREVIEW_DOMAIN}', project=om_core.DOMAIN),
+            dict(items['preview-3'], hostname=f'app3.{om_core.PREVIEW_DOMAIN}'),
+            dict(items['preview-4'], hostname=f'app4.{om_core.PREVIEW_DOMAIN}'),
         ]
         fixture_now = dt.datetime.fromisoformat(fixture['clock'])
         now = dt.datetime.fromisoformat('2026-12-03T16:18:00+08:00')
@@ -674,7 +693,7 @@ class PreviewsChromium(tbu.Harness):
             _write_record(reg_attention, f"{rows[0]['id']}.json", fixture_record(rows[0]))
             _write_record(reg_attention, 'old-expired.json', _sample_record(
                 'old-expired',
-                hostname='old-expired.dev.example.com',
+                hostname=f'old-expired.{om_core.PREVIEW_DOMAIN}',
                 project='om-signage',
                 kind='canary',
                 port=20022,
@@ -692,7 +711,8 @@ class PreviewsChromium(tbu.Harness):
             reg_boundary = base / 'boundary'
             reg_boundary.mkdir()
             max_id = om_core.name('p' + '0123456789' * 3 + 'abcdefghi', om_core.SLUG)
-            max_host = om_core.preview_hostname('h' + '0123456789' * 6 + 'ab.dev.example.com')
+            max_host = 'h' + '0123456789' * 6 + f'ab.{om_core.PREVIEW_DOMAIN}'
+            self.assertEqual(om_core.preview_hostname(max_host), max_host)
             max_project = om_core.name('Repo' + '0123456789' * 7 + 'abcdef', om_core.REPO)
             self.assertEqual((len(max_id), len(max_host.partition('.')[0]), len(max_project)), (40, 63, 80))
             _write_record(reg_boundary, f'{max_id}.json', _sample_record(
@@ -848,7 +868,8 @@ class PreviewsChromium(tbu.Harness):
                       patch.object(previews, 'read_registry', side_effect=read_frame_registry),
                       patch.object(previews.om_core, 'iso_now', return_value=now)):
                     proc = await asyncio.create_subprocess_exec(
-                        'node', 'tests/ui/previews.mjs', origin, scenario, cwd=support.ROOT,
+                        'node', 'tests/ui/previews.mjs', origin, scenario, om_core.PREVIEW_DOMAIN, om_core.DOMAIN,
+                        cwd=support.ROOT,
                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                         env={**os.environ, 'HOME': str(self.tmp), 'MODULES': str(chromium_reason()[0]),
                              'CHROMIUM': str(CHROMIUM)},
