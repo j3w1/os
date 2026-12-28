@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import unittest
 
+import support  # noqa: F401
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BROWSER_SCRIPT = ROOT / 'machines/windows/Export-BrowserRestore.ps1'
 HERMES_SCRIPT = ROOT / 'machines/windows/Export-HermesRestore.ps1'
@@ -109,8 +111,9 @@ class WindowsExportPwshTests(unittest.TestCase):
 
     def _assert_refused(self, res: subprocess.CompletedProcess[str], expected_reason: str, context: str):
         combined = res.stdout + '\n' + res.stderr
+        normalized = ' '.join(combined.split())
         self.assertNotEqual(res.returncode, 0, f'expected refusal for {context}, got rc=0: {combined}')
-        self.assertIn(expected_reason, combined, f'wrong refusal reason for {context}: {combined}')
+        self.assertIn(expected_reason, normalized, f'wrong refusal reason for {context}: {combined}')
         logged = self.call_log.read_text(encoding='utf-8') if self.call_log.exists() else ''
         self.assertEqual(logged, '', f'git/age must not be called on refusal ({context}), saw: {logged!r}')
 
