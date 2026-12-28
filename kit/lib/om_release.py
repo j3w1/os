@@ -3465,6 +3465,8 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             if lane_prepared is not None:
                 def before_exchange(stage=None):
                     import om_hold
+                    if stage is not None:
+                        lane.record_candidate(lane_prepared, stage)
                     om_hold.assert_no_hold('release.promote')
                     try:
                         now_stop = _read_control_stop()
@@ -3473,8 +3475,6 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                     except ControlStopError:
                         lane.abort_before_exchange(lane_prepared, prev_highest)
                         raise
-                    if stage is not None:
-                        lane.record_candidate(lane_prepared, stage)
                 before_exchange()
             tx.begin('promote-source')
             if any(c.action != 'reconcile' for c in p.by_class(SOURCE) + p.by_class(RUNTIME_POLICY)):

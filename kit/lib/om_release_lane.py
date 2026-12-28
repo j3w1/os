@@ -86,9 +86,16 @@ def _read_record(path):
         if len(raw) > MAX_RECORD_BYTES:
             raise Unreadable('lane_record_bound')
     record = json.loads(raw)
-    if record.get('schema') != 1 or not re.fullmatch(r'[0-9a-f]{32}', record.get('transaction_id', '')):
+    if not isinstance(record, dict) or record.get('schema') != 1 or not re.fullmatch(r'[0-9a-f]{32}', str(record.get('transaction_id', ''))):
         raise Unreadable('invalid_lane_record')
     if record.get('status') not in SETTLED | {'PREPARE', 'FORWARD', 'ACCEPT', 'RESTORE'}:
+        raise Unreadable('invalid_lane_record')
+    highest = record.get('highest_attempted_version')
+    if highest is not None and (not isinstance(highest, str) or len(highest) > 80 or not re.fullmatch(r'[A-Za-z0-9.+_-]+', highest)):
+        raise Unreadable('invalid_lane_record')
+    if 'interrupted' in record and not isinstance(record['interrupted'], bool):
+        raise Unreadable('invalid_lane_record')
+    if record.get('reason') is not None and not isinstance(record['reason'], str):
         raise Unreadable('invalid_lane_record')
     return record
 
@@ -178,7 +185,9 @@ def rollback_dependencies(base):
         if path != RECORD and path.name != 'release-lane-' + record['transaction_id'] + '.json':
             raise Unreadable('unresolved_lane_archive')
         snapshot, restore = record.get('snapshot'), record.get('restore')
-        if snapshot is None and record['status'] == 'COMPLETE' and record.get('restorable') is False and restore is None:
+        if snapshot is None and restore is None and (
+                (record['status'] == 'COMPLETE' and record.get('restorable') is False)
+                or (record['status'] == 'HOLD' and record.get('reason') == 'stopped_before_exchange')):
             continue
         if not isinstance(snapshot, str) or snapshot != str(_snapshot(record, base=base)):
             raise Unreadable('unresolved_lane_snapshot')
@@ -418,8 +427,9 @@ def _hold(record, reason):
 
 HOLD_CLEAR_GUIDE = ('For a settled readable HOLD: verify the host or restore from rollback/kit-*, '
                     'remove any verified .om-old-* leftover, then run sudo omctl host update apply.')
-UNREADABLE_CLEAR_GUIDE = ('For an unreadable /var/lib/om/release-lane.json: inspect with sudo stat, fix root:root 0600 '
-                          'or move aside with sudo mv --no-clobber /var/lib/om/release-lane.json '
+UNREADABLE_CLEAR_GUIDE = ('Follow the manual journal procedure in docs/run/MAINTAIN.md (check regular-file '
+                          'type, integrity and root:root 0600 permissions with sudo stat) before moving aside '
+                          'with sudo mv --no-clobber /var/lib/om/release-lane.json '
                           '/var/lib/om/rollback/release-lane-unreadable-$(date -u +%Y%m%dT%H%M%SZ).json.')
 
 
