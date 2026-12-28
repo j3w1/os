@@ -467,7 +467,17 @@ def managed_write(path,text,mode=0o644,force=False,owner=False,*,writer=None,una
     return True
 
 
-def managed_diff(path,text):
+def hand_edit_conflicts(changes, non_symlink_aliases=()) -> list[str]:
+    """Read-only list of managed or alias paths that have local hand edits before an install."""
+    found = [c.subject for c in changes if getattr(c, 'action', None) in ('conflict', 'unmanaged')]
+    for alias in non_symlink_aliases:
+        text = str(alias)
+        if text not in found:
+            found.append(text)
+    return found
+
+
+def managed_diff(path,text,*,ledger=None):
     """What managed_write would do for `path`, without doing it.
 
     'unchanged', 'new', 'changed' (the last kit-generated value, replaced without
@@ -491,8 +501,11 @@ def managed_diff(path,text):
         except OSError: return 'not_tested'
     except OSError: return 'not_tested'
     if current==text: return 'unchanged'
-    try: known=(json.loads(STATE.read_text()) if STATE.exists() else {}).get(str(path))
-    except (OSError,ValueError): return 'not_tested'
+    if ledger is None:
+        try: known=(json.loads(STATE.read_text()) if STATE.exists() else {}).get(str(path))
+        except (OSError,ValueError): return 'not_tested'
+    else:
+        known=ledger.get(str(path))
     return 'changed' if hashlib.sha256(current.encode()).hexdigest()==known else 'conflict'
 
 
