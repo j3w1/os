@@ -36,7 +36,7 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
 4. **Talk:** `omctl host hermes chat`.
 5. **Telegram**, the one messaging transport (WhatsApp is not a channel); the administrator needs it.
    1. Create a bot with @BotFather using the display name **OS status** and copy its token. Leave
-      the bot's inline mode off. Renaming the bot is performed by j3w1 in @BotFather (the relay
+      the bot's inline mode off. The owner renames the bot in @BotFather (the relay
       blocks `setMyName`).
    2. Run `sudo omctl host hermes telegram apply` and paste the token at the hidden prompt. It is
       stored only in `/etc/om/hermes/telegram.env`, root-only, and is never in the
@@ -62,7 +62,7 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    that lack the flag, run `age-keygen -o hermes-recovery.txt` (their default is X25519).
    Keep the file off this machine, in places you control (an independent owner workstation, a printout), and put only its public
    `age1…` line into `age_recipient`. Never keep it only in OS's Password Manager: that Password
-   Manager's backups are encrypted to it ([SECRETS.md](../secure/SECRETS.md#backups)). If dev is lost, j3w1 must be
+   Manager's backups are encrypted to it ([SECRETS.md](../secure/SECRETS.md#backups)). If dev is lost, the owner must be
    able to sign in to Infisical without OS's Password Manager.
 7. **State repository, when the owner requests preservation.** Set `state_repo` in
    `/etc/om/hermes.json` to the private GitHub repository (`OWNER/REPO`) under the configured
@@ -72,18 +72,18 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    `gh repo deploy-key add` command to run; run it, then preserve again.
 8. **Set up OS administration.** `sudo omctl host admin setup` shows what it will bind, and
    `sudo omctl host admin setup apply` binds your GitHub login and numeric account id (from your
-   own gh login), ce-edge and the native placements, moves the bot token into OS's
+   own gh login), the gateway and the native placements, moves the bot token into OS's
    relay and brings the administrator up, once ([ADMIN.md](../run/ADMIN.md)). Hermes could read the bot
    token until then, so revoke it with @BotFather and store the new one with
    `sudo omctl host hermes telegram apply`.
 
 Optionally, `ssh om-hermes` on your workstation opens the chat on the same host, with no new key, daemon or
-port. In this example, replace `dev-server` with your `machine_name`:
+port. In this example, replace `dev-server` with your `machine_name` and `alex` with your `linux_user`.
 
 ```text
 Host om-hermes
   HostName dev-server
-  User j3w1
+  User alex
   IdentityFile ~/.ssh/id_ed25519_dev_os
   RequestTTY yes
   RemoteCommand omctl host hermes chat
@@ -117,7 +117,7 @@ Named links open the relevant Workboard row when the request identifies an issue
 still uses its normal login.
 Identifiers and commands shown as code can be copied. Operation detail opens from the expandable quote.
 
-Question cards follow the style j3w1 approved in #635. Telegram has no font size or colour, so the card uses
+Question cards follow the style the owner approved in #635. Telegram has no font size or colour, so the card uses
 bold, quotes, folds, markers and spacing only:
 
 - Every section bolds its key words, and each line holds one idea of at most about two phone lines.
@@ -141,7 +141,7 @@ nonsecret value cannot fit, the part says **full value attached** and a `.txt` d
 whole value follows it. Protected prompts use their dedicated send paths. For multipart notices with
 a dedupe key, a known refusal can resume at that part, using the layout of the original attempt.
 OS retains an uncertain send receipt and skips that send on automatic retry. Verified
-direct-delivery receipts are the `👍` reaction on j3w1's message, with no text. They use the same notice store
+direct-delivery receipts are the `👍` reaction on the owner's message, with no text. They use the same notice store
 (`notices.json`) with dedupe key
 `tg:<update_id>:receipt` and at most one definite-429 retry after `retry_after`, checking the
 already verified current bot identity (without refreshing `getMe`, so due retries after a restart
@@ -153,7 +153,7 @@ It reports missing or stale readings with their age (six-minute freshness tolera
 at `/var/lib/om/monitor/om-status.txt` every five minutes while monitoring is active;
 the Director reads it with `omctl tasks status` when restarting fresh (no sudo: the same cached read as the Workboard at `/`).
 Open questions and pending decision cards
-supply steps for j3w1; a notice or an answered request does not become a new step.
+supply steps for the owner; a notice or an answered request does not become a new step.
 `/os_status` retains operation/runtime diagnostics; open `/` for the full Workboard, and fresh
 top-level plain-text status or work questions default to the Director.
 `/os_recover` is model-free, works while the Director is down, and opens one owner-only recovery card
@@ -170,7 +170,7 @@ The OS digest runs at 09:00 and 21:00 China time in the existing **Daily digest 
 Hermes runs the OS script with `no_agent=True` and keeps its output local. The installed OS
 shim at `/home/om-hermes/.hermes/scripts/om-digest.py` requests the digest from the existing broker.
 The pinned gateway supplies neither message text nor recipient. The broker checks the configured
-job, derives the China slot and sends the generated HTML to j3w1 through the OS relay. The
+job, derives the China slot and sends the generated HTML to the owner through the OS relay. The
 relay keeps the first payload and send receipt for a slot across restarts. The broker retries
 once after a confirmed refusal, after checking the same slot is still due. It honours a
 Telegram retry delay up to 12 seconds. The relay resumes from the first unsent part.
@@ -221,7 +221,7 @@ actual outcome is proved; its earlier handover receipt and uncertain effects rem
 
 New intake sends no **Which project or task?** card. Authenticated fresh top-level ordinary
 Telegram text (including bare status/work questions, references, and unrecognized addresses)
-defaults directly to the standing Director's verified registered Run with j3w1's exact words,
+defaults directly to the standing Director's verified registered Run with the owner's exact words,
 while exact registered addresses still select that lead or Director and substantive results return
 to the original Telegram thread. Start a fresh top-level text with `dir:` to address the Director
 or `dev:` to address the `os` lead. These openings ignore case.
@@ -234,13 +234,13 @@ Ordinary eligible plain-text replies to OS bot messages (including quotes) follo
 Director is the Claude session of role record `director`.
 After checking protected prompts and card follow-ups, the relay drops newly polled ordinary
 edits, forwards, `via_bot` messages and dice before any Hermes acknowledgement or routing.
-Ordinary eligible plain-text replies to j3w1's own non-sensitive messages also go directly to the
+Ordinary eligible plain-text replies to the owner's own non-sensitive messages also go directly to the
 Director without a model, with the replied-to text quoted.
-A fresh photo (including album photos and photos replying to j3w1's own message), document
+A fresh photo (including album photos and photos replying to the owner's own message), document
 (including album documents), video, video note, music audio, sticker, animation (GIF) or voice
 note with no address opening, at top level or as a reply to a non-sensitive OS bot message
-(a card, receipt or notice) or j3w1's own message, also goes to the Director without a model: as
-its read-only inbox file (`Attached media (read-only inbox): PATH`) under j3w1's exact caption, or
+(a card, receipt or notice) or the owner's own message, also goes to the Director without a model: as
+its read-only inbox file (`Attached media (read-only inbox): PATH`) under the owner's exact caption, or
 the path alone without a caption, never as a OM Hermes summary. Each album item gets its own path
 and the caption goes on the first. A voice note goes model-free to the Director inbox (audio file
 plus `Voice transcript (local STT): ...`) when a local offline transcriber is installed (no chat
@@ -255,7 +255,7 @@ Telegram replies `too big for Telegram, send a share link`), while photos keep t
 image type list; the block while a sign-in or password prompt is open and the one `👍` receipt are
 those of addressed media. Inbox files are untrusted data: copy them to your own folder, never run or
 unpack them in place, and run Python with `-I`. Photos replying to a sensitive card keep today's
-guard. Only direct Hermes chat (when j3w1 talks to Hermes himself, such as `omctl host hermes chat`)
+guard. Only direct Hermes chat (when the owner personally talks to Hermes, as in `omctl host hermes chat`)
 uses the Hermes OM Hermes model (`sol/low`, with no backup model).
 OS routes text replies to OS bot messages under
 [Records, questions and results](ROLES.md#records-questions-and-results).
@@ -285,14 +285,14 @@ picks it up from the result store within 30 seconds. `--html` (or balanced `**bo
 a result the same flat bold, italic and code as `omctl tasks ask`; every other character stays escaped. A Director chat answer, recorded with
 `omctl tasks result ID TEXT --reply-to N --chat` (N is the Telegram message ID in the handover), is sent as a
 plain threaded reply with no notice header. For a running Director, the 2-second chat lane picks up the answer
-while j3w1's message awaits it, for at most 120 seconds. Telegram shows "typing…" while waiting, and any posted
+while the owner's message awaits it, for at most 120 seconds. Telegram shows "typing…" while waiting, and any posted
 result threaded to that message ends it.
 The Director marks a partial result with `--follow-up-owed` and the original `--reply-to` message ID.
 Use a new result ID and the same `--reply-to` for each subsequent part. A confirmed delivery to that
 thread without `--follow-up-owed` clears the debt. The first outstanding partial reply sets the 15-minute
 deadline. After it passes, the Workboard shows a row while the debt is open and the next Watch pass
 wakes the Director's Run.
-A chat answer asks Telegram to thread strictly: if Telegram cannot find j3w1's message, the relay logs that and
+A chat answer asks Telegram to thread strictly: if Telegram cannot find the owner's message, the relay logs that and
 sends the answer once, unthreaded. Other results edit the acknowledgement bubble in place when
 an `ack_message` is bound. Every result keeps its original receipt and retry identity. Notice delivery checks at most eight pending
 notices per pass, rotating past held or unknown recipients. Since Pod 0.22 the pass reads no repository main,
@@ -306,7 +306,7 @@ Memory notices use `memory_notifications`; they show additions, changes or remov
 
 ### Telegram text standard
 
-Use the [owner-facing format](ROLES.md#owner-facing-format) for all messages to j3w1.
+Use the [owner-facing format](ROLES.md#owner-facing-format) for all messages to the owner.
 
 - **Concise, nothing dropped.** No filler, no repeated facts, no greeting or sign-off. Keep every fact,
   number, name, link and next step (temporary exception for Plan so far until #675 (Long answers fold) ships:
@@ -366,13 +366,13 @@ Use the [owner-facing format](ROLES.md#owner-facing-format) for all messages to 
 
 | Message | Shape |
 |---|---|
-| Delivery receipt | `👍` on j3w1's message, then “typing…” until the answer posts. No text. An album item, which cannot take a reaction, gets the typing only. A bare confirmation (the whole message is yes, ok, okay, thanks, thx or 👍, ignoring case and end punctuation) gets the `👍` only, with no typing: it needs no text answer. |
+| Delivery receipt | `👍` on the owner's message, then “typing…” until the answer posts. No text. An album item, which cannot take a reaction, gets the typing only. A bare confirmation (the whole message is yes, ok, okay, thanks, thx or 👍, ignoring case and end punctuation) gets the `👍` only, with no typing: it needs no text answer. |
 | Holding line | Optional and rare: one short line that fits the request, for example “🔎 **Reading the build log first.**”, from `omctl tasks result ID TEXT --reply-to N --chat --interim`. It posts only if the answer is still pending after 20 seconds. Then the answer replaces it in the same bubble, without repeating it; if Telegram refuses that edit, the answer posts as a new threaded bubble and OS deletes its own holding line. One per answer; none after the answer; a canned word such as “On it.” is refused. |
-| Chat answer | One threaded bubble: the outcome first, then the details. j3w1's text reply to it goes to the Director, with `reply to result <result id>`. |
+| Chat answer | One threaded bubble: the outcome first, then the details. The owner's text reply to it goes to the Director, with `reply to result <result id>`. |
 | Result, notice or operation notice | The outcome, why, and the next actor, in the card style. Threaded only under the message it answers; otherwise standalone. |
 | Release notice | Post-install release notice sent with `omctl tasks result ID TEXT --html --post-kind release_notice`. Follow [Release notice](#release-notice) (italic one-line summary under title, emoji-led section headings, `•` bullets with named issue after each change, optional `<blockquote expandable>` details, italic `Next:` line). |
-| Network alert | Generated monitor incident or recovery alert (`om_monitor.py`). Follow [Network alert](#network-alert) (at most 8 lines; plain problem first, whether j3w1 must act, what OS is doing, named open list, italic IDs last). |
-| Plan so far | An Analyst's reply to a j3w1 prompt that changes a plan, posted unchanged by the Director as one threaded `--chat` reply, no buttons and no approval wording. Follow [Plan so far](#plan-so-far). |
+| Network alert | Generated monitor incident or recovery alert (`om_monitor.py`). Follow [Network alert](#network-alert) (at most 8 lines; plain problem first, whether the owner must act, what OS is doing, named open list, italic IDs last). |
+| Plan so far | An Analyst's reply to the owner's prompt that changes a plan, posted unchanged by the Director as one threaded `--chat` reply, no buttons and no approval wording. Follow [Plan so far](#plan-so-far). |
 | Update or restart card | One short question card (`🔄 Update and restart dev?`, counts by kind, all sealed names in `<blockquote expandable>` or linked on the Workboard when over 4,096 UTF-16 units; never `part 1/2`, handles, digests, codes or commands). After the tap it edits in place silently to live progress (`🔄 Updating dev`). Follow [Update and restart messages](#update-and-restart-messages). |
 | Update or restart result | One new message with sound when recovery finishes (`✅ dev is updated` only when every pre-stop seat is proved back, otherwise `⚠️ dev is updated, N missing`), deleting the progress message only after saving the result message ID. Follow [Update and restart messages](#update-and-restart-messages). |
 | Failure receipt | `👎` and one threaded line with the reason, such as “**Could not reach the Director.**” |
@@ -409,7 +409,7 @@ names for every message it sends, never the text.
 ```
 
 - Must send one standalone release notice per install with `omctl tasks result ID TEXT --html --post-kind release_notice` (no `--reply-to` or `--chat`), within about 1,500 characters. A `OS X.Y.Z` notice must have the line `Finished but still there: N`, or OS refuses it. N counts finished task folders, branches and tabs the lead has not removed yet. Above 0, name each on that line: `Finished but still there: 2 — issue-12, issue-34`. Count them first ([cleanup](ROLES.md#completion-and-evidence-led-cleanup)).
-- Line 1: emoji, bold title and version; line 2: italic one-line summary; body: emoji-led bold section headings with `•` bullets in plain words and named issue (`#N (Short name)`) after each change (no bare issue numbers or internal jargon), plus at most one optional `<blockquote expandable>…</blockquote>` (flat `<b>`, `<i>` and `<code>`, never line 1); last line: italic `Next:` (`<i>Next: …</i>`). Decided: Dec 11, j3w1 (new look + fold-out details, #1018).
+- Line 1: emoji, bold title and version; line 2: italic one-line summary; body: emoji-led bold section headings with `•` bullets in plain words and named issue (`#N (Short name)`) after each change (no bare issue numbers or internal jargon), plus at most one optional `<blockquote expandable>…</blockquote>` (flat `<b>`, `<i>` and `<code>`, never line 1); last line: italic `Next:` (`<i>Next: …</i>`). Decided: Dec 11, the owner (new look + fold-out details, #1018).
 
 #### Network alert
 
@@ -426,12 +426,12 @@ Also open: Telegram API, disk space on /.
 
 - At most 8 lines (including blank lines), flat HTML (no `•` bullets).
 - Line 1: status emoji + bold plain problem (`❔ <b>Hermes safety check needs a re-run</b>`), using the monitor's plain-words check-kind table.
-- Body: one line on what it means for j3w1 ending with `Nothing for you to do.` or the exact step (`<code>…</code>` if a command), then what OS is doing (omitted on a clean recovery with nothing still open), and `Also open: …` naming other open problems instead of counting them.
+- Body: one line on what it means for the owner ending with `Nothing for you to do.` or the exact step (`<code>…</code>` if a command), then what OS is doing (omitted on a clean recovery with nothing still open), and `Also open: …` naming other open problems instead of counting them.
 - Last line: one italic line with short China time and IDs (`<i>Checked Thu 12:36 · inc-337ff14c · sw-19cb3d20</i>`), with no internal words (`boundary`, `broker`, `probe`, `sweep`, `Unknown is not healthy`); `--post-kind`-style warnings (`network_alert`) log with this anchor without refusing.
 
 #### Plan so far
 
-- An Analyst's reply to a j3w1 prompt that changes a plan, posted unchanged by the Director as one threaded `--chat` reply, no buttons and no approval wording.
+- An Analyst's reply to the owner's prompt that changes a plan, posted unchanged by the Director as one threaded `--chat` reply, no buttons and no approval wording.
 - **Line 1:** the emoji followed by bold `Plan so far · <plan> · v<N>` (📋 for one open plan or the plan's colour square for two or more, chosen by topic — Training 🟩, Telegram 🟦, Workboard or OM 🟪, host or infra ⬛ or ⬜, anything else 🟫 — unique among the open plans, nearest free square if taken, kept for the plan's life).
 - Immediately below the title, every message includes a bold **🧾 TL;DR** with 3–6 short bullets in plain words summarizing the whole plan as it stands: what changes, who does what, and what’s left.
 - **Next:** the Analyst seat and stage strip, with the status counts (including `❓` and `❔` counts) inside the strip and no second count (for example `Project Analyst · Spec ✔ ▸ Build 🔨1 ⏳5 ▸ ✔6 live · ⏸️6` or `Lab Analyst · Planning · ❓5 ▸ Build 🔨1 ⏳2 ▸ ✔2 live · ⏸️1 · ❔1`; no time).
@@ -439,7 +439,7 @@ Also open: Telegram API, disk space on /.
 - **📍 This turn** (`➕` added, `✏️` was … → now …, including status changes as `✏️` lines, `➖` dropped; name the source channel when an idea came from another; active `🔨 Now` lines when building). Collapse unchanged `✔`/`★` decisions to one line naming the current lists kept in the Analyst's `DECISIONS.md` (for example `✔1–7 unchanged (DECISIONS.md)`), then print new or changed **You decided** (`✔n`) and **★ Decided for you (reply ★2 no to change)** (`★n`; numbers are stable and never reused) in full.
 - Omit empty sections; a real next-step line may stay, and a short “how it is shaping” line is optional and last. The stage strip counts queued, held and live parts. The full version names them individually (end with `Whole plan: ask "How is the plan so far?"`; temporary exception to "keep every fact" above until #675 (Long answers fold) ships).
 - Statuses are read from the records (GitHub issue, issue labels such as `on-hold:owner`, the lead's queue — latest lead comment and queue order — Pod objectives, and release notes), never guessed: `❓` needs decision, `🔨 building #686 (Stop fails safe)`, `🧪` in review, `⏳` queued, `⏸️` on hold, `✔ live (release)`. An open issue in the lead's queue shows `⏳ queued`. When records don't establish the status, use `❔ unknown` on the line and `N unknown` (or `❔N`) in the count. Never show a bare question mark. A status change alone keeps the version; a re-post shows fresh statuses.
-- A threaded "ok" takes the `★` option of each open `❓` question in that card only (never `★` lines, never "plan ready"). While j3w1 is still planning, the Plan so far is the only planning message (one message per plan per turn; when unclear which plan a prompt is for, the Director asks one short question; a question that changes nothing gets a short chat answer and keeps the version): send a card only when he says "plan ready" or "finalize", or for a real blocker (batch cards: os#653 (Batch cards)). With 2 or more plans open, a short answer starts with the plan's square and name. Never repeat lines, including inside a text mock. House style; the whole message stays within 3,500 characters.
+- A threaded "ok" takes the `★` option of each open `❓` question in that card only (never `★` lines, never "plan ready"). While the owner is still planning, the Plan so far is the only planning message (one message per plan per turn; when unclear which plan a prompt is for, the Director asks one short question; a question that changes nothing gets a short chat answer and keeps the version): send a card only when the owner says "plan ready" or "finalize", or for a real blocker (batch cards: os#653 (Batch cards)). With 2 or more plans open, a short answer starts with the plan's square and name. Never repeat lines, including inside a text mock. House style; the whole message stays within 3,500 characters.
 
 #### Update and restart messages
 
@@ -452,34 +452,34 @@ An update, Orca restart or reboot sends one short question card (`🔄 Update an
 
 ### Owner-facing Telegram messages
 
-Apply all six rules when adding or changing messages for j3w1. For new and migrated message types,
+Apply all six rules when adding or changing messages for the owner. For new and migrated message types,
 the quick lane must send on enqueue or within about five seconds, ahead of unrelated records.
 Use batch sweeps for recovery on those routes. The relay picks up a strict follow-up reply
 (`omctl tasks reply`) on its own two-second reply loop, which never waits for custody work or a
 native read; the 30-second owner-request sweep only recovers what that loop missed.
 Under rule 2, display short China times such as `12:19` and `Sun 12:19`.
 Name the role and task in generated text, and keep raw identifiers in technical records.
-Give j3w1 an action line only when he must act.
+Give an action line to the owner only when they must act.
 
 | Message type | 1. Quick delivery | 2. Short China time | 3. Readable names | 4. Owner action | 5. Card choices and closure | 6. Friendly format |
 |---|---|---|---|---|---|---|
 | Decision card | Send when the decision is ready. | Show the expiry or timing that matters. | Name the asking role and task. | Follow the [card wording rules](ROLES.md#card-wording). | Retire an obsolete card after direct Orca resolution or replacement. | Follow the owner-facing format. |
-| Follow-up reply | Pick up on the quick lane after enqueue. | Use short China time when timing matters. | Identify the answering role and task. | Give a next step when j3w1 needs one. | Reply to the exact Telegram question. | Follow the owner-facing format. |
+| Follow-up reply | Pick up on the quick lane after enqueue. | Use short China time when timing matters. | Identify the answering role and task. | Give a next step when the owner needs one. | Reply to the exact Telegram question. | Follow the owner-facing format. |
 | Delivery receipt | React when delivery changes. | Use short China time if a line needs a time. | Use the verified recipient's readable name when shown. | Ask for a resend when delivery is definitively refused. | Acknowledge the original message. | Use 👀, 👍 or 👎. A delivery sends no text; only a refusal or failure adds its reason line. |
 | Watch or operation notice | Send when its relevant state changes. | Show the short China time of the change when useful. | Name the role, task or operation in words. | State the action when the owner must intervene. | Apply the decision-card rules when the notice asks for a choice. | Give the outcome, reason and next actor. |
-| Network card | Send when the owner needs the network status. | Show when the readings were taken in short China time. | Label each service and host by name. | State the recovery step that needs j3w1. | Apply the decision-card rules to any choice. | Give the overall health outcome and group the readings. |
-| Owner-answer acknowledgement | Acknowledge as soon as the answer is recorded. | Use short China time when showing when it was recorded. | Name the asking role and task if needed. | Give a step when recording failed and j3w1 must act. | A recorded Telegram answer uses the original card. The asker runs `omctl tasks resolve-request REQUEST` to retire an obsolete card after direct Orca resolution or replacement. | Confirm the recorded outcome in one short line. |
+| Network card | Send when the owner needs the network status. | Show when the readings were taken in short China time. | Label each service and host by name. | State the recovery step the owner needs to take. | Apply the decision-card rules to any choice. | Give the overall health outcome and group the readings. |
+| Owner-answer acknowledgement | Acknowledge as soon as the answer is recorded. | Use short China time when showing when it was recorded. | Name the asking role and task if needed. | Give a step when recording failed and the owner must act. | A recorded Telegram answer uses the original card. The asker runs `omctl tasks resolve-request REQUEST` to retire an obsolete card after direct Orca resolution or replacement. | Confirm the recorded outcome in one short line. |
 | Board step | Send when the step needs the owner's attention. | Show relevant timing in short China time. | Name the role, task and step. | Show an action for an owner-held step. | Apply the decision-card rules when the step requires a choice. | Give the next outcome and supporting steps. |
 | Update or restart card | Send when approval is requested; edit in place silently after the tap as steps advance. | Show expected return time (`back by 21:40`) in short China time. | Use role-record labels (`Director`, `lead`, `coordinator`, `Analyst`, `worker`, `shell`, `sleeping tab`) and name workers with open tasks; no raw IDs, digests or commands. | `[ DRAINED ]` / `[ Not now ]` (or `[ Approve ]` / `[ Not now ]`); no action needed while running unless the machine misses its return time. | One message only; complete sealed name list in `<blockquote expandable>` or verified Workboard link when over 4,096 UTF-16 units; never `part 1/2` or separate `Approved`. | Follow [Update and restart messages](#update-and-restart-messages). |
-| Update or restart result | Send once from the recovery service as a new message with sound, save its message ID, then delete the progress message; tell j3w1 at once if Orca stays down. | Show elapsed minutes and short China time if a step needs one. | Count only seats running before the stop (never closed plans); plain words only, no codes or commands. | State only what needs j3w1, or that the dev lead is repairing missing seats. | One result per Orca start; no duplicate `Delivered` notice on success; failures/unknown still alert j3w1. | Follow [Update and restart messages](#update-and-restart-messages). |
-| AFK summary and unreadable notice | Send one summary when j3w1 ends AFK, and one notice if the saved AFK record is unreadable. | Show start and end in short China time on the summary. | Plain card titles and Delegated choices; no raw IDs or file paths. | Tap another option on an open card to undo a Delegated choice, or send "AFK mode" if the record was unreadable. | One notice per ended AFK window or unreadable record; never resent on restarts. | See [AFK mode](../run/ADMIN.md#afk-mode). |
+| Update or restart result | Send once from the recovery service as a new message with sound, save its message ID, then delete the progress message; tell the owner at once if Orca stays down. | Show elapsed minutes and short China time if a step needs one. | Count only seats running before the stop (never closed plans); plain words only, no codes or commands. | State only what the owner needs to do, or that the dev lead is repairing missing seats. | One result per Orca start; no duplicate `Delivered` notice on success; failures/unknown still alert the owner. | Follow [Update and restart messages](#update-and-restart-messages). |
+| AFK summary and unreadable notice | Send one summary when the owner ends AFK, and one notice if the saved AFK record is unreadable. | Show start and end in short China time on the summary. | Plain card titles and Delegated choices; no raw IDs or file paths. | Tap another option on an open card to undo a Delegated choice, or send "AFK mode" if the record was unreadable. | One notice per ended AFK window or unreadable record; never resent on restarts. | See [AFK mode](../run/ADMIN.md#afk-mode). |
 
 **AFK mode.** AFK mode has no time limit (no 09:00 automatic end) and stays on over reboots until
-j3w1 ends it; the 09:00/21:00 daily digest and the lead's daily look stay unchanged. In Telegram,
+the owner ends it; the 09:00/21:00 daily digest and the lead's daily look stay unchanged. In Telegram,
 only an exact whole message of “AFK mode” or “AFK mode on” (any case, at most one trailing `.` or `!`)
 starts AFK, and only “im back”, “I'm back”, “I’m back”, “AFK mode off” or “AFK off” ends it.
 “going to sleep”, “good night”, and sentences that only mention or ask about AFK change nothing.
-Watch sends the AFK summary when j3w1 ends AFK, and tells j3w1 once if a saved AFK record is
+Watch sends the AFK summary when the owner ends AFK, and tells the owner once if a saved AFK record is
 unreadable (which reads as off). See [AFK mode](../run/ADMIN.md#afk-mode).
 
 Ordinary question text (`tasks ask --html`) supports explicit `--html` for flat bold, italic and code
@@ -525,7 +525,7 @@ while unrelated inputs continue.
 For inputs that remain on the OM Hermes custody path (already-held OM Hermes updates and routes still
 covered outside the direct bot-reply rule), poll retries and the custody tick share one owner so a tick
 cannot hand an update to the OM Hermes while direct admission is in flight, a failed save keeps the
-payload and retries without asking j3w1 to duplicate it, and once transferred or cancelled a late
+payload and retries without asking the owner of this machine to duplicate it, and once transferred or cancelled a late
 response cannot restart direct admission. If a lost admission receipt leaves a direct handover and a
 OM Hermes handover racing on the same update, the first publication owns the request and the later
 publication returns the existing request, including through a coalesced or archived source when its
@@ -568,9 +568,9 @@ a newer held arrival. A background or scheduled turn immediately afterwards can 
 source. An explicit update id retains its existing source and age checks.
 
 For [consent and yolo](ROLES.md#consent-and-yolo), `work.yolo` / `work_yolo` is retired: OS
-keeps no separate yolo policy store, and j3w1 sets merge and execution policy directly in Pod
+keeps no separate yolo policy store, and the owner sets merge and execution policy directly in Pod
 (`merge_authorization` or `pod record --authorize --words "..."`) and in each objective's own tab.
-Keep j3w1's exact source and words; ask j3w1 through `tasks ask` when their words are needed.
+Keep the owner's exact source and words. If you need those words, ask the owner through `tasks ask`.
 Hermes never submits Pod authorization or changes merge policy itself.
 
 ### Share-link downloads
@@ -579,7 +579,7 @@ Files delivered in the read-only relay inbox (`Attached media (read-only inbox):
 data: copy them into your own working folder, never run or unpack them in place, and run Python with
 `python3 -I` when inspecting them.
 
-When j3w1 sends a file-sharing link (such as OneDrive, Google Drive, Dropbox, file.io or WeTransfer)
+When the owner sends a file-sharing link (such as OneDrive, Google Drive, Dropbox, file.io or WeTransfer)
 with an instruction, the receiving seat dispatches a `scout` worker under the
 [browser scout routing and profile rules](../browser/BROWSER.md#browser-scout-routing).
 No new service is used.
@@ -588,11 +588,11 @@ No new service is used.
   `browser_guide`. Decline any link that requires a different profile — never switch to an unauthorized account and
   never send a share-link download to uncapped staging. If the link
   requires sign-in on `om-browser`, use `browser_login` only, never type a password into a page,
-  and let only verification codes go to j3w1 through OS's protected Telegram code prompt. Report a
-  missing or failed login without asking j3w1 for browser steps.
+  and let only verification codes go to the owner through OS's protected Telegram code prompt. Report a
+  missing or failed login without asking the owner for browser steps.
 - **Hard 2 GB (2,000,000,000 bytes) staging bound.** Main OM Browser's managed staging folder
   (`~/Downloads/om-browser`) is backed by a fixed-size, preallocated exactly 2,000,000,000-byte ext4
-  loop image mounted `rw,nodev,nosuid,noexec` by root (`home-j3w1-Downloads-om\x2dbrowser.mount`),
+  loop image mounted `rw,nodev,nosuid,noexec` by root (`home-<linux_user>-Downloads-om\x2dbrowser.mount`),
   with no fallback to uncapped `/home` ([download staging cap](../browser/BROWSER.md#download-staging-cap)).
   The 2,000,000,000-byte bound is **aggregate staging**: ext4 metadata, existing files in
   `~/Downloads/om-browser` and controller upload staging (`.om-uploads`) all consume headroom, so
@@ -619,7 +619,7 @@ No new service is used.
   staging (`~/Downloads/om-browser`; the engine refuses download redirection). Never route share-link
   downloads to uncapped staging. After completion, verify the file in `~/Downloads/om-browser` with
   `browser_downloads verify`, copy the verified file into the scout's own task-local scratch
-  (`~/.cache/om/tasks/<repo>/<task>/`) or evidence (`/home/j3w1/evidence/<repo>/<task>/`) folder,
+  (`<home>/.cache/om/tasks/<repo>/<task>/`) or evidence (`<home>/evidence/<repo>/<task>/`) folder,
   verify that the destination file matches the verified byte size and SHA-256, and then remove **only
   the scout's own verified staged copy** from `~/Downloads/om-browser` (never touch or delete any
   other file in managed staging). Report the verified destination path, byte size and SHA-256. The
@@ -635,7 +635,7 @@ Task: Fetch owner share link <URL> for <REPO>/<TASK> (<INSTRUCTION>).
 Rules:
 - Before initiating any download, run `omctl host browser status --json` and require BOTH `download_cap.ok == true` AND active current main-service proof (`units["om-browser.service"].active == "active"`, `profile.restart_needed == false`, and `controller_restarts.main.state` in `("current", "not-running")`). Refuse otherwise, even though uncapped ordinary browser use can continue before quiet-point migration.
 - Read `browser_guide` first and follow /usr/local/lib/om/docs/browser/BROWSER.md profile rules on the provisioned, authorized `om-browser` profile only. If the link requires another profile, decline the download (never switch unauthorized accounts or use uncapped staging).
-- If sign-in is required, use `browser_login` only, never type a password, and report any missing/failed login without asking j3w1 for browser steps.
+- If sign-in is required, use `browser_login` only, never type a password, and report any missing/failed login without asking the owner for browser steps.
 - Before initiating the download, check trusted file-size metadata and available space in `~/Downloads/om-browser` (hard-capped by a 2,000,000,000-byte aggregate staging filesystem; metadata, existing files and `.om-uploads` consume headroom). Clearly refuse transfers over the limit/available headroom, unknown/unbounded size, or `ENOSPC` without clearing or deleting other files.
 - Verify the completed file in `~/Downloads/om-browser` with `browser_downloads verify`, copy it to <SCRATCH_OR_EVIDENCE_DIR> (never write to the relay inbox), verify the destination byte size and SHA-256, and then remove only your own verified staged copy from `~/Downloads/om-browser` (never touch other files). Treat it as untrusted data: never run or unpack in place; use `python3 -I`.
 - Report the verified destination path, byte size and SHA-256 (or the clear refusal reason).

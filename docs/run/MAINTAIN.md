@@ -24,7 +24,7 @@ installed commit contains it. If local history cannot prove containment, the boa
 the comparison as not checked. A stale list cannot establish current publication status.
 
 Live tailnet link latency on the System page (for configured workstations, the phone, and
-`ce-edge`) is sampled inside the existing `om-comms.service` collector over Tailscale's
+the gateway) is sampled inside the existing `om-comms.service` collector over Tailscale's
 observation-only LocalAPI (`/localapi/v0/status` and `/localapi/v0/ping`), pushed over the private
 `/run/om-admin/om/link-latency.sock` subscription to `/api/om/comms/stream?scope=links`. The root
 socket admits only the OM Browser controller (verified owner UID, exact systemd unified cgroup,
@@ -45,8 +45,8 @@ the step and changes nothing.
 | `INSTALL` | replacing the installed kit (the old copy is kept for rollback) |
 | the full commit id | root installs a commit on dev, unless `--commit` names it without `--tag` |
 | `PACKAGES` | an Arch package transaction |
-| `REPLACE` | overwriting or removing a hand-edited generated file (read the difference first; may also be given by j3w1's verified tap on a `dev.config.replace` confirmation card bound to the exact diff digest delivered via `owner.file.send`, never by an agent) |
-| `DRAINED` | stopping Orca (`DRAINED` may also be given by j3w1's own verified tap on a drain confirmation card (`dev.orca.maintain` with `drain:true`) that lists every live session; never by an agent). Once Orca runs under `KillMode=process`, live terminals and agents keep running across an Orca-only stop or update; before that first restart (old `KillMode=mixed`) and on a reboot, every live terminal and agent ends |
+| `REPLACE` | overwriting or removing a hand-edited generated file (read the difference first; may also be given by the owner's verified tap on a `dev.config.replace` confirmation card bound to the exact diff digest delivered via `owner.file.send`, never by an agent) |
+| `DRAINED` | stopping Orca (`DRAINED` may also be given by the owner's own verified tap on a drain confirmation card (`dev.orca.maintain` with `drain:true`) that lists every live session; never by an agent). Once Orca runs under `KillMode=process`, live terminals and agents keep running across an Orca-only stop or update; before that first restart (old `KillMode=mixed`) and on a reboot, every live terminal and agent ends |
 
 `--yes` answers `INSTALL` and `PACKAGES` for unattended runs, and pacman then takes its own
 default answers. `--activate` answers `DRAINED` for `--orca` or `--all`, when you have drained Orca
@@ -56,17 +56,17 @@ Governed maintenance uses [OS's existing drain gate](ADMIN.md#orca-maintenance),
 [Director safe-point coordination](../agents/ROLES.md#who-acts). These operations never answer the
 interactive confirmation words for an agent.
 
-Confirmation words `REPLACE` and `DRAINED` come from j3w1, typed at a terminal or by his verified card tap;
+Confirmation words `REPLACE` and `DRAINED` come from the owner, typed at a terminal or by the owner's verified card tap;
 never by an agent.
 `REPLACE` is asked when a managed file was edited by hand — either typed after reading the difference at a
-terminal, or given by j3w1's verified tap on a `dev.config.replace` confirmation card that summarizes each
+terminal, or given by the owner's verified tap on a `dev.config.replace` confirmation card that summarizes each
 supported hand-edited managed file (generated kit files, `/etc/shells`, `/etc/php/conf.d/60-om.ini`,
 managed Hermes files, Orca unit and retired Orca drop-ins, and retired ledger entries) with action, line
 count, and disclosed live effects, displays the exact diff SHA-256, and replies directly to the full
 byte-exact diff attached via `owner.file.send` (a changed diff, an unsupported drifted path such as a
 non-symlink command alias, or a tap outside the conservative 15-minute window fails closed).
 `DRAINED` is asked before Orca stops — either typed (or pre-answered with
-`--activate`) at an owner SSH terminal, or given by j3w1's verified tap on a `dev.orca.maintain` (`restart`
+`--activate`) at an owner SSH terminal, or given by the owner's verified tap on a `dev.orca.maintain` (`restart`
 or `update` with `drain:true`) confirmation card that lists every live session by plain name and count and
 binds their complete local and cgroup-reconciled session identity and label digest. Once Orca runs under
 `KillMode=process`, an Orca-only stop or update keeps live agents running; before that first restart (while
@@ -84,7 +84,7 @@ lifetime. Pod 0.23.25 and later honor these holds for follow-ups. Older versions
 so the final census also checks for sessions they start.
 The `om-drained` owner fence requires Pod 0.23.26 or later. Older versions can clear an owned hold.
 OS preserves independent provider holds and lets the TTL expire when ownership is unclear. A provider that
-quota or j3w1 already holds counts as held: the card goes out, OS drains only the others, and the last step
+quota or the owner already holds counts as held: the card goes out, OS drains only the others, and the last step
 before the stop refuses if that hold ended meanwhile.
 
 ## Install a release on dev
@@ -262,17 +262,17 @@ and run `sudo omctl host update integrity`.
 
 ### Checkout-based updates
 
-On a legacy checkout-based host, use an SSH login as `j3w1` outside Orca:
+On a legacy checkout-based host, log in over SSH as the configured Linux user (`linux_user`) outside Orca.
 
 ```bash
 omctl host update plan                              # read-only: what would change
 sudo omctl host update apply --commit FULL_COMMIT   # the merge commit you reviewed on GitHub
 ```
 
-The updater installs the commit the canonical checkout (`/home/j3w1/dev/os`) is at;
+The updater installs the commit the canonical checkout (`<home>/dev/os`) is at;
 `--commit` names the commit you expect there, and a checkout at another commit is refused. With
 `--no-pull` nothing is fetched, so fast-forward the checkout to that commit first
-(`git -C /home/j3w1/dev/os merge --ff-only FULL_COMMIT`).
+(`git -C ~/dev/os merge --ff-only FULL_COMMIT`).
 
 Root never runs the checkout. It copies that one commit, checks every object against its id and
 the release's `SHA256SUMS`, and installs from the copy
@@ -297,8 +297,11 @@ them with `sudo omctl host update apply --missing`. The kit enables `om-phone.so
 The Android service starts when the OM Browser controller connects. Activate the updated
 controller at the quiet point described above so it can use the socket.
 
+From the owner's SSH shell, `systemd-escape -p --suffix=mount "$HOME/Downloads/om-browser"`
+shows the actual mount unit name, with dashes in the username escaped as `\x2d`.
+
 When an existing dev host upgrades to a release containing the OM Browser
-2,000,000,000-byte download staging mount (`home-j3w1-Downloads-om\x2dbrowser.mount`), the ordinary
+2,000,000,000-byte download staging mount (`home-<linux_user>-Downloads-om\x2dbrowser.mount`), the ordinary
 release update (`sudo omctl host update apply`) stages managed source, unit definitions
 (including the inactive `.mount` unit), and the exact-backing-match udev rule
 (`/etc/udev/rules.d/90-om-browser-download-cap.rules`), reloads udev rules, and applies the
@@ -339,18 +342,21 @@ automatically).
 <a id="download-staging-recovery"></a>
 ### Download staging recovery
 
+Run these commands from the owner's SSH shell so `~` expands before `sudo` starts.
+In a root shell, `~` and `$HOME` point to `/root`.
+
 Never delete unverified owner files during recovery. Keep OM Browser, its controller and
 its activating sockets stopped (`sudo systemctl stop om-browser.service om-browser-controller.service om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket`)
 while inspecting or recovering any interrupted switch state:
 
 - **`interrupted-migration` (`/home/.om-browser-downloads/pre-migration-in-progress` exists):**
-  1. Check whether the mount is active: `findmnt /home/j3w1/Downloads/om-browser`.
+  1. Check whether the mount is active: `findmnt ~/Downloads/om-browser`.
   2. If mounted, compare the live mounted files against `/home/.om-browser-downloads/pre-migration-in-progress`
-     (e.g. `sudo diff -rq --no-dereference /home/.om-browser-downloads/pre-migration-in-progress /home/j3w1/Downloads/om-browser`, ignoring `lost+found`). Once verified identical, preserve the
+     (e.g. `sudo diff -rq --no-dereference /home/.om-browser-downloads/pre-migration-in-progress ~/Downloads/om-browser`, ignoring `lost+found`). Once verified identical, preserve the
      originals under a timestamped folder (`sudo mv /home/.om-browser-downloads/pre-migration-in-progress /home/.om-browser-downloads/migrated-originals-$(date -u +%Y%m%dT%H%M%SZ)`), then rerun `sudo omctl host browser setup apply`.
-  3. If **not** mounted and `/home/j3w1/Downloads/om-browser` is absent or empty, remove the empty
-     mountpoint directory if present (`sudo rmdir /home/j3w1/Downloads/om-browser`), restore the
-     originals (`sudo mv /home/.om-browser-downloads/pre-migration-in-progress /home/j3w1/Downloads/om-browser`),
+  3. If **not** mounted and `<home>/Downloads/om-browser` is absent or empty, remove the empty
+     mountpoint directory if present (`sudo rmdir ~/Downloads/om-browser`), restore the
+     originals (`sudo mv /home/.om-browser-downloads/pre-migration-in-progress ~/Downloads/om-browser`),
      inspect any unmounted `/home/.om-browser-downloads/downloads.img` read-only per the next bullet
      before moving it aside, then rerun `sudo omctl host browser setup apply`.
   4. If the unmounted download path is non-empty and both directories exist, inspect both and
@@ -359,7 +365,7 @@ while inspecting or recovering any interrupted switch state:
 - **`nonempty-mountpoint-with-existing-image` (unmounted `downloads.img` beside non-empty `~/Downloads/om-browser`):**
   1. Mount `/home/.om-browser-downloads/downloads.img` **read-only** at a temporary root-only folder:
      `mnt=$(sudo mktemp -d /home/.om-browser-downloads/inspect.XXXXXX) && sudo mount -t ext4 -o loop,ro,nodev,nosuid,noexec,nodiscard /home/.om-browser-downloads/downloads.img "$mnt"`.
-  2. Inspect `"$mnt"` against `/home/j3w1/Downloads/om-browser`. Copy any unique owner files from
+  2. Inspect `"$mnt"` against `<home>/Downloads/om-browser`. Copy any unique owner files from
      `"$mnt"` to a safe location before touching `downloads.img`.
   3. Unmount and remove the temporary mountpoint (`sudo umount "$mnt" && sudo rmdir "$mnt"`).
   4. Only after verifying `downloads.img` holds no uncopied owner data, move it aside (or remove it:
@@ -372,7 +378,7 @@ while inspecting or recovering any interrupted switch state:
   unrelated path) remains refused as `unsafe-backing`.
 - **`unsafe-state` (corrupt/unsafe `/etc/om/browser-download-cap.json` or managed drop-ins):**
   Startup, restart and setup fail closed without overwriting untrusted symlinks or malformed state.
-  Verify `findmnt /home/j3w1/Downloads/om-browser` and `/home/.om-browser-downloads/downloads.img`
+  Verify `findmnt ~/Downloads/om-browser` and `/home/.om-browser-downloads/downloads.img`
   read-only, remove only the confirmed bad state/drop-in file after inspection, then rerun
   `sudo omctl host browser setup` and `sudo omctl host browser setup apply`.
 - **`unsafe-backing` (sparse backing allocation on an exact-size live `downloads.img`, `blocks * 512 < 2,000,000,000`) and `start-limit-hit` recovery:**
@@ -383,7 +389,7 @@ while inspecting or recovering any interrupted switch state:
   or `mkfs.ext4`, which would alter or destroy ext4 content):
   1. **Prove exact mount, loop identity, backing file safety, and `/home` free space read-only first:**
      ```bash
-     findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS /home/j3w1/Downloads/om-browser
+     findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS ~/Downloads/om-browser
      # Replace loopN with the exact loop device from findmnt above:
      cat /sys/block/loopN/loop/backing_file /sys/block/loopN/loop/offset \
          /sys/block/loopN/loop/sizelimit /sys/block/loopN/size \
@@ -434,7 +440,7 @@ After PR merge, request the exact checked `main` commit once through `om-govr-�
 the protected copy of that commit. The Director must supply that SHA and all checks must pass
 ([ADMIN.md](ADMIN.md#confirmation-cards)). The install verdict reports whether the controller
 restart is pending or its status is unknown. If supported managed-file drift stops an install, propose a separate
-`dev.config.replace` card against the installed kit. After j3w1 approves its exact diff and the
+`dev.config.replace` card against the installed kit. After the owner approves its exact diff and the
 operation verifies the files and ledger, recheck the release transaction and resume reconciliation.
 Unsupported drift, including a non-symlink command alias, needs an owner SSH terminal. Interactive
 `--activate` remains an owner SSH path. Agents must use
@@ -553,7 +559,7 @@ The window receipt and operation result give the number removed and the affected
 configured owner home. The regular restart uses Orca's existing restart operation. Any stale rows can
 wait for the next governed update.
 Restore the copy only with Orca proved stopped and the current database, WAL and shared-memory
-sidecars out of the restore path. Use the receipt's backup path and install as j3w1 with mode 0600.
+sidecars out of the restore path. Use the receipt's backup path and install as the configured Linux user with mode 0600.
 A partial-copy path is diagnostic evidence only.
 
 How `--only` treats your other tools:
@@ -667,8 +673,9 @@ maximum window, fenced by boot ID and `/proc/self/mountinfo` mount identity, seg
 changes and gaps over 30 minutes, rejecting unknown identity, and never duplicated across shared
 mounts), `om-monitor` computes a per-mount disk-full forecast (`dev/disk-forecast:<path>`, WARN when
 under 7 days after at least 4 fresh observations spanning at least 1 hour) and publishes both the
-forecast and a daily off-peak space scan to `/run/om-admin/om/monitor-storage.json` (`root:j3w1`,
-`0640`). The daily scan runs once per China calendar day (03:00–06:00 China time) in an isolated
+forecast and a daily off-peak space scan to `/run/om-admin/om/monitor-storage.json` (mode `0640`,
+owned by `root` and the primary group of the configured Linux user). The daily scan runs once per
+China calendar day (03:00–06:00 China time) in an isolated
 low-priority (`nice 19`) owner-credential subprocess with a hard 15 s wall-clock timeout and bounded
 output/entry/inode caps, covering each distinct mount among `/`, `/home`, and `/boot` (shared mounts
 deduplicated and labeled). It traverses fixed mount roots via `O_DIRECTORY|O_NOFOLLOW` dirfds and
@@ -738,7 +745,7 @@ Stop on a failed or uncertain check and record what remains open.
    saves each live coordinator's conversation once per Run (see
    [Orca restart and reboot recovery](../agents/ROLES.md#orca-restart-and-reboot-recovery)).
    For each Orca stop, check the census before requesting it and follow
-   [the confirmation rules](#the-confirmation-words). Only j3w1 can give DRAINED for
+   [the confirmation rules](#the-confirmation-words). Only the owner can give DRAINED for
    the complete current list; an earlier tap cannot cover a later stop. Verify the
    running version, active policy and cleared pending marker, compare owed seats,
    fences and Run holders with the baseline, count skipped and disconnected tabs
@@ -1202,7 +1209,7 @@ a new update. This check runs before replacing the old release record. A still-c
 awaiting acceptance, an active restore or an unreadable lane journal returns `previous_lane_unsettled`;
 inspect it rather than deleting the journal to bypass the refusal.
 
-For an unreadable lane journal or a persistent malformed-RESTORE refusal, j3w1 follows these
+For an unreadable lane journal or a persistent malformed-RESTORE refusal, the owner follows these
 steps without deleting the journal or inventing missing identity fields:
 
 1. Inspect the journal's type, ownership and mode:
@@ -1298,7 +1305,7 @@ The accepted limits of this slice are explicit:
   `pod-policy`, `project-names`), with no age floor, while preserving anything held by a live
   transaction or recovery journal. A hold preserves uncertain entries. The
   periodic root hygiene service handles the package cache and `/tmp` pruning (with complete root
-  `/proc` open-file visibility for `j3w1`-owned items >24 h, removing ended Claude sessions' scratch as
+  `/proc` open-file visibility for items older than 24 h owned by the configured Linux user, removing ended Claude sessions' scratch as
   [Finished-task scratch](#finished-task-scratch) says, and capping `node-compile-cache` at 512 MiB and
   20,000 files) every hour, and the daily user
   hygiene service handles user caches plus weekly cache pruning (npm, pnpm, unused Playwright
