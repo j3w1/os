@@ -399,9 +399,22 @@ class LaneTests(unittest.TestCase):
         import om_install
         self.forward()
         before_installed, before_snapshot = lane._inode(self.installed), lane._inode(self.snapshot)
-        with patch.object(lane, '_exchange', side_effect=self.actual_exchange), \
+        swapped = False
+        real_fsync = lane._fsync_dir
+
+        def wrap_exchange(left, right):
+            nonlocal swapped
+            self.actual_exchange(left, right)
+            swapped = True
+
+        def fail_post_swap_flush(path):
+            if swapped and pathlib.Path(path) in (self.installed.parent, self.snapshot.parent):
+                raise OSError(errno.EIO, 'flush failed')
+            return real_fsync(path)
+
+        with patch.object(lane, '_exchange', side_effect=wrap_exchange), \
              patch.object(om_install, 'fsync_directory', side_effect=OSError(errno.EIO, 'flush failed')), \
-             patch.object(lane, '_fsync_dir', side_effect=OSError(errno.EIO, 'flush failed')), \
+             patch.object(lane, '_fsync_dir', side_effect=fail_post_swap_flush), \
              patch.object(lane, 'acceptance', return_value=self.failed_checks()):
             result = lane.accept('apply')
         self.assertEqual((result['status'], result['code']), ('FAILED', 'restore_failed'))

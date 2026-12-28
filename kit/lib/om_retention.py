@@ -2281,13 +2281,17 @@ def _rollback_identity(entry, info):
     return None
 
 
+def _has_prefix(directory: pathlib.Path, prefixes: tuple[str, ...]) -> bool:
+    with os.scandir(directory) as entries:
+        return any(entry.name.startswith(prefixes) for entry in entries)
+
+
 def _rollback_rows(base, active_since, now, *, role='dev', held_paths=(), installed_parent=None):
     from om_release_lane import rollback_dependencies
     _safe_directory(base)
     protected = rollback_dependencies(base)
-    pending_prior = any(base.glob('.kit-copy-*')) or (
-        installed_parent is not None
-        and (any(installed_parent.glob('.om-old-*')) or any(installed_parent.glob('.om-stage-*')))
+    pending_prior = _has_prefix(base, ('.kit-copy-',)) or (
+        installed_parent is not None and _has_prefix(installed_parent, ('.om-old-', '.om-stage-'))
     )
     edge = role == 'edge'
     groups = {}

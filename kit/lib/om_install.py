@@ -308,6 +308,21 @@ def exchange_dirs(left: pathlib.Path, right: pathlib.Path) -> None:
         raise OSError(ctypes.get_errno(), 'atomic_exchange_refused')
 
 
+def _check_manifest(root: pathlib.Path) -> None:
+    manifest_path = root / MANIFEST_FILE
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError('Retained prior kit copy requires a manifest.')
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    if not isinstance(manifest, dict) or not manifest:
+        raise ValueError('Retained prior kit copy has an invalid manifest.')
+    for rel, expected in manifest.items():
+        target = root / rel
+        if target.is_symlink() or not target.is_file():
+            raise ValueError('Retained prior kit copy missing file: ' + rel)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+            raise ValueError('Retained prior kit copy digest mismatch: ' + rel)
+
+
 def _verify_retained_copy(source: pathlib.Path, copy: pathlib.Path) -> None:
     for meta in (RELEASE_FILE, MANIFEST_FILE, 'VERSION'):
         src_meta = source / meta
@@ -315,20 +330,25 @@ def _verify_retained_copy(source: pathlib.Path, copy: pathlib.Path) -> None:
             dst_meta = copy / meta
             if dst_meta.is_symlink() or not dst_meta.is_file() or dst_meta.read_bytes() != src_meta.read_bytes():
                 raise ValueError('Retained prior kit copy failed metadata verification: ' + meta)
-    manifest_path = copy / MANIFEST_FILE
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        for rel, expected in manifest.items():
-            target = copy / rel
-            if target.is_symlink() or not target.is_file():
-                raise ValueError('Retained prior kit copy missing file: ' + rel)
-            if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
-                raise ValueError('Retained prior kit copy digest mismatch: ' + rel)
+    _check_manifest(copy)
 
 
-def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path:
-    """Keep the exchanged-out prior tree in ROLLBACK; cross-filesystem copies flush and verify before removing retired."""
-    backup.parent.mkdir(parents=True, exist_ok=True)
+def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path | None:
+    """Keep the exchanged-out prior tree in ROLLBACK; flush new parents and verify cross-fs copies before removing retired."""
+    try:
+        _check_manifest(retired)
+    except (OSError, ValueError):
+        return None
+    missing = []
+    cur = backup.parent
+    while not cur.exists():
+        missing.append(cur)
+        cur = cur.parent
+    if missing:
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        for d in reversed(missing):
+            fsync_directory(d.parent)
+        fsync_directory(backup.parent)
     if retired.lstat().st_dev == backup.parent.lstat().st_dev:
         os.rename(retired, backup)
         fsync_directory(backup.parent)
@@ -373,6 +393,8 @@ def _sync_source(role, *, identity_only=False):
         confirm('Replace installed kit SOURCE with this reviewed release? Previous source is retained; /etc configuration, credentials and /var/lib runtime data are not deleted.','INSTALL')
     DEST.parent.mkdir(parents=True,exist_ok=True)
     stage=pathlib.Path(tempfile.mkdtemp(prefix='.om-stage-',dir=DEST.parent))
+    stage_st=stage.lstat()
+    stage_ident=(stage_st.st_dev,stage_st.st_ino)
     exchanged=False
     backup=None
     try:
@@ -428,7 +450,13 @@ def _sync_source(role, *, identity_only=False):
             exchanged = True
             fsync_directory(DEST.parent)
     finally:
-        if not exchanged and stage.exists():shutil.rmtree(stage)
+        if not exchanged:
+            try:
+                cur = stage.lstat()
+            except OSError:
+                cur = None
+            if cur is not None and (cur.st_dev, cur.st_ino) == stage_ident:
+                shutil.rmtree(stage)
     # Aliases only, never independent executable copies.
     for name_ in ALIASES:
         dest=BINDIR/name_;target=DEST/'bin'/name_

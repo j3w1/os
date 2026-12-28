@@ -3089,9 +3089,11 @@ class AtomicSwapTests(unittest.TestCase):
             kit3 = self._make_kit(base, 'v3', 'three')
             real_copytree = shutil.copytree
 
-            def corrupt_copy(src, dst, **kw):
-                res = real_copytree(src, dst, **kw)
-                (pathlib.Path(dst) / 'lib/om_install.py').write_text('CORRUPTED\n')
+            def corrupt_copy(src, dst, *args, **kw):
+                res = real_copytree(src, dst, *args, **kw)
+                target_file = pathlib.Path(dst) / 'lib/om_install.py'
+                if target_file.is_file():
+                    target_file.write_text('CORRUPTED\n')
                 return res
 
             with patch.object(pathlib.Path, 'lstat', diff_rollback_dev), \

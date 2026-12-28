@@ -699,8 +699,6 @@ def _exchange(left, right):
     """Atomic or refused: there is deliberately no two-rename fallback."""
     import om_install
     om_install.exchange_dirs(left, right)
-    for parent in {pathlib.Path(left).parent, pathlib.Path(right).parent}:
-        om_install.fsync_directory(parent)
 
 
 def _checkpoint(record, step):
