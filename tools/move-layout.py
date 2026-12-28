@@ -5,6 +5,7 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import fnmatch
 import grp
 import hashlib
 import json
@@ -298,15 +299,21 @@ def _lstat_opt(path, errors, label):
 
 def _dir_items(path, errors, label, pattern=None):
     info = _lstat_opt(path, errors, label)
-    if info is None or not stat.S_ISDIR(info.st_mode):
+    if info is None:
+        return []
+    if stat.S_ISLNK(info.st_mode):
+        errors.append(f'{path} is a link, not checked')
+        return []
+    if not stat.S_ISDIR(info.st_mode):
         return []
     try:
-        return sorted(path.glob(pattern) if pattern else path.iterdir())
+        items = sorted(path.iterdir())
     except FileNotFoundError:
         return []
     except OSError as exc:
         errors.append(f'Unreadable {label} {path}: {type(exc).__name__}')
         return []
+    return items if pattern is None else [p for p in items if fnmatch.fnmatchcase(p.name, pattern)]
 
 
 def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var/lib/ce-secrets-broker/pm'),
@@ -326,7 +333,7 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
         return doc
 
     def check_field(path, key, expected):
-        if not exists(path) or (doc := load_json(path)) is None:
+        if _lstat_opt(path, errors, 'stored record') is None or (doc := load_json(path)) is None:
             return
         val = doc.get(key)
         if not isinstance(val, str) or not val:
@@ -342,7 +349,7 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
         (var / 'password-manager/preservation.jsonl', {'backup', 'commit', 'import', 'restore'}, om_pm_store.BACKUP_BRANCH),
         (var / 'browser/preservation.jsonl', {'backup', 'commit', 'headroom_notice', 'import', 'restore'}, om_browser_preserve.BRANCH),
     ):
-        if not exists(rec_path):
+        if _lstat_opt(rec_path, errors, 'stored record') is None:
             continue
         try:
             lines = [ln for ln in rec_path.read_bytes().decode('utf-8').splitlines() if ln.strip()]
@@ -371,18 +378,22 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
                     errors.append(f'Unknown branch {branch!r} in {rec_path} (expected {ok_branch!r})')
                     break
                 seen.append(f'{rec_path.name}:branch={branch}')
-    if exists(hermes_home / '.hermes/cron/jobs.json'):
+    if _lstat_opt(hermes_home / '.hermes/cron/jobs.json', errors, 'stored record') is not None:
         marker = hermes_home / '.hermes' / om_hermes_state.JOBS_REVIEWED
-        if exists(marker):
+        n_err = len(errors)
+        if _lstat_opt(marker, errors, 'stored record') is not None:
             seen.append(f'hermes:{om_hermes_state.JOBS_REVIEWED}')
-        else:
+        elif len(errors) == n_err:
             errors.append(f'Missing Hermes schedule marker {marker}')
     for wf in _dir_items(var / 'admin/orca-resume', errors, 'stored format dir', 'win-*.json'):
         check_field(wf, 'schema', om_orca_resume.SCHEMA)
     sr_dir = Path(home) / '.cache/ce-dev/claude-status/.start-ready'
-    for rec in (*_dir_items(sr_dir, errors, 'stored format dir', 'issue-*.json'),
-                *_dir_items(sr_dir, errors, 'stored format dir', '*/issue-*.json')):
-        check_field(rec, 'schema', om_start_ready.RECORD_SCHEMA)
+    for entry in _dir_items(sr_dir, errors, 'stored format dir'):
+        if fnmatch.fnmatchcase(entry.name, 'issue-*.json'):
+            check_field(entry, 'schema', om_start_ready.RECORD_SCHEMA)
+        else:
+            for rec in _dir_items(entry, errors, 'stored format dir', 'issue-*.json'):
+                check_field(rec, 'schema', om_start_ready.RECORD_SCHEMA)
     for rf in _dir_items(var / 'admin/owner-requests', errors, 'stored format dir', '*.json'):
         doc = load_json(rf)
         if doc is not None:
@@ -395,7 +406,7 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
                 else:
                     seen.append(f'{rf.name}:proposer.run={prun.split(":", 1)[0]}')
     notices = tg_dir / 'notices.json'
-    if exists(notices):
+    if _lstat_opt(notices, errors, 'stored record') is not None:
         doc = load_json(notices)
         if doc is not None:
             for k in doc:
