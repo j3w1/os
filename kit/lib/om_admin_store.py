@@ -323,7 +323,8 @@ def installs_on(state) -> bool:
     """The only reader of the owner's switch for installs without a person. Anything but exactly on is off."""
     installs = state.get('installs') if isinstance(state, dict) else None
     return (isinstance(installs, dict) and installs.get('state') == 'on' and set(installs) <= {'state', 'since', 'by'}
-            and type(installs.get('since', 0)) in (int, float) and isinstance(installs.get('by', ''), str))
+            and type(since := installs.get('since', 0)) in (int, float) and 0 <= since < float('inf')     # nor NaN
+            and isinstance(installs.get('by', ''), str))
 
 
 def _unique_json_object(pairs):

@@ -214,7 +214,8 @@ class WatchTests(unittest.TestCase):
     def test_watch_looks_only_while_installs_are_on(self):
         for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'},
                       {'state': 'on', 'off': True}, {'state': 'on', 'since': []}, {'state': 'on', 'since': True},
-                      {'state': 'on', 'by': {}}, {'state': 'on', 'since': None}):
+                      {'state': 'on', 'by': {}}, {'state': 'on', 'since': None}, {'state': 'on', 'since': -1},
+                      {'state': 'on', 'since': float('nan')}, {'state': 'on', 'since': float('inf')}):
             state = {'found_release': {'release': release(9)}}
             with self.subTest(value=value), patch.object(om_kit, 'find_release') as find:
                 om_monitor.look_for_release({'installs': value}, state, 5)
