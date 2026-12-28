@@ -350,7 +350,11 @@ while inspecting or recovering any interrupted switch state:
      `download_cap.state: "ok"`, `download_cap.loop_discard_max_bytes: 0`, and active units.
 
 Hermes does not install releases; a Telegram request is only handed over. For the Director,
-`dev.release.install` requires a `Ship it` / `Decline` confirmation card (`oq-…`) sealing the full
+on hosts that install published OS releases, `dev.release.install` uses a `Ship it` / `Decline` confirmation card
+(`oq-…`) binding the published release tag, commit SHA (verified on GitHub's `main` via compare, even after newer
+commits land on `main`), archive SHA-256 and manifest digest; all four values, the GitHub build attestation and green
+checks on that exact commit are rechecked before install, and old checkout-format cards are refused. On legacy checkout
+hosts, `dev.release.install` requires a `Ship it` / `Decline` confirmation card (`oq-…`) sealing the full
 candidate SHA and approved `main` base. An install-only reissue also seals the exact merged `main` SHA.
 After PR merge, request the exact checked `main` commit once through `ce-govr-…`, which runs from
 the protected copy of that commit. The Director must supply that SHA and all checks must pass
