@@ -53,8 +53,8 @@ jobs:
           # 1. Generate invented owner key & server key
           $ownerKey = Join-Path $root 'owner.key'
           $serverKey = Join-Path $root 'server.key'
-          & age-keygen -o $ownerKey 2>$null
-          & age-keygen -o $serverKey 2>$null
+          & age-keygen -pq=false -o $ownerKey 2>$null
+          & age-keygen -pq=false -o $serverKey 2>$null
           $ownerPub = (Select-String -Path $ownerKey -Pattern '^# public key: (age1\S+)$').Matches[0].Groups[1].Value
           $serverPub = (Select-String -Path $serverKey -Pattern '^# public key: (age1\S+)$').Matches[0].Groups[1].Value
           Write-Host "Invented keys generated: ownerPubLen=$($ownerPub.Length) serverPubLen=$($serverPub.Length)"
