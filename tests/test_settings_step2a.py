@@ -1320,6 +1320,10 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             dl_cap._systemd_mount_unit(Path('/home/alex-2/Downloads/om-browser')),
             'home-alex\\x2d2-Downloads-om\\x2dbrowser.mount',
         )
+        self.assertEqual(
+            dl_cap._systemd_mount_unit(Path('/home/alex+work/Downloads/om-browser')),
+            'home-alex\\x2bwork-Downloads-om\\x2dbrowser.mount',
+        )
         with self.assertRaises(ValueError):
             dl_cap._systemd_mount_unit(Path('/'))
 
