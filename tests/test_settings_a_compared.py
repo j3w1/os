@@ -107,11 +107,11 @@ class GroupAComparedTests(unittest.TestCase):
         from omctl.model import Refused
 
         pw_by_uid = {
-            1000: SimpleNamespace(pw_name='j3w1'),
+            1501: SimpleNamespace(pw_name='j3w1'),
             2000: SimpleNamespace(pw_name='alex'),
             3000: SimpleNamespace(pw_name='other'),
         }
-        ordinary_ctx = {'cgroup': '0::/user.slice/user-1000.slice/session-1.scope', 'no_new_privileges': 0}
+        ordinary_ctx = {'cgroup': '0::/user.slice/user-1501.slice/session-1.scope', 'no_new_privileges': 0}
 
         # Default account ('j3w1') still passes owner check and preserves default refusal/hint text.
         self.assertEqual(
@@ -120,7 +120,7 @@ class GroupAComparedTests(unittest.TestCase):
         )
         self.assertEqual(tg_res.style_hint('the_owner'), 'write "j3w1", never "the owner"')
         self.assertEqual(tg_res.STYLE_HINTS['the_owner'], 'write "j3w1", never "the owner"')
-        with patch('os.getuid', return_value=1000), patch('os.geteuid', return_value=1000), \
+        with patch('os.getuid', return_value=1501), patch('os.geteuid', return_value=1501), \
                 patch('pwd.getpwuid', side_effect=lambda u: pw_by_uid[u]), \
                 patch('om_context.inspect', return_value=ordinary_ctx), \
                 patch('om_context.classify', return_value='ORDINARY LOGIN SESSION'), \
@@ -141,7 +141,7 @@ class GroupAComparedTests(unittest.TestCase):
                     patch('sys.stdin.isatty', return_value=True), patch('sys.stdout.isatty', return_value=True):
                 heal.require_owner_terminal()
 
-            for bad_uid in (0, 1000, 3000):
+            for bad_uid in (0, 1501, 3000):
                 with self.subTest(bad_uid=bad_uid), \
                         patch('os.getuid', return_value=bad_uid), patch('os.geteuid', return_value=bad_uid), \
                         patch('pwd.getpwuid', side_effect=lambda u: pw_by_uid.get(u, SimpleNamespace(pw_name='root'))):
