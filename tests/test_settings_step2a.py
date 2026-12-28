@@ -1163,6 +1163,36 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dl_cap._systemd_mount_unit(Path('/'))
 
+        # Load all three modules fresh in a child process under a second owner/home (alex, /srv/alex)
+        # so the test proves module-level constants come from settings rather than built-in 'j3w1'.
+        child_code = f"""
+import json, pathlib, sys
+sys.path.insert(0, {str(support.ROOT / 'kit/lib')!r})
+import om_settings as s
+snap = dict(s.fallback_values(), owner_name='Alex', linux_user='alex', github_user='alex-dev', home='/srv/alex')
+s.core_snapshot = lambda: snap
+import om_browser_download_cap as dl_cap
+import om_secrets_broker as broker
+import om_telegram_relay as relay
+print(json.dumps({{
+    'broker_owner': broker.OWNER,
+    'relay_owner': relay.BROWSER_OWNER,
+    'dl_owner': dl_cap.OWNER,
+    'dl_mount': dl_cap.MOUNT_UNIT,
+    'dl_mountpoint': str(dl_cap.MOUNTPOINT),
+}}))
+"""
+        proc = subprocess.run([sys.executable, '-I', '-c', child_code], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        got = json.loads(proc.stdout)
+        self.assertEqual(got, {
+            'broker_owner': 'alex',
+            'relay_owner': 'alex',
+            'dl_owner': 'alex',
+            'dl_mount': 'srv-alex-Downloads-om\\x2dbrowser.mount',
+            'dl_mountpoint': '/srv/alex/Downloads/om-browser',
+        })
+
 
 if __name__ == '__main__':
     unittest.main()
