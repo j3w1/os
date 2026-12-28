@@ -21,10 +21,12 @@ import om_coordinator_launch as cl  # noqa: E402
 import om_core as c  # noqa: E402
 import om_orca_status_prune as saved  # noqa: E402
 import om_roles_thin as roles  # noqa: E402
+import om_settings  # noqa: E402
 import test_coordinator_launch as launches  # noqa: E402
 from test_coordinator_recovery_1166 import (  # noqa: E402
-    CLAUDE, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk, _binding as desk_binding, write_receipt,
+    CLAUDE, OTHER_SESSION, PANE, RUN, SESSION, _binding as desk_binding, write_receipt,
 )
+from test_one_run_one_seat_1304 import OsCoordinatorDesk  # noqa: E402
 from test_seat_report import RT1  # noqa: E402
 from test_seats_return_1304 import SleepingOrca, asleep  # noqa: E402
 
@@ -110,8 +112,10 @@ class OneCoordinatorTabTests(unittest.TestCase):
                     quota_reader=lambda: quota, claude_reader=lambda: None, now=NOW, native=self.native)
 
     def route_switch(self):
+        owner = om_settings.core_snapshot()['owner_name']
         return cl.resume_coordinator(self.wt, route='antigravity/gemini-4-neon/medium', wait_ms=0,
-                                     words='j3w1 approved switching coordinator to neon med for #1095', lead_verifier=lambda _project: 'run_lead_dev',
+                                     words=f'{owner} approved switching coordinator to neon med for #1095',
+                                     lead_verifier=lambda _project: 'run_lead_dev',
                                      **self.readers())
 
     def other_model(self, **options):
@@ -603,7 +607,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
                 cl.start(['--role', 'analyst', '--repo', 'pod', '--task', 'topic-a', *form, 'claude', 'claude-opus-5-6', 'high'])
 
 
-class RecoveryKeepsOneTabTests(CoordinatorDesk):
+class RecoveryKeepsOneTabTests(OsCoordinatorDesk):
     """The recovery after an Orca start keeps the same rule (reviews a1.2 and a1.3)."""
 
     def older(self):

@@ -34,10 +34,31 @@ from om_roles_thin import RoleRecords, placement
 import om_core as c
 import om_monitor as mon
 import om_report as rp
+import om_settings
+
+OS_REPO = c.owner_repo('os')
+FIXTURE_REPO = c.owner_repo('fixture')
+OS_KEY = f'{c.GITHUB_USER.lower()}--os'
+FIXTURE_KEY = f'{c.GITHUB_USER.lower()}--fixture'
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
 
 ROOT = support.ROOT
 WHO = {'kind': 'monitor', 'peer': 'monitor', 'unit': 'om-monitor.service'}
 T0 = 1_790_000_000.0
+
+
+def _gateway(case, *, enabled=True):
+    """Provide a complete gateway for edge scenarios even on a standalone deployment."""
+    settings = om_settings.core_snapshot()
+    gateway = dict(settings['gateway'], enabled=enabled)
+    if enabled:
+        gateway['host'] = gateway['host'] or 'test-gateway'
+        gateway['lan'] = gateway['lan'] or '198.51.100.50'
+    else:
+        gateway.update(host='', lan='')
+    snapshot = dict(settings, gateway=gateway)
+    case.enterContext(patch.object(om_settings, 'core_snapshot', lambda: snapshot))
+    case.enterContext(patch.multiple(c, EDGE_HOST=gateway['host'], EDGE_LAN=gateway['lan']))
 
 
 def F(resource, condition, level, detail='', **kw):
@@ -137,7 +158,7 @@ class Admin:
 
     def __init__(self, store):
         self.store = store
-        self.policy = dict(om_admin.POLICY_DEFAULT, owner={'login': c.OWNER, 'github_id': 4242})
+        self.policy = dict(om_admin.POLICY_DEFAULT, owner={'login': c.GITHUB_USER, 'github_id': 4242})
         self.requests = []
         self.refuse = None
         self.reconciled = 0
@@ -328,11 +349,12 @@ class DNSThresholdTests(MonitorCase):
 
 class ThresholdTests(MonitorCase):
     def test_fail_notifies_at_once_and_only_once(self):
+        _gateway(self)
         bad = F('edge', 'certificate', 'FAIL', 'expires in 3 days')
         self.sweep(bad)
         self.assertEqual(len(self.relay.notices()), 1)
         text = self.texts()[0]
-        self.assertIn('❌ <b>ce-edge · wildcard certificate</b>', text)
+        self.assertIn(f'❌ <b>{c.EDGE_HOST} · wildcard certificate</b>', text)
         self.assertIn('wildcard certificate: expires in 3 days. Nothing for you to do.', text)
         self.assertTrue(re.search(r'inc-[0-9a-f]{8}', text))
         for _ in range(9):
@@ -396,6 +418,7 @@ class ThresholdTests(MonitorCase):
 
 class FlapTests(MonitorCase):
     def test_flapping_is_reported_once_and_then_settles(self):
+        _gateway(self)
         bad, good = F('edge', 'nginx', 'FAIL', 'inactive'), F('edge', 'nginx', 'PASS')
         for n in range(12):
             self.sweep(bad if n % 2 == 0 else good)
@@ -422,6 +445,7 @@ class FlapTests(MonitorCase):
 
 class CoalesceTests(MonitorCase):
     def test_an_unreachable_edge_hides_its_dependent_checks(self):
+        _gateway(self)
         findings = (F('edge', 'reachable', 'UNKNOWN', 'did not answer'), F('edge', 'certificate', 'FAIL', 'x'),
                     F('edge', 'nginx-config', 'WARN', 'x'), F('dev', 'memory', 'PASS'))
         self.sweep(*findings)
@@ -433,7 +457,7 @@ class CoalesceTests(MonitorCase):
         self.assertNotIn('wildcard certificate', texts[0])
         self.assertIsNone((self.rec('edge/certificate') or {}).get('incident'))
         self.assertEqual(self.rec('edge/certificate')['coalesced_into'], 'edge/reachable')
-        edge = {i['name']: i for i in self.state()['view']['items']}['ce-edge']
+        edge = {i['name']: i for i in self.state()['view']['items']}[c.EDGE_HOST]
         self.assertEqual((edge['level'], edge['text']), ('UNKNOWN', 'Unknown · reachability (2 more behind it)'))
         # The edge answers again; a fault that is really there now reports on its own.
         self.sweep(F('edge', 'reachable', 'PASS'), F('edge', 'certificate', 'FAIL', 'expires soon'))
@@ -637,6 +661,7 @@ class BlindSpotTests(MonitorCase):
         self.assertEqual(findings['relay/reply-proof']['level'], 'UNKNOWN')
 
     def test_host_check_rows_map_onto_stable_keys(self):
+        _gateway(self)
         doc = {'checks': [
             {'level': 'FAIL', 'check': 'failed-units', 'detail': '● om-project-audit.service loaded failed failed Audit\n'
                                                                  '● orca-serve.service loaded failed failed Orca'},
@@ -651,7 +676,7 @@ class BlindSpotTests(MonitorCase):
         self.assertEqual(levels['dev/sshd-policy'], 'UNKNOWN', 'NOT_TESTED as root is a blind spot')
         self.assertNotIn('dev/tool:codex', levels)
         self.assertEqual(out['covers'], ['dev/failed-unit:'])
-        self.assertFalse([k for k in levels if k.startswith('edge/')], 'ce-edge is observed through edge.health')
+        self.assertFalse([k for k in levels if k.startswith('edge/')], 'The gateway is observed through edge.health')
 
     def test_host_check_rows_for_tmp_become_incidents(self):
         # #1281: /tmp ran out of file slots while it still had space.
@@ -662,6 +687,7 @@ class BlindSpotTests(MonitorCase):
                          {'dev/disk:/tmp': 'PASS', 'dev/inodes:/tmp': 'WARN'})
 
     def test_the_root_host_check_does_not_ssh_to_the_edge(self):
+        _gateway(self)
         calls = []
         mon.collect_host_check(lambda argv, timeout: calls.append(argv) or (0, {'checks': []}, ''))
         self.assertNotIn('--edge', calls[0])
@@ -676,8 +702,10 @@ class BlindSpotTests(MonitorCase):
 
     def edge(self, replies, policy_edge=True):
         """collect_edge against scripted replies, one per request; returns (findings by key, capabilities asked)."""
-        self.admin.policy['edge'] = {'address': '198.51.100.50', 'host_key': 'ssh-ed25519 x', 'user': 'j3w1'} \
-            if policy_edge else None
+        gateway = om_settings.core_snapshot()['gateway']
+        self.admin.policy['edge'] = {
+            'address': gateway['lan'], 'host_key': 'ssh-ed25519 x', 'user': gateway['ssh_user'] or c.OWNER,
+        } if policy_edge else None
         asked, queue = [], list(replies)
 
         def request(req, who):
@@ -691,9 +719,10 @@ class BlindSpotTests(MonitorCase):
         return {f['key']: f for f in out}, asked
 
     def test_the_edge_through_edge_health(self):
+        _gateway(self)
         checks = dict.fromkeys(('reachable', 'nginx', 'nginx-active', 'tls-renewal', 'expiry', 'wildcard-valid-14-days'), 0)
         checks['wildcard-valid-14-days'] = 1
-        health = {'op': {}, 'result': {'ok': True, 'verdict': 'ce-edge: failing wildcard-valid-14-days',
+        health = {'op': {}, 'result': {'ok': True, 'verdict': f'{c.EDGE_HOST}: failing wildcard-valid-14-days',
                                        'data': {'checks': checks}}}
         found, asked = self.edge([health])
         self.assertEqual(asked, ['edge.health'])
@@ -718,6 +747,7 @@ class BlindSpotTests(MonitorCase):
                          ['dev/release-transaction'], 'last transaction done')
 
     def test_a_pending_reboot_is_information_on_dev_and_edge_never_an_incident(self):
+        _gateway(self)
         doc = healthy_update_status()
         self.assertNotIn('dev/reboot-pending', {f['key'] for f in mon.update_status_findings(doc)['findings']})
         doc['data']['maintenance']['reboot_pending'] = True
@@ -729,6 +759,7 @@ class BlindSpotTests(MonitorCase):
         self.assertNotIn('INFO', mon.BAD)
 
     def test_an_edge_that_does_not_answer_is_a_fault_and_a_refusal_a_blind_spot(self):
+        _gateway(self)
         found, _ = self.edge([{'op': {}, 'result': {'ok': False, 'code': 'gateway',
                                                     'verdict': 'Could not confirm gateway response.'}}])
         self.assertEqual((found['edge/reachable']['level'], found['edge/reachable']['investigable']), ('FAIL', True))
@@ -739,6 +770,7 @@ class BlindSpotTests(MonitorCase):
         self.assertEqual(asked, ['edge.health'])
         self.assertEqual(found['edge/reachable']['level'], 'UNKNOWN')
         self.assertIn('refused: stopped', found['edge/reachable']['detail'])
+        _gateway(self, enabled=False)
         found, asked = self.edge([], policy_edge=False)
         self.assertEqual(asked, [])
         self.assertIn('host admin setup', found['edge/reachable']['detail'])
@@ -1204,6 +1236,7 @@ class ProjectionSweepTests(MonitorCase):
         self.monitor._status_refresh.assert_not_called()
 
     def test_tiered_collector_cadences_skip_medium_and_slow_between_ticks(self):
+        _gateway(self)
         calls = []
         fake_defaults = {
             name: (lambda n=name: (calls.append(n), {'findings': [], 'covers': [n + '/ok']})[1])
@@ -2214,13 +2247,14 @@ class ProfileTests(MonitorCase):
             self.assertEqual(self.make().sweep(), {'skipped': 'another sweep is running'})
 
     def test_status_reads_the_last_sweep(self):
+        _gateway(self)
         self.sweep(F('dev', 'disk:/', 'FAIL', 'full'), F('edge', 'reachable', 'PASS', 'answered'))
         out = mon.status(self.state())
         self.assertEqual([i['key'] for i in out['incidents']], ['dev/disk:/'])
         self.assertEqual(out['outbox']['sent'], 1)
         text = rp.render_text(out['view'])
         self.assertIn('FAIL', text)
-        self.assertIn('ce-edge', text)
+        self.assertIn(c.EDGE_HOST, text)
 
 
 class SeatReturnSweepTests(MonitorCase):
@@ -3556,7 +3590,7 @@ class WatchOrca:
 
     def objective(self, name, run, worktree):
         from om_pod_reads import Row
-        self.objectives.append(Row(objective=name, repository='j3w1/fixture', worktree=worktree, branch='orca/' + name,
+        self.objectives.append(Row(objective=name, repository=FIXTURE_REPO, worktree=worktree, branch='orca/' + name,
                                    run=run, target='main', opened='2026-11-13T08:00:00Z'))
 
     def pod_objectives(self, **kwargs):
@@ -3832,6 +3866,7 @@ class DirectorToldTests(WatchCase):
         self.assertIn('Forward this message to the Director.', self.texts()[0])
 
     def test_other_problems_send_no_mail(self):
+        _gateway(self)
         self.monitor.collectors = {'world': lambda: {'findings': [F('edge', 'certificate', 'FAIL', 'x')], 'covers': []}}
         self.sweeps(3)
         self.assertEqual(self.told(), [])
@@ -3881,10 +3916,10 @@ class WatchStandstillTests(WatchCase):
         self.job = dataclasses.replace(self.orca.objectives[0], opened=self.stamp(T0 - 5000),
                                        waits=(Wait('task', 'parked', 'waiting-for-review', T0 - 2000),))
         self.orca.objectives = [self.job]
-        self.logs = [dict(objective='task', repository='j3w1/fixture', namespace='j3w1--fixture',
+        self.logs = [dict(objective='task', repository=FIXTURE_REPO, namespace=FIXTURE_KEY,
                           worktree=str(support.git_repo(self.tmp / 'coordinator')), branch=self.job.branch,
                           run=self.job.run, closed=False, state='open', accepted_dispatches=[], last_at=self.stamp(T0),
-                          source=dict(kind='issue', repository='j3w1/fixture', number=12))]
+                          source=dict(kind='issue', repository=FIXTURE_REPO, number=12))]
         self.search = dict(issueCount=0, nodes=[], pageInfo={'hasNextPage': False})
         original = self.orca.call
 
@@ -3903,7 +3938,7 @@ class WatchStandstillTests(WatchCase):
                 reply = {'data': {'search': page, 'repository': {
                     'defaultBranchRef': getattr(self, 'default_ref', None)}}}
                 for head in re.findall(r'h([a-f0-9]{40}):object', ' '.join(args)):
-                    check = next((r for r in getattr(self.orca, 'ci_by_repo', {}).get('j3w1/fixture', [])
+                    check = next((r for r in getattr(self.orca, 'ci_by_repo', {}).get(FIXTURE_REPO, [])
                                   if r['headSha'] == head), None)
                     reply['data']['repository']['h' + head] = self.commit_replies.get(
                         head, {'oid': head, 'statusCheckRollup': self.rollup(check)})
@@ -3918,7 +3953,7 @@ class WatchStandstillTests(WatchCase):
         self.enterContext(patch('om_core._open_orca_db_ro', side_effect=open_db))
         self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
             'ok': True, 'errors': [], 'rows': list(self.roles)}))
-        self.enterContext(patch('om_hermes_broker.canonical_origin_repository', side_effect=lambda p: 'j3w1/' + p))
+        self.enterContext(patch('om_hermes_broker.canonical_origin_repository', side_effect=c.owner_repo))
         self.enterContext(patch('om_pod_reads.read_all_objective_logs', return_value=(self.logs, [])))
         self.enterContext(patch.object(mon, '_watch_standstill_logs', side_effect=lambda *a, **k: mon.standstill_logs(6)))
         self.enterContext(patch.object(self.monitor, '_watch_pane_inventory',
@@ -3933,7 +3968,7 @@ class WatchStandstillTests(WatchCase):
         return dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
 
     def item(self, number, *, project='fixture', labels=(), age=3601, pr=False):
-        node = dict(__typename='PullRequest' if pr else 'Issue', repository={'nameWithOwner': 'j3w1/' + project},
+        node = dict(__typename='PullRequest' if pr else 'Issue', repository={'nameWithOwner': c.owner_repo(project)},
                     number=number, title='Item ' + str(number), createdAt=self.stamp(T0 - age),
                     updatedAt=self.stamp(T0 - age), labels={'nodes': [{'name': n} for n in labels],
                                                            'totalCount': len(labels), 'pageInfo': {'hasNextPage': False}})
@@ -4204,7 +4239,7 @@ class WatchStandstillTests(WatchCase):
         from om_pod_reads import Wait
         self.orca.objectives[0] = dataclasses.replace(self.job, pr=28, waits=(Wait('task','release','#23',T0),))
         self.add_job('second', 45)
-        self.logs[1]['source'] = dict(kind='issue', repository='j3w1/fixture', number=23)
+        self.logs[1]['source'] = dict(kind='issue', repository=FIXTURE_REPO, number=23)
         with patch('om_owner_requests.Requests.rows', return_value=[self.owner_card()]):
             self.watch(0)
         self.assertIn('PR 28 is held by PR 45', self.notices()[0])
@@ -4213,11 +4248,11 @@ class WatchStandstillTests(WatchCase):
         from om_pod_reads import Wait
         self.dependency()
         with patch('om_owner_requests.Requests.rows', return_value=[self.owner_card()]):
-            for value in ('j3w1/pod#23', 'unrelated/pr-23', 'surpr23'):
+            for value in (f'{c.GITHUB_USER}/pod#23', 'unrelated/pr-23', 'surpr23'):
                 self.orca.objectives[0] = dataclasses.replace(self.job, waits=(Wait('task','parked',value,T0),))
                 self.watch(1)
             self.assertFalse(self.notices())
-            self.orca.objectives[0] = dataclasses.replace(self.job, waits=(Wait('task','parked','j3w1/fixture#23',T0),))
+            self.orca.objectives[0] = dataclasses.replace(self.job, waits=(Wait('task','parked',f'{FIXTURE_REPO}#23',T0),))
             self.watch(1)
         self.assertEqual(len(self.notices()), 1)
 
@@ -4264,7 +4299,7 @@ class WatchStandstillTests(WatchCase):
         self.item(23, pr=True)
         self.search['nodes'][0].update(headRefName=self.job.branch, headRefOid=head)
         check = dict(status='completed', headSha=head, databaseId=123, attempt=1, updatedAt=self.stamp(T0))
-        self.orca.ci_by_repo = {'j3w1/fixture': [check]}
+        self.orca.ci_by_repo = {FIXTURE_REPO: [check]}
         self.search['nodes'][0]['commits']['nodes'][0]['commit']['statusCheckRollup'] = self.rollup(check)
         self.watch(0)
         self.search.update(nodes=[], issueCount=0)
@@ -4384,9 +4419,9 @@ class WatchStandstillTests(WatchCase):
         self.orca.objectives[0] = dataclasses.replace(
             self.job, objective='issue-150', pr=185, waits=(Wait('issue-150', 'issue', '165', T0),))
         self.logs[0]['objective'] = 'issue-150'
-        self.logs[0]['source'] = dict(kind='issue', repository='j3w1/fixture', number=150)
+        self.logs[0]['source'] = dict(kind='issue', repository=FIXTURE_REPO, number=150)
         self.add_job('issue-165', 185, waits=(Wait('issue-165', 'issue', '150', T0),))
-        self.logs[1]['source'] = dict(kind='issue', repository='j3w1/fixture', number=165)
+        self.logs[1]['source'] = dict(kind='issue', repository=FIXTURE_REPO, number=165)
         self.watch(0)
         self.assertFalse(self.notices())
 
@@ -4477,7 +4512,7 @@ class WatchStandstillTests(WatchCase):
                 self.orca.objectives[0] = dataclasses.replace(
                     self.job, waits=(Wait('task', 'parked', f'wait-{n}', self.clock()),))
             data = ''.join(json.dumps(entry) + '\n' for entry in entries)
-            self.logs[0] = fold_objective_stream(io.BytesIO(data.encode()), namespace='j3w1--fixture')
+            self.logs[0] = fold_objective_stream(io.BytesIO(data.encode()), namespace=FIXTURE_KEY)
             self.watch(3601 if n else 0)
             self.assertEqual(len(self.notices()), 1)
 
@@ -4503,7 +4538,7 @@ class WatchStandstillTests(WatchCase):
             self.lead_db.execute("UPDATE worker_dispatches SET state='succeeded'")
         head = support.git(self.logs[0]['worktree'], 'rev-parse', 'HEAD').stdout.strip()
         check = dict(status='in_progress', headSha=head, databaseId=123, attempt=1, updatedAt=self.stamp(T0))
-        self.orca.ci_by_repo = {'j3w1/fixture': [check]}
+        self.orca.ci_by_repo = {FIXTURE_REPO: [check]}
         self.watch(3601)
         check.update(status='completed', conclusion='success')
         card = dict(id='oq-'+'b'*24, kind='decision', source={'answer_run':'run_coord'}, state='open', created_at=T0, epoch=self.epoch)
@@ -4991,6 +5026,7 @@ class WatchCheckoutNewerTests(WatchCase):
             self.assertEqual(self.outcome.call_count, 0)
 
     def test_legacy_waiting_release_outbox_notice_is_retired_and_lead_only_omitted_from_also_open(self):
+        _gateway(self)
         # 1. Retire a pending legacy waiting-release notice while preserving unrelated pending notices and sent receipts.
         state = self.monitor.load()
         state['outbox'] = [
@@ -5452,6 +5488,7 @@ class WatchCheckoutNewerTests(WatchCase):
         self.assertNotIn('command', payload['items'][0])
 
     def test_mixed_legacy_outbox_batch_preserves_unrelated_open_incident(self):
+        _gateway(self)
         state = self.monitor.load()
         state['keys'] = {
             'dev/release': {'resource': 'dev', 'condition': 'release', 'phase': 'open', 'level': 'WARN',
@@ -5591,7 +5628,7 @@ class WatchLeadMailHookTests(WatchCase):
             place.write_text(json.dumps({'at': self.clock(), 'removed': 0, 'left': 922, 'reason': '', 'pid': None, 'started': None,
                                          'ticks': None, 'folder': None, 'tab': None, **facts}))
         held = dict(reason='Live Claude process 6161 has no session record.', pid=6161, started=now - 7200, ticks=77,
-                    folder='/home/j3w1/worktrees/theme/sidebar', tab='term_ab-1')
+                    folder=f'{c.HOME}/worktrees/theme/sidebar', tab='term_ab-1')
         with patch.object(mon, 'SCRATCH_ROUND', place), patch.object(
                 self.monitor, '_project_lead_run', side_effect=lambda project: 'run_' + project.replace('-', '')):
             def mail():
@@ -5722,7 +5759,7 @@ class WatchWaitingIssuesTests(WatchCase):
             stack.enter_context(patch.object(self.monitor, other, return_value={}))
         self.lead = stack.enter_context(patch.object(
             self.monitor, '_project_lead_run', side_effect=lambda project: {'fixture': 'run_lead'}.get(project)))
-        stack.enter_context(patch('om_hermes_broker.canonical_origin_repository', side_effect=lambda name: 'j3w1/' + name))
+        stack.enter_context(patch('om_hermes_broker.canonical_origin_repository', side_effect=c.owner_repo))
         stack.enter_context(patch.object(self.orca, 'call', side_effect=self.call))
         self.outcome.return_value = {'state': 'verified', 'message': 'msg-receipt'}
 
@@ -5773,7 +5810,7 @@ class WatchWaitingIssuesTests(WatchCase):
                 broken()
                 self.outcome.reset_mock()
                 self.assertEqual(self.at(max(self.DAY, self.clock() + 86400))['mailed'], 1)
-                self.assertIn('could not read the open issues of j3w1/fixture', self.outcome.call_args.args[3])
+                self.assertIn(f'could not read the open issues of {FIXTURE_REPO}', self.outcome.call_args.args[3])
                 self.assertEqual(self.watch(60)['mailed'], 0)
 
     def test_a_lead_that_is_not_running_is_read_when_it_is_back(self):
@@ -6533,7 +6570,7 @@ class WatchWakeTests(WatchCase):
 
     def test_ci_wake_mails_once_when_the_run_completes_and_a_rerun_can_be_set_again(self):
         import om_hermes_broker as hb
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             with self.assertRaisesRegex(Refused, 'not found'):
                 self.wake(ci_run='123')
             self.ci('in_progress')
@@ -6545,14 +6582,14 @@ class WatchWakeTests(WatchCase):
             self.ci('completed', 'failure')
             self.watch(), self.watch()
             self.assertEqual((self.outcome.call_args.args[1], self.outcome.call_args.args[3]),
-                             ('run:run_coord', 'CI run 123 in j3w1/fixture completed: failure. Failing jobs: unavailable.'))
+                             ('run:run_coord', f'CI run 123 in {FIXTURE_REPO} completed: failure. Failing jobs: unavailable.'))
             self.assertEqual(self.outcome.call_count, 1)
             self.ci('queued', attempt=2)                         # R6: the failed jobs were run again, same run ID
             self.assertEqual(self.wake(ci_run='123')['state'], 'recorded')
             self.ci('completed', 'success', attempt=2)
             self.watch()
             self.assertEqual(self.outcome.call_count, 2)
-        self.assertIn(('gh', 'run', 'view', '123', '--repo', 'j3w1/fixture', '--json',
+        self.assertIn(('gh', 'run', 'view', '123', '--repo', FIXTURE_REPO, '--json',
                        'status,conclusion,databaseId,attempt,updatedAt,headSha'), self.orca.calls)
 
     def ci_round(self, ends_during=None, takes=0):
@@ -6570,7 +6607,7 @@ class WatchWakeTests(WatchCase):
 
         self.monitor._quota_upkeep = between
         del self.orca.calls[:]
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'), \
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO), \
                 patch.object(time, 'monotonic', lambda: real() + spent[0]):
             self.sweep()
         return self.outcome.call_count - mails, sum(call[:3] == ('gh', 'run', 'view') for call in self.orca.calls)
@@ -6578,7 +6615,7 @@ class WatchWakeTests(WatchCase):
     def waiting_ci(self):
         import om_hermes_broker as hb
         self.ci('in_progress')
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.assertEqual(self.wake(ci_run='123')['state'], 'recorded')
 
     def test_a_run_that_ends_during_a_round_is_mailed_by_that_round(self):
@@ -6587,7 +6624,7 @@ class WatchWakeTests(WatchCase):
         self.assertEqual(self.ci_round(), (0, 2))
         self.assertEqual(self.ci_round(ends_during='success')[0], 1)
         self.assertEqual((self.outcome.call_args.args[1], self.outcome.call_args.args[3]),
-                         ('run:run_coord', 'CI run 123 in j3w1/fixture completed: success.'))
+                         ('run:run_coord', f'CI run 123 in {FIXTURE_REPO} completed: success.'))
         self.assertEqual((self.record()['rows'], self.ci_round()), ({}, (0, 0)))
 
     def test_a_run_mailed_in_the_first_look_is_not_mailed_or_tried_again_in_the_second(self):
@@ -6629,7 +6666,7 @@ class WatchWakeTests(WatchCase):
 
     def test_ci_wake_asked_again_after_it_fired_is_never_mailed_twice(self):
         import om_hermes_broker as hb
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress')
             self.wake(ci_run='123')
             self.ci('completed', 'failure')
@@ -6675,7 +6712,7 @@ class WatchWakeTests(WatchCase):
         import om_hermes_broker as hb
         runs = ['121', '122', '123', '124']
         for idx, run in enumerate(runs, start=1):
-            with patch.object(hb, 'canonical_origin_repository', return_value=f'j3w1/fixture-{idx}'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=f'{FIXTURE_REPO}-{idx}'):
                 self.ci('in_progress', run=int(run), of=run)
                 self.wake(ci_run=run)
         self.orca.hung, real = set(runs), time.monotonic        # GitHub answers for none of them
@@ -6702,7 +6739,7 @@ class WatchWakeTests(WatchCase):
         """#1268: 36 waiting CI wakes across 6 repos are all mailed within 2 sweeps even when slow watchers burn budget."""
         now = self.clock()
         at = mon.iso(now - 60)
-        repos = [f'j3w1/repo-{i}' for i in range(1, 7)]
+        repos = [f'{c.GITHUB_USER}/repo-{i}' for i in range(1, 7)]
         self.orca.ci_by_repo = {}
         rows = {}
         run_num = 5000
@@ -6802,9 +6839,9 @@ class WatchWakeTests(WatchCase):
 
     def test_43_waiting_ci_wakes_with_15_direct_deliver_all_32_completed_within_15_minutes_once_each(self):
         """#1293: the 12:56 record: two repositories, 10-minute sweeps, 15 runs older than the newest 100."""
-        rows = self.ci_wake_rows(7001, 15, 'j3w1/theme', completed=15, seats='run_old', listed=False, direct=True)
-        rows |= self.ci_wake_rows(7101, 22, 'j3w1/theme', completed=14, seats='run_theme')
-        rows |= self.ci_wake_rows(7201, 6, 'j3w1/pod', completed=3, seats='run_pod')
+        rows = self.ci_wake_rows(7001, 15, c.owner_repo('theme'), completed=15, seats='run_old', listed=False, direct=True)
+        rows |= self.ci_wake_rows(7101, 22, c.owner_repo('theme'), completed=14, seats='run_theme')
+        rows |= self.ci_wake_rows(7201, 6, c.owner_repo('pod'), completed=3, seats='run_pod')
         self.assertEqual(len(rows), 43)
         (self.store.root / 'watch.json').write_text(json.dumps({'since': self.clock() - 7200, 'rows': rows, 'seen': {}}))
         sent = self.timed_ci_sweeps(2)
@@ -6818,7 +6855,7 @@ class WatchWakeTests(WatchCase):
 
     def test_a_failed_batch_read_does_not_put_its_wakes_on_single_reads_for_good(self):
         """#1293: at 12:06 one `gh run list` failed; its wakes then took three single reads a sweep, before any batch."""
-        rows = self.ci_wake_rows(7101, 40, 'j3w1/theme', completed=30)
+        rows = self.ci_wake_rows(7101, 40, c.owner_repo('theme'), completed=30)
         (self.store.root / 'watch.json').write_text(json.dumps({'since': self.clock() - 7200, 'rows': rows, 'seen': {}}))
         sent = self.timed_ci_sweeps(2, fail_list={1})
         wakes = [body.split()[2] for _at, _to, body in sent if body.startswith('CI run ')]
@@ -6827,7 +6864,7 @@ class WatchWakeTests(WatchCase):
 
     def test_slow_answers_for_many_missing_runs_leave_later_watch_steps_their_time_and_go_oldest_first(self):
         """#1293: an answered read is not charged, so the clock alone must bound sixty slow ones."""
-        rows = self.ci_wake_rows(7001, 60, 'j3w1/theme', completed=60, listed=False)
+        rows = self.ci_wake_rows(7001, 60, c.owner_repo('theme'), completed=60, listed=False)
         (self.store.root / 'watch.json').write_text(json.dumps({'since': self.clock() - 7200, 'rows': rows, 'seen': {}}))
         elapsed, base, real_call, left = [0.0], time.monotonic(), self.orca.call, []
 
@@ -6932,7 +6969,7 @@ class WatchWakeTests(WatchCase):
         for reads in ('answered', 'failed'):
             with self.subTest(reads=reads):
                 self.setUp()
-                rows = self.ci_wake_rows(7101, 40, 'j3w1/theme', completed=40)
+                rows = self.ci_wake_rows(7101, 40, c.owner_repo('theme'), completed=40)
                 rows |= {'wake:due1': self.timed_row('run_seat_a', 9), 'wake:due2': self.timed_row('run_seat_b', 5),
                          'wake:later': self.timed_row('run_seat_c', -20)}
                 (self.store.root / 'watch.json').write_text(
@@ -7010,7 +7047,7 @@ class WatchWakeTests(WatchCase):
                         self.wake(at=mon.iso(self.clock() + 300))
                     else:
                         self.ci('in_progress', attempt=1)
-                        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+                        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                             self.wake(ci_run='123')
                     with patch.object(self.monitor, 'answer_alert_receipt', return_value=held or None):
                         rounds = [self.watch(300 if kind == 'timed wake' else 7 * 86400 + 1), *(self.watch(300) for _ in range(4))]
@@ -7031,7 +7068,7 @@ class WatchWakeTests(WatchCase):
     def test_late_mails_an_older_release_queued_are_dropped_and_nothing_else(self):
         """#1293: nobody gets the late CI wake mail any more, also not one that was already queued."""
         now, key = self.clock(), 'late-ci-wake:abc:1'
-        entry = {'key': 'wake:abc', 'ci_run': '9101', 'repository': 'j3w1/theme', 'run': 'run_coord', 'attempt': 1,
+        entry = {'key': 'wake:abc', 'ci_run': '9101', 'repository': c.owner_repo('theme'), 'run': 'run_coord', 'attempt': 1,
                  'completed_at': now - 3000, 'observed_at': now - 60, 'delay_s': 2940.0, 'project': 'theme'}
         doc = {'since': now - 7200,
                'rows': {key: {'state': 'sending', 'to': 'run:run_theme_lead', 'epoch': self.epoch, 'ref': 'abcdef123456',
@@ -7054,7 +7091,7 @@ class WatchWakeTests(WatchCase):
     def test_four_wakes_for_finished_runs_do_not_block_a_new_wake_but_unfinished_ones_do(self):
         """#1293: run_19d37046eacb could set no wake: its four slots were held by finished runs."""
         import om_hermes_broker as hb
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             for run in ('901', '902', '903', '904', '905', '906'):
                 self.ci('in_progress', run=int(run), of=run)
             for run in ('901', '902', '903', '904'):
@@ -7086,11 +7123,11 @@ class WatchWakeTests(WatchCase):
         rows = {
             'wake:late1': {
                 'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                'ci_run': '9101', 'repository': 'j3w1/theme', 'project': 'theme', 'expires': now + 7 * 86400,
+                'ci_run': '9101', 'repository': c.owner_repo('theme'), 'project': 'theme', 'expires': now + 7 * 86400,
             },
             'wake:fresh1': {
                 'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                'ci_run': '9102', 'repository': 'j3w1/pod', 'project': 'pod', 'expires': now + 7 * 86400,
+                'ci_run': '9102', 'repository': c.owner_repo('pod'), 'project': 'pod', 'expires': now + 7 * 86400,
             },
         }
         self.orca.ci['9101'] = (0, json.dumps({
@@ -7119,9 +7156,9 @@ class WatchWakeTests(WatchCase):
         # Case A: gh run list fails for j3w1/repo-fail, but individual gh run view succeeds for both runs.
         rows = {
             'wake:f1': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                        'ci_run': '6101', 'repository': 'j3w1/repo-fail', 'expires': now + 7 * 86400},
+                        'ci_run': '6101', 'repository': c.owner_repo('repo-fail'), 'expires': now + 7 * 86400},
             'wake:f2': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                        'ci_run': '6102', 'repository': 'j3w1/repo-fail', 'expires': now + 7 * 86400},
+                        'ci_run': '6102', 'repository': c.owner_repo('repo-fail'), 'expires': now + 7 * 86400},
         }
         for rid in ('6101', '6102'):
             self.orca.ci[rid] = (0, json.dumps({
@@ -7149,23 +7186,23 @@ class WatchWakeTests(WatchCase):
         at = mon.iso(now - 60)
         rows = {
             'wake:a1': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                        'ci_run': '6201', 'repository': 'j3w1/repo-a', 'expires': now + 7 * 86400},
+                        'ci_run': '6201', 'repository': c.owner_repo('repo-a'), 'expires': now + 7 * 86400},
             'wake:a2': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                        'ci_run': '6202', 'repository': 'j3w1/repo-a', 'expires': now + 7 * 86400},
+                        'ci_run': '6202', 'repository': c.owner_repo('repo-a'), 'expires': now + 7 * 86400},
             'wake:b1': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                        'ci_run': '6203', 'repository': 'j3w1/repo-b', 'expires': now + 7 * 86400},
+                        'ci_run': '6203', 'repository': c.owner_repo('repo-b'), 'expires': now + 7 * 86400},
             'wake:b2': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                        'ci_run': '6204', 'repository': 'j3w1/repo-b', 'expires': now + 7 * 86400},
+                        'ci_run': '6204', 'repository': c.owner_repo('repo-b'), 'expires': now + 7 * 86400},
             'wake:c1': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                        'ci_run': '6205', 'repository': 'j3w1/repo-c', 'expires': now + 7 * 86400},
+                        'ci_run': '6205', 'repository': c.owner_repo('repo-c'), 'expires': now + 7 * 86400},
             'wake:c2': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                        'ci_run': '6206', 'repository': 'j3w1/repo-c', 'expires': now + 7 * 86400},
+                        'ci_run': '6206', 'repository': c.owner_repo('repo-c'), 'expires': now + 7 * 86400},
         }
         in_prog = lambda n: {'attempt': 1, 'conclusion': None, 'databaseId': n, 'status': 'in_progress', 'updatedAt': at}
         self.orca.ci_by_repo = {
-            'j3w1/repo-a': [in_prog(6201)],  # 6202 omitted!
-            'j3w1/repo-b': [in_prog(6203), in_prog(6204)],
-            'j3w1/repo-c': [in_prog(6205), in_prog(6206)],
+            c.owner_repo('repo-a'): [in_prog(6201)],  # 6202 omitted!
+            c.owner_repo('repo-b'): [in_prog(6203), in_prog(6204)],
+            c.owner_repo('repo-c'): [in_prog(6205), in_prog(6206)],
         }
         self.orca.ci['6202'] = (0, json.dumps({
             'attempt': 1, 'conclusion': 'success', 'databaseId': 6202,
@@ -7184,7 +7221,7 @@ class WatchWakeTests(WatchCase):
         rows = {
             'wake:retry1': {
                 'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                'ci_run': '6301', 'repository': 'j3w1/theme', 'project': 'theme', 'expires': now + 7 * 86400,
+                'ci_run': '6301', 'repository': c.owner_repo('theme'), 'project': 'theme', 'expires': now + 7 * 86400,
             },
         }
         self.orca.ci['6301'] = (0, json.dumps({
@@ -7201,7 +7238,7 @@ class WatchWakeTests(WatchCase):
         wdoc = json.loads((self.store.root / 'watch.json').read_text())
         wdoc['rows']['wake:new1'] = {
             'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-            'ci_run': '6302', 'repository': 'j3w1/pod', 'project': 'pod', 'expires': now + 7 * 86400,
+            'ci_run': '6302', 'repository': c.owner_repo('pod'), 'project': 'pod', 'expires': now + 7 * 86400,
         }
         (self.store.root / 'watch.json').write_text(json.dumps(wdoc))
         self.orca.ci['6302'] = (0, json.dumps({
@@ -7237,7 +7274,7 @@ class WatchWakeTests(WatchCase):
         import om_hermes_broker as hb
         now = self.clock()
         late_at = mon.iso(now - 20 * 60)
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/new-origin'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=c.owner_repo('new-origin')):
             self.ci('in_progress', run=6401, of='6401')
             self.wake(ci_run='6401')
         wdoc = json.loads((self.store.root / 'watch.json').read_text())
@@ -7260,14 +7297,14 @@ class WatchWakeTests(WatchCase):
 
         # a2.5: legacy wake with no stored project and 0 canonical-origin matches must NOT guess from basename.
         with patch.object(c, 'config', return_value={'repos': ['old-name']}), \
-                patch.object(hb, 'canonical_origin_repository', return_value='j3w1/different-origin'):
-            self.assertIsNone(mon._resolve_wake_project('j3w1/old-name'))
+                patch.object(hb, 'canonical_origin_repository', return_value=c.owner_repo('different-origin')):
+            self.assertIsNone(mon._resolve_wake_project(c.owner_repo('old-name')))
 
         # a2.4: a wake that takes 17 minutes to deliver still goes only to the requester.
         self.setUp()
         now = self.clock()
         fresh_at = mon.iso(now - 2 * 60)
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/new-origin'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=c.owner_repo('new-origin')):
             self.ci('in_progress', run=6402, of='6402')
             self.wake(ci_run='6402')
         self.orca.ci['6402'] = (0, json.dumps({
@@ -7290,15 +7327,15 @@ class WatchWakeTests(WatchCase):
         # a3.6: one matching checkout + one unreadable (None) checkout -> unresolved (None).
         with patch.object(c, 'config', return_value={'repos': ['repo-ok', 'repo-unreadable']}), \
                 patch.object(hb, 'canonical_origin_repository',
-                             side_effect=lambda name: 'j3w1/repo-ok' if name == 'repo-ok' else None):
-            self.assertIsNone(mon._resolve_wake_project('j3w1/repo-ok'))
+                             side_effect=lambda name: c.owner_repo('repo-ok') if name == 'repo-ok' else None):
+            self.assertIsNone(mon._resolve_wake_project(c.owner_repo('repo-ok')))
 
         # a3.1: receiptless verified send in early courier passes bounded timeout to request-show.
         self.setUp()
         now = self.clock()
         at = mon.iso(now - 60)
         rows = {'wake:rcpt1': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                               'ci_run': '7101', 'repository': 'j3w1/theme', 'project': 'theme',
+                               'ci_run': '7101', 'repository': c.owner_repo('theme'), 'project': 'theme',
                                'expires': now + 7 * 86400}}
         self.orca.ci['7101'] = (0, json.dumps({
             'attempt': 1, 'conclusion': 'success', 'databaseId': 7101, 'status': 'completed',
@@ -7326,7 +7363,7 @@ class WatchWakeTests(WatchCase):
         now = self.clock()
         near_7d = mon.iso(now - (7 * 86400 - 300))
         rows = {'wake:old7d': {'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-                               'ci_run': '7201', 'repository': 'j3w1/theme', 'project': 'theme',
+                               'ci_run': '7201', 'repository': c.owner_repo('theme'), 'project': 'theme',
                                'expires': now + 7 * 86400}}
         self.orca.ci['7201'] = (0, json.dumps({
             'attempt': 1, 'conclusion': 'success', 'databaseId': 7201, 'status': 'completed',
@@ -7353,7 +7390,7 @@ class WatchWakeTests(WatchCase):
                     'state': 'sending', 'to': 'run:run_coord', 'epoch': self.epoch, 'ref': 'abcdef123456',
                     'subject': 'Watch: your wake · abcdef', 'body': 'attempt 2',
                     'mark': 'wake:rerun1:2', 'wake': True, 'ci_run': '7301',
-                    'repository': 'j3w1/theme', 'project': 'theme', 'run': 'run_coord',
+                    'repository': c.owner_repo('theme'), 'project': 'theme', 'run': 'run_coord',
                     'attempt': 2, 'completed_at': now - 20 * 60,
                 },
             },
@@ -7371,7 +7408,7 @@ class WatchWakeTests(WatchCase):
         self.setUp()
         now = self.clock()
         at = mon.iso(now - 60)
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/repo-f1'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=c.owner_repo('repo-f1')):
             self.ci('in_progress', run=7401, of='7401')
             self.wake(ci_run='7401')
         wdoc = json.loads((self.store.root / 'watch.json').read_text())
@@ -7379,17 +7416,17 @@ class WatchWakeTests(WatchCase):
         self.assertIn('admitted', admitted_row, 'schedule_wake writes admitted timestamp (a4.7)')
         wdoc['rows']['wake:older'] = {
             'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-            'ci_run': '7400', 'repository': 'j3w1/repo-old', 'checked': now - 500,
+            'ci_run': '7400', 'repository': c.owner_repo('repo-old'), 'checked': now - 500,
             'direct': True, 'expires': now + 7 * 86400,
         }
         wdoc['rows']['wake:fresh2'] = {
             'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-            'ci_run': '7402', 'repository': 'j3w1/repo-f2', 'admitted': now,
+            'ci_run': '7402', 'repository': c.owner_repo('repo-f2'), 'admitted': now,
             'expires': now + 7 * 86400,
         }
         wdoc['rows']['wake:fresh3'] = {
             'state': 'waiting', 'epoch': self.epoch, 'run': 'run_coord',
-            'ci_run': '7403', 'repository': 'j3w1/repo-f3', 'admitted': now,
+            'ci_run': '7403', 'repository': c.owner_repo('repo-f3'), 'admitted': now,
             'expires': now + 7 * 86400,
         }
         self.orca.ci['7400'] = (0, json.dumps({
@@ -7518,7 +7555,7 @@ class WatchWakeTests(WatchCase):
         wdoc = {'since': now - 300, 'rows': {
             'wake:leadci1': {
                 'state': 'waiting', 'epoch': self.epoch, 'run': 'run_dc_lead',
-                'ci_run': '7601', 'repository': 'j3w1/os', 'project': 'os',
+                'ci_run': '7601', 'repository': OS_REPO, 'project': 'os',
                 'expires': now + 7 * 86400,
             },
         }, 'seen': {}}
@@ -7532,7 +7569,7 @@ class WatchWakeTests(WatchCase):
 
         def fake_save_stale(*args, **kwargs):
             by_mark = {'stale:issue-999': {
-                'repository': f'{c.OWNER}/os', 'objective': 'issue-999',
+                'repository': OS_REPO, 'objective': 'issue-999',
                 'reasons': ['overlap'], 'detail': 'issue-999 — shared work',
             }}
             return by_mark, set()
@@ -7562,7 +7599,7 @@ class WatchWakeTests(WatchCase):
         wdoc = {'since': now - 300, 'rows': {
             'wake:leadci2': {
                 'state': 'waiting', 'epoch': self.epoch, 'run': 'run_dc_lead',
-                'ci_run': '7602', 'repository': 'j3w1/os', 'project': 'os',
+                'ci_run': '7602', 'repository': OS_REPO, 'project': 'os',
                 'expires': now + 7 * 86400,
             },
         }, 'seen': {}}
@@ -7602,7 +7639,7 @@ class WatchWakeTests(WatchCase):
         import om_hermes_broker as hb
 
         # a6.1: Stop recorded immediately after charge save releases lock prevents send_to_run.
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9101, of='9101', attempt=1)
             key = self.wake(ci_run='9101')['wake']
             self.ci('completed', 'success', run=9101, of='9101', attempt=1)
@@ -7631,7 +7668,7 @@ class WatchWakeTests(WatchCase):
         # a6.2: First-send charge-save budget rollback leaves no send intent, so next sweep does not treat a plain
         # CI wake's first run_not_found as a replay (no wake-dropped:).
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9201, of='9201', attempt=1)
             key = self.wake(ci_run='9201')['wake']
             now = self.clock()
@@ -7689,7 +7726,7 @@ class WatchWakeTests(WatchCase):
 
         # a6.3 (case A): Sweep starts at completed_at + 899s, wall clock advances +4s during GitHub read -> 903s > 900s.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9301, of='9301', attempt=1)
             key = self.wake(ci_run='9301')['wake']
             completed_at = self.clock()
@@ -7715,7 +7752,7 @@ class WatchWakeTests(WatchCase):
 
         # a6.3 (case B): Sweep + GitHub read at 899s, wall clock advances +4s during send_to_run delivery -> 903s > 900s.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9302, of='9302', attempt=1)
             key = self.wake(ci_run='9302')['wake']
             completed_at = self.clock()
@@ -7744,7 +7781,7 @@ class WatchWakeTests(WatchCase):
         import om_hermes_broker as hb
 
         # a7.1: store.set_mode('stopped') commits DURING the final watch_quiet role read inside gone().
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9401, of='9401', attempt=1)
             self.wake(ci_run='9401')
             self.ci('completed', 'success', run=9401, of='9401', attempt=1)
@@ -7770,7 +7807,7 @@ class WatchWakeTests(WatchCase):
 
         # a7.2: Clock crosses 2s cutoff DURING final gone() role read after charge save -> rolls back reads + send.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9402, of='9402', attempt=1)
             key = self.wake(ci_run='9402')['wake']
             self.ci('completed', 'success', run=9402, of='9402', attempt=1)
@@ -7816,7 +7853,7 @@ class WatchWakeTests(WatchCase):
 
         # a7.3 (case A): Verified delivery at 899s, clock advances to 903s DURING settlement write -> no false alarm.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9403, of='9403', attempt=1)
             key = self.wake(ci_run='9403')['wake']
             completed_at = self.clock()
@@ -7844,7 +7881,7 @@ class WatchWakeTests(WatchCase):
 
         # a7.3 (case B): Verified delivery at 903s, ENOSPC on settlement write -> row preserved, next sweep commits atomically.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9404, of='9404', attempt=1)
             key = self.wake(ci_run='9404')['wake']
             completed_at = self.clock()
@@ -7895,7 +7932,7 @@ class WatchWakeTests(WatchCase):
         import om_hermes_broker as hb
 
         # a8.1: gone() acquires store.lock() around Store.state() so Store.set_mode('stopped') cannot slip in mid-witness.
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9501, of='9501', attempt=1)
             self.wake(ci_run='9501')
             self.ci('completed', 'success', run=9501, of='9501', attempt=1)
@@ -7930,7 +7967,7 @@ class WatchWakeTests(WatchCase):
         # a8.2: Crossing 2s cutoff during final role read with ENOSPC armed on any further write leaves ZERO send intent
         # and ZERO reads on disk, so next sweep's first real run_not_found never writes wake-dropped:.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9502, of='9502', attempt=1)
             key = self.wake(ci_run='9502')['wake']
             self.ci('completed', 'success', run=9502, of='9502', attempt=1)
@@ -7994,7 +8031,7 @@ class WatchWakeTests(WatchCase):
         # a8.3: On-time delivery at 899s + ENOSPC on settlement write -> Sweep 2 at 903s reconciles receipt with original
         # same delivery identity, settling cleanly without a second wake.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9503, of='9503', attempt=1)
             key = self.wake(ci_run='9503')['wake']
             completed_at = self.clock()
@@ -8062,7 +8099,7 @@ class WatchWakeTests(WatchCase):
         import om_hermes_broker as hb
 
         # a9.5: On-time delivery at 899s + ENOSPC on settlement -> Sweep 2 at 903s budget-deferred -> zero false alarm.
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9601, of='9601', attempt=1)
             key = self.wake(ci_run='9601')['wake']
             completed_at = self.clock()
@@ -8129,7 +8166,7 @@ class WatchWakeTests(WatchCase):
 
         # a9.6: First send returns verified at 903s whose receipt created_at=899s -> zero false alarm.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9602, of='9602', attempt=1)
             key = self.wake(ci_run='9602')['wake']
             completed_at = self.clock()
@@ -8175,7 +8212,7 @@ class WatchWakeTests(WatchCase):
         # a9.7: Wake left sending at 899s reaches 903s undelivered and is removed by terminal run_not_found refusal ->
         # commits the dropped mark without a second mail.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9603, of='9603', attempt=1)
             key = self.wake(ci_run='9603')['wake']
             completed_at = self.clock()
@@ -8212,7 +8249,7 @@ class WatchWakeTests(WatchCase):
         import om_hermes_broker as hb
 
         # a10.1: First send replies at +903s and exact request-show confirms message WITHOUT timestamp -> no false alarm.
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9701, of='9701', attempt=1)
             key = self.wake(ci_run='9701')['wake']
             completed_at = self.clock()
@@ -8254,7 +8291,7 @@ class WatchWakeTests(WatchCase):
 
         # a10.2: Verified send returns at +899s, settlement write crosses +900s AND fails with ENOSPC -> zero false alarm.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9702, of='9702', attempt=1)
             key = self.wake(ci_run='9702')['wake']
             completed_at = self.clock()
@@ -8281,7 +8318,7 @@ class WatchWakeTests(WatchCase):
 
         # a10.3: Exhausted retry row (reads == WATCH_TRIES) whose final request-show runs out of budget -> no false alarm.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9703, of='9703', attempt=1)
             key = self.wake(ci_run='9703')['wake']
             completed_at = self.clock()
@@ -8317,7 +8354,7 @@ class WatchWakeTests(WatchCase):
         # a10.4 / a11.2: Cutoff crossed before os.replace commits (inside _pre_send_fence) -> ZERO send/reads written
         # to disk even with ENOSPC armed, and a FRESH Monitor over the same store does NOT write wake-dropped: on run_not_found!
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9704, of='9704', attempt=1)
             key = self.wake(ci_run='9704')['wake']
             self.ci('completed', 'success', run=9704, of='9704', attempt=1)
@@ -8362,7 +8399,7 @@ class WatchWakeTests(WatchCase):
 
         # a11.3: Receiptless verified reply at +903s whose request-show runs out of budget retains the row.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9706, of='9706', attempt=1)
             key = self.wake(ci_run='9706')['wake']
             completed_at = self.clock()
@@ -8412,7 +8449,7 @@ class WatchWakeTests(WatchCase):
 
         # a12.1: Real RoleRecords.change (no _project_lead_run stub) must not deadlock on nested flock inside _pre_send_fence.
         RoleRecords(self.store).change('lead', 'fixture', lambda r: None, create=_lead_row('run_a121lead0001'))
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9801, of='9801', attempt=1)
             self.wake(ci_run='9801')
             completed_at = self.clock()
@@ -8430,7 +8467,7 @@ class WatchWakeTests(WatchCase):
 
         # a12.3: Phase deadline expiring AFTER save() unlocks must not fabricate a +50ms deadline for send_to_run.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9803, of='9803', attempt=1)
             key3 = self.wake(ci_run='9803')['wake']
             self.ci('completed', 'success', run=9803, of='9803', attempt=1)
@@ -8462,7 +8499,7 @@ class WatchWakeTests(WatchCase):
 
         # a12.4: write_atomic replacing watch.json then failing directory fsync with EIO must not cause a fresh Monitor to write wake-dropped:.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9804, of='9804', attempt=1)
             key4 = self.wake(ci_run='9804')['wake']
             self.ci('completed', 'failure', run=9804, of='9804', attempt=1)
@@ -8502,7 +8539,7 @@ class WatchWakeTests(WatchCase):
 
         # a12.5: Receiptless verified reply whose 6s request-show times out while the phase still has time left retains the row.
         self.setUp()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9805, of='9805', attempt=1)
             self.wake(ci_run='9805')
             completed_at = self.clock()
@@ -8550,7 +8587,7 @@ class WatchWakeTests(WatchCase):
 
         # a13.1: Stop committed as the post-save role lookup begins blocks send_to_run under one atomic lock snapshot.
         RoleRecords(self.store).change('lead', 'fixture', lambda r: None, create=_lead_row('run_a131lead0001'))
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9901, of='9901', attempt=1)
             self.wake(ci_run='9901')
             completed_at = self.clock()
@@ -8587,7 +8624,7 @@ class WatchWakeTests(WatchCase):
         # hits the except Refusal('admission_deadline') handler, rolls back unsent charge, and records no problem.
         self.setUp()
         RoleRecords(self.store).change('lead', 'fixture', lambda r: None, create=_lead_row('run_a133lead0001'))
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9903, of='9903', attempt=1)
             self.wake(ci_run='9903')
             completed_at = self.clock()
@@ -8637,7 +8674,7 @@ class WatchWakeTests(WatchCase):
         # and preserves the existing wake for retry.
         self.setUp()
         RoleRecords(self.store).change('lead', 'fixture', lambda r: None, create=_lead_row('run_a142lead0001'))
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=9904, of='9904', attempt=1)
             key4 = self.wake(ci_run='9904')['wake']
             completed_at = self.clock()
@@ -8724,7 +8761,7 @@ class WatchWakeTests(WatchCase):
     def test_github_read_that_fails_outright_costs_no_mail_its_turn(self):
         import om_hermes_broker as hb
         self.ci('in_progress')
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.wake(ci_run='123')
         self.operation()
         with patch.object(self.orca, 'call', side_effect=RuntimeError('gh')):
@@ -8734,7 +8771,7 @@ class WatchWakeTests(WatchCase):
     def test_ci_wake_that_never_completes_says_so_once_after_seven_days(self):
         import om_hermes_broker as hb
         self.ci('in_progress')
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.wake(ci_run='123')
         self.watch(7 * 86400 + 1), self.watch()
         self.assertIn('expired after seven days', self.outcome.call_args.args[3])     # O11
@@ -8763,7 +8800,7 @@ class WatchWakeTests(WatchCase):
         pane = self.orca.live['term_coord']
         sender = {'handle': 'term_coord', 'pane': pane['tabId'] + ':' + pane['leafId']}
         peer = Mock()
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', attempt=1)
             first = real_admin.internal({'v': 1, 'op': 'work.wake', 'ci_run': '123', 'sender': sender},
                                         {'kind': 'orca-question'}, peer)
@@ -8779,7 +8816,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(sent[0]['to'], 'run:run_coord')
             self.assertEqual(sent[0]['from'], fam.SERVICE_SENDER)
             self.assertTrue(sent[0]['subject'].startswith('Watch: your wake · '))
-            self.assertEqual(sent[0]['body'], 'CI run 123 in j3w1/fixture completed: failure. Failing jobs: unavailable.')
+            self.assertEqual(sent[0]['body'], f'CI run 123 in {FIXTURE_REPO} completed: failure. Failing jobs: unavailable.')
             self.assertTrue(sent[0]['retry_request'])
             fired = real_admin.internal({'v': 1, 'op': 'work.wake', 'ci_run': '123', 'sender': sender},
                                         {'kind': 'orca-question'}, peer)
@@ -8794,7 +8831,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.watch()['mailed'], 1)
             self.assertEqual(self.watch()['mailed'], 0)
             self.assertEqual(len(sent), 2)
-            self.assertEqual(sent[1]['body'], 'CI run 123 in j3w1/fixture completed: cancelled.')
+            self.assertEqual(sent[1]['body'], f'CI run 123 in {FIXTURE_REPO} completed: cancelled.')
             self.assertNotEqual(sent[0]['retry_request'], sent[1]['retry_request'])
             self.assertEqual(real_admin.internal({'v': 1, 'op': 'work.wake', 'ci_run': '123', 'sender': sender},
                                                  {'kind': 'orca-question'}, peer)['state'], 'fired')
@@ -8834,7 +8871,7 @@ class WatchWakeTests(WatchCase):
                 real_admin.internal(bad, {'kind': 'orca-question'}, Mock())
             self.assertEqual(adm.internal_refusal(raised.exception, bad)['error'], 'refused')
         self.ci('in_progress')
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             for bad_path in (str(c.HOME / 'worktrees/fixture/../other/task'),
                              str(c.HOME / 'worktrees/fixture'),
                              str(c.HOME / 'worktrees/fixture/task/nested'),
@@ -8876,7 +8913,7 @@ class WatchWakeTests(WatchCase):
             observed.append((tuple(argv[:3]), kwargs.get('bounded_read'), st.admission_deadline() is not None))
             return real_call(argv, **kwargs)
 
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'), \
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO), \
                 patch.object(self.orca, 'orca', side_effect=spy_orca), \
                 patch.object(self.orca, 'call', side_effect=spy_call):
             self.assertEqual(self.wake(ci_run='123')['state'], 'recorded')
@@ -8904,7 +8941,7 @@ class WatchWakeTests(WatchCase):
         pane = self.orca.live['term_coord']
         req = {'v': 1, 'op': 'work.wake', 'ci_run': '123',
                'sender': {'handle': 'term_coord', 'pane': pane['tabId'] + ':' + pane['leafId']}}
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'), \
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO), \
                 patch.object(self.orca, 'call', side_effect=vanish_during_gh):
             with self.assertRaises(om_peer.Refusal):
                 mon.schedule_wake(self.admin, req, {'kind': 'orca-question'}, peer)
@@ -8924,7 +8961,7 @@ class WatchWakeTests(WatchCase):
                     mutate()
                     return self.orca.ci['123']
 
-                with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'), \
+                with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO), \
                         patch.object(self.orca, 'call', side_effect=race_during_gh):
                     with self.assertRaisesRegex(Refused, 'No wake was recorded'):
                         mon.schedule_wake(self.admin, race_req, {'kind': 'orca-question'}, Mock())
@@ -8941,7 +8978,7 @@ class WatchWakeTests(WatchCase):
             return {'ok': True, 'result': {'message': {'id': f'msg_{len(sent)}'}}, '_meta': {'runtimeId': 'runtime-1'}}
 
         self.orca.send_handler = handle_send
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', attempt=1)
             recorded = self.wake(ci_run='123')
             key = recorded['wake']
@@ -9028,7 +9065,7 @@ class WatchWakeTests(WatchCase):
                 return rc, json.dumps(envelope).encode('utf-8'), b''
             raise AssertionError(f'Unexpected native unit call: {argv!r}')
 
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', attempt=1)
             recorded = self.wake(ci_run='123')
             key = recorded['wake']
@@ -9070,7 +9107,7 @@ class WatchWakeTests(WatchCase):
             self.setUp()
             self.outcome.side_effect = WatchOptionalRealSend.real
             self.ci('in_progress', attempt=1)
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 key = self.wake(ci_run='123')['wake']
             self.ci('completed', 'failure', attempt=1)
             return key
@@ -9085,7 +9122,7 @@ class WatchWakeTests(WatchCase):
                 return {'ok': False, 'code': 'run_not_found', 'outage': False, 'message': 'Run not found'}
 
             self.orca.send_handler = refuse_send
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 res = self.watch()
                 self.assertEqual((res['mailed'], res['dropped'], res['sending']), (0, 1, 0))
                 self.assertEqual(len(sends), 1)
@@ -9103,7 +9140,7 @@ class WatchWakeTests(WatchCase):
                 return {'ok': False, 'code': 'runtime_unavailable', 'outage': True, 'message': 'down'}
 
             self.orca.send_handler = outage_send
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 results = [self.watch() for _ in range(mon.WATCH_TRIES + 1)]
                 self.assertEqual([(r['mailed'], r['dropped'], r['sending']) for r in results],
                                  [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 1, 0)])
@@ -9132,7 +9169,7 @@ class WatchWakeTests(WatchCase):
                 return {'ok': False, 'code': 'runtime_timeout', 'outage': True, 'message': 'timeout'}
 
             self.orca.send_handler = timeout_send
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 for _ in range(mon.WATCH_TRIES):
                     self.assertEqual(self.watch()['sending'], 1)
                 self.orca.requests = {
@@ -9163,7 +9200,7 @@ class WatchWakeTests(WatchCase):
                 return {'ok': False, 'code': 'runtime_timeout', 'outage': True, 'message': 'timeout'}
 
             self.orca.send_handler = timeout_send
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 for _ in range(mon.WATCH_TRIES):
                     self.assertEqual(self.watch()['sending'], 1)
                 self.orca.requests = {
@@ -9200,7 +9237,7 @@ class WatchWakeTests(WatchCase):
                 return replies.pop(0)
 
             self.orca.send_handler = restart_send
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 first = self.watch()
                 second = self.watch()
                 self.assertEqual((first['mailed'], first['dropped'], first['sending']), (0, 0, 1))
@@ -9425,7 +9462,7 @@ class WatchWakeTests(WatchCase):
                     return {'ok': False, 'code': 'operation_unknown', 'outage': False, 'message': 'pending after restart'}
 
                 self.orca.send_handler = handle_send
-                with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+                with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                     self.ci('in_progress', attempt=1)
                     key = self.wake(ci_run='123')['wake']
 
@@ -9463,7 +9500,7 @@ class WatchWakeTests(WatchCase):
 
         with self.subTest('invalid_gh_attempt_and_database_id_types'):
             self.setUp()
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 for bad in (
                     {'attempt': None, 'conclusion': None, 'databaseId': 123, 'status': 'in_progress'},
                     {'attempt': 0, 'conclusion': None, 'databaseId': 123, 'status': 'in_progress'},
@@ -9497,7 +9534,7 @@ class WatchWakeTests(WatchCase):
                 mark = key + ':1' if mark_kind == 'fired' else 'wake-dropped:' + key[5:] + ':1'
                 stale_row = {
                     'state': 'waiting', 'run': 'run_coord', 'epoch': self.epoch,
-                    'ci_run': '123', 'repository': 'j3w1/fixture', 'expires': self.clock() + 7 * 86400,
+                    'ci_run': '123', 'repository': FIXTURE_REPO, 'expires': self.clock() + 7 * 86400,
                 }
                 mon.watch_change(self.store, lambda w: (w['rows'].update({key: stale_row}),
                                                         w['seen'].update({mark: self.clock() - 60})), self.clock())
@@ -9510,7 +9547,7 @@ class WatchWakeTests(WatchCase):
 
         with self.subTest('concurrent_delete_during_gh_read_is_not_recreated_or_sent'):
             self.setUp()
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
             self.ci('completed', 'failure', attempt=1)
@@ -9568,7 +9605,7 @@ class WatchWakeTests(WatchCase):
                     return rc, json.dumps(envelope).encode('utf-8'), b''
                 raise AssertionError(f'Unexpected native unit call: {argv!r}')
 
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
@@ -9636,7 +9673,7 @@ class WatchWakeTests(WatchCase):
                     }).encode('utf-8'), b''
                 raise AssertionError(f'Unexpected native unit call: {argv!r}')
 
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
@@ -9675,7 +9712,7 @@ class WatchWakeTests(WatchCase):
                     }).encode('utf-8'), b''
                 raise AssertionError(f'Unexpected native unit call: {argv!r}')
 
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
@@ -9700,7 +9737,7 @@ class WatchWakeTests(WatchCase):
         with self.subTest('bare_verified_without_message_never_marks_fired'):
             self.setUp()
             self.outcome.return_value = {'state': 'verified'}
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
@@ -9738,7 +9775,7 @@ class WatchWakeTests(WatchCase):
                     }).encode('utf-8'), b''
                 raise AssertionError(f'Unexpected native unit call: {argv!r}')
 
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
@@ -9795,7 +9832,7 @@ class WatchWakeTests(WatchCase):
                     }).encode('utf-8'), b''
                 raise AssertionError(f'Unexpected native unit call: {argv!r}')
 
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', attempt=1)
                 key = self.wake(ci_run='123')['wake']
                 self.ci('completed', 'failure', attempt=1)
@@ -9857,7 +9894,7 @@ class WatchWakeTests(WatchCase):
             self.orca.send_handler = lambda argv: {'ok': False, 'code': 'runtime_unavailable',
                                                    'outage': True, 'message': 'down'}
             self.ci('in_progress', attempt=1)
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.wake(ci_run='123')
             res = self.watch(7 * 86400 + 1)
             self.assertEqual((res['mailed'], res['dropped'], res['sending']), (0, 0, 1))
@@ -9887,7 +9924,7 @@ class WatchWakeTests(WatchCase):
 
         self.orca.send_handler = handle_send
         at = dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
             self.ci('in_progress', run=int(run_id), of=run_id)
             self.assertEqual(self.wake(ci_run=run_id)['state'], 'recorded')
             self.assertEqual(self.watch()['mailed'], 0)
@@ -9920,7 +9957,7 @@ class WatchWakeTests(WatchCase):
         self.assertIn('failure', body)
         self.assertIn('Failing jobs: unit tests 3/16, browser engine tests.', body)
         self.assertNotIn('static checks', body)
-        self.assertIn(('gh', 'run', 'view', run_id, '--repo', 'j3w1/fixture',
+        self.assertIn(('gh', 'run', 'view', run_id, '--repo', FIXTURE_REPO,
                        '--attempt', '1', '--json', 'jobs'), self.orca.calls)
 
     def test_legacy_in_flight_ci_wake_row_preserves_frozen_request_type_on_retry(self):
@@ -9942,7 +9979,7 @@ class WatchWakeTests(WatchCase):
             'epoch': epoch,
             'ref': 'abcdef',
             'subject': 'Watch: your wake · abcdef',
-            'body': 'CI run 123 in j3w1/fixture completed: failure.',
+            'body': f'CI run 123 in {FIXTURE_REPO} completed: failure.',
             'mark': key + ':1',
         }
         import uuid
@@ -9963,12 +10000,12 @@ class WatchWakeTests(WatchCase):
 
     def test_ci_wake_accepts_explicit_registered_repo_and_refuses_unregistered_or_at_combo(self):
         import om_hermes_broker as hb
-        self.orca.pane('term_director', '/home/j3w1')
+        self.orca.pane('term_director', str(c.HOME))
         self.orca.run('run_director', 'term_director')
         self.admin.registered = {'os': {}, 'fixture': {}}
 
         def canonical(project):
-            return {'os': 'j3w1/os', 'fixture': 'j3w1/fixture'}.get(project)
+            return {'os': OS_REPO, 'fixture': FIXTURE_REPO}.get(project)
 
         sha = '8301648cfaa140f2d1fc4e330b0e08fc17d9ebfb'
         at = dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -9980,8 +10017,8 @@ class WatchWakeTests(WatchCase):
             with self.assertRaisesRegex(Refused, 'not a registered'):
                 self.wake('term_director', ci_run='555', repo='other/unregistered')
             with self.assertRaises(Refused):
-                self.wake('term_director', at=mon.iso(self.clock() + 600), repo='j3w1/os')
-            recorded = self.wake('term_director', ci_run='555', repo='j3w1/os')
+                self.wake('term_director', at=mon.iso(self.clock() + 600), repo=OS_REPO)
+            recorded = self.wake('term_director', ci_run='555', repo=OS_REPO)
             self.assertEqual((recorded['ok'], recorded['state'], recorded['run']), (True, 'recorded', 'run_director'))
             # Short registered project name also resolves to the same canonical repo and reports waiting.
             again = self.wake('term_director', ci_run='555', repo='os')
@@ -9995,7 +10032,7 @@ class WatchWakeTests(WatchCase):
         self.assertEqual(self.outcome.call_count, 1)
         self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
         self.assertEqual(self.outcome.call_args.args[3],
-                         f'CI run 555 in j3w1/os completed: success. SHA: {sha}.')
+                         f'CI run 555 in {OS_REPO} completed: success. SHA: {sha}.')
         # Successful completion skips the --attempt jobs read.
         self.assertFalse(any('--attempt' in call for call in self.orca.calls))
 
@@ -10014,7 +10051,7 @@ class WatchWakeTests(WatchCase):
                     return None, b'', b'TimeoutExpired'
                 return real_call(argv, timeout=timeout, **kwargs)
 
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'), \
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO), \
                     patch.object(self.orca, 'call', side_effect=timeout_detail):
                 self.ci('in_progress', run=777, of='777')
                 self.wake(ci_run='777')
@@ -10026,7 +10063,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(self.outcome.call_count, 1)
             self.assertEqual(
                 self.outcome.call_args.args[3],
-                f'CI run 777 in j3w1/fixture completed: failure. SHA: {sha}. Failing jobs: unavailable.',
+                f'CI run 777 in {FIXTURE_REPO} completed: failure. SHA: {sha}. Failing jobs: unavailable.',
             )
 
         with self.subTest('tight_budget_after_status_read'):
@@ -10044,7 +10081,7 @@ class WatchWakeTests(WatchCase):
                     elapsed[0] += 2.0  # leaves 55s (< 50 + WATCH_READ_S) after status read
                 return real_call(argv, timeout=timeout, **kwargs)
 
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', run=778, of='778')
                 self.wake(ci_run='778')
                 self.orca.ci['778'] = (0, json.dumps({
@@ -10059,7 +10096,7 @@ class WatchWakeTests(WatchCase):
             self.assertFalse(any('--attempt' in call for call in self.orca.calls))
             self.assertEqual(
                 self.outcome.call_args.args[3],
-                f'CI run 778 in j3w1/fixture completed: failure. SHA: {sha}. Failing jobs: unavailable.',
+                f'CI run 778 in {FIXTURE_REPO} completed: failure. SHA: {sha}. Failing jobs: unavailable.',
             )
 
     def test_ci_detail_read_respects_watch_reads_and_never_defers_pending_operation_mail(self):
@@ -10086,7 +10123,7 @@ class WatchWakeTests(WatchCase):
                 elapsed[0] += 1.1
                 return {'state': 'verified', 'message': 'msg_ok'}
 
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 self.ci('in_progress', run=801, of='801')
                 self.wake(ci_run='801')
                 self.operation()
@@ -10105,11 +10142,11 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(res['sending'], 0)
             self.assertFalse(any('--attempt' in call for call in self.orca.calls))
             bodies = [call.args[3] for call in self.outcome.call_args_list]
-            self.assertIn(f'CI run 801 in j3w1/fixture completed: failure. SHA: {sha}. Failing jobs: unavailable.', bodies)
+            self.assertIn(f'CI run 801 in {FIXTURE_REPO} completed: failure. SHA: {sha}. Failing jobs: unavailable.', bodies)
 
         with self.subTest('detail_reads_counted_inside_watch_reads'):
             self.setUp()
-            with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/fixture'):
+            with patch.object(hb, 'canonical_origin_repository', return_value=FIXTURE_REPO):
                 for run in ('811', '812', '813'):
                     self.ci('in_progress', run=int(run), of=run)
                     self.wake(ci_run=run)
@@ -10131,7 +10168,7 @@ class WatchRecordTests(WatchCase):
     def test_mixed_legacy_wait_keeps_overlap_receipt_through_failed_refresh(self):
         from om_release_waits import read_stale_entries
 
-        now, repo = self.clock(), 'j3w1/os'
+        now, repo = self.clock(), OS_REPO
         release = dict(repository=repo, objective='task', reasons=['release'])
         overlap = dict(repository=repo, objective='overlap-1', reasons=['overlap'], detail='Shared path')
         duplicate = dict(repository=repo, objective='duplicate-1', reasons=['unbound_duplicate'], detail='Extra tab')
@@ -10171,9 +10208,9 @@ class WatchRecordTests(WatchCase):
         old['weeks'][week].update(empty_episodes={'count': 1, 'seconds': 300, 'by_reason': {}},
                                   idle_episodes=2, unready_episodes=3)
         report = dict(observed_at=now, epoch=self.epoch, items=[
-            dict(repository='j3w1/os', objective='task', reasons=['idle'], since=now - 3600),
-            dict(repository='j3w1/os', objective='unready-1', reasons=['unready'], detail='Unready'),
-            dict(repository='j3w1/os', objective='overlap-1', reasons=['overlap'], detail='Two jobs')])
+            dict(repository=OS_REPO, objective='task', reasons=['idle'], since=now - 3600),
+            dict(repository=OS_REPO, objective='unready-1', reasons=['unready'], detail='Unready'),
+            dict(repository=OS_REPO, objective='overlap-1', reasons=['overlap'], detail='Two jobs')])
         old_mail = dict(state='sending', to='run:run_lead', epoch=self.epoch, ref='abc123',
                         subject='Retired mail', body='Old episode')
         watch = self.record()
@@ -10212,12 +10249,12 @@ class WatchRecordTests(WatchCase):
             'due not a time': dict(good, due='soon'),
             'waiting without epoch': {k: v for k, v in good.items() if k != 'epoch'},
             'CI run not text': dict({k: v for k, v in good.items() if k != 'due'}, ci_run=123,
-                                    repository='j3w1/fixture', expires=self.clock() + 86400),
+                                    repository=FIXTURE_REPO, expires=self.clock() + 86400),
             'unknown state': dict(good, state='bogus'),
             'checked not a number, time wake': dict(good, checked='bad'),      # the wakes are sorted by it
             'checked not a number, mail': dict(mail, checked='bad'),
             'checked not a number, CI wake': dict({k: v for k, v in good.items() if k != 'due'}, ci_run='123',
-                                                  repository='j3w1/fixture', expires=self.clock() + 86400, checked=[]),
+                                                  repository=FIXTURE_REPO, expires=self.clock() + 86400, checked=[]),
             'not a row': 'text',
         }
         for name, row in cases.items():
@@ -10552,7 +10589,7 @@ class WatchUnknownOperationTests(WatchCase):
             self.watch()
         (_, _, body), = self.wakes()
         self.assertIn('Settle: sudo omctl host admin resolve ' + ident + ' succeeded|failed apply.', body)
-        self.assertIn('ask j3w1 to run it over SSH', body)
+        self.assertIn(f'ask {OWNER_NAME} to run it over SSH', body)
         self.assertNotIn('admin.resolve', body)
 
     def test_no_running_director_records_nothing_and_wakes_it_once_it_runs(self):
@@ -10949,7 +10986,7 @@ class WatchOverdueAnswerTests(WatchCase):
         def github(argv, **kwargs):
             kind, number = argv[1], int(argv[3])
             state = {('issue', 490): 'CLOSED', ('issue', 726): 'OPEN', ('pr', 182): 'MERGED'}[kind, number]
-            self.assertEqual(argv[4:6], ['--repo', 'j3w1/fixture'])
+            self.assertEqual(argv[4:6], ['--repo', FIXTURE_REPO])
             return 0, json.dumps({'number': number, 'state': state}).encode(), b''
 
         with patch.object(self.orca, 'call', side_effect=github) as lookup:
@@ -11163,7 +11200,7 @@ class WatchOverdueAnswerTests(WatchCase):
                 self.orca.objectives[idx] = dataclasses.replace(row, waits=(*row.waits, wait))
                 return
         self.orca.objectives.append(Row(
-            objective=objective, repository='j3w1/fixture', worktree=self.FIXTURE + '/' + objective,
+            objective=objective, repository=FIXTURE_REPO, worktree=self.FIXTURE + '/' + objective,
             branch='orca/' + objective, run='run_coord', target='main', opened='2026-11-13T08:00:00Z',
             waits=(wait,),
         ))
@@ -11199,7 +11236,7 @@ class WatchOverdueAnswerTests(WatchCase):
 
         row = self._open_owner_card('beside-unknown', status='refused', send_failure=502)
         self._attach_owner_wait('task', row['id'])
-        self.orca.objectives.append(Row('shared', 'j3w1/other', worktree='/w/shared', run='run_other', waits=None))
+        self.orca.objectives.append(Row('shared', c.owner_repo('other'), worktree='/w/shared', run='run_other', waits=None))
         key, deferred = mon.UNDELIVERED_CARD_PREFIX + 'oq-of-the-shared-name', set()
         with patch.object(self.monitor, '_refresh_relay_owner_requests'):
             active = self.monitor.undelivered_owner_card_checks(
@@ -11377,7 +11414,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 path.unlink()
 
     def waiting_card(self, reference='wait-card', message_id=201, *, project='fixture', task='task',
-                     handle='term_coord', run='run_coord', worktree=None, repository='j3w1/fixture',
+                     handle='term_coord', run='run_coord', worktree=None, repository=FIXTURE_REPO,
                      objective='task', attach_wait=True, wait_at=None, option=0, answer=None,
                      answer_source=None, epoch=None, clear=True):
         from om_owner_requests import Requests
@@ -11428,9 +11465,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='pod-afk', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
         )
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=worktree,
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO, worktree=worktree,
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         watch = {'rows': {}, 'seen': {}}
@@ -11531,7 +11568,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 _afk={'types': types, 'excluded': list(excluded)} if types else None, _pod_card=pod, revision=revision)
 
         unbound = {'objective': 'task', 'kind': 'review-cap', 'excluded': []}
-        bound = dict(unbound, failed_reviews=['j3w1--fixture/task#1'])
+        bound = dict(unbound, failed_reviews=[f'{FIXTURE_KEY}/task#1'])
         grown = ask('grown', ['progress', 'hold'])
         requests.update(grown['id'], lambda row: row.update(options=[*row['options'], 'Added later'], recommend=2))
         again = {ask('untyped')['id'], ask('unbound', ['progress', 'park'], pod=unbound)['id'], grown['id'],
@@ -11578,7 +11615,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         from om_pod_reads import Row, Wait
 
         requests = Requests(self.store, clock=self.clock)
-        sender, failed = self.orca.live['term_coord'], ['j3w1--fixture/task#1']
+        sender, failed = self.orca.live['term_coord'], [f'{FIXTURE_KEY}/task#1']
         row = requests.create(
             thread={'project': 'fixture', 'task': 'task', 'route': 'standalone', 'host': 'local',
                     'terminal': 'term_coord', 'incarnation': sender['incarnationId']},
@@ -11588,7 +11625,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [], 'failed_reviews': failed})
         nonce = requests.claim_card(row['id'])['card']['nonce']
         requests.bind_card(row['id'], nonce=nonce, message_id=10, owner=77, destination_verified=True)
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task',
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO, worktree=self.FIXTURE + '/task',
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_pod'}
@@ -11720,8 +11757,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             source={'kind': 'orca', 'observed': dict(sender, worktreePath=self.FIXTURE + '/task'), 'answer_run': 'run_coord'},
             reference='reason', question='How should review continue?', options=['One more round', 'Park'], recommend=0,
             epoch=self.epoch, _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                                         'failed_reviews': ['j3w1--fixture/task#1']})
-        waiting = Row(objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task', branch='orca/task',
+                                         'failed_reviews': [f'{FIXTURE_KEY}/task#1']})
+        waiting = Row(objective='task', repository=FIXTURE_REPO, worktree=self.FIXTURE + '/task', branch='orca/task',
                       run='run_coord', target='main',
                       waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))
         with (patch.object(st, 'boot_id', return_value='11111111-1111-4111-8111-111111111111'),
@@ -11772,10 +11809,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                         reference='director-fallback-' + case, question='How should review continue?',
                         options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
                         _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                                   'failed_reviews': ['j3w1--fixture/task#1']},
+                                   'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
                     )
                     self.orca.objectives = [Row(
-                        objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task',
+                        objective='task', repository=FIXTURE_REPO, worktree=self.FIXTURE + '/task',
                         branch='orca/task', run=asker_run, target='main',
                         waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),),
                     )]
@@ -11804,10 +11841,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 reference='director-to-lead-recheck', question='How should review continue?',
                 options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
                 _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                           'failed_reviews': ['j3w1--fixture/task#1']},
+                           'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
             )
             self.orca.objectives = [Row(
-                objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task',
+                objective='task', repository=FIXTURE_REPO, worktree=self.FIXTURE + '/task',
                 branch='orca/task', run='run_coord', target='main',
                 waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),),
             )]
@@ -11846,10 +11883,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='wait-notice-once', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
         )
         self.orca.objectives = [Row(
-            objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task',
+            objective='task', repository=FIXTURE_REPO, worktree=self.FIXTURE + '/task',
             branch='orca/task', run='run_coord', target='main',
             waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),),
         )]
@@ -11893,10 +11930,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='director-self-ask', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
         )
         self.orca.objectives = [Row(
-            objective='task', repository='j3w1/fixture', worktree=self.FIXTURE + '/task',
+            objective='task', repository=FIXTURE_REPO, worktree=self.FIXTURE + '/task',
             branch='orca/task', run='run_director', target='main',
             waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),),
         )]
@@ -11936,10 +11973,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='pod-afk-diff-wt', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'issue-270-c1c', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/issue-270-c1c#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/issue-270-c1c#1']},
         )
         wait = (Wait(objective='issue-270-c1c', type='owner', value=row['id'], at=self.clock()),)
-        self.orca.objectives = [Row(objective='issue-270-c1c', repository='j3w1/fixture',
+        self.orca.objectives = [Row(objective='issue-270-c1c', repository=FIXTURE_REPO,
                                     worktree=objective_worktree, branch='orca/issue-270-c1c',
                                     run='run_coord', target='main', waits=wait)]
         boot = '11111111-1111-4111-8111-111111111111'
@@ -11965,22 +12002,22 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
             # Negative cases: cross-project, invalid/traversal/nested worktree, wrong repo, or wrong Run stay refused.
             bad_rows = [
-                Row(objective='issue-270-c1c', repository='j3w1/fixture',
+                Row(objective='issue-270-c1c', repository=FIXTURE_REPO,
                     worktree=str(c.HOME / 'worktrees/other/issue-270-c1c'), branch='orca/issue-270-c1c',
                     run='run_coord', target='main', waits=wait),
-                Row(objective='issue-270-c1c', repository='j3w1/fixture',
+                Row(objective='issue-270-c1c', repository=FIXTURE_REPO,
                     worktree=self.FIXTURE + '/../other/issue-270-c1c', branch='orca/issue-270-c1c',
                     run='run_coord', target='main', waits=wait),
-                Row(objective='issue-270-c1c', repository='j3w1/fixture',
+                Row(objective='issue-270-c1c', repository=FIXTURE_REPO,
                     worktree=self.FIXTURE + '/nested/issue-270-c1c', branch='orca/issue-270-c1c',
                     run='run_coord', target='main', waits=wait),
-                Row(objective='issue-270-c1c', repository='j3w1/fixture',
+                Row(objective='issue-270-c1c', repository=FIXTURE_REPO,
                     worktree='/tmp/issue-270-c1c', branch='orca/issue-270-c1c',
                     run='run_coord', target='main', waits=wait),
-                Row(objective='issue-270-c1c', repository='j3w1/other',
+                Row(objective='issue-270-c1c', repository=c.owner_repo('other'),
                     worktree=objective_worktree, branch='orca/issue-270-c1c',
                     run='run_coord', target='main', waits=wait),
-                Row(objective='issue-270-c1c', repository='j3w1/fixture',
+                Row(objective='issue-270-c1c', repository=FIXTURE_REPO,
                     worktree=objective_worktree, branch='orca/issue-270-c1c',
                     run='run_other', target='main', waits=wait),
             ]
@@ -12009,9 +12046,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='pod-afk-dedup', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
         )
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=worktree,
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO, worktree=worktree,
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
@@ -12096,8 +12133,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='pod-afk-live', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']})
-        self.orca.objectives = [Row('task', 'j3w1/fixture', worktree=worktree, branch='orca/task', run='run_coord',
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']})
+        self.orca.objectives = [Row('task', FIXTURE_REPO, worktree=worktree, branch='orca/task', run='run_coord',
                                     target='main', waits=(Wait('task', 'owner', row['id'], self.clock()),))]
         return requests, row
 
@@ -12514,8 +12551,8 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                 reference='pod-afk-' + name, question='How should review continue?',
                 options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
                 _pod_card={'objective': name, 'kind': 'review-cap', 'excluded': [],
-                           'failed_reviews': ['j3w1--fixture/' + name + '#1']})
-            rows[name] = Row(name, 'j3w1/fixture', worktree=worktree, branch='orca/' + name, run='run_coord',
+                           'failed_reviews': [f'{FIXTURE_KEY}/{name}#1']})
+            rows[name] = Row(name, FIXTURE_REPO, worktree=worktree, branch='orca/' + name, run='run_coord',
                              target='main', waits=(Wait(name, 'owner', cards[name]['id'], self.clock()),))
         unknown = dataclasses.replace(rows['shared'], waits=None)
         named = lambda: [name for call in self.outcome.call_args_list if 'Pod AFK select' in call.args[2]
@@ -12551,9 +12588,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='pod-afk-stale', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
         )
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=worktree,
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO, worktree=worktree,
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
@@ -12568,7 +12605,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.assertEqual((first['mailed'], first['sending']), (0, 1))
             # Turn AFK off and remove the owner wait before the next Watch pass.
             om_afk.transition(self.store, now=self.clock, source='switch')
-            self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=worktree,
+            self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO, worktree=worktree,
                                         branch='orca/task', run='run_coord', target='main', waits=())]
             # Reconcile prior attempt via request-show; Watch must NOT retry send_to_run for the stale AFK wake.
             self.outcome.reset_mock()
@@ -12596,9 +12633,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='pod-afk-live-recheck', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
         )
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=worktree,
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO, worktree=worktree,
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
@@ -12725,9 +12762,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='pod-afk-a5', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
         )
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=worktree,
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO, worktree=worktree,
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
@@ -12799,10 +12836,10 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             ambiguous_rows = pod_reads.objectives(0, json.dumps({
                 'schema': pod_reads.SCHEMA,
                 'objectives': [
-                    {'objective': 'task', 'repository': 'j3w1/fixture', 'worktree': worktree,
+                    {'objective': 'task', 'repository': FIXTURE_REPO, 'worktree': worktree,
                      'branch': 'orca/task', 'run': 'run_coord', 'pr': None, 'target': 'main',
                      'opened': '2026-11-13T08:00:00Z', 'unaccepted': []},
-                    {'objective': 'task', 'repository': 'j3w1/other', 'worktree': '/home/j3w1/worktrees/other/task',
+                    {'objective': 'task', 'repository': c.owner_repo('other'), 'worktree': f'{c.HOME}/worktrees/other/task',
                      'branch': 'orca/task', 'run': 'run_other', 'pr': None, 'target': 'main',
                      'opened': '2026-11-13T08:00:00Z', 'unaccepted': []},
                 ],
@@ -12934,9 +12971,9 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             reference='pod-afk-a10', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=self.epoch,
             _pod_card={'objective': 'task', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--fixture/task#1']},
+                       'failed_reviews': [f'{FIXTURE_KEY}/task#1']},
         )
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture', worktree=worktree,
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO, worktree=worktree,
                                     branch='orca/task', run='run_coord', target='main',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
         boot = '11111111-1111-4111-8111-111111111111'
@@ -13352,7 +13389,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         from om_pod_reads import Row
 
         row = self.waiting_card('beside-unknown', 214)
-        self.orca.objectives.append(Row('shared', 'j3w1/other', worktree='/w/shared', run='run_other', waits=None))
+        self.orca.objectives.append(Row('shared', c.owner_repo('other'), worktree='/w/shared', run='run_other', waits=None))
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_wake_3'}
         self.assertEqual(self.watch(600)['mailed'], 1)
         self.assertEqual([call.args[1] for call in self.outcome.call_args_list], ['run:run_coord'])
@@ -13373,7 +13410,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             card_now = Requests(self.store, clock=self.clock).get(card['id'])
             return self.monitor._owner_wait_answer_met_at(row, row.waits[0], card_now, self.epoch, self.clock())
 
-        refused = (replace(helper, run='run_other'), replace(helper, repository='j3w1/other'),
+        refused = (replace(helper, run='run_other'), replace(helper, repository=c.owner_repo('other')),
                    replace(helper, worktree=str(c.HOME / 'worktrees/other/helper')),
                    replace(helper, worktree='/tmp/helper'))
         # Another Run, repository or project never gets the answer. Within 15 minutes, before the Director's alert.
@@ -13423,7 +13460,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         row = self.waiting_card()
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_wake_3'}
         self.orca.objectives.append(dataclasses.replace(
-            self.orca.objectives[0], repository='j3w1/other', worktree='/home/j3w1/worktrees/other/task', run='run_other',
+            self.orca.objectives[0], repository=c.owner_repo('other'), worktree=f'{c.HOME}/worktrees/other/task', run='run_other',
             waits=()))
         self.assertEqual(self.watch(600)['mailed'], 1)
         self.assertEqual(self.outcome.call_args.args[1:3], ('run:run_coord', 'CE owner answer: ' + row['id']))
@@ -13440,7 +13477,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
         # Partial / stale Pod snapshot (waits=None) fails closed.
         self.waiting_card('partial-waits', 211)
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture',
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO,
                                     worktree=self.FIXTURE + '/task', branch='orca/task',
                                     run='run_coord', target='main', opened='2026-11-13T08:00:00Z', waits=None)]
         self.assertEqual(self.watch(600)['mailed'], 0)
@@ -13476,7 +13513,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
         # Unknown Run binding on Pod objective.
         row = self.waiting_card('no-pod-run', 220)
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture',
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO,
                                     worktree=self.FIXTURE + '/task', branch='orca/task',
                                     run=None, target='main', opened='2026-11-13T08:00:00Z',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
@@ -13490,7 +13527,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
         # Mismatched Run between Pod objective and owner card.
         row = self.waiting_card('wrong-run', 222)
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture',
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO,
                                     worktree=self.FIXTURE + '/task', branch='orca/task',
                                     run='run_other', target='main', opened='2026-11-13T08:00:00Z',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
@@ -13499,7 +13536,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
         # A worktree of another project. The same project with the same Run does wake (#1293).
         row = self.waiting_card('wrong-worktree', 223)
-        self.orca.objectives = [Row(objective='task', repository='j3w1/fixture',
+        self.orca.objectives = [Row(objective='task', repository=FIXTURE_REPO,
                                     worktree=str(c.HOME / 'worktrees/other/task'), branch='orca/task',
                                     run='run_coord', target='main', opened='2026-11-13T08:00:00Z',
                                     waits=(Wait(objective='task', type='owner', value=row['id'], at=self.clock()),))]
@@ -13507,13 +13544,13 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
         self.outcome.assert_not_called()
 
         # Mismatched repository.
-        self.waiting_card('wrong-repo', 224, repository='j3w1/other')
+        self.waiting_card('wrong-repo', 224, repository=c.owner_repo('other'))
         self.assertEqual(self.watch(600)['mailed'], 0)
         self.outcome.assert_not_called()
 
         # Ambiguous multiple objectives waiting on the same card.
         row = self.waiting_card('ambiguous', 225)
-        self.orca.objectives.append(Row(objective='task2', repository='j3w1/fixture',
+        self.orca.objectives.append(Row(objective='task2', repository=FIXTURE_REPO,
                                         worktree=self.FIXTURE + '/task2', branch='orca/task2',
                                         run='run_other', target='main', opened='2026-11-13T08:00:00Z',
                                         waits=(Wait(objective='task2', type='owner', value=row['id'], at=self.clock()),)))
@@ -13618,14 +13655,14 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
                                     handle='term_coord', run='run_coord', clear=True)
         passing = self.waiting_card('passing-wake', 251, project='os', task='task-b',
                                     objective='task-b', handle='term_lead', run='run_lead',
-                                    worktree=dev_worktree, repository='j3w1/os', clear=False)
+                                    worktree=dev_worktree, repository=OS_REPO, clear=False)
         overdue = self.waiting_card('overdue-director', 252, task='task-c', objective='task-c',
                                     handle='term_coord', run='run_coord', attach_wait=False, clear=False)
         # Unrelated duplicate objective names across two repos (with no waits) must not disable wakes.
         self.orca.objectives.extend([
-            Row(objective='shared-name', repository='j3w1/repo-one', worktree='/tmp/r1', branch='orca/shared-name',
+            Row(objective='shared-name', repository=c.owner_repo('repo-one'), worktree='/tmp/r1', branch='orca/shared-name',
                 run='run_r1', target='main', opened='2026-11-13T08:00:00Z', waits=()),
-            Row(objective='shared-name', repository='j3w1/repo-two', worktree='/tmp/r2', branch='orca/shared-name',
+            Row(objective='shared-name', repository=c.owner_repo('repo-two'), worktree='/tmp/r2', branch='orca/shared-name',
                 run='run_r2', target='main', opened='2026-11-13T08:00:00Z', waits=()),
         ])
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_isolated'}
@@ -14625,10 +14662,10 @@ class WatchSweepTests(WatchCase):
                     work_rows = [
                         {'id': 'os#590', 'lane': 'now', 'repo': 'os',
                          'number': 590, 'title': 'Active one', 'who': 'codex', 'run': 'run_1',
-                         'url': 'https://github.com/j3w1/os/issues/590', 'worktree': wt_a},
+                         'url': f'https://github.com/{OS_REPO}/issues/590', 'worktree': wt_a},
                         {'id': 'os#591', 'lane': 'now', 'repo': 'os',
                          'number': 591, 'title': 'Active two', 'who': 'codex', 'run': 'run_2',
-                         'url': 'https://github.com/j3w1/os/issues/591', 'worktree': wt_b},
+                         'url': f'https://github.com/{OS_REPO}/issues/591', 'worktree': wt_b},
                     ]
                     if origin == 'pending-overlay':
                         work_rows.append({
@@ -15126,7 +15163,7 @@ class ProjectionHotRebuildTests(MonitorCase):
             wt = str(base / 'worktrees' / 'os' / 'wt-91')
             wt_id = 'repo-91::' + wt
             pod_row = Row(
-                objective='issue-91', repository='j3w1/os', worktree=wt, branch='orca/issue-91',
+                objective='issue-91', repository=OS_REPO, worktree=wt, branch='orca/issue-91',
                 run='run_91', pr=None, target='train', opened='2026-11-20T00:00:00Z',
             )
             pane = {
@@ -15288,6 +15325,7 @@ class PublishMonitorFindingsR4Tests(unittest.TestCase):
         mon.enable(self.store, by='owner')
 
     def test_real_sweep_writes_findings_only_at_completion_with_actual_completion_time(self):
+        _gateway(self)
         mon_dir = self.root / 'mon'
         published_path = mon_dir / 'monitor-findings.json'
         # Pre-seed an earlier completed file to prove mid-sweep never overwrites or removes it prematurely.
@@ -16242,19 +16280,20 @@ class PreviewHealthMonitorTests(unittest.TestCase):
             'id': ident,
             'project': 'os',
             'type': 'ephemeral',
-            'target': 'forge',
-            'hostname': f'{ident}.dev.example.com',
+            'target': c.DEV_HOST,
+            'hostname': f'{ident}.{c.PREVIEW_DOMAIN}',
             'port': port,
             'ttl_minutes': 1440,
             'health_path': health_path,
             'access': 'public',
             'expires_at': expires_at,
             'command': ['/usr/bin/python3', '-m', 'http.server', '--secret-cmd'],
-            'cwd': '/home/j3w1/dev/secret-cwd',
-            'root': '/home/j3w1/dev/secret-root',
+            'cwd': f'{c.HOME}/dev/secret-cwd',
+            'root': f'{c.HOME}/dev/secret-root',
         }
 
     def test_collect_preview_health_states_identity_failing_since_and_no_leaks(self):
+        _gateway(self)
         now = 1796340000.0  # 2026-12-03T23:20:00Z
         exp_future = '2026-12-04T23:20:00+00:00'
         exp_past = '2026-12-03T20:00:00+00:00'
@@ -16307,7 +16346,7 @@ class PreviewHealthMonitorTests(unittest.TestCase):
                     'truncated': False,
                     'routes': [
                         {
-                            'id': f'{ident}.dev.example.com', 'hostname': f'{ident}.dev.example.com',
+                            'id': f'{ident}.{c.PREVIEW_DOMAIN}', 'hostname': f'{ident}.{c.PREVIEW_DOMAIN}',
                             'kind': 'preview', 'visibility': 'public', 'target': f'{mon.c.DEV_LAN}:{port}',
                             'health_path': '/healthz', 'expires_at': int(dt.datetime.fromisoformat(exp_future).timestamp()),
                             'tested': ident != 'edge-partial',
@@ -16323,7 +16362,7 @@ class PreviewHealthMonitorTests(unittest.TestCase):
                     'fail-http': {
                         'identity': {
                             'id': 'fail-http', 'project': 'os', 'type': 'ephemeral',
-                            'hostname': 'fail-http.dev.example.com', 'port': 20003,
+                            'hostname': f'fail-http.{c.PREVIEW_DOMAIN}', 'port': 20003,
                             'access': 'public', 'ttl_minutes': 1440, 'expires_at': exp_future,
                         },
                         'failing_since': mon.iso(now - 600),
@@ -16331,7 +16370,7 @@ class PreviewHealthMonitorTests(unittest.TestCase):
                     'edge-miss': {
                         'identity': {
                             'id': 'edge-miss', 'project': 'os', 'type': 'ephemeral',
-                            'hostname': 'edge-miss.dev.example.com', 'port': 20099,  # old identity!
+                            'hostname': f'edge-miss.{c.PREVIEW_DOMAIN}', 'port': 20099,  # old identity!
                             'access': 'public', 'ttl_minutes': 1440, 'expires_at': exp_future,
                         },
                         'failing_since': mon.iso(now - 900),
@@ -16398,19 +16437,19 @@ class PreviewHealthMonitorTests(unittest.TestCase):
     def test_http_probe_rejects_invalid_target_and_does_not_follow_redirects(self):
         with unittest.mock.patch.object(mon.subprocess, 'run') as mock_run:
             self.assertEqual(
-                mon._probe_local_preview_http(hostname='browser.dev.example.com', port=20001, health_path='/', timeout=1.0),
+                mon._probe_local_preview_http(hostname=f'browser.{c.PREVIEW_DOMAIN}', port=20001, health_path='/', timeout=1.0),
                 ('unknown', None, 'invalid_host'),
             )
             self.assertEqual(
-                mon._probe_local_preview_http(hostname='ok.dev.example.com', port=80, health_path='/', timeout=1.0),
+                mon._probe_local_preview_http(hostname=f'ok.{c.PREVIEW_DOMAIN}', port=80, health_path='/', timeout=1.0),
                 ('unknown', None, 'invalid_port'),
             )
             self.assertEqual(
-                mon._probe_local_preview_http(hostname='ok.dev.example.com', port=20001, health_path='/../etc', timeout=1.0),
+                mon._probe_local_preview_http(hostname=f'ok.{c.PREVIEW_DOMAIN}', port=20001, health_path='/../etc', timeout=1.0),
                 ('unknown', None, 'invalid_path'),
             )
             self.assertEqual(
-                mon._probe_local_preview_http(hostname='ok.dev.example.com', port=20001, health_path='/', timeout=0.0),
+                mon._probe_local_preview_http(hostname=f'ok.{c.PREVIEW_DOMAIN}', port=20001, health_path='/', timeout=0.0),
                 ('failed', None, 'timeout'),
             )
             mock_run.assert_not_called()
@@ -16422,7 +16461,7 @@ class PreviewHealthMonitorTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, stdout='302', stderr='')
 
         with unittest.mock.patch.object(mon.subprocess, 'run', side_effect=fake_run):
-            out = mon._probe_local_preview_http(hostname='ok.dev.example.com', port=20001, health_path='/health', timeout=9.0)
+            out = mon._probe_local_preview_http(hostname=f'ok.{c.PREVIEW_DOMAIN}', port=20001, health_path='/health', timeout=9.0)
         self.assertEqual(out, ('failed', 302, 'redirect_refused'))
         self.assertEqual(len(seen), 1)
         argv, kwargs = seen[0]
@@ -16437,7 +16476,7 @@ class PreviewHealthMonitorTests(unittest.TestCase):
         self.assertEqual(argv[argv.index('--write-out') + 1], '%{http_code}')
         self.assertEqual(argv[argv.index('--max-time') + 1], '2.000')
         self.assertEqual(argv[argv.index('--connect-timeout') + 1], '2.000')
-        self.assertIn('Host: ok.dev.example.com', argv)
+        self.assertIn(f'Host: ok.{c.PREVIEW_DOMAIN}', argv)
         self.assertEqual(argv[-2:], ['--', f'http://{mon.c.DEV_LAN}:20001/health'])
         self.assertEqual(kwargs['timeout'], mon.PREVIEW_PROBE_TIMEOUT_S)
         self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
@@ -16456,7 +16495,7 @@ class PreviewHealthMonitorTests(unittest.TestCase):
         for proc, expected in cases:
             with unittest.mock.patch.object(mon.subprocess, 'run', return_value=proc):
                 self.assertEqual(
-                    mon._probe_local_preview_http(hostname='ok.dev.example.com', port=20001, health_path='/', timeout=1.25),
+                    mon._probe_local_preview_http(hostname=f'ok.{c.PREVIEW_DOMAIN}', port=20001, health_path='/', timeout=1.25),
                     expected,
                 )
 
@@ -16464,16 +16503,17 @@ class PreviewHealthMonitorTests(unittest.TestCase):
             mon.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['/usr/bin/curl'], 1.25)
         ):
             self.assertEqual(
-                mon._probe_local_preview_http(hostname='ok.dev.example.com', port=20001, health_path='/', timeout=1.25),
+                mon._probe_local_preview_http(hostname=f'ok.{c.PREVIEW_DOMAIN}', port=20001, health_path='/', timeout=1.25),
                 ('failed', None, 'timeout'),
             )
         with unittest.mock.patch.object(mon.subprocess, 'run', side_effect=OSError('missing curl')):
             self.assertEqual(
-                mon._probe_local_preview_http(hostname='ok.dev.example.com', port=20001, health_path='/', timeout=1.25),
+                mon._probe_local_preview_http(hostname=f'ok.{c.PREVIEW_DOMAIN}', port=20001, health_path='/', timeout=1.25),
                 ('failed', None, 'unreachable'),
             )
 
     def test_collect_preview_health_default_http_prober_enforces_wall_deadline_and_budget(self):
+        _gateway(self)
         now = 1796340000.0
         exp_future = '2026-12-04T23:20:00+00:00'
 
@@ -16512,7 +16552,7 @@ class PreviewHealthMonitorTests(unittest.TestCase):
                     'failed_count': 0,
                     'routes': [
                         {
-                            'id': f'{ident}.dev.example.com', 'hostname': f'{ident}.dev.example.com',
+                            'id': f'{ident}.{c.PREVIEW_DOMAIN}', 'hostname': f'{ident}.{c.PREVIEW_DOMAIN}',
                             'kind': 'preview', 'visibility': 'public', 'target': f'{mon.c.DEV_LAN}:{port}',
                             'health_path': hp, 'expires_at': int(dt.datetime.fromisoformat(exp_future).timestamp()),
                             'tested': True,
@@ -16628,7 +16668,7 @@ class WatchLeadWakeTests(WatchCase):
                 for call in self.outcome.call_args_list]
 
     def test_stale_wait_is_not_attached_to_lead_wakes(self):
-        row = self.pod_reads.Row('issue-876', 'j3w1/os')
+        row = self.pod_reads.Row('issue-876', OS_REPO)
         context = {'rows': {(row.repository, row.objective): row}}
         self.outcome.return_value = {'state': 'verified', 'message': 'message-1'}
         with patch.object(self.monitor, 'release_wait_watch', return_value=(context, {})):
@@ -16644,7 +16684,7 @@ class WatchLeadWakeTests(WatchCase):
         ])
 
     def test_only_overlap_appears_once_on_the_next_lead_wake(self):
-        repo = 'j3w1/os'
+        repo = OS_REPO
         row = self.pod_reads.Row('issue-1065', repo)
         context = {'rows': {(repo, row.objective): row}, 'installed': {}}
         overlap = {'repository': repo, 'objective': 'overlap-1', 'reasons': ['overlap'],
@@ -16662,7 +16702,7 @@ class WatchLeadWakeTests(WatchCase):
         self.assertEqual(self.record()['stale_waits']['items'], [overlap])
 
     def test_duplicate_finding_goes_only_to_the_leads_next_wake(self):
-        finding = {'repository': 'j3w1/os', 'objective': 'duplicate-case',
+        finding = {'repository': OS_REPO, 'objective': 'duplicate-case',
                    'reasons': ['unbound_duplicate'], 'detail': '#1067 has an unbound extra tab.'}
         context = {'rows': {}, 'unbound_duplicates': [finding]}
         with patch.object(self.monitor, 'release_wait_watch', return_value=(context, {})):
@@ -16675,10 +16715,10 @@ class WatchLeadWakeTests(WatchCase):
         self.assertNotIn(finding['detail'], second[2])
 
     def test_stale_wait_marks_survive_retry_but_only_settle_on_proof(self):
-        row = self.pod_reads.Row('issue-876', 'j3w1--os')
-        foreign = self.pod_reads.Row('issue-123', 'j3w1/fixture')
+        row = self.pod_reads.Row('issue-876', OS_KEY)
+        foreign = self.pod_reads.Row('issue-123', FIXTURE_REPO)
         context = {'rows': {(r.repository, r.objective): r for r in (row, foreign)}}
-        context['unbound_duplicates'] = [dict(repository='j3w1/os', objective='duplicate-876',
+        context['unbound_duplicates'] = [dict(repository=OS_REPO, objective='duplicate-876',
                                                reasons=['unbound_duplicate'], detail='issue-876 has two tabs')]
         self.outcome.side_effect = [
             {'state': 'uncertain'}, {'state': 'verified'}, {'state': 'uncertain'},
@@ -16707,9 +16747,9 @@ class WatchLeadWakeTests(WatchCase):
     def test_ci_lead_wake_settles_both_marks_on_receipt_after_report_reset(self):
         import om_hermes_broker as hb
 
-        row = self.pod_reads.Row('issue-876', 'j3w1/os')
+        row = self.pod_reads.Row('issue-876', OS_REPO)
         context = {'rows': {(row.repository, row.objective): row}}
-        context['unbound_duplicates'] = [dict(repository='j3w1/os', objective='duplicate-876',
+        context['unbound_duplicates'] = [dict(repository=OS_REPO, objective='duplicate-876',
                                                reasons=['unbound_duplicate'], detail='issue-876 has two tabs')]
         self.orca.ci['9001'] = (0, json.dumps({
             'status': 'completed', 'conclusion': 'success', 'databaseId': 9001, 'attempt': 1,
@@ -16755,7 +16795,7 @@ class WatchLeadWakeTests(WatchCase):
 
     def test_ci_lead_wakes_preserve_individual_delivery_without_lists(self):
         import om_hermes_broker as hb
-        with patch.object(hb, 'canonical_origin_repository', return_value='j3w1/os'):
+        with patch.object(hb, 'canonical_origin_repository', return_value=OS_REPO):
             for ci_run in ('9001', '9002', '9003'):
                 ci = dict(status='in_progress', conclusion=None, databaseId=int(ci_run), attempt=1,
                           updatedAt=mon.iso(self.clock()))
@@ -16785,7 +16825,7 @@ class WatchLeadWakeTests(WatchCase):
         gap_cases = [
             ('missing_record', lambda: (self.store.root / 'roles' / 'lead-os.json').unlink()),
             ('wrong_worktree', lambda: self._write_role_file(
-                'lead-os.json', dict(self.dc_role, worktree='/home/j3w1/worktrees/os/other'))),
+                'lead-os.json', dict(self.dc_role, worktree=f'{c.HOME}/worktrees/os/other'))),
             ('pending_set', lambda: self._write_role_file(
                 'lead-os.json', dict(self.dc_role, pending={'op': 'op-1'}))),
             ('exit_proof_set', lambda: self._write_role_file(
@@ -16828,8 +16868,8 @@ class WatchLeadWakeTests(WatchCase):
         self.assertEqual(self.record()['rows'], {})
 
     def test_inaccessible_pod_log_is_unknown_and_does_not_stop_a_timed_wake(self):
-        with patch('om_pod_reads.read_all_objective_logs', return_value=([], [{'namespace': 'j3w1--os'}])):
-            self.assertEqual(mon.standstill_logs(6)['problems'], ['j3w1--os'])
+        with patch('om_pod_reads.read_all_objective_logs', return_value=([], [{'namespace': OS_KEY}])):
+            self.assertEqual(mon.standstill_logs(6)['problems'], [OS_KEY])
         for _ in range(3):
             self.assertEqual(self.wake('term_dclead', at=mon.iso(self.clock() + 60))['state'], 'recorded')
             self.assertEqual(self.watch(120)['mailed'], 1)
@@ -17104,7 +17144,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             store.root.mkdir(mode=0o700)
             monitor = mon.Monitor(root=pathlib.Path(tmp), store=store)
             passed = [{'objective': 'issue-945', 'code': 'coordinator_active',
-                       'tab': {'handle': 'term_945', 'worktree': '/home/j3w1/worktrees/os/elsewhere'}},
+                       'tab': {'handle': 'term_945', 'worktree': f'{c.HOME}/worktrees/os/elsewhere'}},
                       {'objective': 'issue-946', 'code': 'coordinator_no_eligible_route'}]
             refused = {'ok': False, 'code': 'coordinator_active', 'passed': passed}
             with patch.object(monitor, '_watch_control_active', return_value=(True, None)), \
@@ -17155,7 +17195,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
     def test_only_well_formed_passed_restarts_leave_the_owner_unit(self):
         monitor = mon.Monitor(store=Mock())
         good = {'objective': 'issue-945', 'code': 'coordinator_active',
-                'tab': {'handle': 'term_945', 'worktree': '/home/j3w1/worktrees/x'}}
+                'tab': {'handle': 'term_945', 'worktree': f'{c.HOME}/worktrees/x'}}
         for passed, accepted in (([good], True), ([], False), ([good] * 4, False), ([dict(good, code='No!')], False),
                                  ([dict(good, extra=1)], False), ([dict(good, tab={'handle': 'term_945'})], False)):
             with self.subTest(passed=passed):
@@ -17283,7 +17323,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         def fake_owner_unit(argv, props, env, **kwargs):
             seen.append((list(argv), list(props), dict(env), dict(kwargs)))
-            return 0, json.dumps({'ok': True, 'jobs': [['j3w1/os', 'job', 'run_o', False, 895, 'a' * 40, 1, T0]], 'problems': []}).encode('utf-8'), b''
+            return 0, json.dumps({'ok': True, 'jobs': [[OS_REPO, 'job', 'run_o', False, 895, 'a' * 40, 1, T0]], 'problems': []}).encode('utf-8'), b''
 
         native = fam.Native('os', run=fake_owner_unit)
         custom_pod_state = str(hb.HOME / '.local/state/pod-custom')
@@ -17293,7 +17333,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         self.assertEqual(
             line,
-            {'ok': True, 'jobs': [['j3w1/os', 'job', 'run_o', False, 895, 'a' * 40, 1, T0]], 'problems': []},
+            {'ok': True, 'jobs': [[OS_REPO, 'job', 'run_o', False, 895, 'a' * 40, 1, T0]], 'problems': []},
         )
         self.assertEqual(len(seen), 1)
         argv, props, env, kwargs = seen[0]
@@ -17394,7 +17434,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         def fake_owner_unit(argv, props, env, **kwargs):
             seen.append((list(argv), list(props), dict(env), dict(kwargs)))
-            return 0, json.dumps({'ok': True, 'jobs': [['j3w1/os', 'done', 'run_d', True, None, None, 0, T0]], 'problems': []}).encode('utf-8'), b''
+            return 0, json.dumps({'ok': True, 'jobs': [[OS_REPO, 'done', 'run_d', True, None, None, 0, T0]], 'problems': []}).encode('utf-8'), b''
 
         native = fam.Native('os', run=fake_owner_unit)
         with patch.dict(os.environ, {'POD_STATE_HOME': str(hb.HOME / '.local/state/pod')}, clear=False), \
@@ -17403,7 +17443,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         self.assertEqual(
             line,
-            {'ok': True, 'jobs': [['j3w1/os', 'done', 'run_d', True, None, None, 0, T0]], 'problems': []},
+            {'ok': True, 'jobs': [[OS_REPO, 'done', 'run_d', True, None, None, 0, T0]], 'problems': []},
         )
         self.assertEqual(seen[0][0][:4], ['/usr/bin/python3', '-I', '-B', '-c'])
         self.assertEqual(seen[0][0][4], mon.WATCH_STANDSTILL_CODE)
@@ -17434,7 +17474,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         import om_quota_handoff as qh
 
         now = 1_796_852_000.0
-        worktree = '/home/j3w1/worktrees/os/issue-1231'
+        worktree = f'{c.HOME}/worktrees/os/issue-1231'
         route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
         banner = '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 58h29m15s.'
         survey = "How's the CLI experience so far?\n[1] Good [2] Fine [3] Bad [0] Skip"
@@ -17466,7 +17506,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             return {'terminal': {'handle': f'term_{number}', 'preview': preview}, 'agent': 'codex', 'route': route,
                     'idle': True, 'booting': False, 'is_holder': True, **changes}
 
-        seats = [(f'/home/j3w1/worktrees/theme/seat-{n}', f'run_{n}') for n in range(7)]
+        seats = [(f'{c.HOME}/worktrees/theme/seat-{n}', f'run_{n}') for n in range(7)]
         objectives = {'objectives': [{'objective': f'issue-{n}', 'state': 'open', 'worktree': wt, 'run': run}
                                      for n, (wt, run) in enumerate(seats)], 'coordinator_refusals': []}
         shared = [[pane(0)], [pane(1)], [pane(2)], [pane(3)], [pane(4, limited=False)], [], ValueError('unread')]
@@ -17513,7 +17553,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         import om_coordinator_launch as launch
         import om_quota_handoff as qh
 
-        paths = [f'/home/j3w1/worktrees/theme/seat-{n}' for n in range(6)]
+        paths = [f'{c.HOME}/worktrees/theme/seat-{n}' for n in range(6)]
         terminals = [{'handle': f'term_{n}', 'worktreePath': path, 'connected': n != 5} for n, path in enumerate(paths[1:], 1)]
         scope = {'hostIds': ['local'], 'omittedHostIds': []}
         calls, scanned, cut = [], [], []
@@ -17560,7 +17600,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         import om_quota_handoff as qh
 
         now = 1_796_852_000.0
-        wt = '/home/j3w1/worktrees/os/quota-fallback-915'
+        wt = f'{c.HOME}/worktrees/os/quota-fallback-915'
         codex_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         neon_route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
 
@@ -17773,7 +17813,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         })
         proc = subprocess.run(
             ['/usr/bin/python3', '-I', '-B', '-c', mon.WATCH_QUOTA_RESUME_CODE, kit_lib, bad_req],
-            env={'PATH': '/usr/local/bin:/usr/bin'},
+            env={'PATH': '/usr/local/bin:/usr/bin',
+                 **{key: value for key, value in os.environ.items() if 'SETTINGS' in key}},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, timeout=10, check=False,
         )
@@ -17910,7 +17951,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         import om_quota_handoff as qh
 
         now = 1770000000.0
-        wt = '/home/j3w1/worktrees/os/issue-1086'
+        wt = f'{c.HOME}/worktrees/os/issue-1086'
         codex_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
         neon_route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
         opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
@@ -18447,23 +18488,23 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         # a1.6 / a2.5: Cross-repository isolation + canonical owner/name vs Pod repo-key spelling equivalence!
         recs_repos = {
             'coordinator_fallbacks': [
-                {'objective': 'issue-1090', 'worktree': '/home/j3w1/worktrees/other-repo/issue-1090',
+                {'objective': 'issue-1090', 'worktree': f'{c.HOME}/worktrees/other-repo/issue-1090',
                  'prior_terminal': 'term_o1', 'terminal': 'term_o2', 'ok': True, 'at': now - 900},
-                {'objective': 'issue-1090', 'worktree': '/home/j3w1/worktrees/other-repo/issue-1090',
+                {'objective': 'issue-1090', 'worktree': f'{c.HOME}/worktrees/other-repo/issue-1090',
                  'prior_terminal': 'term_o2', 'terminal': 'term_o3', 'ok': True, 'at': now - 300},
             ],
         }
         migrated = qh.active_sweep_handoff_hops(recs_repos, now=now)
-        self.assertIn('j3w1--other-repo::issue-1090', migrated)
-        self.assertNotIn('j3w1--os::issue-1090', migrated)
-        # a2.5: Same objective arriving with Pod's repo-key spelling `j3w1--other-repo` hits the EXACT same bucket!
+        self.assertIn(f'{c.GITHUB_USER.lower()}--other-repo::issue-1090', migrated)
+        self.assertNotIn(f'{OS_KEY}::issue-1090', migrated)
+        # Pod's repo-key spelling must hit the same bucket.
         same_repo_key_called = []
         out_same_spelling = qh.sweep_coordinator_quota_fallbacks(
             relay_admin, recs_repos,
             quota_snapshot={'ok': True, 'providers': {}, 'pools': {}},
             objectives_reader=lambda: {
-                'objectives': [{'objective': 'issue-1090', 'repository': 'j3w1--other-repo', 'state': 'open',
-                                'worktree': '/home/j3w1/worktrees/other-repo/issue-1090', 'run': 'run_other'}],
+                'objectives': [{'objective': 'issue-1090', 'repository': f'{c.GITHUB_USER.lower()}--other-repo', 'state': 'open',
+                                'worktree': f'{c.HOME}/worktrees/other-repo/issue-1090', 'run': 'run_other'}],
                 'coordinator_refusals': [],
             },
             panes_reader=lambda _wt, run_id=None: [{
@@ -18481,8 +18522,8 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             relay_admin, recs_repos,
             quota_snapshot={'ok': True, 'providers': {}, 'pools': {}},
             objectives_reader=lambda: {
-                'objectives': [{'objective': 'issue-1090', 'repository': 'j3w1/os', 'state': 'open',
-                                'worktree': '/home/j3w1/worktrees/os/issue-1090', 'run': 'run_dc'}],
+                'objectives': [{'objective': 'issue-1090', 'repository': OS_REPO, 'state': 'open',
+                                'worktree': f'{c.HOME}/worktrees/os/issue-1090', 'run': 'run_dc'}],
                 'coordinator_refusals': [],
             },
             panes_reader=lambda _wt, run_id=None: [{
@@ -18500,12 +18541,12 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         # a1.7: Active (<6h) hop buckets are NEVER evicted at MAX_HANDOFF_HOP_OBJECTIVES (128); new admissions hold!
         recs_full = {
             'coordinator_handoff_hops': {
-                'j3w1/os::issue-orig': [
+                f'{OS_REPO}::issue-orig': [
                     {'at': now - 15000, 'source': 'sweep', 'terminal': 'term_orig1'},
                     {'at': now - 14000, 'source': 'sweep', 'terminal': 'term_orig2'},
                 ],
                 **{
-                    f'j3w1/os::issue-fill-{i}': [{'at': now - 1000 + i, 'source': 'sweep', 'terminal': f'term_f{i}'}]
+                    f'{OS_REPO}::issue-fill-{i}': [{'at': now - 1000 + i, 'source': 'sweep', 'terminal': f'term_f{i}'}]
                     for i in range(qh.MAX_HANDOFF_HOP_OBJECTIVES - 1)
                 },
             },
@@ -18516,10 +18557,10 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             quota_snapshot={'ok': True, 'providers': {}, 'pools': {}},
             objectives_reader=lambda: {
                 'objectives': [
-                    {'objective': 'issue-new-129', 'repository': 'j3w1/os', 'state': 'open',
-                     'worktree': '/home/j3w1/worktrees/os/issue-new-129', 'run': 'run_n129'},
-                    {'objective': 'issue-orig', 'repository': 'j3w1/os', 'state': 'open',
-                     'worktree': '/home/j3w1/worktrees/os/issue-orig', 'run': 'run_orig'},
+                    {'objective': 'issue-new-129', 'repository': OS_REPO, 'state': 'open',
+                     'worktree': f'{c.HOME}/worktrees/os/issue-new-129', 'run': 'run_n129'},
+                    {'objective': 'issue-orig', 'repository': OS_REPO, 'state': 'open',
+                     'worktree': f'{c.HOME}/worktrees/os/issue-orig', 'run': 'run_orig'},
                 ],
                 'coordinator_refusals': [],
             },
@@ -18535,26 +18576,26 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         skips_by_obj = {s['objective']: s['reason'] for s in out_full['skipped']}
         self.assertEqual(skips_by_obj['issue-new-129'], 'handoff_history_cap_reached')
         self.assertEqual(skips_by_obj['issue-orig'], 'max_auto_handoffs_reached')
-        self.assertIn('j3w1--os::issue-orig', qh.active_sweep_handoff_hops(recs_full, now=now))
+        self.assertIn(f'{OS_KEY}::issue-orig', qh.active_sweep_handoff_hops(recs_full, now=now))
 
         # a8.1: Live-sweep ambiguous send (`prompt_unconfirmed`) counts durably toward the 2-hop cap (including pre-send
         #       before_send reservation) so a 3rd quota-exhausted replacement pane is blocked, while conclusive
         #       `prompt_not_taken` releases its pre-send reservation.
         recs_ambig = {
             'coordinator_handoff_hops': {
-                'j3w1--os::issue-ambig': [{'at': now - 600, 'source': 'sweep', 'terminal': 'term_a1'}],
+                f'{OS_KEY}::issue-ambig': [{'at': now - 600, 'source': 'sweep', 'terminal': 'term_a1'}],
             },
         }
         ambig_obj = {
-            'objectives': [{'objective': 'issue-ambig', 'repository': 'j3w1/os', 'state': 'open',
-                            'worktree': '/home/j3w1/worktrees/os/issue-ambig', 'run': 'run_ambig'}],
+            'objectives': [{'objective': 'issue-ambig', 'repository': OS_REPO, 'state': 'open',
+                            'worktree': f'{c.HOME}/worktrees/os/issue-ambig', 'run': 'run_ambig'}],
             'coordinator_refusals': [],
         }
 
         # Conclusive prompt_not_taken releases the pre-send hop reservation -> count stays at 1.
         def resumer_not_taken(_wt, *, before_send=None, release_send=None, **_kw):
             before_send('term_nt')
-            self.assertEqual(len(qh.active_sweep_handoff_hops(recs_ambig, now=now)['j3w1--os::issue-ambig']), 2)
+            self.assertEqual(len(qh.active_sweep_handoff_hops(recs_ambig, now=now)[f'{OS_KEY}::issue-ambig']), 2)
             release_send('term_nt')
             return {'ok': False, 'action': 'prompt_not_taken', 'code': 'prompt_not_taken', 'terminal': {'handle': 'term_nt'}}
 
@@ -18571,12 +18612,12 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             now=now + 10,
         )
         self.assertEqual(len(out_nt['errors']), 1)
-        self.assertEqual(len(qh.active_sweep_handoff_hops(recs_ambig, now=now + 10)['j3w1--os::issue-ambig']), 1)
+        self.assertEqual(len(qh.active_sweep_handoff_hops(recs_ambig, now=now + 10)[f'{OS_KEY}::issue-ambig']), 1)
 
         # Ambiguous prompt_unconfirmed keeps the pre-send hop counted once (deduplicated) -> 2 active hops total.
         def resumer_unconfirmed(_wt, *, before_send=None, **_kw):
             before_send('term_a3')
-            self.assertEqual(len(qh.active_sweep_handoff_hops(recs_ambig, now=now + 20)['j3w1--os::issue-ambig']), 2)
+            self.assertEqual(len(qh.active_sweep_handoff_hops(recs_ambig, now=now + 20)[f'{OS_KEY}::issue-ambig']), 2)
             return {
                 'ok': False, 'action': 'prompt_unconfirmed', 'code': 'coordinator_prompt_unconfirmed',
                 'terminal': {'handle': 'term_a3'},
@@ -18595,7 +18636,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             now=now + 20,
         )
         self.assertEqual(len(out_unc['errors']), 1)
-        self.assertEqual(len(qh.active_sweep_handoff_hops(recs_ambig, now=now + 25)['j3w1--os::issue-ambig']), 2)
+        self.assertEqual(len(qh.active_sweep_handoff_hops(recs_ambig, now=now + 25)[f'{OS_KEY}::issue-ambig']), 2)
 
         # Next quota-exhausted replacement pane is blocked as a 3rd attempt (`max_auto_handoffs_reached`)!
         third_called = []
@@ -18621,8 +18662,8 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from om_pod_reads import Row
         from om_release_waits import unbound_duplicates
 
-        repo = 'j3w1/os'
-        root = '/home/j3w1/worktrees/os'
+        repo = OS_REPO
+        root = f'{c.HOME}/worktrees/os'
         row = Row('issue-1067', repo, worktree=f'{root}/bound', run='run_bound')
         conn = sqlite3.connect(':memory:')
         self.addCleanup(conn.close)
@@ -18660,7 +18701,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         name, live, unmerged, unknown = 'issue-1065', 'b' * 12, 'c' * 12, 'd' * 12
         live_full, unmerged_full = 'b' * 40, 'c' * 40
 
-        def rounds(*waits, installs=(('5.0.406', T0 - 5000),), repository='j3w1/os'):
+        def rounds(*waits, installs=(('5.0.406', T0 - 5000),), repository=OS_REPO):
             """One Watch pass per install, each delivering what it queued: the subjects sent and the last stale reasons."""
             def call(argv, **_):
                 if 'rev-parse' in argv:
@@ -18720,7 +18761,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         self.assertEqual(rounds((unknown, after, 0)), ([], ['unreadable']))
         for value in ('5.0.0', '5.0.406'):     # another repository's own versions are not OS releases
             with self.subTest(theme=value):
-                self.assertEqual(rounds((value, after, 0), repository='j3w1/theme')[0], [])
+                self.assertEqual(rounds((value, after, 0), repository=c.owner_repo('theme'))[0], [])
 
     def test_an_issue_wait_beside_a_live_release_is_mailed_once_whichever_is_seen_first(self):
         """#1293: the shipped issue, its closing and a later install are three reasons for the same one mail."""
@@ -18732,7 +18773,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             with self.subTest(steps=steps), tempfile.TemporaryDirectory() as tmp:
                 monitor, native, sent = self._monitor(tmp), Mock(), []
                 watch = {'seen': {'release-wait-active': T0 - 9000}, 'rows': {}}
-                native.pod_objectives.return_value = [Row(name, 'j3w1/os', worktree='/work/task', run='run_coord',
+                native.pod_objectives.return_value = [Row(name, OS_REPO, worktree='/work/task', run='run_coord',
                     waits=(Wait(name, 'release', value, T0 - 6000), Wait(name, 'issue', '50', T0 - 6000)))]
 
                 def save(section, key, value=None, **_):
@@ -18761,7 +18802,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from om_release_waits import ready
 
         objective = 'issue-1065'
-        row = Row(objective, 'j3w1/os', worktree='/work/task', run='run_coord',
+        row = Row(objective, OS_REPO, worktree='/work/task', run='run_coord',
                   waits=(Wait(objective, 'issue', '1064', T0 - 30), Wait(objective, 'owner', 'oq-test', T0 - 20)))
 
         def due(closed_at, owner):
@@ -18778,7 +18819,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from om_pod_reads import Row, Wait
 
         issue = 'issue-1065'
-        row = Row(issue, 'j3w1/os', worktree='/work/task', branch='agent/task', run='run_coord',
+        row = Row(issue, OS_REPO, worktree='/work/task', branch='agent/task', run='run_coord',
                   waits=(Wait(issue, 'issue', '1064', T0 - 30),))
         installed = {'version': '5.0.406', 'source_commit': 'a' * 40}
         with tempfile.TemporaryDirectory() as tmp:
@@ -18855,14 +18896,14 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
     def test_a_met_issue_wait_wakes_the_run_holder_whose_tab_sits_in_another_worktree(self):
         """#1293: one theme coordinator held four objectives; its tab matched none of their worktrees."""
-        objectives = [('issue-9539', 'j3w1/theme', 'run_00000000000a', '/work/helper')]
+        objectives = [('issue-9539', c.owner_repo('theme'), 'run_00000000000a', '/work/helper')]
         self.assertEqual(self._met_issue_wait(objectives, waits=[self.THEME_WAIT], tab='/work/main')[0],
                          [('run:run_00000000000a', 'issue-9539')])
 
     def test_only_the_connected_local_holder_of_that_run_is_a_wait_recipient(self):
         from om_pod_reads import Row
 
-        row = Row('issue-9539', 'j3w1/theme', worktree='/work/helper', run='run_a')
+        row = Row('issue-9539', c.owner_repo('theme'), worktree='/work/helper', run='run_a')
         good_run = {'id': 'run_a', 'coordinator_handle': 'term_a'}
         good_tab = {'handle': 'term_a', 'connected': True, 'worktreePath': '/work/main', 'executionHostId': 'local'}
         for run, tab, expected in (
@@ -18880,10 +18921,10 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                 self.assertIs(mon.Monitor._release_wait_recipient(Mock(orca=orca), row), expected)
 
     def test_a_met_issue_wait_outside_dev_os_is_listed_as_stale(self):
-        objectives = [('issue-9539', 'j3w1/theme', 'run_00000000000a', '/work/helper')]
+        objectives = [('issue-9539', c.owner_repo('theme'), 'run_00000000000a', '/work/helper')]
         stale = self._met_issue_wait(objectives, waits=[self.THEME_WAIT], tab='/work/helper')[1]
         self.assertEqual([(row['repository'], row['objective'], row['reasons']) for row in stale],
-                         [('j3w1/theme', 'issue-9539', ['issue'])])
+                         [(c.owner_repo('theme'), 'issue-9539', ['issue'])])
         for closed in (None, 'unreadable'):             # still open, or GitHub gave no answer: not met
             with self.subTest(closed=closed):
                 self.assertEqual(self._met_issue_wait(objectives, waits=[self.THEME_WAIT], tab='/work/helper',
@@ -18891,14 +18932,14 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
     def test_a_wait_on_a_name_open_in_two_repositories_does_not_silence_every_other_wait(self):
         """#1293: issue-482, open in pod and theme, made every wait on the host unknown."""
-        objectives = [('issue-9539', 'j3w1/theme', 'run_00000000000a', '/work/helper'),
-                      ('issue-9482', 'j3w1/theme', 'run_00000000000b', '/work/two'), ('issue-9482', 'j3w1/pod', 'run_00000000000c', '/work/three')]
+        objectives = [('issue-9539', c.owner_repo('theme'), 'run_00000000000a', '/work/helper'),
+                      ('issue-9482', c.owner_repo('theme'), 'run_00000000000b', '/work/two'), ('issue-9482', c.owner_repo('pod'), 'run_00000000000c', '/work/three')]
         waits = [self.THEME_WAIT, {'objective': 'issue-9482', 'type': 'issue', 'value': '9256', 'at': T0 - 6000}]
         self.assertEqual(self._met_issue_wait(objectives, waits=waits, tab='/work/helper')[0],
                          [('run:run_00000000000a', 'issue-9539')])
 
     def test_an_issue_wait_that_already_works_and_ones_that_are_not_met(self):
-        objectives = [('issue-9539', 'j3w1/theme', 'run_00000000000a', '/work/helper')]
+        objectives = [('issue-9539', c.owner_repo('theme'), 'run_00000000000a', '/work/helper')]
         for closed, expected in ((T0 - 4000, [('run:run_00000000000a', 'issue-9539')]), (None, []), ('unreadable', [])):
             with self.subTest(closed=closed):
                 self.assertEqual(self._met_issue_wait(objectives, waits=[self.THEME_WAIT], tab='/work/helper',
@@ -18917,7 +18958,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             version, commit = '5.0.312', 'a' * 40
             installed = {'version': version, 'source_commit': commit}
             rows = [
-                Row(f'issue-{number}', 'j3w1/os', worktree=str(root / str(number)),
+                Row(f'issue-{number}', OS_REPO, worktree=str(root / str(number)),
                     branch=f'orca/issue-{number}', run=f'run_{number}',
                     waits=(Wait(f'issue-{number}', 'release', target, T0 - 50),))
                 for number, target in ((860, version), (735, '5.0.313'), (861, 'edge'),
@@ -18952,7 +18993,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from om_pod_reads import Row, Wait
         from om_release_waits import ready, stale_entries
 
-        repo, at = 'j3w1/os', T0 - 3600
+        repo, at = OS_REPO, T0 - 3600
 
         def objective(number, *waits):
             ident = f'issue-{number}'
@@ -18988,7 +19029,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from om_pod_reads import Row, Wait
         from om_release_waits import accepted_candidates, read_stale_entries, stale_entries
 
-        repo = 'j3w1/os'
+        repo = OS_REPO
         objective = 'issue-876'
         waits = (Wait(objective, 'release', '5.0.312', T0 - 1801),
                  Wait(objective, 'release', '5.0.311', T0 - 1802),
@@ -19021,7 +19062,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from om_pod_reads import Row, Wait
         from om_release_waits import stale_entries
 
-        row = Row('issue-876', 'j3w1/os', waits=(Wait('issue-876', 'release', '5.0.312', T0 - 3600),))
+        row = Row('issue-876', OS_REPO, waits=(Wait('issue-876', 'release', '5.0.312', T0 - 3600),))
         for age in (0, 1, 1800, 1801):
             with self.subTest(age=age):
                 entries = stale_entries([row], T0, met_at=lambda *_: T0 - age,
@@ -19032,7 +19073,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from om_pod_reads import Row, Wait
         from om_release_waits import queue_complete, stale_entries
 
-        repo = 'j3w1/os'
+        repo = OS_REPO
         self.assertTrue(queue_complete({'ok': True, 'observed_at': T0, 'rows': [], 'omitted': 0}, T0))
         self.assertTrue(queue_complete({'ok': True, 'observed_at': T0, 'omitted': 0, 'rows': [
             {'objective': 'issue-1177', 'review': 'PASS', 'arrived_at': T0 - 60},
@@ -19078,11 +19119,11 @@ class ReleaseWaitWatchTests(unittest.TestCase):
     def test_stale_evidence_includes_quiet_and_runless_repo_key_objectives(self):
         from om_pod_reads import Row, Wait
 
-        repo, slug = 'j3w1--os', 'j3w1/os'
+        repo, slug = OS_KEY, OS_REPO
         quiet = Row('issue-876', repo, worktree='/fixture/quiet', branch='orca/landed', run='run_quiet',
                     waits=(Wait('issue-876', 'release', '#876', T0 - 7200),))
         stopped = Row('issue-881', repo, waits=(Wait('issue-881', 'release', '#877', T0 - 7200),
-                                               Wait('issue-881', 'issue', 'j3w1/os#878', T0 - 7200)))
+                                               Wait('issue-881', 'issue', f'{OS_REPO}#878', T0 - 7200)))
         native = Mock()
         native.pod_objectives.return_value = [quiet, stopped]
         installed = {'version': '5.0.312', 'source_commit': 'a' * 40}
@@ -19130,7 +19171,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             with self.subTest(dev_send=dev_send['state']), tempfile.TemporaryDirectory() as tmp:
                 monitor = self._monitor(tmp)
                 native = Mock()
-                recipient = Row(objective, 'j3w1/os', worktree=tmp, branch='orca/waits',
+                recipient = Row(objective, OS_REPO, worktree=tmp, branch='orca/waits',
                                 run='run_fixture', waits=(Wait(objective, 'release', installed['version'], T0 - 50),))
                 native.pod_objectives.return_value = [recipient]
                 native.orca.return_value = {'ok': True, 'result': {'state': 'pending'}}
@@ -19165,7 +19206,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             store = monitor.store
             installed = {'version': '5.0.312', 'source_commit': 'a' * 40}
             objective = 'issue-876'
-            recipient = Row(objective, 'j3w1/os', worktree=tmp, branch='orca/waits', run='run_old',
+            recipient = Row(objective, OS_REPO, worktree=tmp, branch='orca/waits', run='run_old',
                             waits=(Wait(objective, 'release', installed['version'], T0 - 50),))
             key = 'sweep-wake:' + st.digest([installed['version'], installed['source_commit'], objective])[7:39]
             native = Mock()
@@ -19228,7 +19269,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
         from om_pod_reads import Row, Wait
         from om_release_waits import ready
 
-        repo, objective, version = 'j3w1/os', 'issue-876', '5.0.312'
+        repo, objective, version = OS_REPO, 'issue-876', '5.0.312'
         release = Wait(objective, 'release', version, T0 - 120)
         owner = Wait(objective, 'owner', 'oq-fixture', T0 - 120)
         designer = Wait(objective, 'designer', 'a10', T0 - 120)
@@ -19285,12 +19326,12 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             mon.enable(store, by='test')
             monitor = mon.Monitor(root=root, store=store)
             version = '5.0.312'
-            repo = 'j3w1/os'
+            repo = OS_REPO
             installed = {'version': version, 'source_commit': 'a' * 40, 'source_tree': 'b' * 40}
             cases = {
                 860: [('release', version)],
                 845: [('release', '#983')],
-                983: [('release', version), ('issue', 'j3w1/os#983')],
+                983: [('release', version), ('issue', f'{OS_REPO}#983')],
                 838: [],
                 721: [('release', version), ('owner', 'pending-card')],
                 691: [('owner', 'pending-card')],
@@ -19383,14 +19424,14 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                     'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
                     'timelineItems': {'nodes': [{'closer': {
                         '__typename': 'PullRequest', 'merged': True,
-                        'mergeCommit': {'oid': merge_pr}, 'repository': {'nameWithOwner': 'j3w1/os'},
+                        'mergeCommit': {'oid': merge_pr}, 'repository': {'nameWithOwner': OS_REPO},
                     }}]},
                 }
             if num == 202:
                 return {
                     'number': 202, 'state': 'CLOSED',
                     'closedByPullRequestsReferences': {'totalCount': 1, 'nodes': [
-                        {'merged': True, 'mergeCommit': {'oid': merge_pr}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                        {'merged': True, 'mergeCommit': {'oid': merge_pr}, 'repository': {'nameWithOwner': OS_REPO}},
                     ]},
                     'timelineItems': {'nodes': [{'closer': None}]},
                 }
@@ -19405,15 +19446,15 @@ class ReleaseWaitWatchTests(unittest.TestCase):
                     'number': 204, 'state': 'CLOSED',
                     'closedByPullRequestsReferences': {'totalCount': 0, 'nodes': []},
                     'timelineItems': {'nodes': [{'closer': {
-                        '__typename': 'Commit', 'oid': missing_commit, 'repository': {'nameWithOwner': 'j3w1/os'},
+                        '__typename': 'Commit', 'oid': missing_commit, 'repository': {'nameWithOwner': OS_REPO},
                     }}]},
                 }
             if num == 205:
                 return {
                     'number': 205, 'state': 'CLOSED',
                     'closedByPullRequestsReferences': {'totalCount': 2, 'nodes': [
-                        {'merged': True, 'mergeCommit': {'oid': unmet_commit}, 'repository': {'nameWithOwner': 'j3w1/os'}},
-                        {'merged': True, 'mergeCommit': {'oid': missing_commit}, 'repository': {'nameWithOwner': 'j3w1/os'}},
+                        {'merged': True, 'mergeCommit': {'oid': unmet_commit}, 'repository': {'nameWithOwner': OS_REPO}},
+                        {'merged': True, 'mergeCommit': {'oid': missing_commit}, 'repository': {'nameWithOwner': OS_REPO}},
                     ]},
                     'timelineItems': {'nodes': [{'closer': None}]},
                 }
@@ -19459,19 +19500,19 @@ class ReleaseWaitWatchTests(unittest.TestCase):
             raise AssertionError(argv)
 
         rows = [
-            Row('issue-301', 'j3w1/os', worktree='/work/301', run='run_301',
+            Row('issue-301', OS_REPO, worktree='/work/301', run='run_301',
                 waits=(Wait('issue-301', 'release', '#201', T0 - 50),)),
-            Row('issue-302', 'j3w1/os', worktree='/work/302', run='run_302',
+            Row('issue-302', OS_REPO, worktree='/work/302', run='run_302',
                 waits=(Wait('issue-302', 'release', '#202', T0 - 50),)),
-            Row('issue-303', 'j3w1/os', worktree='/work/303', run='run_303',
+            Row('issue-303', OS_REPO, worktree='/work/303', run='run_303',
                 waits=(Wait('issue-303', 'release', named_commit, T0 - 50),)),
-            Row('issue-304', 'j3w1/os', worktree='/work/304', run='run_304',
+            Row('issue-304', OS_REPO, worktree='/work/304', run='run_304',
                 waits=(Wait('issue-304', 'release', '#203', T0 - 50),)),
-            Row('issue-305', 'j3w1/os', worktree='/work/305', run='run_305',
+            Row('issue-305', OS_REPO, worktree='/work/305', run='run_305',
                 waits=(Wait('issue-305', 'release', '#204', T0 - 50),)),
-            Row('issue-306', 'j3w1/os', worktree='/work/306', run='run_306',
+            Row('issue-306', OS_REPO, worktree='/work/306', run='run_306',
                 waits=(Wait('issue-306', 'release', 'edge', T0 - 50),)),
-            Row('issue-307', 'j3w1/os', worktree='/work/307', run='run_307',
+            Row('issue-307', OS_REPO, worktree='/work/307', run='run_307',
                 waits=(Wait('issue-307', 'release', '#205', T0 - 50),)),
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -19529,7 +19570,7 @@ class ReleaseWaitWatchTests(unittest.TestCase):
 
                 # Plain issue-closure wakes for a seat waiting on its own issue are not suppressed
                 # even when the local branch was squash-merged or deleted.
-                own_row = Row('issue-308', 'j3w1/os', worktree='/work/308', branch='orca/issue-308', run='run_308',
+                own_row = Row('issue-308', OS_REPO, worktree='/work/308', branch='orca/issue-308', run='run_308',
                               waits=(Wait('issue-308', 'issue', '#308', T0 - 50),))
                 ctx_own = {'installed': installed_after, 'dev_at': T0 - 10, 'now': T0 + 1, 'closed_issues': {}}
                 with patch.object(monitor, '_release_wait_branch_landed', return_value=False) as landed:
@@ -19541,6 +19582,7 @@ class NetworkAlertFormatTests(MonitorCase):
     """#951: generated network alerts use plain words, state whether j3w1 must act, name open items, IDs last."""
 
     def test_hermes_boundary_alert_fixture_renders_plain_network_alert(self):
+        _gateway(self)
         import om_telegram_results as results
 
         # Pre-open two other incidents so the alert names them instead of counting "2 still open".
@@ -19565,7 +19607,7 @@ class NetworkAlertFormatTests(MonitorCase):
         self.assertEqual(lines[0], '❔ <b>Hermes safety check needs a re-run</b>')
         self.assertIn('Hermes settings changed since the last safety check, so OS cannot confirm it is healthy yet. Nothing for you to do.', text)
         self.assertIn('Watching; OS checks again in about 5 minutes.', text)
-        self.assertIn('Also open: disk space on /, ce-edge · nginx service.', text)
+        self.assertIn(f'Also open: disk space on /, {c.EDGE_HOST} · nginx service.', text)
         self.assertNotIn('still open', text)
         self.assertTrue(lines[-1].startswith('<i>Checked Thu 12:36 · inc-') and lines[-1].endswith('</i>'), lines[-1])
         for jargon in ('boundary', 'broker', 'probe', 'Sweep', 'sweep', 'Unknown is not healthy'):
@@ -19664,8 +19706,8 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
                 None, {},
                 objectives_reader=lambda: {
                     'objectives': [{'objective': 'issue-1103', 'state': 'open', 'run': 'run_1103',
-                                    'worktree': '/home/j3w1/worktrees/os/issue-1103',
-                                    'repository': 'j3w1/os'}],
+                                    'worktree': f'{c.HOME}/worktrees/os/issue-1103',
+                                    'repository': OS_REPO}],
                     'coordinator_refusals': [],
                 },
                 panes_reader=lambda wt, run_id=None: [pane],
@@ -19696,8 +19738,8 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
                 None, {},
                 objectives_reader=lambda: {
                     'objectives': [{'objective': 'issue-1103', 'state': 'open', 'run': 'run_1103',
-                                    'worktree': '/home/j3w1/worktrees/os/issue-1103',
-                                    'repository': 'j3w1/os'}],
+                                    'worktree': f'{c.HOME}/worktrees/os/issue-1103',
+                                    'repository': OS_REPO}],
                     'coordinator_refusals': [],
                 },
                 panes_reader=lambda wt, run_id=None: [pane],
@@ -19720,7 +19762,7 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
                 None, {},
                 objectives_reader=lambda: {
                     'objectives': [{'objective': 'issue-1104', 'state': 'open', 'run': 'run_1104',
-                                    'worktree': '/home/j3w1/worktrees/os/issue-1104'}],
+                                    'worktree': f'{c.HOME}/worktrees/os/issue-1104'}],
                     'coordinator_refusals': [{'objective': 'issue-1104', 'run': 'run_1104',
                                               'terminal': 'term_neon2', 'why': 'content_refusal:antigravity:safety'}],
                 },
@@ -19757,7 +19799,7 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
                     None, {},
                     objectives_reader=lambda: {
                         'objectives': [{'objective': 'issue-1103', 'state': 'open', 'run': 'run_1103',
-                                        'worktree': '/home/j3w1/worktrees/os/issue-1103'}],
+                                        'worktree': f'{c.HOME}/worktrees/os/issue-1103'}],
                         'coordinator_refusals': [],
                     },
                     panes_reader=lambda wt, run_id=None: [pane],
@@ -19774,7 +19816,7 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
                     'last_seen_at': 1_797_300_000.0 + idx,
                     'observations': 1,
                     'objective': f'issue-{idx}',
-                    'worktree': f'/home/j3w1/worktrees/os/issue-{idx}',
+                    'worktree': f'{c.HOME}/worktrees/os/issue-{idx}',
                     'run': f'run_{idx}',
                     'terminal': f'term_{idx}',
                     'agent': 'antigravity',
@@ -19832,8 +19874,8 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
                     None, {},
                     objectives_reader=lambda: {
                         'objectives': [{'objective': 'issue-1103', 'state': 'open', 'run': 'run_1103',
-                                        'worktree': '/home/j3w1/worktrees/os/issue-1103',
-                                        'repository': 'j3w1/os'}],
+                                        'worktree': f'{c.HOME}/worktrees/os/issue-1103',
+                                        'repository': OS_REPO}],
                         'coordinator_refusals': [],
                     },
                     panes_reader=lambda wt, run_id=None: [pane],
@@ -19855,7 +19897,7 @@ class NeonRefusalFormatCaptureTests(unittest.TestCase):
             # Pod refusal string containing trailing arbitrary sensitive text also captures only known refusal pattern.
             pod_finding = qh.build_unclassified_antigravity_refusal_finding(
                 objective='issue-1103',
-                worktree='/home/j3w1/worktrees/os/issue-1103',
+                worktree=f'{c.HOME}/worktrees/os/issue-1103',
                 run_id='run_1103',
                 terminal={'handle': 'term_neon_leak', 'agentIdentity': 'antigravity'},
                 route={'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
@@ -19937,7 +19979,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             rs = {
                 'reason': 'lead_route_switch', 'in_chain': False, 'reserved_tier': 'complex',
                 'lead_run': 'run_lead_dev',
-                'owner_words': 'j3w1 approved switching coordinator to sol medium on complex #1095',
+                'owner_words': f'{OWNER_NAME} approved switching coordinator to sol medium on complex #1095',
             }
             with patch.object(mon.c, 'HOME', root), \
                     patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
@@ -20016,7 +20058,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                         payload = {
                             'schema': 'pod-objectives/v1',
                             'objectives': [{'objective': 'issue-1095', 'state': 'open', 'worktree': str(wt),
-                                            'repository': 'j3w1/os', 'run': 'run_92'}],
+                                            'repository': OS_REPO, 'run': 'run_92'}],
                             'coordinator_refusals': [],
                         }
                         return 0, json.dumps(payload).encode(), b''
@@ -20202,7 +20244,7 @@ class BatchA7MonitorRegressionTests(MonitorCase):
                 }
                 gh_issue = {
                     'number': num, 'title': f'Issue {num}', 'state': 'OPEN',
-                    'url': f'https://github.com/j3w1/os/issues/{num}',
+                    'url': f'https://github.com/{OS_REPO}/issues/{num}',
                     'labels': [{'name': 'ready'}], 'createdAt': '2026-12-01T00:00:00Z',
                     'parent': None, 'blockedBy': {'nodes': [], 'totalCount': 0}, 'body': '',
                 }
@@ -20232,7 +20274,7 @@ class BatchA7MonitorRegressionTests(MonitorCase):
                     raise AssertionError(argv)
 
                 env = sr.StartReadyEnv(
-                    repo_slug='j3w1/os', pod_objectives_dir=obj_dir,
+                    repo_slug=OS_REPO, pod_objectives_dir=obj_dir,
                     state_dir=state_dir, worktrees_root=wt_root, run_cmd=fake_exec,
                     owner_uid=os.getuid(), euid=os.getuid(), watch_reservation=True,
                     quota_reader=lambda: quota, claude_reader=lambda: None,
@@ -20342,7 +20384,7 @@ class BatchA7MonitorRegressionTests(MonitorCase):
                 }
                 gh_issue = {
                     'number': num, 'title': f'Issue {num}', 'state': 'OPEN',
-                    'url': f'https://github.com/j3w1/os/issues/{num}',
+                    'url': f'https://github.com/{OS_REPO}/issues/{num}',
                     'labels': [{'name': 'ready'}], 'createdAt': '2026-12-01T00:00:00Z',
                     'parent': None, 'blockedBy': {'nodes': [], 'totalCount': 0}, 'body': '',
                 }
@@ -20366,7 +20408,7 @@ class BatchA7MonitorRegressionTests(MonitorCase):
                     raise AssertionError(argv)
 
                 return sr.StartReadyEnv(
-                    repo_slug='j3w1/os', pod_objectives_dir=obj_dir,
+                    repo_slug=OS_REPO, pod_objectives_dir=obj_dir,
                     state_dir=state_dir, worktrees_root=wt_root, run_cmd=fake_exec,
                     owner_uid=os.getuid(), euid=os.getuid(), watch_reservation=True,
                     quota_reader=lambda: quota, claude_reader=lambda: None,
@@ -20487,7 +20529,7 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             fake_native.call.return_value = (0, refusal_payload, b'')
             with patch.object(mon.c, 'HOME', root), \
                     patch('om_admin_fam_pod.pod_state_env', return_value={}), \
-                    patch('om_pod_reads.pod_objectives_home', return_value=pathlib.Path('/home/j3w1/.local/state/pod')):
+                    patch('om_pod_reads.pod_objectives_home', return_value=c.HOME / '.local/state/pod'):
                 parsed = m._watch_ready_unit(mon.WATCH_READY_START_CODE, 'run_lead1234567890', timeout=30, native=fake_native)
             self.assertEqual(parsed, {
                 'ok': False, 'code': 'host_memory_low', 'eligible': 2,
@@ -20523,7 +20565,7 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             monitor._record_watch_pass(clock[0], gap=True)
             watch = st.read_json(store.root / 'watch.json')
             epoch = store.state()['epoch']
-            overlap = dict(repository='j3w1/os', objective='overlap-1', reasons=['overlap'], detail='Shared')
+            overlap = dict(repository=OS_REPO, objective='overlap-1', reasons=['overlap'], detail='Shared')
             monitor._save_stale_waits_record(store, watch, clock[0], epoch, [overlap])
             original = copy.deepcopy(watch)
             with patch.object(mon, 'watch_change', side_effect=OSError('disk full')):
@@ -20668,7 +20710,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
         self.screens['term_director'] = 'Director idle.\n'
         self.pod_objectives = [{
             'objective': 'issue-1124',
-            'repository': 'j3w1/fixture',
+            'repository': FIXTURE_REPO,
             'run': 'run_coord',
             'worktree': self.FIXTURE + '/task',
             'unaccepted': [],
@@ -20754,7 +20796,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
             self.screens[handle] = self.AGY_SURVEY_SCREEN if idx == 26 else 'Coordinator idle.\n'
             row = {
                 'objective': f'issue-rot-{idx:02d}',
-                'repository': 'j3w1/fixture',
+                'repository': FIXTURE_REPO,
                 'run': run_id,
                 'worktree': f'{self.FIXTURE}/seat-{idx:02d}',
                 'unaccepted': [],
@@ -20780,7 +20822,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
         self.screens['term_director'] = 'Director idle.\n'
         self.pod_objectives = [{
             'objective': 'issue-1124',
-            'repository': 'j3w1/fixture',
+            'repository': FIXTURE_REPO,
             'run': 'run_coord',
             'worktree': self.FIXTURE + '/task',
             'unaccepted': [],
@@ -20810,14 +20852,14 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
         self.pod_objectives = [
             {
                 'objective': 'issue-1124',
-                'repository': 'j3w1/fixture',
+                'repository': FIXTURE_REPO,
                 'run': 'run_coord',
                 'worktree': self.FIXTURE + '/task',
                 'unaccepted': [],
             },
             {
                 'objective': 'issue-1125',
-                'repository': 'j3w1/fixture',
+                'repository': FIXTURE_REPO,
                 'run': 'run_coord2',
                 'worktree': self.FIXTURE + '/task2',
                 'unaccepted': [],
@@ -20877,7 +20919,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
             },
             'unread_worker_pending_reports': {
                 'unread-worker-wake-failed:deadbeef': {
-                    'repository': 'j3w1/fixture', 'objective': 'issue-1', 'run': 'run_coord',
+                    'repository': FIXTURE_REPO, 'objective': 'issue-1', 'run': 'run_coord',
                     'assignment': 'a1', 'dispatch': 'ctx_1', 'handle': 'term_coord',
                     'reason': 'turn_not_confirmed', 'at': now - 10,
                 },
@@ -20908,7 +20950,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
             self.screens[handle] = self.AGY_SURVEY_SCREEN if idx == 15 else 'Coordinator working.\n'
             self.pod_objectives.append({
                 'objective': f'issue-{idx:02d}',
-                'repository': 'j3w1/fixture',
+                'repository': FIXTURE_REPO,
                 'run': run_id,
                 'worktree': f'{self.FIXTURE}/task_{idx:02d}',
                 'unaccepted': [],
@@ -20953,7 +20995,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
             self.screens[handle] = 'Coordinator working.\n'
             self.pod_objectives.append({
                 'objective': f'issue-fast-{idx:02d}',
-                'repository': 'j3w1/fixture',
+                'repository': FIXTURE_REPO,
                 'run': run_id,
                 'worktree': f'{self.FIXTURE}/fast_{idx:02d}',
                 'unaccepted': [],
@@ -20979,7 +21021,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
         self.screens['term_director'] = 'Director idle.\n'
         self.pod_objectives = [{
             'objective': 'issue-1139',
-            'repository': 'j3w1/fixture',
+            'repository': FIXTURE_REPO,
             'run': 'run_coord',
             'worktree': self.FIXTURE + '/task',
             'unaccepted': [],
@@ -21076,7 +21118,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
         self.screens['term_director'] = 'Director idle.\n'
         self.pod_objectives = [{
             'objective': 'issue-1378',
-            'repository': 'j3w1/fixture',
+            'repository': FIXTURE_REPO,
             'run': 'run_coord',
             'worktree': self.FIXTURE + '/task',
             'unaccepted': [],
