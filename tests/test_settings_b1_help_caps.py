@@ -1,9 +1,11 @@
 """os#2 Group B1 proofs: omctl help tables and capability catalogue render from settings."""
 import support
 
+import copy
 import hashlib
 import json
 import pathlib
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -599,19 +601,22 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                         for token in registry.HELP_PLACEHOLDERS:
                             self.assertNotIn(token, blob, f'leftover {token} in capability {row["id"]}')
                         if label == 'second-owner':
-                            text_fields = {
-                                k: row[k]
-                                for k in ('summary', 'targets', 'effect', 'readback', 'note',
-                                          'notice', 'ephemeral_output', 'dependencies')
-                            }
-                            text_fields['input_helps'] = {
-                                name: spec.get('help', '') for name, spec in row['inputs'].items()
-                            }
+                            checked = copy.deepcopy(row)
                             if row['id'] == 'dev.pins.publish':
-                                self.assertEqual(row['targets'], 'j3w1/os tool versions')
-                                text_fields.pop('targets')
-                            text_blob = json.dumps(text_fields, sort_keys=True)
-                            self.assertNotIn('j3w1', text_blob, f'j3w1 leaked into capability {row["id"]}')
+                                # Upstream OS repository name.
+                                self.assertEqual(checked.pop('targets'), 'j3w1/os tool versions')
+                            elif row['id'] in ('secrets.tree', 'secrets.recovery'):
+                                # Existing vault project name in _FIXED_VAULT_DOMAINS (not the owner);
+                                # every other field and choice of both capabilities stays checked.
+                                domain_choices = checked['inputs']['domain']['choices']
+                                self.assertIn('j3w1', domain_choices)
+                                checked['inputs']['domain']['choices'] = [c for c in domain_choices if c != 'j3w1']
+                            elif row['id'] in ('work.handover', 'work.how_decided'):
+                                # Import-time regex built from om_core.GITHUB_USER (not a hardcoded literal).
+                                pat = checked['inputs']['references'].pop('pattern')
+                                self.assertIn(re.escape(caps.GITHUB_USER), pat)
+                            checked_blob = json.dumps(checked, sort_keys=True)
+                            self.assertNotIn('j3w1', checked_blob, f'j3w1 leaked into capability {row["id"]}')
 
                     if label == 'default':
                         got_caps = {
