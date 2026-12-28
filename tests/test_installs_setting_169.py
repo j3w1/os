@@ -175,8 +175,21 @@ class InstallsSettingTests(unittest.TestCase):
         st.write_atomic(self.store.state_path, st.canonical(raw))
         self.assertFalse(st.installs_on(self.store.state()))
 
-        # After setting 'on', unrelated state updates and witness checks preserve 'installs'.
-        self.store.set_installs('on', by='owner-ssh', now=1_700_000_000.0)
+        # Older pub/status.json without 'installs' is read as 'off' by the public CLI status model.
+        pub_path = self.store.pub / 'status.json'
+        pub_path.parent.mkdir(parents=True, exist_ok=True)
+        st.write_atomic(pub_path, st.canonical({'schema': st.SCHEMA, 'mode': 'normal', 'epoch': 1, 'ready': True}), mode=0o644)
+        with patch.object(cli, '_store', return_value=self.store), patch.object(cli.os, 'geteuid', return_value=1000):
+            pub_model = cli.status_model()
+        self.assertEqual(pub_model['installs'], 'off')
+
+        # After setting 'on', unrelated state updates and witness checks preserve 'installs',
+        # and pub/status.json exposes only the status word (no reason, no names).
+        self.store.set_installs('on', by='owner-ssh', reason='PRIVATE-REASON-NEVER-PUBLIC', now=1_700_000_000.0)
+        pub_text = pub_path.read_text()
+        self.assertEqual(json.loads(pub_text)['installs'], 'on')
+        self.assertNotIn('PRIVATE-REASON-NEVER-PUBLIC', pub_text)
+        self.assertNotIn('owner-ssh', pub_text)
         self.store.bump_epoch(by='root', reason='other-update')
         state = self.store.state()
         self.assertTrue(st.installs_on(state))

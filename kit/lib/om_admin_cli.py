@@ -164,8 +164,10 @@ def status_model() -> dict:
                     'detail': str(path) + ': ' + type(e).__name__}
         if not isinstance(view, dict):
             view = {}
-        keep = ('mode', 'epoch', 'ready', 'setup_at', 'monitoring', 'installs', 'operations', 'updated_at')
-        return {'source': 'public', 'readable': True, 'published': True, **{k: view.get(k) for k in keep}}
+        keep = ('mode', 'epoch', 'ready', 'setup_at', 'monitoring', 'operations', 'updated_at')
+        installs = view.get('installs')
+        return {'source': 'public', 'readable': True, 'published': True, **{k: view.get(k) for k in keep},
+                'installs': installs if installs in ('on', 'on, paused by Stop') else 'off'}
     state = store.state()
     ops = operations(store)
     setup = state.get('setup') or {}
