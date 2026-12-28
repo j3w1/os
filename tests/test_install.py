@@ -3175,7 +3175,7 @@ class AtomicSwapTests(unittest.TestCase):
             self.assertEqual((old_left[0] / 'VERSION').read_text().strip(), '1.0.0')
 
     def test_cross_fs_damaged_or_manifestless_prior_kept_and_recovery_repairs_alias(self):
-        for kind in ('missing_manifest', 'missing_file'):
+        for kind in ('missing_manifest', 'missing_file', 'partial_manifest'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as d:
                 base = pathlib.Path(d)
                 dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
@@ -3185,8 +3185,13 @@ class AtomicSwapTests(unittest.TestCase):
                 self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
                 if kind == 'missing_manifest':
                     (dest / inst.MANIFEST_FILE).unlink()
-                else:
+                elif kind == 'missing_file':
                     (dest / 'lib/om_install.py').unlink()
+                else:
+                    manifest_path = dest / inst.MANIFEST_FILE
+                    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+                    manifest.pop('lib/om_install.py')
+                    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
                 (bindir / 'omctl').unlink()
 
                 real_lstat = pathlib.Path.lstat
