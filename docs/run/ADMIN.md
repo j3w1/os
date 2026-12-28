@@ -3154,7 +3154,7 @@ When metadata or directory scans are
 missing while Orca's DB exists, inaccessible, oversize, malformed, unavailable/replaced, or at/above
 their scan/roster caps, the
 fingerprint is marked incomplete and refuses to claim authoritative `unchanged`. When all inputs are
-complete, unchanged, and `/run/om-admin/om/om.json` (`root:<linux_user> 0640`, using the owner user's primary group) is still fresh, it skips rebuilds
+complete, unchanged, and `/run/om-admin/om/om.json` (mode `0640`, owned by `root` and the primary group of the configured Linux user) is still fresh, it skips rebuilds
 with zero subprocesses. When inputs change (or an explicit `refresh.req` was cleared), it runs live native
 Pod/Orca/roles/ops/dev reads and reads cached GitHub and Git observations from
 `/var/lib/om/monitor/om-inputs-cache.json` with zero `gh` or `git` subprocesses. The fingerprint,
@@ -3195,7 +3195,7 @@ moved/recreated directories and WAL) to tail Orca's `orchestration.db-wal` (read
 message bodies). The tailer responds to DB/WAL changes and ignores close-only SQLite events, which
 also occur when its own read-only connections close. It observes Pod objective repo files, admin store inputs, dev release stamp/receipt, and
 monitor quota caches. It appends scrubbed `<=140`-char
-summaries into the bounded ring `/run/om-admin/om/comms.ndjson` (`root:<linux_user> 0640`, owner user's primary group, 100 events), and writes
+summaries into the bounded ring `/run/om-admin/om/comms.ndjson` (mode `0640`, owned by `root` and the primary group of the configured Linux user, 100 events), and writes
 `/run/om-admin/om/wake.pending` (only while monitoring is active) when observed projection inputs or the
 semantic worker/route generation changes — ignoring message-only WAL traffic and unrelated monitor sweep
 writes. The first wake after quiet uses the short debounce. Within 35 seconds of a successful watcher
@@ -3206,7 +3206,7 @@ The 120-second projector timer checks the authoritative inputs if the watcher ex
 queued. Replay of a 10-minute 5.0.57 trace estimates 6–18 fewer builds per hour, with at most 35 seconds
 of extra latch delay on the normal path. After each read the watcher republishes, only when it changed,
 the live roster `/run/om-admin/om/roster.json`
-(`root:<linux_user> 0640`, owner user's primary group): the Orca dispatches still running (context pending or dispatched, worker not settled),
+(mode `0640`, owned by `root` and the primary group of the configured Linux user): the Orca dispatches still running (context pending or dispatched, worker not settled),
 each with its creator's terminal, task role and observed launch route (or the
 model Orca's worker dock recorded), its worktree, its presence and its latest message subject. The roster is published
 before the new messages are appended, so a message to a worker that just started finds its card. Any live seat tab
