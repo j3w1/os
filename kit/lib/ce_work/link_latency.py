@@ -48,11 +48,12 @@ PEER_LABELS = dict(system_view.LINK_PEER_LABELS)
 # The System view owns the wire keys. Only their display names follow inventory.
 _WORKSTATION_KEYS = [key for key in PEER_ORDER if key not in ('fold', 'edge')]
 PEER_LABELS.update(zip(_WORKSTATION_KEYS, WORKSTATIONS))
-PEER_LABELS['edge'] = EDGE_HOST
+if 'edge' in PEER_ORDER:
+    PEER_LABELS['edge'] = EDGE_HOST
 LINK_NAMES = {
     **{key: f'{PEER_LABELS[key]} ↔ dev' for key in _WORKSTATION_KEYS},
     'fold': 'phone ↔ dev',
-    'edge': f'dev ↔ {EDGE_HOST}',
+    **({'edge': f'dev ↔ {EDGE_HOST}'} if 'edge' in PEER_ORDER else {}),
 }
 
 TICK_INTERVAL_S = 2.0

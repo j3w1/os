@@ -811,7 +811,11 @@ def check(tree, record):
     subprocess.run(['/usr/bin/sha256sum', '--strict', '--quiet', '-c', 'SHA256SUMS'], cwd=tree, check=True)
     meta = json.loads((tree/'RELEASE.json').read_bytes())
     version = (tree/'VERSION').read_text().strip()
-    require(meta == dict(schema_version=1, version=version, commit=record['commit'], tree=record['source_tree'])
+    extra = set(meta) - {'schema_version', 'version', 'commit', 'tree'} if isinstance(meta, dict) else None
+    require(isinstance(meta, dict)
+            and {k: meta.get(k) for k in ('schema_version', 'version', 'commit', 'tree')} == dict(
+                schema_version=1, version=version, commit=record['commit'], tree=record['source_tree'])
+            and (not extra or (extra == {'urgent'} and meta['urgent'] is True))
             and type(meta['schema_version']) is int
             and re.fullmatch(r'0\.6\.[0-9]+', version) and record.get('version', version) == version
             and re.fullmatch('[0-9a-f]{40}', meta['tree']), 'Release identity mismatch')
@@ -1270,23 +1274,42 @@ return `false` for `restart_ok` and explain why in the `reasons` array of string
 
 ## OS evening release
 
-At 19:00 China time, the OS lead starts **Cut release** at most once for the day.
-Cut only when `main` is fully green and includes a new change users can notice.
-If nothing new has merged, skip Cut and send no message. Changes users cannot notice,
-such as tests or guides, go with the next user-facing change. One or two changes are
-enough. Open pull requests do not delay Cut. If `main` is red, wait until it is repaired.
+**Cut release** runs automatically on GitHub every day at 19:05 China time (`11:05` UTC,
+from `main` only) and can still be started by hand from `main` (including with `dry_run: true`).
+Manual and scheduled Cuts share one concurrency group so two Cuts never run at once.
+Nothing depends on an exact start time: if GitHub starts late or skips a day, the next Cut
+bundles everything merged to `main` since the last release tag.
 
-Cut an urgent fix as soon as it is on fully green `main`. Skip that evening's routine Cut.
+Before selecting a commit, Cut writes a summary listing what merged since the last release
+(with `main` check status), what pull requests are still open, and the planned Cut time
+(`python3 tools/build-release.py cut-preview` prints the same list locally).
+
+- **Nothing new:** when `main` has no commits after the latest `v0.6.N` tag, Cut ends quietly
+  (exit 0) without building, running container trials, or publishing.
+- **In-progress `main` checks:** Cut waits up to 8 minutes for the running `Main` workflow on
+  the workflow's `GITHUB_SHA`. Once all ten jobs pass, Cut publishes that exact `GITHUB_SHA`
+  (the commit GitHub attests), even if `main` moved forward during the wait; it never publishes
+  another commit. If a newer push coalesced and cancelled the older queued `Main` run, Cut ends
+  quietly as superseded and records that in its summary.
+- **Red `main`:** if `Main` fails or does not turn green within 8 minutes, Cut publishes nothing
+  and ends red once with one clear sentence in the workflow summary naming the commit and run.
+- **Urgent repairs:** `ce_kit`, `build-release.py`, and the offline repair check accept an
+  optional signed `"urgent": true` field inside `RELEASE.json` (omitted on routine releases;
+  any other value or extra key is refused). The Cut workflow does not expose an urgent dispatch
+  input until a release that understands `"urgent": true` is installed everywhere. After an
+  urgent repair, the evening Cut still runs when something new has merged.
+
 Keep versions in the `0.6.N` series and increase `N` by one for each release. If a version
 is bad, replace it with the next version. Never retag or overwrite a published version.
 
-**Ship** makes a pre-release Latest and publishes its release notes. Only the owner can
-decide to Ship, after the version has proved itself on the server.
+Cut renders plain-word release notes (`## New`, `## Fixes`, `## Pull requests`) via
+`tools/build-release.py render-notes` directly onto the published pre-release page.
+**Ship** makes a pre-release Latest and can add an optional headline and release text of up to
+3000 characters. Only the owner can decide to Ship, after the version has proved itself on the
+server.
 
-Ship accepts an optional headline and release text of up to 3000 characters. Use short
-paragraphs and Markdown lists to describe new features and fixes. The release text appears
-under the headline, before the full pull request list. Leave it blank to use the
-automatic New and Fixes sections.
+Ship's release text uses short paragraphs and Markdown lists under the headline, before the
+full pull request list. Leave it blank to use the automatic New and Fixes sections.
 
 To preview the page without publishing, fetch the release tags, write the text to
 `release-text.md`, and run this from the OS checkout with the tags for the release:
@@ -1298,9 +1321,8 @@ OS_RELEASE_TEXT="$(cat release-text.md)" python3 tools/build-release.py render-n
 
 Omit `--prev-tag` for the first public release.
 
-Cut publishes a pre-release. Installation is a separate step. Until
-[#29 (Verified release installs)](https://github.com/j3w1/os/issues/29) works, install a
-version only when it is worth installing. See [Install a release on dev](#install-a-release-on-dev).
+Cut publishes a pre-release. Installation is a separate step. See
+[Install a release on dev](#install-a-release-on-dev).
 
 ## Release verification
 
@@ -1323,10 +1345,13 @@ container. An unreadable diff also triggers the trial. The job has read-only acc
 publishes nothing. Before each PR or Cut trial, the hosted runner disables swap and shows
 that `/proc/swaps` contains only its header. The container shares that table with the runner.
 
-Follow the [OS evening release](#os-evening-release) rules when starting Cut. Publication stops
-if the newest green commit differs from the commit on which Cut started. A dry run can still try
-that green commit. Cut builds one versioned archive and runs the required container trials before
-publishing it with GitHub build provenance.
+Follow the [OS evening release](#os-evening-release) rules for planned and manual Cuts.
+Publication stops if the selected commit differs from `GITHUB_SHA` (the commit GitHub attests).
+A dry run (`dry_run: true`) can still try the newest green commit without publishing. On upgrade,
+`Update in a container` keeps the previous release's `/etc/ce-dev/settings.toml` unchanged and
+runs the real updater (`omctl host update apply --no-pull --yes`) from a root-owned protected
+copy so any new required setting without a default fails the trial. Cut publishes one verified
+versioned archive with GitHub build provenance and plain release notes.
 
 Start the release PR body with `## ELI5` (what this release brings, in plain words),
 following [records, questions and results](../agents/ROLES.md#records-questions-and-results).

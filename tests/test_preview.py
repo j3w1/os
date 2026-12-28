@@ -907,5 +907,97 @@ class GatewayContractAndRealAddressTests(unittest.TestCase):
                     ex.DISPATCH.reset(tok)
 
 
+class GatewayCallRefusalWithoutGatewayTests(unittest.TestCase):
+    """os#2 c1: gateway calls fail closed before any SSH/subprocess connection when no gateway is configured."""
+
+    def test_edge_call_and_preview_operations_refuse_before_connection_without_gateway(self):
+        import ce_core
+        import ce_preview
+
+        record = {
+            'hostname': 'demo.dev.example.com',
+            'port': 20001,
+            'owner': 'j3w1',
+            'ttl_minutes': 120,
+            'expires_at': 2000000000,
+            'health_path': '/health',
+        }
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            deploy = dict(ce_core._DEPLOY, gateway=dict(ce_core._DEPLOY['gateway'], enabled=enabled, host=edge_host))
+            with self.subTest(enabled=enabled, edge_host=edge_host), \
+                    patch.object(ce_core, '_DEPLOY', deploy), \
+                    patch.object(ce_core, 'EDGE_HOST', edge_host), \
+                    patch.object(ce_preview, 'edge_preview_lock', contextlib.nullcontext), \
+                    patch.object(ce_core.subprocess, 'Popen', side_effect=AssertionError('connection attempted')) as popen:
+                for call in (
+                    lambda: ce_core.edge_call('route.list', {}),
+                    lambda: ce_core.edge_routes(ce_core.edge_call),
+                    lambda: ce_core.close_preview(ce_core.edge_call, record['hostname']),
+                    lambda: ce_preview.preview_plan(ce_core.edge_call, record),
+                    lambda: ce_preview.publish(ce_core.edge_call, record, {}),
+                ):
+                    with self.assertRaisesRegex(ValueError, 'No gateway is configured'):
+                        call()
+                popen.assert_not_called()
+
+    def test_doctor_and_net_probes_report_not_configured_without_gateway(self):
+        import ce_core
+        import ce_doctor
+        from ce_dev import net_probes as probes
+
+        sudo_hint = 'not inspected under sudo; run without sudo'
+        for enabled, edge_host in ((False, ''), (False, 'ce-edge'), (True, '')):
+            deploy = dict(ce_core._DEPLOY, gateway=dict(ce_core._DEPLOY['gateway'], enabled=enabled, host=edge_host))
+            with self.subTest(enabled=enabled, edge_host=edge_host), \
+                    patch.object(ce_core, '_DEPLOY', deploy), \
+                    patch.object(ce_core, 'EDGE_HOST', edge_host), \
+                    patch.object(ce_doctor, 'edge_ssh_unavailable_for_root', return_value=sudo_hint), \
+                    patch.object(probes, 'edge_ssh_unavailable_for_root', return_value=sudo_hint), \
+                    patch.object(probes, '_gateway_identity_readable', return_value=True), \
+                    patch.object(probes, '_run', side_effect=AssertionError('preview list attempted')), \
+                    patch.object(ce_core.subprocess, 'Popen', side_effect=AssertionError('connection attempted')) as popen:
+                rows = ce_doctor.edge_rows()
+                self.assertEqual(rows, [('INFO', 'edge:reachable', 'not configured')])
+                row = {'check': 'edge:reachable', 'level': 'INFO', 'detail': 'not configured'}
+                self.assertEqual(ce_doctor.category(row), 'info')
+                self.assertIsNone(ce_doctor.remedy(row, False))
+
+                edge_probe = probes.edge_checks()
+                self.assertEqual((edge_probe.level, edge_probe.summary, edge_probe.data),
+                                 (probes.INFO, 'not configured', {'link': 'unconfigured'}))
+
+                preview_probe = probes.previews()
+                self.assertEqual((preview_probe.level, preview_probe.summary, preview_probe.data),
+                                 (probes.INFO, 'not configured', {'local': [], 'edge': []}))
+                popen.assert_not_called()
+
+        # When a gateway IS configured, the sudo hint precedes the gateway call.
+        enabled_deploy = dict(ce_core._DEPLOY, gateway=dict(ce_core._DEPLOY['gateway'], enabled=True, host='ce-edge'))
+        with patch.object(ce_core, '_DEPLOY', enabled_deploy), \
+                patch.object(ce_core, 'EDGE_HOST', 'ce-edge'), \
+                patch.object(ce_doctor, 'edge_ssh_unavailable_for_root', return_value=sudo_hint), \
+                patch.object(probes, 'edge_ssh_unavailable_for_root', return_value=sudo_hint), \
+                patch.object(ce_core.subprocess, 'Popen', side_effect=AssertionError('connection attempted')) as popen:
+            self.assertEqual(ce_doctor.edge_rows(), [('NOT_TESTED', 'edge:reachable', sudo_hint)])
+            edge_probe = probes.edge_checks()
+            self.assertEqual((edge_probe.level, edge_probe.summary), (probes.NA, sudo_hint))
+            popen.assert_not_called()
+
+    def test_edge_call_reaches_transport_identically_when_gateway_enabled(self):
+        import ce_core
+
+        class _TransportReached(RuntimeError):
+            pass
+
+        deploy = dict(ce_core._DEPLOY, gateway=dict(ce_core._DEPLOY['gateway'], enabled=True, host='ce-edge'))
+        with patch.object(ce_core, '_DEPLOY', deploy), \
+                patch.object(ce_core, 'EDGE_HOST', 'ce-edge'), \
+                patch.object(ce_core.subprocess, 'Popen', side_effect=_TransportReached) as popen:
+            with self.assertRaises(_TransportReached):
+                ce_core.edge_call('route.list', {})
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0], ce_core.EDGE_SSH)
+
+
 if __name__ == '__main__':
     unittest.main()
