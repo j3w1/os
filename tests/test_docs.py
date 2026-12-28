@@ -703,6 +703,9 @@ class PolicyHomeTests(unittest.TestCase):
         self.assertIn("A job whose coordinator is gone is ended from a new, empty tab "
                       "(`pod resume`, then `pod record --note`), never from a lead's or a working coordinator's tab.",
                       cleanup_flat)
+        self.assertIn("Orca removes merged folders itself (ignored files are kept, locked folders are left alone); "
+                      "its separate rule for bot workspaces ignores unpushed commits and ignored files, "
+                      "so a bot created in Orca must not hold unique work there.", cleanup_flat)
         self.assertIn('never removes uncommitted changes in a live worktree', cleanup_flat)
         self.assertIn('A blocked Pod closure retains its worktrees', cleanup)
         removal = ("A lead removes the worktrees, branches, scratch and evidence of its repository's completed work "

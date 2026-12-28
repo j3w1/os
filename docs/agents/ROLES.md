@@ -822,6 +822,8 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   everything that still has to happen.
   `pod status --all --landed` lists the jobs that have landed and are still open.
 - Orca removes a finished folder and its local branch by itself, about once an hour; Pod prepares that when a job ends.
+  Orca removes merged folders itself (ignored files are kept, locked folders are left alone); its separate rule for bot
+  workspaces ignores unpushed commits and ignored files, so a bot created in Orca must not hold unique work there.
   A finished folder keeps its place under its lead until the lead removes it right after the merge or install; do not
   unparent it (Pod 0.23.105 does the same). Only a folder whose work is done as above and that no open Pod job uses may
   be released by hand. While a job is open, end that job instead. If Pod never had a job there, Orca keeps the folder or
