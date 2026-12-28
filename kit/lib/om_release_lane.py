@@ -165,17 +165,13 @@ def identity(root):
         raise Unreadable('manifest_invalid:' + str(error)[:80]) from None
     if len(expected) > 8192:
         raise Unreadable('manifest_shape')
-    seen_dirs = {root}
+    for current, dirs, _files in os.walk(root, onerror=om_install._raise_walk_error, followlinks=False):
+        dirs[:] = [d for d in dirs if d != '__pycache__']
+        _protected(pathlib.Path(current))
     for rel, sha in expected.items():
         if not HEX.fullmatch(str(sha)):
             raise Unreadable('manifest_entry')
-        path = root / rel
-        for parent in path.parents:
-            if parent in seen_dirs:
-                break
-            _protected(parent)
-            seen_dirs.add(parent)
-        _protected(path)
+        _protected(root / rel)
     return claimed_identity(root)
 
 

@@ -374,11 +374,14 @@ def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path |
         cur = cur.parent
     if missing:
         backup.parent.mkdir(parents=True, exist_ok=True)
-        for d in reversed(missing):
-            fsync_directory(d.parent)
-    for parent in dict.fromkeys((backup.parent.parent.parent, backup.parent.parent, backup.parent)):
-        if parent.exists():
-            fsync_directory(parent)
+    dev = backup.parent.lstat().st_dev
+    cur = backup.parent
+    while True:
+        fsync_directory(cur)
+        parent = cur.parent
+        if parent == cur or parent.lstat().st_dev != dev:
+            break
+        cur = parent
     if retired.lstat().st_dev == backup.parent.lstat().st_dev:
         os.rename(retired, backup)
         fsync_directory(backup.parent)
@@ -570,11 +573,12 @@ def sysctl_values(text):
     return {k.strip().lstrip('-'):v.strip() for k,v in pairs}
 
 
-def non_symlink_aliases() -> list[str]:
+def non_symlink_aliases(kit=None) -> list[str]:
     """Installed command paths that would trigger the non-symlink alias REPLACE prompt."""
     found=[]
+    source=DEST if kit is None else pathlib.Path(kit)
     for name_ in ALIASES:
-        dest=BINDIR/name_;target=DEST/'bin'/name_
+        dest=BINDIR/name_;target=source/'bin'/name_
         if not target.exists():continue
         try:
             info=os.lstat(dest)

@@ -4264,7 +4264,7 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
             # Non-root PermissionError from private Orca journal falls back to public_state (no false refusal)
             with contextlib.ExitStack() as stack:
                 self._preflight_ctx(stack, kit, dest, rollback, record)
-                stack.enter_context(patch.object(os, 'geteuid', return_value=1000))
+                stack.enter_context(patch.object(os, 'geteuid', return_value=os.getuid() or 65534))
                 stack.enter_context(patch('om_orca_update.incomplete', side_effect=PermissionError(13, 'denied')))
                 stack.enter_context(patch('om_orca_update.public_state', return_value={'state': 'accepted'}))
                 rep = rel.preflight_apply('dev')
