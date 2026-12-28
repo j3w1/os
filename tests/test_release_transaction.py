@@ -2052,11 +2052,67 @@ class BrowserRestartTests(unittest.TestCase):
                  ('browser/extension/fill.js', 'bin/om-browser-native'): ['om-browser.service'],
                  ('templates/om-browser-openbox.xml',): ['om-browser-display.service'],
                  ('templates/om-browser-bus.conf',): ['om-browser-session.service'],
+                 ('templates/om-browser-display.service', 'templates/om-browser-session.service',
+                  'templates/om-browser.service'): ['om-browser-display.service', 'om-browser-session.service',
+                                                    'om-browser.service'],
                  ('lib/om_ws.py',): LAUNCHER_UNITS, ('bin/om-browser-launch',): LAUNCHER_UNITS[:3]}
         for paths, units in cases.items():
             with self.subTest(paths), patch.object(rel, 'browser_running', return_value=list(rel.BROWSER_UNITS)):
                 b = rel.browser_restart(list(paths))
-            self.assertEqual((b['units'], b['command']), (units, 'sudo systemctl try-restart ' + ' '.join(units)))
+            expected_cmd_units = (
+                [u for u in rel.BROWSER_UNITS if u in units or u == 'om-browser.service']
+                if ('om-browser-display.service' in units or 'om-browser-session.service' in units)
+                else units
+            )
+            self.assertEqual((b['units'], b['command']),
+                             (units, 'sudo systemctl try-restart ' + ' '.join(expected_cmd_units)))
+
+    def test_display_and_session_restart_command_awaits_running_browser_and_leaves_stopped_browser_stopped(self):
+        paths = ['templates/om-browser-display.service', 'templates/om-browser-session.service']
+        expected_cmd = ('sudo systemctl try-restart om-browser-display.service '
+                        'om-browser-session.service om-browser.service')
+        # Running browser: try-restart includes om-browser.service so the command waits until Chromium is ready.
+        with patch.object(rel, 'browser_running', return_value=[
+            'om-browser-display.service', 'om-browser-session.service', 'om-browser.service',
+        ]):
+            running = rel.browser_restart(paths)
+        self.assertEqual(running['state'], 'pending')
+        self.assertEqual(running['units'], ['om-browser-display.service', 'om-browser-session.service'])
+        self.assertEqual(running['command'], expected_cmd)
+        self.assertEqual(running['command'].count('om-browser.service'), 1)
+
+        # Stopped browser with display/session running: try-restart still leaves the stopped browser stopped.
+        with patch.object(rel, 'browser_running', return_value=[
+            'om-browser-display.service', 'om-browser-session.service',
+        ]):
+            browser_stopped = rel.browser_restart(paths)
+        self.assertEqual(browser_stopped['state'], 'pending')
+        self.assertEqual(browser_stopped['command'], expected_cmd)
+
+        # All stopped: not-running, and command stays try-restart (never starts a stopped browser).
+        with patch.object(rel, 'browser_running', return_value=[]):
+            all_stopped = rel.browser_restart(paths)
+        self.assertEqual(all_stopped['state'], 'not-running')
+        self.assertEqual(all_stopped['command'], expected_cmd)
+
+    def test_controller_auto_restart_preserves_browser_in_remaining_display_session_command(self):
+        paths = ['templates/om-browser-display.service', 'templates/om-browser-session.service',
+                 'lib/om_browser_ctl/server.py']
+        with patch.object(rel, 'browser_running', return_value=[
+            'om-browser-display.service', 'om-browser-session.service',
+            'om-browser.service', 'om-browser-controller.service',
+        ]):
+            report = rel.browser_restart(paths)
+        tx = rel.Transaction('tx-116', 'dev', '2026-12-27T00:00:00+00:00',
+                             from_version='0.6.631', to_version='0.6.632')
+        tx.browsers = {'main': report}
+        tx.services = {'om-browser-controller.service': {'state': 'restarted'}}
+        rel._record_controller_activation(tx)
+        self.assertEqual(tx.browsers['main']['restart_units'],
+                         ['om-browser-display.service', 'om-browser-session.service'])
+        self.assertEqual(tx.browsers['main']['command'],
+                         'sudo systemctl try-restart om-browser-display.service '
+                         'om-browser-session.service om-browser.service')
 
     def test_a_stopped_unit_or_an_unrelated_change_needs_nothing(self):
         with Harness(a_plan([CONTROLLER_CHANGE])) as h, \

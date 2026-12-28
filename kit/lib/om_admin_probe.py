@@ -42,14 +42,14 @@ def udp(host):
         s.close()
 '''
 
-TARGET_SCRIPT = UDP_SCRIPT + r'''
+_TARGET_SCRIPT_TEMPLATE = UDP_SCRIPT + r'''
 import os, sys
 out = {}
 status = dict(l.split(':', 1) for l in open('/proc/self/status').read().splitlines() if ':' in l)
 out['uid'] = os.getuid()
 out['cap_eff_zero'] = int(status['CapEff'].strip(), 16) == 0
 out['nnp'] = status['NoNewPrivs'].strip() == '1'
-out['home_hidden'] = not os.path.exists('/home/j3w1') and not os.path.exists('/home/om-hermes')
+out['home_hidden'] = not os.path.exists(__OWNER_HOME__) and not os.path.exists('/home/om-hermes')
 out['proc_pids'] = len([p for p in os.listdir('/proc') if p.isdigit()])
 out['credential_readable_here'] = os.path.exists(os.path.join(os.environ.get('CREDENTIALS_DIRECTORY', '/nonexistent'), 'probe'))
 out['lan'] = {host: udp(host) for host in sys.argv[1:]}
@@ -57,6 +57,20 @@ out['resolver'] = udp('127.0.0.53')
 print(json.dumps(out), flush=True)
 import time; time.sleep(float(os.environ.get('OM_PROBE_HOLD', '30')))
 '''
+
+
+_UNSET = object()
+
+
+def target_script(home=_UNSET) -> str:
+    """Build the sandbox target script with the configured owner home embedded from outside."""
+    import om_settings
+    raw = adm.c.HOME if home is _UNSET else home
+    home_str = str(raw) if raw is not None else ''
+    err = om_settings._check_value(om_settings._BY_SECTION['']['home'], home_str)
+    if err:
+        raise ValueError(err)
+    return _TARGET_SCRIPT_TEMPLATE.replace('__OWNER_HOME__', repr(home_str))
 
 OBSERVER_SCRIPT = r'''
 import ctypes, json, os, socket, sys
@@ -180,7 +194,7 @@ def probe(run=_run, lan=UNREACHABLE, exists=os.path.exists) -> dict:
     rc, _, err = run(['systemd-run', '--quiet', '--collect', '--no-block', '--unit=' + unit, '--slice=om-gov.slice',
                       '--service-type=exec', '--expand-environment=no']
                      + ['--property=' + p for p in target_props(sentinel_env)]
-                     + ['--', adm.PYTHON, '-I', '-c', TARGET_SCRIPT, *lan])
+                     + ['--', adm.PYTHON, '-I', '-c', target_script(adm.c.HOME), *lan])
     if rc:
         check('target unit starts', False, err.strip()[-200:])
         return {'checks': checks, 'verdict': 'FAIL'}
@@ -224,7 +238,7 @@ def probe(run=_run, lan=UNREACHABLE, exists=os.path.exists) -> dict:
             import om_policy, om_owner_pts
             observers = {
                 'hermes': ('om-hermes', hp.service_props()),
-                'worker': ('j3w1', om_policy.invariant_props(adm.c.HOME)),
+                'worker': (adm.c.OWNER, om_policy.invariant_props(adm.c.HOME)),
             }
             import types
             import om_hermes_update as hu

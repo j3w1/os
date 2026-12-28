@@ -4614,8 +4614,12 @@ class Service:
             if decisions.is_drain_confirm(row) and 'html' not in req:
                 if row['decision']['capability'] == 'dev.orca.maintain':
                     from om_orca_maintenance import claim_pod_drain_card
-                    claimed = claim_pod_drain_card(self.admin, self.requests, row, peer=peer)
-                    return {'ok': True, 'request': _attach_restart_facts(claimed)}
+                    preview = _attach_restart_facts(row)
+                    facts = preview.get('restart_facts')
+                    claimed = claim_pod_drain_card(self.admin, self.requests, row, peer=peer, restart_facts=facts)
+                    if facts and claimed.get('state') == 'open':
+                        claimed = dict(claimed, restart_facts=facts)
+                    return {'ok': True, 'request': claimed}
                 import om_orca_maintenance as om
                 # Size the exact card we return. Attaching package facts after
                 # sizing can send the relay to a list we never published.

@@ -3296,6 +3296,11 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   operation and its result is still mailed, once.
   An operation admitted from a [confirmation card](#confirmation-cards) is mailed the same way, to the Run of
   the agent that asked for the card.
+- **Unread mail in a former mailbox.** When a Director, lead or Analyst got a new terminal or Run, or a coordinator
+  a new terminal, Watch looks at the old one, reading only, and mails the running agent once how many messages wait
+  there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
+  receipts of the same worktree and objective, the newest eight. Those receipts are in the cache folder
+  `~/.cache/om/claude-status`: once they are deleted, Watch no longer knows the old terminals.
 - **An idle agent with unread mail.** A running lead, or the coordinator of an objective Pod lists as
   open, whose mail has been unread for ten minutes while its terminal has shown no output for ten
   minutes: one mail per stuck episode to the next role up (a coordinator's repository lead; a lead's

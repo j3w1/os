@@ -1071,6 +1071,8 @@ def _check_claude_launch(seat, record, launches):
         else:
             settings_unverified = True
     flags = roles.role_mcp_flags(role, 'claude')
+    extra_blocked = 0
+    valid_extra_mcp = lambda rule: isinstance(rule, str) and bool(re.fullmatch(r'mcp__[A-Za-z0-9._:/-]+', rule))
     if flags:
         fenced = flags[0] in options and all(options.get(flag) == value
                                              for flag, value in zip(flags[1::2], flags[2::2]))
@@ -1090,8 +1092,20 @@ def _check_claude_launch(seat, record, launches):
                         reason='claude_settings_unverified')
         if not settings_unverified and not problems:
             expected = coord.claude_seat_settings(role, route, seat['project'], projection, topic=record['topic'])
+            expected_perms = expected.get('permissions') if isinstance(expected.get('permissions'), dict) else None
+            actual_perms = settings.get('permissions') if isinstance(settings.get('permissions'), dict) else None
+            expected_deny = expected_perms.get('deny') if expected_perms else None
+            actual_deny = actual_perms.get('deny') if actual_perms else None
+            compare_expected = dict(expected, statusLine=settings['statusLine'])
+            if (isinstance(expected_deny, list) and isinstance(actual_deny, list)
+                    and all(isinstance(r, str) for r in actual_deny)
+                    and len(actual_deny) == len(set(actual_deny))
+                    and all(r in actual_deny for r in expected_deny)
+                    and all(valid_extra_mcp(r) for r in actual_deny if r not in expected_deny)):
+                compare_expected['permissions'] = dict(expected_perms, deny=actual_deny)
+                extra_blocked = len(set(actual_deny) - set(expected_deny))
             # The callback already matched above, including the previous supported refresh interval.
-            if settings != dict(expected, statusLine=settings['statusLine']):
+            if settings != compare_expected:
                 problems.append('Analyst launch settings differ')
         pane = launch.get('terminal') or record.get('terminal')
         if pane:
@@ -1110,6 +1124,9 @@ def _check_claude_launch(seat, record, launches):
     if problems:
         seat.update(status='DRIFTED', reason='claude_launch_settings_drifted', detail=', '.join(problems),
                     command=None, next_step='Report to the authorized operator for guarded recovery.')
+    elif not settings_unverified and extra_blocked > 0:
+        note = f'blocks {extra_blocked} more than required'
+        seat['detail'] = '; '.join(filter(None, (seat.get('detail'), note)))
     return seat
 
 

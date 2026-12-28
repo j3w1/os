@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import functools
 import hashlib
+import json
 import logging
 import os
 import re
@@ -694,6 +695,130 @@ def _source(admin, row, cap):
     raise Refused('WorkRecords handover sources were retired in R3.')
 
 
+_OP_SHOW_LIST_ROOTS = (
+    ('result',),
+    ('work_result',),
+    ('role_result',),
+    ('maintenance',),
+    ('pod',),
+    ('quota_result',),
+    ('op', 'role_result'),
+)
+
+
+def _reply_bytes(result) -> int:
+    return len((json.dumps({'ok': True, 'result': result}) + '\n').encode())
+
+
+def _iter_result_lists(value, prefix):
+    if isinstance(value, list):
+        yield prefix, value
+        for i, item in enumerate(value):
+            yield from _iter_result_lists(item, f'{prefix}[{i}]')
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _iter_result_lists(v, f'{prefix}.{k}')
+
+
+def _walk_root(mapping, keys):
+    cur = mapping
+    for key in keys:
+        if not isinstance(cur, dict) or key not in cur:
+            return None
+        cur = cur[key]
+    return cur
+
+
+_FIT_MAX_LIST_STEPS = 64
+
+
+def _set_root(mapping, keys, value):
+    cur = mapping
+    for key in keys[:-1]:
+        if not isinstance(cur, dict) or key not in cur:
+            return False
+        cur = cur[key]
+    if not isinstance(cur, dict) or keys[-1] not in cur:
+        return False
+    cur[keys[-1]] = value
+    return True
+
+
+def _fit_operation_reply(reply: dict, op_id: str, *, limit: int | None = None) -> dict:
+    """Shorten lists inside payload sub-fields when an operation.show reply exceeds the peer limit.
+
+    Bounded to a fixed number of steps so large multi-list records never stall the admin service; if still over
+    budget after list halving, replaces the largest remaining payload fields with a short read-on-host note.
+    Never alters top-level state, error, message, or next_step."""
+    import om_admin
+    budget = om_admin.REPLY_LIMIT if limit is None else int(limit)
+    if _reply_bytes(reply) <= budget:
+        return reply
+    out = copy.deepcopy(reply)
+    hint_cmd = f'sudo omctl host admin show {op_id} --json'
+    shortened: dict[str, tuple[int, int]] = {}
+    for _ in range(_FIT_MAX_LIST_STEPS):
+        if _reply_bytes(out) <= budget:
+            break
+        candidates = []
+        for keys in _OP_SHOW_LIST_ROOTS:
+            target = _walk_root(out, keys)
+            if target is not None:
+                for path, lst in _iter_result_lists(target, '.'.join(keys)):
+                    if lst:
+                        candidates.append((len(json.dumps(lst).encode()), path, lst))
+        if not candidates:
+            break
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        _, path, lst = candidates[0]
+        orig_len = shortened[path][0] if path in shortened else len(lst)
+        del lst[len(lst) // 2:]
+        shortened[path] = (orig_len, orig_len - len(lst))
+        total_omitted = sum(omitted for _, omitted in shortened.values())
+        out['truncated'] = True
+        out['omitted_items'] = total_omitted
+        out['truncated_lists'] = [
+            {'path': p, 'kept': orig - omitted, 'omitted': omitted, 'total': orig}
+            for p, (orig, omitted) in sorted(shortened.items())
+        ]
+        out['full_record_hint'] = (
+            f'Shortened {total_omitted} list item(s) to fit the reply limit; '
+            f'read the full record on the host with: {hint_cmd}'
+        )
+    omitted_fields: list[str] = []
+    if _reply_bytes(out) > budget:
+        for _ in range(len(_OP_SHOW_LIST_ROOTS)):
+            if _reply_bytes(out) <= budget:
+                break
+            root_candidates = []
+            for keys in _OP_SHOW_LIST_ROOTS:
+                name = '.'.join(keys)
+                if name in omitted_fields:
+                    continue
+                target = _walk_root(out, keys)
+                if target is not None:
+                    root_candidates.append((len(json.dumps(target).encode()), keys, name))
+            if not root_candidates:
+                break
+            root_candidates.sort(key=lambda item: item[0], reverse=True)
+            _, keys, name = root_candidates[0]
+            _set_root(out, keys, {'omitted': True, 'hint': f'Left out to fit the reply limit; read it with: {hint_cmd}'})
+            omitted_fields.append(name)
+            out['truncated'] = True
+            out['omitted_fields'] = sorted(omitted_fields)
+            out['full_record_hint'] = (
+                f'Left out {len(omitted_fields)} payload field(s) to fit the reply limit; '
+                f'read the full record on the host with: {hint_cmd}'
+            )
+    while _reply_bytes(out) > budget and len(out.get('truncated_lists') or ()) > 1:
+        out['truncated_lists'] = out['truncated_lists'][:len(out['truncated_lists']) // 2]
+        out['truncated_list_count'] = len(shortened)
+    if _reply_bytes(out) > budget and out.get('truncated_lists'):
+        out['truncated_lists'] = []
+        out['truncated_list_count'] = len(shortened)
+    return out
+
+
 def _read(admin, op):
     """Historical result-only view: never re-enter a family front or replay a native effect."""
     reply = admin.duplicate(op)
@@ -1150,7 +1275,7 @@ def operation_internal(admin, req, who, peer=None, *, flow=None):
         if ((old.get('verified_caller') or {}).get('caller') != binding and not card_proposer(admin, old, binding)
                 and not switch_successor(admin, old, binding)):
             raise Refused('That operation belongs to another exact caller; no result was returned.')
-        return {'ok': True, 'result': _read(admin, old)}
+        return {'ok': True, 'result': _fit_operation_reply(_read(admin, old), old['id'])}
     admin.refresh_policy()
     with st.refusal_field('capability'):
         if not isinstance(req['capability'], str):

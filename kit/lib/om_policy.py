@@ -17,7 +17,19 @@ OWNER_CAPABILITIES=frozenset(('chown dac_override dac_read_search fowner fsetid 
     'syslog wake_alarm block_suspend audit_read perfmon bpf checkpoint_restore').split())
 
 
-def invariant_props(home=Path('/home/j3w1')):
+def _default_home() -> Path:
+    import om_core
+    return om_core.HOME
+
+
+def _default_owner() -> str:
+    import om_core
+    return om_core.OWNER
+
+
+def invariant_props(home=None):
+    if home is None:
+        home = _default_home()
     return [
         'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=read-only',
         'PrivatePIDs=yes', 'PrivateDevices=yes',
@@ -58,8 +70,10 @@ def agent_paths(cfg, home, project=None):
     return sorted(set(paths))
 
 
-def confined_can_write(path, cfg, home=Path('/home/j3w1')):
+def confined_can_write(path, cfg, home=None):
     """The explicit worker's write set, independent of trusted Orca and owner sudo."""
+    if home is None:
+        home = _default_home()
     target=Path(path).resolve() if Path(path).is_absolute() else (home/path).resolve()
     for allowed in agent_paths(cfg,home):
         a=Path(allowed)
@@ -67,18 +81,20 @@ def confined_can_write(path, cfg, home=Path('/home/j3w1')):
     return False
 
 
-def orca_workspace_root_ok(root, cfg, home=Path('/home/j3w1')):
+def orca_workspace_root_ok(root, cfg, home=None):
     """An approved worktree base, not a claim about trusted Orca's OS authority.
 
     ~/worktrees itself is root-owned; its registered repository folders are usable.
     Owner sudo can write elsewhere, but does not change the workspace convention.
     """
+    if home is None:
+        home = _default_home()
     base=Path(root) if Path(root).is_absolute() else home/root
     return base==home/'worktrees' or any(base==home/'worktrees'/r or
         (home/'worktrees'/r) in base.parents for r in cfg.get('repos',()))
 
 
-def orca_dropins(cfg, home=Path('/home/j3w1')):
+def orca_dropins(cfg, home=None):
     # The base unit owns identity, firewall admission, lifecycle and accounting.
     # Never compose it from invariant_props(): those belong to confined workers.
     return {}
@@ -112,7 +128,13 @@ def parse_sshd(text):
     return values
 
 
-def sshd_violations(text, owner='j3w1'):
+def sshd_violations(text, owner=None):
+    import om_settings
+    if owner is None:
+        owner = _default_owner()
+    err = om_settings._check_value(om_settings._BY_SECTION['']['linux_user'], owner)
+    if err:
+        return [err]
     values=parse_sshd(text)
     expected={'permitrootlogin':'no','pubkeyauthentication':'yes',
               'passwordauthentication':'no','kbdinteractiveauthentication':'no',
@@ -129,18 +151,22 @@ def unit_properties(text):
     return dict(line.split('=',1) for line in text.splitlines() if '=' in line)
 
 
-def isolation_violations(props):
+def isolation_violations(props, home=None):
+    if home is None:
+        home = _default_home()
     expected={'NoNewPrivileges':'yes','ProtectSystem':'strict','ProtectHome':'read-only',
               'PrivateTmp':'yes','PrivatePIDs':'yes','PrivateDevices':'yes','ProtectControlGroups':'yes','RestrictSUIDSGID':'yes'}
     errors=[k+'='+str(props.get(k,'MISSING')) for k,v in expected.items() if props.get(k)!=v]
     hidden=props.get('InaccessiblePaths','')
-    for p in ('/home/j3w1/.ssh','/run/user','/run/dbus','/root'):
+    for p in (f'{home}/.ssh','/run/user','/run/dbus','/root'):
         if p not in hidden: errors.append('not hidden: '+p)
     return errors
 
 
-def orca_runtime_violations(props, home=Path('/home/j3w1')):
-    expected={'User':'j3w1','Group':'j3w1','Slice':'om-workloads.slice',
+def orca_runtime_violations(props, home=None, owner=None):
+    if owner is None:
+        owner = _default_owner()
+    expected={'User':owner,'Group':owner,'Slice':'om-workloads.slice',
               'NoNewPrivileges':'no','RestrictSUIDSGID':'no',
               'ProtectProc':'default','ProcSubset':'all',
               'Restart':'on-failure','KillMode':'process','TimeoutStopUSec':'1min'}
