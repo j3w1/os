@@ -1720,6 +1720,18 @@ class Native:
                 dead_id = saved_parent_id(child)
                 if not dead_id:
                     raise ValueError('The saved Orca parent could not be proved absent (unreadable parent lineage or non-local host).')
+                dead_sel = 'id:' + dead_id
+                dead_reply = self.orca('worktree', 'show', '--worktree', dead_sel)
+                if isinstance(dead_reply, dict) and dead_reply.get('ok') is True:
+                    raise ValueError('The worktree has another Orca parent.')
+                if not child_runtime:
+                    raise ValueError('The saved Orca parent could not be proved absent (Orca runtime unverified).')
+                if _reply_runtime(dead_reply) != child_runtime:
+                    raise ValueError('The saved Orca parent could not be proved absent (Orca runtime mismatch or unreadable).')
+                if not_found_selector(dead_reply) != dead_sel:
+                    err = dead_reply.get('error') if isinstance(dead_reply, dict) else None
+                    code = err.get('code') if isinstance(err, dict) else (dead_reply.get('code') if isinstance(dead_reply, dict) else None)
+                    raise ValueError(f'The saved Orca parent could not be proved absent ({code or "selector_mismatch"}).')
                 candidate_path = saved_parent_local_path(dead_id)
                 if not candidate_path:
                     raise ValueError('The saved Orca parent could not be proved absent (unreadable local parent path).')
@@ -1727,21 +1739,7 @@ class Native:
                 if disk_err is not None:
                     raise ValueError(f'The saved Orca parent could not be proved absent (disk check failed: {disk_err}).')
                 if not disk_absent:
-                    raise ValueError('The worktree has another Orca parent.')
-                if not child_runtime:
-                    if child.get('parentWorktreeId'):
-                        raise ValueError('The worktree has another Orca parent.')
-                    raise ValueError('The saved Orca parent could not be proved absent (Orca runtime unverified).')
-                dead_sel = 'id:' + dead_id
-                dead_reply = self.orca('worktree', 'show', '--worktree', dead_sel)
-                if isinstance(dead_reply, dict) and dead_reply.get('ok') is True:
-                    raise ValueError('The worktree has another Orca parent.')
-                if _reply_runtime(dead_reply) != child_runtime:
-                    raise ValueError('The saved Orca parent could not be proved absent (Orca runtime mismatch or unreadable).')
-                if not_found_selector(dead_reply) != dead_sel:
-                    err = dead_reply.get('error') if isinstance(dead_reply, dict) else None
-                    code = err.get('code') if isinstance(err, dict) else (dead_reply.get('code') if isinstance(dead_reply, dict) else None)
-                    raise ValueError(f'The saved Orca parent could not be proved absent ({code or "selector_mismatch"}).')
+                    raise ValueError('The saved Orca parent could not be proved absent (its folder still exists).')
                 allowed = True
                 dead_parent_path = candidate_path
         if dead_parent_path is not None:
