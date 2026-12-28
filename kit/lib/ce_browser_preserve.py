@@ -37,6 +37,7 @@ import argparse
 import contextlib
 import errno
 import hashlib
+import html
 import io
 import json
 import os
@@ -57,7 +58,8 @@ import ce_browser as browser
 import ce_browser_instances as instances
 import ce_browser_launch as launch
 from ce_browser_ui import settings as ui_settings
-from ce_core import (DEV_HOST, OWNER, WORKSTATIONS, capture, preserve_ce_version, preserve_destroy_transport, preserve_open_import,
+from ce_core import (DEV_HOST, OWNER, WORKSTATIONS, capture, preserve_ce_version, preserve_destroy_transport,
+                     preserve_headroom, preserve_headroom_text, preserve_open_import,
                      preserve_read_transport, preserve_room_line, preserve_root_dir, preserve_state_settings,
                      preserve_tool_env, require_host, run, uidgid)
 from ce_dev import model
@@ -225,16 +227,27 @@ def record(row: dict):
         f.write(json.dumps(row, sort_keys=True) + '\n')
 
 
-def last_record(kind: str) -> dict | None:
+def _records_newest_first(kind: str):
     try:
-        lines = records().read_text().splitlines()
+        lines = records().read_bytes().splitlines()
     except OSError:
-        return None
+        return
     for line in reversed(lines):
         with contextlib.suppress(ValueError):
             row = json.loads(line)
             if isinstance(row, dict) and row.get('kind') == kind:
-                return row
+                yield row
+
+
+def last_record(kind: str) -> dict | None:
+    return next(_records_newest_first(kind), None)
+
+
+def last_backup_bytes() -> int | None:
+    for row in _records_newest_first('backup'):
+        size = row.get('bytes')
+        if row.get('result') == 'published' and type(size) is int and size > 0:
+            return size
     return None
 
 
@@ -720,6 +733,38 @@ def room_line(room) -> str:
     return preserve_room_line(room, launch.mib, label='browser backups')
 
 
+def headroom_line(room, last_bytes) -> str:
+    return '  Headroom           ' + preserve_headroom_text(room, last_bytes, launch.mib,
+                                                           label='browser backups', singular='browser backup')
+
+
+def warn_low_headroom(repo: str, room: dict, last_bytes: int | None) -> list[str]:
+    fits = preserve_headroom(room, last_bytes)
+    if fits is None or fits >= 2:
+        return []
+    forecast = ('only 1 more browser backup of the last size fits' if fits else
+                'no more browser backups of the last size fit')
+    lines = [f'  Warning            In {repo}, {forecast}.',
+             '    1. Raise lfs_cap_bytes in /etc/ce-dev/hermes.json only if it stays well below the GitHub plan limit.',
+             '       OS never raises it automatically.',
+             '    2. Switch state_repo to a new, empty private repository.']
+    cap = room['cap']
+    last = last_record('headroom_notice') or {}
+    if (last.get('repo'), last.get('cap'), last.get('fits')) != (repo, cap, fits):
+        import ce_telegram_relay
+        try:
+            reply = ce_telegram_relay.control({
+                'v': 1, 'op': 'notice.send', 'text_html': html.escape('\n'.join(lines)),
+                'dedupe_key': f'browser-backup-headroom:{repo}:{cap}:{fits}',
+            })
+            if isinstance(reply, dict) and reply.get('ok') is True:
+                record({'kind': 'headroom_notice', 'repo': repo, 'cap': cap, 'fits': fits})
+        except (OSError, ValueError, RuntimeError):
+            # A failed notice or receipt write leaves the same key available for retry.
+            pass
+    return lines
+
+
 def publish_main(settings, recipient, do_apply) -> int:
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
@@ -738,13 +783,17 @@ def publish_main(settings, recipient, do_apply) -> int:
                                                                                    'privacy NOT_TESTED' if pre['private'] is None
                                                                                    else 'PUBLIC') + '); '
               + settings['branch'] + ', OM Hermes\'s branch, is never touched',
-              room_line(room) if room else '  LFS storage        unknown until the first backup apply fetches the repository',
-              '  Cost               GitHub meters LFS storage and bandwidth and never frees storage: this backup adds its '
-              'whole encrypted size for good; its size is shown, and the cap checked, before anything is pushed']
+              room_line(room) if room else '  LFS storage        unknown until the first backup apply fetches the repository']
+    if room:
+        last_bytes = last_backup_bytes()
+        lines.append(headroom_line(room, last_bytes))
+        lines += warn_low_headroom(repo, room, last_bytes)
+    lines.append('  Cost               GitHub meters LFS storage and bandwidth and never frees storage: this backup adds its '
+                 'whole encrypted size for good; its size is shown, and the cap checked, before anything is pushed')
     lines += ['  ✕ ' + problem for problem in pre['problems']]
     echo('\n'.join(lines))
     if not do_apply:
-        echo('\nNo changes made. ' + ('Resolve the items above, then run ' if pre['problems'] else 'Run ')
+        echo('\nNo backup made. ' + ('Resolve the items above, then run ' if pre['problems'] else 'Run ')
              + instances.prose('sudo omctl host browser backup apply'))
         return 1 if pre['problems'] else 0
     if not hp.DEPLOY_KEY.is_file():
@@ -808,6 +857,9 @@ def publish_apply(settings, recipient, running, facts) -> int:
          + made['sha256'] + '; commit and object read back.')
     echo('  LFS storage now about ' + launch.mib(room['total']) + ' of ' + launch.mib(room['cap']) + ' (' + launch.mib(room['reserve'])
          + ' kept for OM Hermes). Restore: docs/site/BROWSER.md, "Preservation and restore".')
+    echo(headroom_line(room, made['size']))
+    for line in warn_low_headroom(repo, room, made['size']):
+        echo(line)
     return 0
 
 
