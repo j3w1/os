@@ -1225,7 +1225,9 @@ the policies through the existing credential socket. Probes and readback receive
 
 Use the PATH version of `gh` and put the command and subcommand before the flags.
 The guard reads the actual subcommand's flags from its help. Unreadable help,
-unknown options or extra arguments stop a write even in a private project.
+unknown options or extra arguments (except release asset arguments on `release upload`,
+`release create` and `release delete-asset` against proved private targets) stop a write
+even in a private project.
 It checks the checkout, environment default, explicit repository options and GitHub
 addresses together. A private destination never cancels a public one. Only listed
 reads and local sign-in commands pass directly. Unlisted writes require proved private
