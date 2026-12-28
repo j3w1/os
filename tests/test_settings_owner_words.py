@@ -150,7 +150,9 @@ class CoordinatorLaunchConfiguredSettingsTextsTests(unittest.TestCase):
         with (
             patch.object(om_settings, 'core_snapshot', return_value=_snap('Alex')),
             patch.object(launch, '_normalize_coordinator_worktree', return_value=wt),
-            patch.object(launch, '_coordinator_worktree_project', return_value='os'),
+            patch.object(launch, 'direct_worktree', return_value=('os', 'issue-1095')),
+            patch.object(launch, '_is_registered_repo', return_value=True),
+            patch.object(launch, '_verify_pod_route_enabled', return_value=None),
             patch.object(launch, '_coordinator_worktree_lock', return_value=contextlib.nullcontext()),
             patch.object(launch, '_read_open_coordinator_run',
                          return_value=({'id': 'run_1095', 'tasks': [], 'dispatches': []}, 'term_1', 'tab1:leaf1')),
