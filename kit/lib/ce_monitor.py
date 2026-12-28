@@ -105,6 +105,8 @@ OM_INCOMPLETE_RETRY_S = 180
 OM_INTERRUPTED_RETRY_S = 180 + OM_RETRY_S  # project-status unit timeout plus the retry delay
 UNKNOWN_WAKE_LIST = 15  # Watch: operations one grouped unknown-operation wake names; the rest are counted (#649)
 READY_WAKE_LIST = 15    # Bound the findings on a Watch wake.
+FORMER_COORDINATOR_TERMINALS = 8  # Watch: the newest former terminals of one running coordinator (#199)
+REPLACED_MAIL_BUDGET_S = 10.0  # Watch: total wall-clock seconds spent checking replaced mailboxes in one pass (#176)
 WATCH_READY_MAX_BYTES = 256 * 1024
 SCRATCH_ROUND = c.SCRATCH_ROUND
 _DEFAULT_HOME_AT_IMPORT = c.HOME
@@ -486,7 +488,63 @@ def _sweep_mail_marks(key, mark):
         return key, 'pod-afk-wait-dropped:' + key[len('pod-afk-wait:'):]
     if key.startswith('afk-reask:'):
         return key, 'afk-reask-dropped:' + key[len('afk-reask:'):]
+    if key.startswith('replaced-mail:'):
+        return key, None
     return None, None
+
+
+def _parse_mail_timestamp(value) -> float | None:
+    if type(value) in (int, float):
+        ts = float(value)
+        if ts > 1e12:
+            ts /= 1000.0
+        return ts if ts > 0 else None
+    if isinstance(value, str) and value.strip():
+        try:
+            return dt.datetime.fromisoformat(value.strip().replace('Z', '+00:00')).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _format_mail_age(timestamps: list[float], now: float) -> str:
+    if not timestamps:
+        return 'unknown age'
+    age = max(0.0, now - min(timestamps))
+    if age < 60:
+        return '<1m'
+    if age < 3600:
+        return f'{int(age // 60)}m'
+    if age < 86400:
+        return f'{int(age // 3600)}h'
+    return f'{int(age // 86400)}d'
+
+
+def _parse_replaced_inbox(reply) -> tuple[list[dict], bool] | None:
+    if not isinstance(reply, dict) or reply.get('ok') is not True:
+        return None
+    result = reply.get('result')
+    messages = result.get('messages') if isinstance(result, dict) else None
+    if not isinstance(messages, list):
+        return None
+    hit_cap = len(messages) >= 200
+    unread: list[dict] = []
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        handled = item.get('handled')
+        read_flag = item.get('read')
+        is_unread = (handled is False) if isinstance(handled, bool) else (read_flag == 0)
+        if not is_unread:
+            continue
+        msg_id = item.get('id')
+        if not isinstance(msg_id, str) or not msg_id.strip():
+            continue
+        unread.append({
+            'id': msg_id.strip(),
+            'ts': _parse_mail_timestamp(item.get('createdAt') or item.get('created_at') or item.get('at')),
+        })
+    return unread, hit_cap
 
 
 _BOX_BORDER_CHARS = '╭╮╰╯│┃┌┐└┘─═━┠┨┣┫├┤┼ \t\r'
@@ -704,7 +762,8 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
              'pod-afk-claim': (int, float), 'pod-afk-claim-dropped': (int, float),
              'pod-afk-wait': (int, float), 'pod-afk-wait-dropped': (int, float),
              'afk-reask': (int, float), 'afk-reask-dropped': (int, float), 'afk-summary': (int, float),
-             'afk-unreadable': (int, float)}
+             'afk-unreadable': (int, float),
+             'replaced-mail': (int, float), 'replaced-mail-dropped': (int, float)}
 
     def whole(key, row):
         text = lambda *names: all(isinstance(row.get(name), str) for name in names)
@@ -5216,6 +5275,9 @@ class Monitor:
                 if previous and mark == key and key.startswith('standstill:'):
                     for item in previous.get('standstill_marks', ()):
                         w['seen'][item] = now
+                if previous and mark == key and key.startswith('replaced-mail:'):
+                    for item in previous.get('replaced_mail_marks', ()):
+                        w['seen'][item] = now
                 for name in mark_names:
                     w['seen'][name] = now       # in the same write as the row it confirms (#649)
                 if stale_marks and previous and previous.get('epoch') == epoch:
@@ -5613,6 +5675,15 @@ class Monitor:
             self.lead_asks_watch(watch, save, letter, now, quiet)
         except Exception as error:
             done['problem'] = 'Lead asks ' + type(error).__name__
+        former = {}
+        try:
+            former = self._former_coordinator_terminals(native)
+        except Exception as error:
+            done['problem'] = 'Former coordinator mail ' + type(error).__name__
+        try:
+            self.replaced_seat_mail_watch(native, watch, save, letter, quiet, now=now, former_coordinators=former)
+        except Exception as error:
+            done['problem'] = 'Replaced seat mail ' + type(error).__name__
 
         # Existing pending notifications cannot prove a gateway installation.
         edge_lead, current_edge_notice, edge_checked = None, None, False
@@ -6911,6 +6982,244 @@ class Monitor:
         if rows is None or self._lead_ask_routes(watch) != routes:
             return None
         return bool(overdue(rows, shown_at(lead), now))
+
+    @staticmethod
+    def _coordinator_starts(folder):
+        """{terminal: (objective, time)} of every readable launch receipt of one worktree (#199).
+
+        Watch is root and the receipts belong to the owner: the folder is opened once without following a link, and one
+        receipt that is damaged or just gone costs no other."""
+        import ce_coordinator_launch as launch
+        import ce_roles_thin as roles
+
+        started = {}
+        directory = roles.status_directory(launch.coordinator_status_path(folder, 'term_any').parent)
+        try:
+            for name in os.listdir(directory):
+                if name.endswith('.coordinator'):
+                    with contextlib.suppress(OSError, ValueError, RecursionError):
+                        record = roles.read_status_entry(directory, name)
+                        if launch._valid_coordinator_record(record) and record['terminal']['worktreePath'] == folder:
+                            at = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mtime
+                            started[record['terminal']['handle']] = record.get('objective'), at
+        finally:
+            os.close(directory)
+        return started
+
+    @staticmethod
+    def _former_coordinator_terminals(native):
+        """{former terminal: Run} of the running coordinators, from the launch receipts beside their own (#199).
+
+        A former one was started in the same folder for the same job, and its tab is gone. The receipt can name no Run or
+        an earlier one, so the Run is the one that Orca names for the open tab. Orca is asked only when some folder holds
+        two receipts: with one there is no former terminal."""
+        import sqlite3
+        import ce_roles_thin as roles
+        from ce_coordinator_launch import Refused
+        from ce_core import _open_orca_db_ro
+        from ce_installed_release import SweepRefused
+        from ce_peer import Refusal
+        from ce_release_waits import bound_run_panes
+
+        try:
+            base = roles.status_directory(roles.CLAUDE_STATUS_DIR)
+            try:
+                if not any(sum(name.endswith('.coordinator') for name in names) > 1
+                           for _, _, names, _ in os.fwalk('.', dir_fd=base)):
+                    return {}
+            finally:
+                os.close(base)
+            observed = Monitor._watch_pane_inventory(native)
+            if observed is None:
+                return {}
+            folders = {row.get('handle'): row.get('worktreePath') for row in observed[1]}
+            with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
+                runs = conn.execute('SELECT id, coordinator_handle FROM runs WHERE legacy = 0 ORDER BY created_at, rowid')
+                seats = [(run, folders[handle]) for run, handle in runs.fetchall()
+                         if folders.get(handle) and isinstance(run, str) and roles.RUN.fullmatch(run)]
+                bound = bound_run_panes(seats, *observed, conn)
+        except (OSError, ValueError, KeyError, sqlite3.Error, SweepRefused, Refusal):       # KeyError: no owner account.
+            return {}
+        former = {}
+        for handle, (run, folder) in {pane['handle']: seat for seat, (pane, _) in bound.items()}.items():   # Its newest Run.
+            try:
+                started = Monitor._coordinator_starts(folder)
+            except (OSError, ValueError, Refused):
+                continue                                # A standing seat's folder holds no coordinator.
+            job = started.get(handle, (None,))[0]
+            gone = [old for old, (objective, _) in started.items() if job and objective == job and old not in folders]
+            gone.sort(key=lambda old: started[old][1], reverse=True)
+            for old in gone[:FORMER_COORDINATOR_TERMINALS]:
+                former.setdefault(old, run)
+        return former
+
+    def replaced_seat_mail_watch(self, native, watch, save, letter, quiet, now=None, *, former_coordinators=None):
+        """Report unread mail left in former mailboxes of replaced or re-bound standing seats (#176), and after them in
+        the former terminals of running coordinators (#199).
+
+        Read-only: uses `orca orchestration inbox`, never moves, answers, deletes or marks mail read,
+        never includes mail text, emits at most one report per mailbox, and skips living seat mailboxes.
+        """
+        from ce_roles_thin import HANDLE, RUN, RecordError, RoleRecords
+
+        now = time.time() if now is None else float(now)
+        try:
+            inventory = RoleRecords(self.store).inspect_rows()
+        except (RecordError, OSError, ValueError, st.StoreError):
+            return
+        if not isinstance(inventory, dict) or inventory.get('ok') is not True:
+            return
+        rows = [r for r in (inventory.get('rows') or ()) if isinstance(r, dict)]
+
+        living_mailboxes: set[str] = set()
+        for row in rows:
+            if row.get('state') in ('running', 'starting', 'unknown'):
+                r_run = row.get('run')
+                if isinstance(r_run, str) and RUN.fullmatch(r_run):
+                    living_mailboxes.add('run:' + r_run)
+                r_term = row.get('terminal')
+                if isinstance(r_term, str) and HANDLE.fullmatch(r_term):
+                    living_mailboxes.add(r_term)
+
+        try:
+            _, director_target = self._director_mail_runs()
+        except (RecordError, OSError, ValueError, st.StoreError):
+            director_target = None
+
+        run_candidates: dict[str, str] = {}
+        term_candidates: dict[str, str] = {}
+        for row in rows:
+            if row.get('role') not in ('director', 'lead', 'analyst'):
+                continue
+            r_run = row.get('run')
+            recipient = (
+                r_run
+                if (row.get('state') == 'running' and isinstance(r_run, str) and RUN.fullmatch(r_run))
+                else director_target
+            )
+            if not isinstance(recipient, str) or not RUN.fullmatch(recipient) or recipient in quiet:
+                continue
+            for entry in reversed(row.get('runtime_history') or ()):
+                if not isinstance(entry, dict):
+                    continue
+                for sub in (entry.get('prior'), entry.get('previous'), entry):
+                    if not isinstance(sub, dict):
+                        continue
+                    old_run = sub.get('run')
+                    if isinstance(old_run, str) and RUN.fullmatch(old_run):
+                        mailbox = 'run:' + old_run
+                        if mailbox not in living_mailboxes and mailbox not in run_candidates:
+                            run_candidates[mailbox] = recipient
+                    old_term = sub.get('terminal')
+                    if isinstance(old_term, str) and HANDLE.fullmatch(old_term):
+                        if old_term not in living_mailboxes and old_term not in term_candidates:
+                            term_candidates[old_term] = recipient
+
+        for old_term, run in (former_coordinators or {}).items():
+            if run not in quiet and old_term not in living_mailboxes:
+                term_candidates.setdefault(old_term, run)
+
+        ordered_runs = list(run_candidates.items())
+        ordered_terms = list(term_candidates.items())
+        if not ordered_runs and not ordered_terms:
+            return
+        in_flight_marks: set[str] = set()
+        for queued_row in watch['rows'].values():
+            if isinstance(queued_row, dict):
+                for item in queued_row.get('replaced_mail_marks') or ():
+                    if isinstance(item, str):
+                        in_flight_marks.add(item)
+
+        # Check all former Run mailboxes first in every pass when under the cap; if former Runs reach
+        # READY_WAKE_LIST, rotate through them via replaced_mail_run_cursor and reserve 1 slot for tabs.
+        run_cursor = watch.get('replaced_mail_run_cursor')
+        run_keys = [mb for mb, _ in ordered_runs]
+        if len(ordered_runs) >= READY_WAKE_LIST:
+            run_start = (run_keys.index(run_cursor) + 1) % len(ordered_runs) if run_cursor in run_keys else 0
+            rotated_runs = ordered_runs[run_start:] + ordered_runs[:run_start]
+            term_slots = 1 if ordered_terms else 0
+            run_slots = READY_WAKE_LIST - term_slots
+        else:
+            rotated_runs = ordered_runs
+            run_slots = len(ordered_runs)
+            term_slots = max(0, READY_WAKE_LIST - run_slots)
+
+        cursor = watch.get('replaced_mail_cursor')
+        term_keys = [mb for mb, _ in ordered_terms]
+        term_start = (term_keys.index(cursor) + 1) % len(ordered_terms) if cursor in term_keys else 0
+        rotated_terms = ordered_terms[term_start:] + ordered_terms[:term_start]
+        to_check = rotated_runs[:run_slots] + rotated_terms[:term_slots]
+        deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
+        last_checked_run = None
+        last_checked_term = None
+
+        for mailbox, recipient in to_check:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            call_timeout = min(5, max(1, int(remaining) or 1))
+            reply = native.orca(
+                'orchestration', 'inbox', '--terminal', mailbox, '--limit', '200', '--full',
+                timeout=call_timeout, bounded_read=True,
+            )
+            if mailbox in run_candidates:
+                last_checked_run = mailbox
+            elif mailbox in term_candidates:
+                last_checked_term = mailbox
+            parsed = _parse_replaced_inbox(reply)
+            if parsed is None:
+                unrd_key = 'replaced-mail:unreadable:' + mailbox
+                if unrd_key not in watch['rows'] and unrd_key not in watch['seen']:
+                    body = (
+                        f'Replaced mailbox {mailbox} could not be read (unread count unknown). '
+                        f'Inspect read-only with: orca orchestration inbox --terminal {mailbox}'
+                    )
+                    mail_row = dict(
+                        letter(recipient, f'Replaced mailbox could not be read: {mailbox}', body,
+                               ref=st.digest([unrd_key, recipient])[7:39]),
+                        mark=unrd_key,
+                    )
+                    save('rows', unrd_key, mail_row)
+                continue
+
+            unread, hit_cap = parsed
+            new_unread = [
+                item for item in unread
+                if (f"replaced-mail:msg:{mailbox}:{item['id']}" not in watch['seen']
+                    and f"replaced-mail:msg:{mailbox}:{item['id']}" not in in_flight_marks)
+            ]
+            if not new_unread:
+                continue
+
+            new_ids = sorted({item['id'] for item in new_unread})
+            count_text = '200 or more' if (hit_cap or len(unread) >= 200) else str(len(new_ids))
+            age_text = _format_mail_age([item['ts'] for item in new_unread if item['ts'] is not None], now)
+            batch_key = f"replaced-mail:{mailbox}:{st.digest([mailbox, *new_ids])[7:23]}"
+            if batch_key in watch['rows'] or batch_key in watch['seen']:
+                continue
+            msg_marks = [f'replaced-mail:msg:{mailbox}:{mid}' for mid in new_ids]
+            body = (
+                f'Replaced mailbox {mailbox} has {count_text} unread message(s) '
+                f'(oldest {age_text}). '
+                f'Inspect read-only with: orca orchestration inbox --terminal {mailbox}'
+            )
+            mail_row = dict(
+                letter(recipient, f'Unread mail in replaced mailbox {mailbox}', body,
+                       ref=st.digest([batch_key, recipient])[7:39]),
+                mark=batch_key,
+                replaced_mail_marks=msg_marks,
+            )
+            save('rows', batch_key, mail_row)
+            in_flight_marks.update(msg_marks)
+
+        cursor_updates = {}
+        if len(ordered_runs) >= READY_WAKE_LIST and last_checked_run is not None and last_checked_run != run_cursor:
+            cursor_updates['replaced_mail_run_cursor'] = last_checked_run
+        if last_checked_term is not None and last_checked_term != cursor:
+            cursor_updates['replaced_mail_cursor'] = last_checked_term
+        if cursor_updates:
+            watch_change(self.store, lambda w: w.update(cursor_updates), now)
+            watch.update(cursor_updates)
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""
