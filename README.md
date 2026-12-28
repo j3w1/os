@@ -1,6 +1,6 @@
 # j3w1/os
 
-`j3w1/os` is an operating model for software delivery: you and your coding agents, working on your own Arch Linux server. It is not an operating system. It asks you before the big decisions.
+`j3w1/os` is an operating model for software delivery, not an operating system: you and your coding agents, working on your own Arch Linux server. It asks you before the big decisions.
 
 Full guide: [j3w1.github.io/os](https://j3w1.github.io/os/)
 
