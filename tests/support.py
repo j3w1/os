@@ -314,7 +314,36 @@ if not LIVE:
 # DefaultNativePortCalled before anything exists, and the hit fails its run even when the code catches it.
 import native_guard                      # noqa: E402
 
+
+def _native_guard_missing_install(mod):
+    """Describe an incomplete native_guard module using names, paths, size and digest only."""
+    mod_file = getattr(mod, '__file__', None)
+    spec = getattr(mod, '__spec__', None)
+    spec_info = None if spec is None else {
+        'name': getattr(spec, 'name', None),
+        'origin': getattr(spec, 'origin', None),
+        'cached': getattr(spec, 'cached', None),
+        'loader': type(getattr(spec, 'loader', None)).__name__,
+    }
+    disk = 'file=None'
+    if isinstance(mod_file, (str, os.PathLike)):
+        try:
+            data = pathlib.Path(mod_file).read_bytes()
+            disk = f'size={len(data)} sha256={sha256(data).hexdigest()}'
+        except OSError as exc:
+            disk = f'disk_error={type(exc).__name__}'
+    keys = sorted(vars(mod))[:20]
+    return (
+        'native_guard missing install: '
+        f'file={mod_file!r} spec={spec_info!r} '
+        f'cached={getattr(mod, "__cached__", None)!r} '
+        f'{disk} keys={keys!r} sys_path={sys.path[:5]!r}'
+    )
+
+
 if not LIVE:
+    if not callable(getattr(native_guard, 'install', None)):
+        raise ImportError(_native_guard_missing_install(native_guard))
     native_guard.install(c)
 
 
@@ -386,11 +415,30 @@ def git(root, *args, home=None):
 def git_repo(root, files=None, branch='main', home=None):
     """A committed repository at `root`, one commit holding `files` (name -> text)."""
     root = pathlib.Path(root)
+    root_real = root.resolve()
+    items = {'f': 'x'} if files is None else files
+    validated = []
+    for name, text in items.items():
+        rel = pathlib.Path(name)
+        if rel.is_absolute() or '..' in rel.parts:
+            raise AssertionError(f'git_repo refuses path outside {root_real}: {name!r}')
+        cur = root_real
+        for part in rel.parts:
+            if part in ('', '.'):
+                continue
+            cur = cur / part
+            if cur.is_symlink():
+                raise AssertionError(f'git_repo refuses writing through symlink: {cur}')
+        target = root / rel
+        resolved = target.resolve()
+        if resolved == root_real or not resolved.is_relative_to(root_real):
+            raise AssertionError(f'git_repo refuses path outside {root_real}: {name!r} -> {resolved}')
+        validated.append((target, text))
     root.mkdir(parents=True, exist_ok=True)
     git(root, 'init', '-q', '-b', branch, home=home)
-    for name, text in (files or {'f': 'x'}).items():
-        (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(text)
+    for target, text in validated:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
     git(root, 'add', '-A', home=home)
     git(root, 'commit', '-q', '-m', 'init', home=home)
     return root
