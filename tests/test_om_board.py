@@ -12608,7 +12608,7 @@ class PageFieldTests(Fixture):
         view = self.read()
         self.assertEqual(by_id(view['releases'])['edge'], {
             'id': 'edge', 'product': 'ce-edge', 'version': '', 'read': 'unknown',
-            'record': '', 'at': '2026-11-14T11:58:00+08:00'})
+            'record': '', 'at': support.configured_time(datetime.datetime.fromisoformat('2026-11-14T03:58:00+00:00')).iso})
         self.assertEqual(board.page(view)['releases'], rows[:1])
 
     def test_agents_form_the_pages_tree_from_om_devs_rows(self):

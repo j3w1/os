@@ -1799,7 +1799,7 @@ class RequestCase(unittest.TestCase):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'update', 'apply']), 0)
         steps = {s['id']: s for s in board.Board(self.store, clock=lambda: self.now).read()['steps']}
         self.assertEqual((steps['multi-step']['status'], steps['multi-step']['closed_by'], steps['multi-step']['note']),
-                         ('done', OWNER_NAME, 'omctl host update apply exited with status 0 at 20:00.'))
+                         ('done', OWNER_NAME, f'omctl host update apply exited with status 0 at {now_hhmm}.'))
 
         # Ambiguous match across two open steps leaves both open and unchanged.
         with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),

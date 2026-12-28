@@ -16645,7 +16645,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(self.records.get(row['id'])['card']['status'], 'unknown')
         card = self.fake.messages[(OWNER, self.fake.next_message)]
         self.clock.advance(self.q.CARD_RECEIPT_WAIT)
-        observed = support.configured_time(datetime.fromtimestamp(self.clock(), timezone.utc)).hhmm
+        observed_t = support.configured_time(datetime.fromtimestamp(self.clock(), timezone.utc))
         from om_admin_fam_pod import send_to_run
 
         subject = 'CE owner card: ' + row['id']
@@ -16668,7 +16668,7 @@ class OwnerRequestTests(RelayCase):
         [notice] = [args for args, _ in self.native.calls
                     if args[:2] == ('orchestration', 'send') and args[args.index('--subject') + 1] == subject]
         body = notice[notice.index('--body') + 1]
-        self.assertIn(f'No confirmed Telegram delivery at {observed} China time.', body)
+        self.assertIn(f'No confirmed Telegram delivery at {observed_t.hhmm}{observed_t.suffix}.', body)
         self.assertIn('If the card has been answered, closed or replaced since then, no action is needed.', body)
         answered = self.records.get(row['id'])
         self.assertEqual((answered['state'], answered['answer']), ('answered', 'Local'))

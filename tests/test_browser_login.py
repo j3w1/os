@@ -2710,11 +2710,12 @@ class AutomaticLoginTests(Case):
             idp_held = w.vault.held('/web/idp/demo/')
             idp_held['entries'].append({'id': entry_id(), 'value': SECOND})
             idp_default, idp_second = w.vault.entries('/web/idp/demo/')
-            idp_held['entries'][0]['last_login'] = {'at': '2026-11-25T11:02:00Z', 'outcome': 'failure',
+            idp_failed_at = '2026-11-25T11:02:00Z'
+            idp_held['entries'][0]['last_login'] = {'at': idp_failed_at, 'outcome': 'failure',
                                                     'principal': 'hermes'}
             r = await w.login(w.session('hermes'), account=w.sso['id'], tab='T3', task_label='t')
             self.assertEqual((r['outcome'], r['signal'], r['failed_entry']), ('refused', 'login_failed_before', idp_default))
-            self.assertIn('Wed 19:02', r['message'])
+            self.assertIn(support.configured_time(datetime.fromisoformat(idp_failed_at), now=now_dt).short, r['message'])
             w.site.tabs['T3'] = Tab('T3', 'sso-start')
             r = await w.login(w.session('hermes'), account=w.sso['id'], entry=idp_second, tab='T3', task_label='t')
             self.assertEqual((r['outcome'], r['entry']), ('failure', {'id': idp_second, 'default': False}))
