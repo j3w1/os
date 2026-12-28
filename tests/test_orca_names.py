@@ -621,5 +621,20 @@ class IssueDisplayNameTests(unittest.TestCase):
         self.assertIsNone(names.fetch_issue_title('os', 0, runner=ok_runner))
 
 
+class OrcaNamesGithubUserTests(unittest.TestCase):
+    def test_is_branch_slug_recognizes_both_linux_owner_and_github_user_prefixes(self):
+        from unittest.mock import patch
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertTrue(names.is_branch_slug('alex/fix login bug'))
+            self.assertTrue(names.is_branch_slug('alex-dev/fix login bug'))
+            self.assertTrue(names.is_branch_slug('Alex-Dev/fix login bug'))
+            self.assertFalse(names.is_branch_slug('other/fix login bug'))
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertTrue(names.is_branch_slug('j3w1/fix login bug'))
+
+
 if __name__ == '__main__':
     unittest.main()
