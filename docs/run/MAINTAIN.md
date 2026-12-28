@@ -676,7 +676,11 @@ under 7 days after at least 4 fresh observations spanning at least 1 hour) and p
 forecast and a daily off-peak space scan to `/run/om-admin/om/monitor-storage.json` (mode `0640`,
 owned by `root` and the primary group of the configured Linux user). Report scan times
 in the time zone of the owner (setting `time_zone`). The monitor runs the scan once per calendar day
-in the 03:00–06:00 window in that configured `time_zone`. It uses an isolated
+in the 03:00–06:00 window in that configured `time_zone`. Daily token buckets and weekly delivery
+counters remain on fixed UTC+8 so changing `time_zone` later never double-counts history or mixes
+weeks (display times, digests, and the scan window follow the new zone; at the moment of change, an
+in-flight parked handover may report unconfirmed rather than resend and at most one extra digest can
+send). It uses an isolated
 low-priority (`nice 19`) owner-credential subprocess with a hard 15 s wall-clock timeout and bounded
 output/entry/inode caps, covering each distinct mount among `/`, `/home`, and `/boot` (shared mounts
 deduplicated and labeled). It traverses fixed mount roots via `O_DIRECTORY|O_NOFOLLOW` dirfds and

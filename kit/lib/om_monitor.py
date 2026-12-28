@@ -1842,7 +1842,7 @@ def collect_disk_usage(paths=DISK_PATHS, *, warn_percent: float = 80.0, fail_per
                                                 mountinfo_entries=mountinfo_entries)
                 if not ident or ident['mount_point'] != candidate or stat_fn(candidate).st_dev != dev:
                     extra['space_home'] = None
-                elif candidate not in DISK_PATHS and dev not in seen_devs:
+                elif candidate not in DISK_PATHS and not (dev in seen_devs and c.HOME.is_relative_to(seen_devs[dev])):
                     extra['space_home'] = {'mount': candidate, 'dev': dev, 'identity': ident}
             except OSError:
                 extra['space_home'] = None

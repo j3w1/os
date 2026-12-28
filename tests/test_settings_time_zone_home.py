@@ -95,15 +95,17 @@ class DisplayTimeTests(unittest.TestCase):
     def check_calendar(self, instant, local, suffix):
         at = instant.timestamp()
         midnight = local.replace(hour=0, minute=0)
-        monday = midnight - dt.timedelta(days=local.weekday())
-        week = local.strftime('%G-W%V')
-        self.assertEqual(admission.china_week_bounds(week),
-                         (monday.timestamp(), (monday + dt.timedelta(days=7)).timestamp()))
-        self.assertEqual(admission.china_iso_week(monday.timestamp()), week)
-        self.assertNotEqual(admission.china_iso_week(monday.timestamp() - 1), week)
-        self.assertEqual(admission._recent_china_weeks(monday.timestamp(), 1), [week])
+        fixed = instant.astimezone(fmt.LEGACY_STORAGE_TZ)
+        fixed_midnight = fixed.replace(hour=0, minute=0)
+        fixed_monday = fixed_midnight - dt.timedelta(days=fixed.weekday())
+        fixed_week = fixed.strftime('%G-W%V')
+        self.assertEqual(admission.china_week_bounds(fixed_week),
+                         (fixed_monday.timestamp(), (fixed_monday + dt.timedelta(days=7)).timestamp()))
+        self.assertEqual(admission.china_iso_week(fixed_monday.timestamp()), fixed_week)
+        self.assertNotEqual(admission.china_iso_week(fixed_monday.timestamp() - 1), fixed_week)
+        self.assertEqual(admission._recent_china_weeks(fixed_monday.timestamp(), 1), [fixed_week])
         self.assertEqual(priority._recheck_ends(local.strftime('%b %d at %H:%M'), at), at)
-        self.assertEqual(token_usage._china_midnight(at).isoformat(), midnight.isoformat())
+        self.assertEqual(token_usage._china_midnight(at).isoformat(), fixed_midnight.isoformat())
         for delta in (-1, 0):
             stamp = midnight.timestamp() + delta
             day = (midnight + dt.timedelta(seconds=delta)).date().isoformat()
@@ -129,13 +131,14 @@ class DisplayTimeTests(unittest.TestCase):
             self.assertEqual(mode, 'local')
             self.assertEqual(observed.isoformat(), slot.isoformat())
 
-    def test_berlin_weeks_span_clock_changes(self):
+    def test_weekly_counters_stay_on_fixed_utc8_across_zone_switch(self):
+        attempt = dt.datetime(2026, 1, 12, 1, 0, tzinfo=fmt.LEGACY_STORAGE_TZ).timestamp()
+        with configured('Asia/Shanghai'):
+            shanghai_week = admission.china_iso_week(attempt)
         with configured('Europe/Berlin'):
-            for week, hours in (('2026-W13', 167), ('2026-W43', 169)):
-                start, end = admission.china_week_bounds(week)
-                self.assertEqual(end - start, hours * 3600)
-                self.assertEqual(admission.china_iso_week(end - 1), week)
-                self.assertNotEqual(admission.china_iso_week(end), week)
+            berlin_week = admission.china_iso_week(attempt)
+        self.assertEqual(shanghai_week, '2026-W03')
+        self.assertEqual(berlin_week, shanghai_week)
 
     def check_records(self, instant, local, suffix):
         at = instant.timestamp()
@@ -270,15 +273,15 @@ class DisplayTimeTests(unittest.TestCase):
                     receipt, requestId=request, receipt=dict(message=dict(saved, **changes))))
                 return results.relay_work(admin, dict(req, prior_attempt=True), {'kind': 'relay'})
 
-            with configured('America/New_York'):
-                self.assertFalse(retry(body=legacy)['ok'])
-                self.assertFalse(retry(to_handle='run:run_aaaaaaaaaaaa', run_id='run_aaaaaaaaaaaa')['ok'])
-                self.assertTrue(retry()['mailbox_only'])
-                self.assertFalse(results._mailbox_attempt_path(admin.store, rid).exists())
-            # No render record exists for attempts made by the previous release.
-            admin.store.root = Path(tmp) / 'old'
-            saved['body'] = legacy
+            # Same-zone retry recovers the Berlin receipt without resending; a mid-flight zone change reports unconfirmed.
             self.assertTrue(retry()['mailbox_only'])
+            with configured('America/New_York'):
+                self.assertFalse(retry()['ok'])
+            # Pre-upgrade Shanghai receipts recover under any configured zone via LEGACY_STORAGE_TZ.
+            saved['body'] = legacy
+            with patch.object(settings, 'fallback_values',
+                              return_value=dict(settings.fallback_values(), time_zone='UTC')):
+                self.assertTrue(retry()['mailbox_only'])
             for bad in (dict(body=legacy + ' '), dict(body=legacy.replace('02:02', '02:03')),
                         dict(request='wrong'), dict(meta={}), dict(run_id='run_aaaaaaaaaaaa'),
                         dict(subject='wrong'), dict(from_handle='wrong')):
@@ -304,60 +307,72 @@ class DisplayTimeTests(unittest.TestCase):
             self.assertEqual(settings.display_time_zone(), 'Asia/Shanghai')
             self.assertEqual(fmt.display_tz().key, 'Asia/Shanghai')
 
-    def test_mailbox_attempt_retry_cleanup_and_legacy_constant(self):
-        import om_admin_store as st
-        instant = dt.datetime(2026, 7, 15, 11, 2, tzinfo=dt.timezone.utc)
-        berlin = instant.astimezone(ZoneInfo('Europe/Berlin'))
-        rid = 'tg_1234567890ab'
-        run_id = 'run_111111111111'
-        with tempfile.TemporaryDirectory() as tmp:
-            store = SimpleNamespace(root=Path(tmp))
-            stale = Path(tmp) / 'telegram-results' / 'stale.mailbox'
-            stale.parent.mkdir(parents=True)
-            stale.write_text('{}')
-            old_ts = instant.timestamp() - 8 * 86400
-            os.utime(stale, (old_ts, old_ts))
-            self.assertIsNone(results._mailbox_attempt(store, rid, berlin, run_id, save=True))
-            self.assertFalse(stale.exists())
-            attempt_path = results._mailbox_attempt_path(store, rid)
-            self.assertTrue(attempt_path.exists())
-            # Retry after a crash before send_to_run reuses the saved clock instead of failing with request_mismatch.
-            record = {'role': 'director', 'state': 'parked', 'run': run_id}
-            admin = SimpleNamespace(store=store, registered=[])
-            sent_bodies = []
-
-            def fake_send(_native, target_run, _subject, body, **_kw):
-                sent_bodies.append((target_run, body))
-                return {'state': 'verified', 'message': 'msg_1234567890ab'}
-
-            with configured('America/New_York'), \
-                    patch.object(st, 'admission_lock'), \
-                    patch.object(results, '_target_role_run', return_value=(None, 'os')), \
-                    patch.object(results, '_parked_director_mailbox', return_value=(record, 'rt_1')), \
-                    patch('om_roles_thin.RoleRecords') as roles_cls, \
-                    patch('om_admin_fam_pod.Native') as native_cls, \
-                    patch('om_admin_fam_pod.send_to_run', side_effect=fake_send):
-                roles_cls.return_value.get_locked.return_value = record
-                out = results._direct_handover(
-                    admin, summary='hello', words='hello', update_id=10, message_id=11,
-                    prefix=True, retry_request=rid, mailbox_time=instant.astimezone(ZoneInfo('America/New_York')),
-                    selection=None,
-                )
-            self.assertTrue(out['delivered'])
-            self.assertEqual(len(sent_bodies), 1)
-            self.assertIn('Telegram sent Jul 15, 13:02.', sent_bodies[0][1])
-            self.assertFalse(attempt_path.exists())
-        # Legacy storage clock stays UTC+8 even if fallback_values() changes.
+    def test_legacy_storage_tz_ignores_fallback_changes_and_digest_keys_round_trip(self):
         old = dt.datetime(2026, 1, 15, 1, 5, tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp()
         point = dict(used_percent=10, updated_at=old, resets_at=old + 86400)
         row = dict(hour='2026-01-15T01', day='2026-01-15', sampled_at=old, pools={'codex': point}, fable_weekly=None)
         with tempfile.TemporaryDirectory() as tmp, configured('Europe/Berlin'), \
-                patch.object(settings, 'fallback_values', return_value=dict(settings.fallback_values(), time_zone='UTC')):
+                patch.object(settings, 'fallback_values',
+                             return_value=dict(settings.fallback_values(), time_zone='UTC')):
             path = Path(tmp) / quota.HISTORY_NAME
             path.write_text(json.dumps(dict(schema='ce-orca-quota-history/v1', samples=[row])))
             rows, error = quota._load_history(path)
             self.assertIsNone(error)
             self.assertEqual(len(rows), 1)
+
+        # Build, match (relay regex + heading), and read back digest keys across every zone form.
+        keys = {}
+        for zone, expected_prefix in (
+            ('Asia/Shanghai', 'om-digest:'),
+            ('Europe/Berlin', 'om-digest:Europe/Berlin:'),
+            ('America/Lima', 'om-digest:America/Lima:'),
+            ('America/Argentina/Buenos_Aires', 'om-digest:America/Argentina/Buenos_Aires:'),
+            ('Etc/GMT+5', 'om-digest:Etc/GMT+5:'),
+        ):
+            with self.subTest(zone=zone), configured(zone):
+                slot = dt.datetime(2026, 11, 20, 9, 0, tzinfo=fmt.display_tz())
+                sent_at = slot.timestamp() + 30
+                weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[slot.weekday()]
+                html = f'🗞 <b>OS digest · {weekday} 09:00</b>\nAll clear.'
+                captured = {}
+
+                class FakeAdmin:
+                    store = SimpleNamespace(state=lambda: {'mode': 'normal', 'setup': {'completed': True}},
+                                            foreign=lambda: False)
+
+                    def relay(self, req):
+                        captured.update(req)
+                        return {'ok': True, 'message_id': 42}
+
+                peer = SimpleNamespace(uid=1000, check=lambda: None)
+                with patch.object(broker, 'read_om_digest_job', return_value=('local', slot)), \
+                        patch.object(broker, 'om_admin', SimpleNamespace(Admin=FakeAdmin)), \
+                        patch('om_work.status.scheduled_digest', return_value=html):
+                    res = broker.run_om_digest(peer, now=sent_at)
+                self.assertEqual(res['state'], 'sent')
+                key = captured['dedupe_key']
+                self.assertEqual(key, expected_prefix + '2026-11-20T09:00')
+                self.assertIsNotNone(relay.OM_DIGEST_KEY.fullmatch(key))
+                self.assertEqual(key[-5:], '09:00')
+                keys[zone] = (key, sent_at, html)
+                receipt = dict(
+                    since=sent_at, digest_html=html, messages=[42], layout=2, uncertain=False,
+                    fingerprint=relay.Relay._notice_fingerprint(html, False, None),
+                )
+                readback = status._last_digest_sent({key: receipt}, sent_at + 10)
+                self.assertEqual(readback, dt.datetime.fromtimestamp(sent_at, fmt.display_tz()).isoformat(timespec='seconds'))
+        # Same-date Shanghai and Lima slots do not collide, and legacy Shanghai receipts stay readable in Lima.
+        self.assertNotEqual(keys['Asia/Shanghai'][0], keys['America/Lima'][0])
+        sh_key, sh_at, sh_html = keys['Asia/Shanghai']
+        sh_receipt = dict(
+            since=sh_at, digest_html=sh_html, messages=[42], layout=2, uncertain=False,
+            fingerprint=relay.Relay._notice_fingerprint(sh_html, False, None),
+        )
+        with configured('America/Lima'):
+            self.assertEqual(
+                status._last_digest_sent({sh_key: sh_receipt}, sh_at + 10),
+                dt.datetime.fromtimestamp(sh_at, fmt.display_tz()).isoformat(timespec='seconds'),
+            )
 
 
 class CalendarHistoryTests(unittest.TestCase):
@@ -404,45 +419,34 @@ class CalendarHistoryTests(unittest.TestCase):
             self.assertEqual(daily['days'][0]['pools']['codex']['samples'], 2)
             self.assertTrue(daily['days'][0]['pools']['claude-max']['partial_coverage'])
 
-    def test_local_token_days_and_costs_survive_both_clock_changes_and_aging(self):
-        for month, day, hour in ((3, 30, 0), (10, 25, 23)):
-            with self.subTest(month=month), configured('Europe/Berlin'), tempfile.TemporaryDirectory() as tmp:
-                event = dt.datetime(2026, month, day, hour, 30, tzinfo=fmt.display_tz())
-                home = Path(tmp)
-                folder = home / '.config/orca/codex-runtime-home/home/sessions' / event.strftime('%Y/%m/%d')
-                folder.mkdir(parents=True)
-                thread = '00000000-0000-0000-0000-000000000001'
-                path = folder / f'rollout-{event:%Y-%m-%dT%H-%M-%S}-{thread}.jsonl'
-                payload = dict(thread_id=thread, response_id='resp_new', model='gpt-6.2-sol',
-                               usage=dict(input_tokens=10000, output_tokens=2000, total_tokens=12000))
-                record = dict(type='token_usage_record', timestamp=event.isoformat(), payload=payload)
-                path.write_text(json.dumps(record) + '\n')
-                path.chmod(0o600)
-                os.utime(path, (event.timestamp(), event.timestamp()))
-                db = sqlite3.connect(':memory:')
-                self.addCleanup(db.close)
-                for age in (0, 7, 8):
-                    now = (event + dt.timedelta(days=age, minutes=1)).timestamp()
-                    if age == 7:
-                        # A second response finalized after the day aged out of the current week.
-                        with path.open('a') as stream:
-                            stream.write(json.dumps(dict(record, payload=dict(payload, response_id='late'))) + '\n')
-                        os.utime(path, (event.timestamp(), event.timestamp()))
-                    with patch.object(token_usage, 'time', SimpleNamespace(time=lambda: now, monotonic=lambda: 0)):
-                        usage, _ = token_usage.collect(db, home=home, owner=os.getuid(), now=now)
-                    days = [(d['date'], d['providers']['codex']) for d in usage['daily']
-                            if d['providers']['codex']['tokens']]
-                    self.assertEqual([day for day, _ in days], [event.date().isoformat()])
-                    if not age:
-                        total = usage['api_value']['total_usd']
-                        self.assertGreater(total, 0)
-                        self.assertEqual(next(p for p in usage['api_value']['providers']
-                                              if p['provider'] == 'codex')['tokens'], 12000)
-                    else:
-                        self.assertIsNone(usage['api_value']['total_usd'])
-                        self.assertFalse(days[0][1]['partial'])
-                    count = 2 if age else 1
-                    self.assertEqual((days[0][1]['tokens'], days[0][1]['usd']), (12000 * count, total * count))
+    def test_token_daily_buckets_stay_on_fixed_utc8_across_zone_switch(self):
+        event = dt.datetime(2026, 1, 9, 1, 5, tzinfo=fmt.LEGACY_STORAGE_TZ)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            folder = home / '.config/orca/codex-runtime-home/home/sessions' / event.strftime('%Y/%m/%d')
+            folder.mkdir(parents=True)
+            thread = '00000000-0000-0000-0000-000000000001'
+            path = folder / f'rollout-{event:%Y-%m-%dT%H-%M-%S}-{thread}.jsonl'
+            payload = dict(thread_id=thread, response_id='resp_new', model='gpt-6.2-sol',
+                           usage=dict(input_tokens=10000, output_tokens=2000, total_tokens=12000))
+            record = dict(type='token_usage_record', timestamp=event.isoformat(), payload=payload)
+            path.write_text(json.dumps(record) + '\n')
+            path.chmod(0o600)
+            os.utime(path, (event.timestamp(), event.timestamp()))
+            db = sqlite3.connect(':memory:')
+            self.addCleanup(db.close)
+            day1 = dt.datetime(2026, 1, 15, 12, 0, tzinfo=fmt.LEGACY_STORAGE_TZ).timestamp()
+            day2 = dt.datetime(2026, 1, 16, 12, 0, tzinfo=ZoneInfo('Europe/Berlin')).timestamp()
+            with configured('Asia/Shanghai'), \
+                    patch.object(token_usage, 'time', SimpleNamespace(time=lambda: day1, monotonic=lambda: 0)):
+                usage1, _ = token_usage.collect(db, home=home, owner=os.getuid(), now=day1)
+            with configured('Europe/Berlin'), \
+                    patch.object(token_usage, 'time', SimpleNamespace(time=lambda: day2, monotonic=lambda: 0)):
+                usage2, _ = token_usage.collect(db, home=home, owner=os.getuid(), now=day2)
+            for usage in (usage1, usage2):
+                days = [(d['date'], d['providers']['codex']['tokens']) for d in usage['daily']
+                        if d['providers']['codex']['tokens']]
+                self.assertEqual(days, [('2026-01-09', 12000)])
 
     def test_observations_install_receipts_and_digest_follow_fold_order(self):
         edge = dict(address='example.test', user='example', host_key='fixture')
@@ -563,6 +567,22 @@ class ConfiguredHomeTests(unittest.TestCase):
             devices[str(home)] = boot_dev
             self.assertEqual(service._resolve_space_scan(state, disks(4), now + 3)['reason'], 'unknown_identity')
             runner.assert_called_once()
+            # Bind-mounting a /srv subtree at /home must not hide /srv when HOME is /srv/users/alex.
+            devices[str(home)] = dev
+            devices['/home'] = dev
+            roots['/home'] = Path(tmp) / 'home_bind'
+            roots['/home'].mkdir()
+            info.write_text(f'1 0 {os.major(root_dev)}:{os.minor(root_dev)} / / rw - ext4 root rw\n'
+                            f'2 1 {os.major(boot_dev)}:{os.minor(boot_dev)} / /boot rw - ext4 boot rw\n'
+                            f'5 1 {os.major(dev)}:{os.minor(dev)} /shared /home rw - ext4 data rw\n'
+                            f'6 1 {os.major(dev)}:{os.minor(dev)} / /srv rw - ext4 data rw\n')
+            bind_disk = monitor.collect_disk_usage(
+                boot_id='boot', mountinfo_path=info, stat=lambda p: SimpleNamespace(st_dev=devices[str(p)]),
+                statvfs=lambda p: SimpleNamespace(f_blocks=100, f_bavail=80, f_frsize=4096))
+            self.assertEqual(bind_disk['space_home']['mount'], '/srv')
+            bind_scan = service._resolve_space_scan({}, bind_disk, now)
+            self.assertEqual(bind_scan['mount'], '/srv')
+            self.assertEqual([row['path'] for row in bind_scan['files']], ['~/dev/file'])
 
     def test_home_on_root_keeps_personal_dev_and_var_directories(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(core, 'HOME', Path(tmp) / 'srv/users/alex'):

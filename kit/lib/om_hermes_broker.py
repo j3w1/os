@@ -40,7 +40,7 @@ import uuid
 import om_core
 import om_hermes_paths as hp
 from om_settings import INVENTED_VALUES
-from om_shared_fmt import display_tz
+from om_shared_fmt import LEGACY_STORAGE_TZ, display_tz
 from om_core import GITHUB_USER, HOME, INSTALLED, OWNER, SLUG, REPO, env_values, iso_now, pod_bin
 
 TASK_TIMEOUT = 900
@@ -1124,7 +1124,9 @@ def send_om_digest(req, who, peer):
     if control.get('mode') != 'normal' or not control.get('setup') or admin.store.foreign():
         return {'ok': True, 'mode': mode, 'state': 'administration_stopped'}
     text = scheduled_digest(admin, slot, now)
-    key = 'om-digest:' + slot.strftime('%Y-%m-%dT%H:%M')
+    zone_key = getattr(slot.tzinfo, 'key', None)
+    prefix = 'om-digest:' if zone_key in (None, LEGACY_STORAGE_TZ.key) else f'om-digest:{zone_key}:'
+    key = prefix + slot.strftime('%Y-%m-%dT%H:%M')
     request = {'v': 1, 'op': 'notice.send', 'text_html': text, 'dedupe_key': key}
     parts_sent = 0
     state = 'delivery_refused'

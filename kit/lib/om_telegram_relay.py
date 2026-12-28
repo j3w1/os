@@ -387,7 +387,10 @@ HANDLED_TTL = 24 * 3600
 NOTICE_TTL = 24 * 3600
 STRICT_REPLIES_FILE = 'owner-replies.json'
 STRICT_REPLIES_MAX_BYTES = 16 * 1024 * 1024
-OM_DIGEST_KEY = re.compile(r'om-digest:[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:09|21):00\Z')
+OM_DIGEST_KEY = re.compile(
+    r'om-digest:(?:(?P<zone>[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*):)?'
+    r'(?P<slot>[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:09|21):00)\Z'
+)
 _WORK_BUBBLE_KEY = re.compile(r'^(work:[^:]+):(operation-status|result|hop(?::[A-Za-z0-9_.-]+)?)\Z')
 
 

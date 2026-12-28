@@ -12,7 +12,7 @@ import secrets
 import stat
 import time
 
-from om_shared_fmt import display_tz
+from om_shared_fmt import LEGACY_STORAGE_TZ
 
 GIB = 1024 ** 3
 MEMINFO = pathlib.Path('/proc/meminfo')
@@ -30,7 +30,7 @@ WEEKLY_COUNTERS_BYTES = 64 * 1024
 WEEKLY_REASON_LIMIT = 32
 WEEKLY_COVERAGE_GAP_SECONDS = 3600
 WEEK_KEY_RE = re.compile(r'[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])\Z')
-CHINA_TZ = display_tz()
+CHINA_TZ = LEGACY_STORAGE_TZ
 TURN_PATH = pathlib.Path('/run/om-admin/om/delivery-turns.json')
 TURN_HISTORY = 64
 PRESSURE_STATE = 'delivery-pressure.json'
@@ -612,33 +612,32 @@ def _category(code):
 
 
 def china_iso_week(ts):
-    """Return the local ISO week key `YYYY-Www` for POSIX timestamp `ts`."""
-    when = dt.datetime.fromtimestamp(float(ts), display_tz()).date()
+    """Return the fixed UTC+8 ISO week key `YYYY-Www` for POSIX timestamp `ts`."""
+    when = dt.datetime.fromtimestamp(float(ts), LEGACY_STORAGE_TZ).date()
     iso_year, iso_week, _ = when.isocalendar()
     return f'{iso_year:04d}-W{iso_week:02d}'
 
 
 def china_week_bounds(week_key):
-    """Return `(start_ts, end_ts)` in POSIX seconds for local ISO week `YYYY-Www`."""
+    """Return `(start_ts, end_ts)` in POSIX seconds for fixed UTC+8 ISO week `YYYY-Www`."""
     if not isinstance(week_key, str) or not WEEK_KEY_RE.fullmatch(week_key):
         raise ValueError(f'Invalid ISO week key: {week_key!r}')
     year = int(week_key[:4])
     week = int(week_key[6:])
     monday = dt.date.fromisocalendar(year, week, 1)
-    start = dt.datetime(monday.year, monday.month, monday.day, tzinfo=display_tz())
+    start = dt.datetime(monday.year, monday.month, monday.day, tzinfo=LEGACY_STORAGE_TZ)
     end = start + dt.timedelta(days=7)
     return start.timestamp(), end.timestamp()
 
 
 def _recent_china_weeks(now, num_weeks=2):
-    tz = display_tz()
-    when = dt.datetime.fromtimestamp(float(now), tz).date()
+    when = dt.datetime.fromtimestamp(float(now), LEGACY_STORAGE_TZ).date()
     monday = when - dt.timedelta(days=when.weekday())
     return [china_iso_week(dt.datetime(
         (monday - dt.timedelta(days=7 * offset)).year,
         (monday - dt.timedelta(days=7 * offset)).month,
         (monday - dt.timedelta(days=7 * offset)).day,
-        12, 0, tzinfo=tz,
+        12, 0, tzinfo=LEGACY_STORAGE_TZ,
     ).timestamp()) for offset in range(max(1, int(num_weeks)))]
 
 

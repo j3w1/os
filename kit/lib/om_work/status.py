@@ -32,7 +32,7 @@ import om_settings
 from om_redact import credential_literals, sanitize
 from om_pod_reads import (LIMIT as POD_READ_LIMIT, Problem, Row, assignment_roles, assignment_roles_result,
                           batch_assignment_roles_result, loads as pod_loads, valid_status_decisions)
-from om_shared_fmt import MONTHS, TIME_FORWARD_SKEW, _ROLLOUT_NAME, display_tz, short_time, zone_suffix
+from om_shared_fmt import LEGACY_STORAGE_TZ, MONTHS, TIME_FORWARD_SKEW, _ROLLOUT_NAME, display_tz, short_time, zone_suffix
 
 CHINA = display_tz()
 
@@ -2183,12 +2183,14 @@ def _relay_public_bot():
 
 
 def _last_digest_sent(receipts, now):
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     from om_telegram_relay import MAX_CONTROL, NOTICE_TTL, OM_DIGEST_KEY, Relay, telegram_parts
 
     tz = display_tz()
     matched = []
     for key, value in _dict(receipts).items():
-        if not isinstance(key, str) or not OM_DIGEST_KEY.fullmatch(key):
+        match = OM_DIGEST_KEY.fullmatch(key) if isinstance(key, str) else None
+        if not match:
             continue
         receipt = _dict(value)
         stamp, text, messages = (receipt.get(field) for field in ('since', 'digest_html', 'messages'))
@@ -2198,7 +2200,8 @@ def _last_digest_sent(receipts, now):
                 or not all(type(mid) is int and mid > 0 for mid in messages) or len(set(messages)) != len(messages)):
             continue
         try:
-            slot = dt.datetime.fromisoformat(key.removeprefix('om-digest:')).replace(tzinfo=tz)
+            slot_tz = ZoneInfo(match.group('zone')) if match.group('zone') else LEGACY_STORAGE_TZ
+            slot = dt.datetime.fromisoformat(match.group('slot')).replace(tzinfo=slot_tz)
             weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[slot.weekday()]
             heading = f'🗞 <b>OS digest · {weekday} {slot:%H:%M}</b>'
             if (not 0 <= stamp - slot.timestamp() < 600 or text.partition('\n')[0] != heading
@@ -2206,7 +2209,7 @@ def _last_digest_sent(receipts, now):
                 continue
             if len(messages) == sum(1 + len(files) for _, files in telegram_parts(text)):
                 matched.append(stamp)
-        except (ValueError, OverflowError, RecursionError):
+        except (ValueError, OverflowError, RecursionError, ZoneInfoNotFoundError):
             continue
     return dt.datetime.fromtimestamp(max(matched), tz).isoformat(timespec='seconds') if matched else None
 

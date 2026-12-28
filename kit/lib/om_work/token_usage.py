@@ -14,10 +14,10 @@ import stat
 import time
 
 from om_browser import _open_dir
-from om_shared_fmt import _ROLLOUT_NAME, display_tz
+from om_shared_fmt import LEGACY_STORAGE_TZ, _ROLLOUT_NAME, display_tz
 from om_work import agy_token_usage, token_prices
 
-CHINA = display_tz()
+CHINA = LEGACY_STORAGE_TZ
 PROVIDERS = ('claude', 'codex', 'agy')
 SEAT_GROUPS = {
     'analyst': 'analysts', 'director': 'director', 'lead': 'leads',
@@ -1116,7 +1116,7 @@ def _output(rows, partial, registered, *, now=None, week_daily=None, history_dai
 
 
 def _china_midnight(at):
-    return datetime.fromtimestamp(at, display_tz()).replace(hour=0, minute=0, second=0, microsecond=0)
+    return datetime.fromtimestamp(at, LEGACY_STORAGE_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _ensure_schema(db):
