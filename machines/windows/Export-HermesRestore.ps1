@@ -89,6 +89,9 @@ function Invoke-ReadBack {
                 & $Scp @KeepAlive -q $Name "${Server}:$Folder/$Name" 2>$null
                 if ($LASTEXITCODE -eq 0) {break}
                 if ($Attempt -eq 3) {Stop-Step "File $Index could not be copied to the server after 3 attempts."}
+                $Delay=if ($Attempt -eq 1) {5} else {15}
+                Write-Host "Copy failed. Trying file $Index again in $Delay seconds."
+                Start-Sleep -Seconds $Delay
             }
         }
     }
