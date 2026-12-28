@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import time
 import tomllib
 
 import om_agent_questions as hooks
@@ -20,6 +21,16 @@ CLAUDE = '.local/state/claude/settings.json'
 FILES = (CLAUDE, '.local/state/claude/.claude.json', '.local/state/codex/config.toml',
          '.gemini/config/mcp_config.json')
 PLUGIN = '.gemini/config/plugins/ce-dev'
+POLICY_LINES = {
+    'AGENTS.md': ((install.AGENT_POLICY_REFERENCE.replace('/etc/om/', '/etc/ce-dev/'), install.AGENT_POLICY_REFERENCE),),
+    '.junie/AGENTS.md': ((install.AGENT_POLICY_REFERENCE.replace('/etc/om/', '/etc/ce-dev/'), install.AGENT_POLICY_REFERENCE),),
+    '.local/state/claude/CLAUDE.md': (
+        (install.CLAUDE_POLICY_IMPORT.replace('/etc/om/', '/etc/ce-dev/'), install.CLAUDE_POLICY_IMPORT),
+        (install.CLAUDE_PROFILE_IMPORT.replace('/etc/om/', '/etc/ce-dev/'), install.CLAUDE_PROFILE_IMPORT),
+    ),
+}
+CODEX_POLICY = '.local/state/codex/AGENTS.md'
+POLICY_FILES = (*POLICY_LINES, CODEX_POLICY)
 PROJECT_FILES = ('.local/state/claude/.claude.json', '.local/state/codex/config.toml')
 ETC = Path('/etc/ce-dev')
 TEMPLATES = Path(__file__).resolve().parents[1] / 'kit/templates'
@@ -249,11 +260,153 @@ def expected_installed_plugin():
     return {'plugin.json': install.AGY_PLUGIN_MANIFEST_TEXT, 'rules/AGENTS.md': policy.rstrip() + '\n\n' + profiles}
 
 
-def plugin(home, uid, fields, mode):
+def old_etc_policy():
+    return (ETC / 'AGENTS.md').read_text().rstrip() + '\n\n' + (ETC / 'PROFILES.md').read_text()
+
+
+def move_agent_aside(path, state, on_aside=None):
+    if not os.path.lexists(path):
+        return
+    target_name = f'.os-back-aside-{path.name}-{time.time_ns()}'
+    dest = path.with_name(target_name)
+    entry = [str(path), str(dest)]
+    aside = state.setdefault('aside', [])
+    if entry not in aside:
+        aside.append(entry)
+    if on_aside is not None:
+        on_aside(path, dest)
+    fd = managed._open_parent_nofollow(path)
+    try:
+        managed._renameat2(fd, path.name, target_name, managed._RENAME_NOREPLACE)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside):
+    path, pairs = home / rel, POLICY_LINES[rel]
+    if mode == 'plan':
+        if not os.path.lexists(path):
+            fields['absent'] = True
+            return
+        _, raw = read(path, uid)
+        lines = raw.decode('utf-8').splitlines(keepends=True)
+        if any(ln.rstrip('\r\n') == new_l for _, new_l in pairs for ln in lines):
+            raise ValueError('new policy reference already present')
+        fields['had'] = [i for i, (old_l, _) in enumerate(pairs) if any(ln.rstrip('\r\n') == old_l for ln in lines)]
+        return
+    if mode == 'installed':
+        return
+    if fields.get('absent'):
+        if mode == 'back':
+            move_agent_aside(path, state, on_aside)
+        return
+    info, raw = read(path, uid)
+    if raw is None:
+        if mode == 'back' and fields.get('had'):
+            warn(rel)
+        return
+    lines = raw.decode('utf-8').splitlines(keepends=True)
+    had = set(fields.get('had', ()))
+    if mode == 'forward':
+        repl = {old_l: new_l for i, (old_l, new_l) in enumerate(pairs) if i in had}
+        out = [repl[ln.rstrip('\r\n')] + ln[len(ln.rstrip('\r\n')):] if ln.rstrip('\r\n') in repl else ln for ln in lines]
+        write(path, info, raw, ''.join(out))
+        return
+    out = list(lines)
+    for i, (old_l, new_l) in enumerate(pairs):
+        if i in had:
+            if any(ln.rstrip('\r\n') == new_l for ln in out):
+                out = [(old_l + ln[len(ln.rstrip('\r\n')):]) if ln.rstrip('\r\n') == new_l else ln for ln in out]
+            elif not any(ln.rstrip('\r\n') == old_l for ln in out):
+                warn(rel)
+        else:
+            cleaned = []
+            for idx, ln in enumerate(out):
+                if ln.rstrip('\r\n') == new_l:
+                    if cleaned and cleaned[-1] == '\n' and idx == len(out) - 1:
+                        cleaned.pop()
+                    continue
+                cleaned.append(ln)
+            out = cleaned
+    write(path, info, raw, ''.join(out))
+
+
+def split_codex_fence(text):
+    lines = text.splitlines(keepends=True)
+    begins = [i for i, ln in enumerate(lines) if ln.rstrip('\r\n') == install.CODEX_POLICY_BEGIN]
+    ends = [i for i, ln in enumerate(lines) if ln.rstrip('\r\n') == install.CODEX_POLICY_END]
+    if not begins and not ends:
+        return text, None, ''
+    if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
+        raise ValueError('malformed codex fence')
+    return ''.join(lines[:begins[0]]), ''.join(lines[begins[0] + 1:ends[0]]), ''.join(lines[ends[0] + 1:])
+
+
+def codex_policy(home, uid, fields, mode, state, warn, on_aside):
+    path = home / CODEX_POLICY
+    if mode == 'plan':
+        if not os.path.lexists(path):
+            fields['absent'] = True
+            return
+        _, raw = read(path, uid)
+        _, body, _ = split_codex_fence(raw.decode('utf-8'))
+        if body is None:
+            fields.update(had_fence=False, ended_nl=raw.endswith((b'\n', b'\r')))
+        else:
+            if body != old_etc_policy():
+                raise ValueError('unrecognized codex policy fence')
+            fields.update(had_fence=True, old_sha=hashlib.sha256(body.encode('utf-8')).hexdigest())
+        return
+    if fields.get('absent'):
+        if mode == 'back':
+            move_agent_aside(path, state, on_aside)
+        return
+    if mode == 'forward':
+        return
+    info, raw = read(path, uid)
+    if raw is None:
+        if mode == 'back' and fields.get('had_fence'):
+            warn(CODEX_POLICY)
+        return
+    before, body, after = split_codex_fence(raw.decode('utf-8'))
+    if mode == 'installed':
+        if body is not None:
+            fields['new_sha'] = hashlib.sha256(body.encode('utf-8')).hexdigest()
+        return
+    if body is None:
+        if fields.get('had_fence'):
+            warn(CODEX_POLICY)
+        return
+    digest = hashlib.sha256(body.encode('utf-8')).hexdigest()
+    if fields.get('had_fence') and digest == fields['old_sha']:
+        return
+    if digest != fields.get('new_sha') and body != expected_installed_plugin()['rules/AGENTS.md']:
+        warn(CODEX_POLICY)
+        return
+    if fields.get('had_fence'):
+        old_policy = old_etc_policy()
+        if hashlib.sha256(old_policy.encode('utf-8')).hexdigest() != fields['old_sha']:
+            raise ValueError('restored etc policy mismatch')
+        write(path, info, raw, before + install.CODEX_POLICY_BEGIN + '\n' + old_policy + install.CODEX_POLICY_END + '\n' + after)
+        return
+    if not fields.get('ended_nl') and before.endswith('\n') and not after:
+        before = before[:-1]
+    write(path, info, raw, before + after)
+
+
+def plugin(home, uid, fields, mode, state=None, on_aside=None):
     old = home / PLUGIN
     new = home / install.AGY_PLUGIN_DIR
     if mode == 'plan' and os.path.lexists(new):
         raise ValueError('plugin target exists')
+    if mode == 'plan' and not os.path.lexists(old):
+        fields['absent'] = True
+        return
+    if fields.get('absent'):
+        if mode == 'back':
+            move_agent_aside(new, state, on_aside)
+        return
     path = new if mode == 'back' else old
     if not os.path.lexists(path):
         return
@@ -262,7 +415,7 @@ def plugin(home, uid, fields, mode):
     if sorted(p.name for p in (path / 'rules').iterdir()) != ['AGENTS.md']:
         raise ValueError('unexpected plugin rules')
     manifest = install.AGY_PLUGIN_MANIFEST_TEXT.replace('/etc/om/', '/etc/ce-dev/')
-    policy = (ETC / 'AGENTS.md').read_text().rstrip() + '\n\n' + (ETC / 'PROFILES.md').read_text()
+    policy = old_etc_policy()
     expected_new = None
     for name, prior in (('plugin.json', manifest), ('rules/AGENTS.md', policy)):
         info, raw = read(path / name, uid)
@@ -286,27 +439,32 @@ def plugin(home, uid, fields, mode):
             os.close(fd)
 
 
-def main(state, mode):
+def main(state, mode, on_aside=None):
     home, uid = Path(state['home']), state['uid']
     plan = state.setdefault('agent_fields', {})
     issues = []
-    for rel in (*FILES, PLUGIN):
+    for rel in (*FILES, *POLICY_LINES, CODEX_POLICY, PLUGIN):
         if mode != 'plan' and rel not in plan:
             continue
-        fields = plan.get(rel, {}) if mode == 'back' else {}
+        fields = {} if mode == 'plan' else (plan.get(rel, {}) if (mode in ('back', 'installed') or rel not in FILES) else {})
         try:
+            warn = lambda field, r=rel: issues.append(f'{r} ({field})')
             if rel == PLUGIN:
                 if mode == 'installed':
-                    for name in ('plugin.json', 'rules/AGENTS.md'):
-                        plan[rel][name] = hashlib.sha256(read(home / install.AGY_PLUGIN_DIR / name, uid)[1]).hexdigest()
+                    if not fields.get('absent'):
+                        for name in ('plugin.json', 'rules/AGENTS.md'):
+                            plan[rel][name] = hashlib.sha256(read(home / install.AGY_PLUGIN_DIR / name, uid)[1]).hexdigest()
                     continue
-                plugin(home, uid, fields, mode)
+                plugin(home, uid, fields, mode, state, on_aside)
+            elif rel in POLICY_LINES:
+                policy_lines(home, rel, uid, fields, mode, state, warn, on_aside)
+            elif rel == CODEX_POLICY:
+                codex_policy(home, uid, fields, mode, state, warn, on_aside)
             elif mode != 'installed':
                 info, raw = read(home / rel, uid)
                 if raw is None and mode == 'plan':
                     continue
-                text = transform(home / rel, home, raw, fields, mode == 'back',
-                                 lambda field, r=rel: issues.append(f'{r} ({field})'))
+                text = transform(home / rel, home, raw, fields, mode == 'back', warn)
                 if mode != 'plan':
                     if mode == 'forward' and fields and fields != plan[rel]:
                         raise ValueError('agent field changed')

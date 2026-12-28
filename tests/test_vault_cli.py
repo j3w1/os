@@ -29,7 +29,7 @@ class CliTests(unittest.TestCase):
 
     def test_ordinary_default_tree_and_explicit_password_manager_routing(self):
         for args, request in ((['tree'], {'operation': 'vault.tree'}),
-                (['tree', 'example', 'dev', '--json'], {'operation': 'vault.tree', 'domain': 'example', 'environment': 'dev'})):
+                (['tree', api.DOMAINS[0], 'dev', '--json'], {'operation': 'vault.tree', 'domain': api.DOMAINS[0], 'environment': 'dev'})):
             status, out, _, call = self.run_cli(args)
             self.assertEqual(status, 0); self.assertEqual(call.call_args.args[0], request)
             self.assertEqual(json.loads(out)['target'], TARGET)
@@ -52,7 +52,7 @@ class CliTests(unittest.TestCase):
                         self.assertEqual(s.main([verb, *words]), 17)
                         pm.assert_called_once_with(verb, words)
                         ordinary.assert_not_called()
-            for verb, target in (('tree', ['example']), ('set', [TARGET]), ('set', ['fixture', alias])):
+            for verb, target in (('tree', [api.DOMAINS[0]]), ('set', [TARGET]), ('set', ['fixture', alias])):
                 for options in (['--label', alias], ['--label=' + alias], ['--expect-version', alias],
                                 ['--target', alias]):
                     for words in (options + target, target + options):
@@ -92,7 +92,7 @@ class CliTests(unittest.TestCase):
         path = '/unaddressable' + chr(27) + '[2J'
         name = 'EXAMPLE' + chr(10) + chr(0x202e) + 'KEY'
         key = {'key': name, 'path': path, 'addressable': False, 'ops': [], 'target_ref': None}
-        tree = {'schema': api.TREE_SCHEMA, 'complete': True, 'domains': [{'domain': 'example',
+        tree = {'schema': api.TREE_SCHEMA, 'complete': True, 'domains': [{'domain': api.DOMAINS[0],
                 'environments': [{'environment': 'dev', 'folders': [{'path': path, 'keys': 1}], 'keys': [key]}]}]}
         human = self.run_cli(['tree'], result=tree)
         machine = self.run_cli(['tree', '--json'], result=tree)
@@ -188,7 +188,7 @@ class CliTests(unittest.TestCase):
     def test_recovery_list_restore_plan_apply_and_purge(self):
         item = 'v0123456789abcdef'
         for args, request in ((['recover'], {'operation': 'vault.recovery'}),
-                (['recover', 'example', '--json'], {'operation': 'vault.recovery', 'domain': 'example'}),
+                (['recover', api.DOMAINS[0], '--json'], {'operation': 'vault.recovery', 'domain': api.DOMAINS[0]}),
                 (['recover', item], {'operation': 'vault.plan', 'op': 'restore', 'item': item}),
                 (['recover', item, '--acknowledge-unknown', '--expect-version', '2', 'apply'],
                  {'operation': 'vault.restore', 'item': item, 'acknowledge_unknown': True, 'expected_version': 2}),
@@ -211,14 +211,14 @@ class CliTests(unittest.TestCase):
     def test_domain_routes_to_root_setup(self):
         import om_secrets_setup
         with patch.object(s, 'require_host'), patch.object(om_secrets_setup, 'main', return_value=13) as setup:
-            args = ['domain', 'example', '--environments', 'dev,prod', '--writable', 'yes']
+            args = ['domain', api.DOMAINS[0], '--environments', 'dev,prod', '--writable', 'yes']
             self.assertEqual(s.main(args), 13); setup.assert_called_once_with(args)
 
     def test_real_registry_accepts_all_forms(self):
         from omctl import cli as devbox
         for words in (['create', '--target', api.target_ref(TARGET)], ['set', 'fixture', 'FIXTURE'],
                       ['delete', TARGET], ['recover'], ['recover', 'purge', 'v0123456789abcdef'],
-                      ['tree', 'example', 'dev', '--json']):
+                      ['tree', api.DOMAINS[0], 'dev', '--json']):
             with self.subTest(words=words), patch.object(devbox, 'detect_role', return_value='dev'), \
                     patch.object(s, 'require_host'), patch.object(api, 'call', return_value={'code': None, 'complete': True,
                                                                                          'items': [{'id': 'v0123456789abcdef'}]}), \

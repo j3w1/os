@@ -135,7 +135,7 @@ import om_pm_api as api
 import om_password_manager as pm
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UIDS = {'j3w1': 1000, 'om-telegram': 965}
+UIDS = {support.c.OWNER: 1000, 'om-telegram': 965}
 
 
 def _getpwnam(name):
@@ -469,7 +469,7 @@ class Units(unittest.TestCase):
             self.assertIn('\n' + line + '\n', text)
         broker = self.unit('om-secrets-broker.socket')
         self.assertIn('\nListenStream=/run/om-secrets/broker.sock\n', broker)
-        self.assertIn('\nSocketGroup=j3w1\n', broker)
+        self.assertIn(f'\nSocketGroup={support.c.OWNER}\n', broker)
 
 
 if __name__=='__main__':unittest.main()

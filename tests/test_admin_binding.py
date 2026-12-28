@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 
-from test_admin import AdminCase
+from test_admin import AdminCase, OS_REPO
 import om_admin as adm
 import om_admin_capabilities as caps
 import om_admin_credential as cred
@@ -515,7 +515,7 @@ class EffectBindingTests(AdminCase):
     def planned(self, body='first', number=62):
         """A comment admitted and planned exactly as admission plans it, not started yet."""
         cap = caps.get('github.issue.comment')
-        args = {'repo': 'j3w1/os', 'number': number, 'body': body}
+        args = {'repo': OS_REPO, 'number': number, 'body': body}
         plan = self.admin.plan(cap, args)
         op = self.store.create({'capability': cap.id, 'class': cap.cls, 'args': args, 'state': 'requested',
                                 'initiator': {'kind': 'hermes-gateway', 'unit': 'om-hermes.service', 'scope': None},
@@ -722,7 +722,7 @@ class PlanProseTests(AdminCase):
 
     def test_review_a1_f3_a_family_change_refuses_and_a_plan_without_family_binds_its_release_family(self):
         from dataclasses import replace
-        for capability, args in (('github.issue.comment', {'repo': 'j3w1/os', 'number': 62, 'body': 'first'}),
+        for capability, args in (('github.issue.comment', {'repo': OS_REPO, 'number': 62, 'body': 'first'}),
                                  ('github.read', None)):
             with self.subTest(capability):
                 self.set_up()
@@ -806,7 +806,7 @@ class PlanProseTests(AdminCase):
         self.assertEqual(adm.PLAN_PROSE, ('targets', 'effect'))
         self.set_up()
         cap = caps.get('github.issue.comment')
-        plan = self.admin.plan(cap, {'repo': 'j3w1/os', 'number': 62, 'body': 'x'})
+        plan = self.admin.plan(cap, {'repo': OS_REPO, 'number': 62, 'body': 'x'})
         self.assertEqual(set(plan) - {'notice', 'facts', 'body_sha256'},
                          {'capability', 'class', 'family', 'args', 'targets', 'effect', 'locks', 'audience'})
         # Admin.plan records the family of every capability, and every capability's released family is retained for
@@ -949,7 +949,7 @@ PLAN_BOUND = {
 }
 
 
-POLICY_WITH_RETIRED = {'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 4242}, 'routine_repair': []}
+POLICY_WITH_RETIRED = {'schema_version': 1, 'owner': {'login': adm.c.OWNER, 'github_id': 4242}, 'routine_repair': []}
 
 
 if __name__ == '__main__':

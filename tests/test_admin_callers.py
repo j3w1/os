@@ -819,7 +819,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
         # Lead calling capabilities outside its scope under arbitrary/wrong duties never reaches plan() or _start()
         examples = (
             ('admin.stop', {}),
-            ('github.pr.merge', {'repo': 'j3w1/os', 'pr': 1}),
+            ('github.pr.merge', {'repo': f'{adm.c.GITHUB_USER}/os', 'pr': 1}),
             ('git.push', {'project': 'os', 'branch': 'agent/fixture', 'sha': 'a' * 40}),
             ('dev.host.check', {}),
             ('edge.health', {}),
@@ -1026,7 +1026,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
         self.assertNotIn('dev.roles.switch', lead_caps)
 
     def test_label_delete_duty_binds_the_verified_lead_to_its_own_repo(self):
-        args = {'repo': 'j3w1/pod', 'names': ['area:legacy'], 'reason': '#991'}
+        args = {'repo': f'{adm.c.GITHUB_USER}/pod', 'names': ['area:legacy'], 'reason': '#991'}
         request = {'v': 1, 'op': 'operation.request', 'sender': self.sender('lead', 'pod'),
                    'capability': callers.GITHUB_LABEL_DELETE, 'args': args, 'client_ref': 'labels-991-pod',
                    'authority': {'duty': callers.GITHUB_LABEL_DELETE_DUTY}}
@@ -1044,7 +1044,7 @@ class CallerSecurityTests(CallerTests, AdminCase):
             self.assertEqual(op['args'], args)
             self.assertEqual(op['verified_caller']['caller']['target']['project'], 'pod')
             with self.assertRaisesRegex(adm.Refusal, 'standing duty does not authorize'):
-                self.send(dict(request, args=dict(args, repo='j3w1/os')))
+                self.send(dict(request, args=dict(args, repo=f'{adm.c.GITHUB_USER}/os')))
             with self.assertRaisesRegex(adm.Refusal, 'director_scope_refused'):
                 self.send(dict(request, sender=self.sender('director')))
             with self.assertRaisesRegex(adm.Refusal, 'not a verified current role'):
@@ -1269,6 +1269,30 @@ class CliTests(unittest.TestCase):
             self.assertEqual({k: request[k] for k in payload}, payload)
             self.assertNotIn('source', request)
             self.assertNotIn('role', request)
+
+
+class CallerGithubUserScopeTests(unittest.TestCase):
+    def test_project_and_label_duty_scope_strip_only_exact_github_user(self):
+        import om_core as c
+
+        cap = caps.get('github.labels.delete')
+        proof = {
+            'caller': {'role': 'lead', 'target': {'project': 'app'}},
+            'authority': {'duty': callers.GITHUB_LABEL_DELETE_DUTY},
+        }
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertEqual(callers._project(None, cap, {'repo': 'alex-dev/app'}), 'app')
+            self.assertEqual(callers._project(None, cap, {'repo': 'alex/app'}), 'alex/app')
+            self.assertEqual(callers._project(None, cap, {'repo': 'Alex-Dev/app'}), 'Alex-Dev/app')
+            self.assertEqual(callers._project(None, cap, {'repo': 'other/app'}), 'other/app')
+            callers._scope(None, cap, {'repo': 'alex-dev/app', 'names': ['stale']}, proof)
+            for bad_repo in ('alex/app', 'Alex-Dev/app', 'other/app'):
+                with self.subTest(repo=bad_repo), self.assertRaises(Refused):
+                    callers._scope(None, cap, {'repo': bad_repo, 'names': ['stale']}, proof)
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(callers._project(None, cap, {'repo': 'j3w1/app'}), 'app')
+            callers._scope(None, cap, {'repo': 'j3w1/app', 'names': ['stale']}, proof)
 
 
 if __name__ == '__main__':

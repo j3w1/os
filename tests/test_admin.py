@@ -42,12 +42,17 @@ import om_peer
 
 OWNER_TG = '111111111'
 OWNER_ID = 4242
+OWNER_NAME = adm.c._DEPLOY['owner_name']
+OS_REPO = f'{adm.c.GITHUB_USER}/os'
+POD_REPO = f'{adm.c.GITHUB_USER}/pod'
+OTHER_USER = 'someone' if adm.c.OWNER != 'someone' else 'someone-else'
+WRONG_LOGIN = 'mallory' if adm.c.OWNER != 'mallory' else 'mallory-2'
 SERVED_BASE = 900_000_000_000  # the shared relay seam supplied by the sibling worker at integration
 REGISTERED = ['os', 'example.com', 'pod']
 CTX = {'projects': set(REGISTERED), 'policy': {}}
-POLICY = {'owner': {'login': 'j3w1', 'github_id': OWNER_ID}}
+POLICY = {'owner': {'login': adm.c.OWNER, 'github_id': OWNER_ID}}
 FAKE_GH = 'gho_' + 'T' * 36
-FAMILY_OWNER = {'login': 'j3w1', 'github_id': 1000001}
+FAMILY_OWNER = {'login': adm.c.OWNER, 'github_id': 1000001}
 #: What the relay answers for ingress.get: the owner's latest Telegram message (no text, its digest).
 MESSAGE = {'update_id': 900, 'message_id': 77, 'date': 1790000000, 'text_sha256': 'a' * 64, 'reply_to': None}
 
@@ -191,7 +196,7 @@ class AdminCase(unittest.TestCase):
 
     def comment(self, number=62, body='Status: done.', source=None, **extra):
         req = {'v': 3, 'capability': 'github.issue.comment',
-               'args': {'repo': 'j3w1/os', 'number': number, 'body': body},
+               'args': {'repo': OS_REPO, 'number': number, 'body': body},
                'source': source or {'kind': 'telegram'}}
         req.update(extra)
         return self.ask(req)
@@ -232,7 +237,7 @@ class RoleSupersessionTests(AdminCase):
             args = {'project': project}
         record = {'role': role, 'project': project, 'state': 'running', 'terminal': 'term_fixture',
                   'incarnation': incarnation, 'run': 'run_fixture', 'host': 'local',
-                  'worktree': '/home/j3w1/worktrees/' + project + '/' + role,
+                  'worktree': f'{adm.c.HOME}/worktrees/' + project + '/' + role,
                   'route_observation': observed.timestamp(), 'boot_id': 'boot-1', 'orca_invocation': 'test-invocation',
                   'branch': placement(role, project)['branch'], 'orca_runtime': 'test-runtime',
                   'effective_route': {'agent': 'claude', 'model': 'fixture', 'effort': 'high'},
@@ -584,7 +589,7 @@ class CapabilityTableTests(unittest.TestCase):
             caps.get('github.repo.delete')
         self.assertEqual(e.exception.code, 'unknown_capability')
         with self.assertRaises(caps.Invalid) as e:
-            caps.get('github.issue.comment').validate({'repo': 'j3w1/os', 'number': 1, 'body': 'x',
+            caps.get('github.issue.comment').validate({'repo': OS_REPO, 'number': 1, 'body': 'x',
                                                        'labels': ['type:bug']}, CTX)
         self.assertEqual(e.exception.code, 'unknown_key')
         for retired in ('admin.objective.open', 'admin.exceptional.request', 'exceptional.run', 'admin.mode.stricter'):
@@ -611,11 +616,11 @@ class CapabilityTableTests(unittest.TestCase):
         for body in ('see ghp_' + 'a' * 36, 'Authorization: Bearer ' + 'x' * 30, 'evil‮txt.exe', 'a\x00b'):
             with self.subTest(body[:12]):
                 with self.assertRaises(caps.Invalid):
-                    cap.validate({'repo': 'j3w1/os', 'number': 1, 'body': body}, CTX)
+                    cap.validate({'repo': OS_REPO, 'number': 1, 'body': body}, CTX)
 
     def test_a_merge_over_failed_checks_and_a_workflow_push_state_their_consequence(self):
         merge = caps.get('github.pr.merge')
-        pr = {'repo': 'j3w1/os', 'number': 1, 'expected_head_sha': 'a' * 40, 'method': 'squash'}
+        pr = {'repo': OS_REPO, 'number': 1, 'expected_head_sha': 'a' * 40, 'method': 'squash'}
         merge.validate(dict(pr, override_failed_checks=True, consequence='Merges with the docs check red.'), CTX)
         with self.assertRaises(caps.Invalid):
             merge.validate(dict(pr, override_failed_checks=True), CTX)
@@ -839,7 +844,7 @@ class RetiredCapabilityTests(AdminCase):
         self.assertEqual(self.store.read(broken['id']), broken)
         unknown = self.stored('dev.quota.continue')
         self.store.update(unknown['id'], lambda o: o.update(args=args, quota_result={'outcome': 'unknown'}))
-        out = self.admin.resolve(unknown['id'], 'failed', owner, 'checked by j3w1 over SSH')
+        out = self.admin.resolve(unknown['id'], 'failed', owner, f'checked by {OWNER_NAME} over SSH')
         self.assertEqual((out['outcome'], out['role_restored'], out['class']), ('failed', False, 'ordinary_unknown'))
         self.assertEqual(self.store.read(unknown['id'])['settlement']['kind'], 'resolution')
         self.assertEqual(self.launches(), [])
@@ -1064,13 +1069,13 @@ class PolicyTests(unittest.TestCase):
     KEY = 'ssh-ed25519 ' + __import__('base64').b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(32))).decode()
 
     def test_edge_is_an_exact_shape_and_retired_ret_is_refused(self):
-        ok = adm.validate_policy({'edge': {'address': '198.51.100.48', 'host_key': self.KEY, 'user': 'j3w1'}},
+        ok = adm.validate_policy({'edge': {'address': '198.51.100.48', 'host_key': self.KEY, 'user': adm.c.OWNER}},
                                  {'project.example.com'})
         self.assertEqual(ok['edge']['address'], '198.51.100.48')
-        for bad in ({'edge': {'address': 'ce-edge', 'host_key': self.KEY, 'user': 'j3w1'}},
-                    {'edge': {'address': '198.51.100.48', 'host_key': 'ssh-rsa AAAA', 'user': 'j3w1'}},
-                    {'edge': {'address': '198.51.100.48', 'host_key': 'ssh-ed25519 ' + 'A' * 68, 'user': 'j3w1'}},
-                    {'edge': {'address': '198.51.100.48', 'host_key': self.KEY, 'user': 'j3w1', 'port': 22}},
+        for bad in ({'edge': {'address': 'ce-edge', 'host_key': self.KEY, 'user': adm.c.OWNER}},
+                    {'edge': {'address': '198.51.100.48', 'host_key': 'ssh-rsa AAAA', 'user': adm.c.OWNER}},
+                    {'edge': {'address': '198.51.100.48', 'host_key': 'ssh-ed25519 ' + 'A' * 68, 'user': adm.c.OWNER}},
+                    {'edge': {'address': '198.51.100.48', 'host_key': self.KEY, 'user': adm.c.OWNER, 'port': 22}},
                     {'ret': {'checkout': 'project.example.com', 'commit': 'a' * 40}},
                     {'surprise': 1}):
             with self.subTest(bad), self.assertRaises(adm.Refusal):
@@ -1079,9 +1084,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_the_owner_is_the_kits_owner_by_login_and_numeric_id(self):
         self.assertEqual(adm.validate_policy(POLICY, set())['owner'], POLICY['owner'])
-        for bad in ({'login': 'someone', 'github_id': OWNER_ID}, {'login': 'j3w1', 'github_id': '4242'},
-                    {'login': 'j3w1', 'github_id': 0}, {'login': 'j3w1'},
-                    {'login': 'j3w1', 'github_id': OWNER_ID, 'telegram': 1}):
+        for bad in ({'login': OTHER_USER, 'github_id': OWNER_ID}, {'login': adm.c.OWNER, 'github_id': '4242'},
+                    {'login': adm.c.OWNER, 'github_id': 0}, {'login': adm.c.OWNER},
+                    {'login': adm.c.OWNER, 'github_id': OWNER_ID, 'telegram': 1}):
             with self.subTest(bad), self.assertRaises(adm.Refusal):
                 adm.validate_policy({'owner': bad}, set())
 
@@ -1097,8 +1102,8 @@ class PolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             path = pathlib.Path(t) / 'admin.json'
             retired = {'routine_repair': ['dev.unit.start'], 'objective_projects': ['os'],
-                       'card_ttl_minutes': 30, 'envelope_max_hours': 4, 'repos': ['j3w1/other'],
-                       'extra_repos': ['j3w1/other'], 'ret': {'checkout': 'project.example.com', 'commit': 'a' * 40}}
+                       'card_ttl_minutes': 30, 'envelope_max_hours': 4, 'repos': [f'{adm.c.GITHUB_USER}/other'],
+                       'extra_repos': [f'{adm.c.GITHUB_USER}/other'], 'ret': {'checkout': 'project.example.com', 'commit': 'a' * 40}}
             self.assertEqual(set(retired), set(adm.RETIRED_POLICY_KEYS))
             for key, value in retired.items():
                 path.write_text(json.dumps(dict(POLICY, schema_version=1, **{key: value})))
@@ -1373,7 +1378,7 @@ class AdmissionTests(AdminCase):
             self.comment(number=63, source={'kind': 'telegram', 'update_id': 12345})
         self.assertEqual(e.exception.code, 'source')
         for bad in ({'kind': 'telegram', 'update_id': '900'}, {'kind': 'telegram', 'update_id': -1},
-                    {'kind': 'telegram', 'text': 'j3w1 said so'}, {'kind': 'email'}, 'telegram'):
+                    {'kind': 'telegram', 'text': f'{OWNER_NAME} said so'}, {'kind': 'email'}, 'telegram'):
             with self.subTest(bad), self.assertRaises((adm.Refusal, ValueError)):
                 self.comment(number=64, source=bad)
 
@@ -1427,7 +1432,7 @@ class AdmissionTests(AdminCase):
         self.set_up()
         with self.assertRaises(adm.Refusal) as e:
             self.ask({'v': 3, 'capability': 'github.issue.comment',
-                      'args': {'repo': 'j3w1/os', 'number': 1, 'body': 'x'}})
+                      'args': {'repo': OS_REPO, 'number': 1, 'body': 'x'}})
         self.assertEqual(e.exception.code, 'source')
         self.relay.messages.clear()                 # the owner wrote nothing in the last hour
         with self.assertRaises(adm.Refusal) as e:
@@ -1465,18 +1470,18 @@ class AdmissionTests(AdminCase):
 
     def test_github_content_is_an_instruction_only_when_github_attributes_it_to_the_owners_id(self):
         self.set_up()
-        source = {'kind': 'github', 'repo': 'j3w1/os', 'object': 'issue_comment', 'id': 7,
+        source = {'kind': 'github', 'repo': OS_REPO, 'object': 'issue_comment', 'id': 7,
                   'content_sha256': 'b' * 64, 'updated_at': '2026-10-05T10:00:00Z'}
-        native = {'owner': True, 'receipt': False, 'author_login': 'j3w1', 'author_id': OWNER_ID,
+        native = {'owner': True, 'receipt': False, 'author_login': adm.c.OWNER, 'author_id': OWNER_ID,
                   'updated_at': '2026-10-05T10:00:00Z', 'content_sha256': 'b' * 64}
         with patch.object(self.admin, 'attribution', return_value=native) as asked:
             reply = self.comment(source=source)
-        self.assertEqual(asked.call_args.args[0], {'repo': 'j3w1/os', 'object': 'issue_comment', 'id': 7})
+        self.assertEqual(asked.call_args.args[0], {'repo': OS_REPO, 'object': 'issue_comment', 'id': 7})
         recorded = self.store.read(reply['op']['id'])['source']
         self.assertEqual((recorded['kind'], recorded['account_id'], recorded['content_sha256']),
                          ('github', OWNER_ID, 'b' * 64))
         self.assertNotIn('body_sha256', recorded)
-        cases = {'source_not_owner': dict(native, owner=False, author_login='j3w1-bot', author_id=99),
+        cases = {'source_not_owner': dict(native, owner=False, author_login=f'{adm.c.OWNER}-bot', author_id=99),
                  'source_receipt': dict(native, receipt=True),
                  'source_changed': dict(native, content_sha256='c' * 64, updated_at='2026-10-05T11:00:00Z'),
                  # Review (security m1): an old owner comment is not acted on again by a later or scheduled turn.
@@ -1501,20 +1506,20 @@ class AdmissionTests(AdminCase):
         import om_admin_fam_github as gh
         self.set_up()
         issue = {'number': 62, 'id': 3_000_000_001, 'title': 'Tidy the footer', 'body': 'Please tidy the footer.',
-                 'user': {'login': 'j3w1', 'id': OWNER_ID}, 'updated_at': '2026-10-05T10:00:00Z'}
-        read = gh.attribution_of(issue, OWNER_ID, 'j3w1')
-        source = {'kind': 'github', 'repo': 'j3w1/os', 'object': 'issue', 'number': 62,
+                 'user': {'login': adm.c.OWNER, 'id': OWNER_ID}, 'updated_at': '2026-10-05T10:00:00Z'}
+        read = gh.attribution_of(issue, OWNER_ID, adm.c.OWNER)
+        source = {'kind': 'github', 'repo': OS_REPO, 'object': 'issue', 'number': 62,
                   'content_sha256': read['content_sha256'], 'updated_at': read['updated_at']}
-        commented = gh.attribution_of(dict(issue, updated_at='2026-10-05T12:00:00Z', comments=1), OWNER_ID, 'j3w1')
+        commented = gh.attribution_of(dict(issue, updated_at='2026-10-05T12:00:00Z', comments=1), OWNER_ID, adm.c.OWNER)
         commented['author_id'] = OWNER_ID
         with patch.object(self.admin, 'attribution', return_value=commented) as asked:
             reply = self.comment(source=source)
-        self.assertEqual(asked.call_args.args[0], {'repo': 'j3w1/os', 'object': 'issue', 'number': 62})
+        self.assertEqual(asked.call_args.args[0], {'repo': OS_REPO, 'object': 'issue', 'number': 62})
         recorded = self.store.read(reply['op']['id'])['source']
         self.assertEqual((recorded['object'], recorded['number'], recorded['id']), ('issue', 62, None))
         self.assertEqual(recorded['updated_at'], '2026-10-05T12:00:00Z')
         for edit in ({'body': 'Please delete the footer.'}, {'title': 'Delete the footer'}):
-            changed = gh.attribution_of(dict(issue, updated_at='2026-10-05T13:00:00Z', **edit), OWNER_ID, 'j3w1')
+            changed = gh.attribution_of(dict(issue, updated_at='2026-10-05T13:00:00Z', **edit), OWNER_ID, adm.c.OWNER)
             with self.subTest(edit), patch.object(self.admin, 'attribution', return_value=changed):
                 with self.assertRaises(adm.Refusal) as e:
                     self.comment(number=63, source=source)
@@ -1523,7 +1528,7 @@ class AdmissionTests(AdminCase):
 
     def test_attribution_is_githubs_own_answer_read_by_an_observation_step(self):
         self.set_up()
-        args = {'repo': 'j3w1/os', 'object': 'issue_comment', 'id': 7}
+        args = {'repo': OS_REPO, 'object': 'issue_comment', 'id': 7}
         with patch.object(self.admin, 'result', return_value={'ok': True, 'native': {'owner': True, 'author_id': OWNER_ID}}):
             self.assertEqual(self.admin.attribution(args), {'owner': True, 'author_id': OWNER_ID})
         launch = self.launches()[-1]
@@ -1553,18 +1558,18 @@ class AdmissionTests(AdminCase):
         self.assertEqual(self.store.read(reply['op']['id'])['source'], {'kind': 'monitor', 'by': 'monitor'})
         with self.assertRaises(adm.Refusal) as e:
             self.admin.request({'v': 3, 'capability': 'github.issue.comment',
-                                'args': {'repo': 'j3w1/pod', 'number': 3, 'body': 'x'}}, monitor)
+                                'args': {'repo': POD_REPO, 'number': 3, 'body': 'x'}}, monitor)
         self.assertEqual(e.exception.code, 'peer')
         with self.assertRaises(adm.Refusal) as e:
             self.admin.request({'v': 3, 'capability': 'github.issue.comment', 'source': {'kind': 'telegram'},
-                                'args': {'repo': 'j3w1/pod', 'number': 3, 'body': 'x'}}, self.hermes('hermes-investigation'))
+                                'args': {'repo': POD_REPO, 'number': 3, 'body': 'x'}}, self.hermes('hermes-investigation'))
         self.assertEqual(e.exception.code, 'concierge_only')
 
     def test_unknown_inputs_capabilities_and_versions_are_refused_before_anything_is_recorded(self):
         self.set_up()
         for req in ({'v': 2, 'capability': 'github.identity', 'args': {}},
                     {'v': 3, 'capability': 'github.repo.delete', 'args': {}},
-                    {'v': 3, 'capability': 'github.issue.comment', 'args': {'repo': 'j3w1/os', 'number': 1,
+                    {'v': 3, 'capability': 'github.issue.comment', 'args': {'repo': OS_REPO, 'number': 1,
                                                                             'body': 'x', 'route': '/hooks'}},
                     {'v': 3, 'capability': 'github.issue.comment', 'args': {}, 'approved': True},
                     {'v': 3, 'capability': 'github.identity', 'args': {}, 'objective': 'obj-1'}):
@@ -1637,7 +1642,7 @@ class AdmissionTests(AdminCase):
         self.set_up()
         with self.assertRaises(adm.Refusal) as e:
             self.ask({'v': 3, 'capability': 'owner.exec', 'source': {'kind': 'telegram'},
-                      'args': {'script': 'rm -rf /home/j3w1/old-builds', 'as': 'owner'}})
+                      'args': {'script': f'rm -rf {adm.c.HOME}/old-builds', 'as': 'owner'}})
         self.assertEqual(e.exception.code, 'consequence')
         self.assertEqual(self.store.list(), [])
 
@@ -1667,7 +1672,7 @@ class AdmissionTests(AdminCase):
         # Other inputs under the same name are still a conflict.
         self.set_up()
         req = {'v': 3, 'capability': 'github.issue.comment', 'source': {'kind': 'telegram'}, 'client_ref': 'status-62',
-               'args': {'repo': 'j3w1/os', 'number': 62, 'body': 'Status: done.'}}
+               'args': {'repo': OS_REPO, 'number': 62, 'body': 'Status: done.'}}
         first = self.ask(req)
         self.assertEqual(first['op']['source'], {'kind': 'telegram', 'update_id': 900})
         self.relay.messages.append(dict(self.relay.messages[0], update_id=905, message_id=55, date=1790000500))
@@ -1776,7 +1781,7 @@ class AdmissionTests(AdminCase):
         made = self.comment(number=80)['op']['id']
         self.finish(made, 'succeeded')
         req = {'v': 3, 'capability': 'github.issue.comment',
-               'args': {'repo': 'j3w1/os', 'number': 81, 'body': 'x'}}
+               'args': {'repo': OS_REPO, 'number': 81, 'body': 'x'}}
         one = self.admin.request(req, owner)['op']['id']
         self.finish(one, 'succeeded')
         self.assertNotEqual(self.admin.request(req, owner)['op']['id'], one)
@@ -1785,7 +1790,7 @@ class AdmissionTests(AdminCase):
         self.set_up()
         owner = {'kind': 'owner', 'peer': 'owner', 'session': 'session-7.scope'}
         req = {'v': 3, 'capability': 'github.issue.comment', 'client_ref': 'post-status',
-               'args': {'repo': 'j3w1/os', 'number': 82, 'body': 'x'}}
+               'args': {'repo': OS_REPO, 'number': 82, 'body': 'x'}}
         first = self.admin.request(req, owner)['op']['id']
         self.finish(first, 'failed')
         retry = self.admin.request(req, owner)['op']['id']
@@ -2977,7 +2982,7 @@ class ConcurrentAdmissionTests(AdminCase):
 
     def request(self, suffix=''):
         return support.named({'v': 3, 'capability': 'github.issue.comment', 'source': {'kind': 'telegram'},
-                              'args': {'repo': 'j3w1/os', 'number': 62, 'body': 'Synthetic ' + suffix}})
+                              'args': {'repo': OS_REPO, 'number': 62, 'body': 'Synthetic ' + suffix}})
 
     def planned(self, suffix):
         """A comment planned as admission plans it, not reserved or started yet."""
@@ -3342,11 +3347,11 @@ class StopAndResumeTests(AdminCase):
         # GitHub content cannot be dated to after the stop (an old issue edited by anyone moves nothing).
         self.set_up()
         self.stop_at()
-        native = {'owner': True, 'receipt': False, 'author_login': 'j3w1', 'author_id': OWNER_ID,
+        native = {'owner': True, 'receipt': False, 'author_login': adm.c.OWNER, 'author_id': OWNER_ID,
                   'updated_at': '2026-10-05T12:30:00Z', 'content_sha256': 'b' * 64}
         with patch.object(self.admin, 'attribution', return_value=native):
             with self.assertRaises(adm.Refusal) as e:
-                self.resume({'kind': 'github', 'repo': 'j3w1/os', 'object': 'issue_comment', 'id': 7,
+                self.resume({'kind': 'github', 'repo': OS_REPO, 'object': 'issue_comment', 'id': 7,
                              'content_sha256': 'b' * 64})
         self.assertEqual(e.exception.code, 'source')
         self.assertEqual(self.store.state()['mode'], 'stopped')
@@ -3646,7 +3651,7 @@ class PreReservationRefusalTests(AdminCase):
                        work={'receipts': {'k': {'op': 'op-0123456789ab'}}})
         for number, (name, value) in enumerate(markers.items(), start=60):
             with self.subTest(name):
-                args = {'repo': 'j3w1/os', 'number': number, 'body': 'b'}
+                args = {'repo': OS_REPO, 'number': number, 'body': 'b'}
                 plan = self.admin.plan(cap, args)
                 op = self.store.create({'capability': cap.id, 'class': cap.cls, 'args': args, 'state': 'requested',
                                         'initiator': self.hermes(), 'steps': [], 'plan': plan,
@@ -3754,14 +3759,14 @@ def ed25519_key():
     return text.encode(), fp
 
 
-HOSTS = ('github.com:\n    users:\n        j3w1:\n            oauth_token: ' + FAKE_GH + '\n    git_protocol: https\n'
-         '    oauth_token: ' + FAKE_GH + '\n    user: j3w1\n').encode()
+HOSTS = (f'github.com:\n    users:\n        {adm.c.OWNER}:\n            oauth_token: ' + FAKE_GH + '\n    git_protocol: https\n'
+         '    oauth_token: ' + FAKE_GH + f'\n    user: {adm.c.OWNER}\n').encode()
 
 
 class CredentialTests(AdminCase):
     def test_the_gh_login_parses_only_in_its_one_known_shape(self):
         self.assertEqual(cred.gh_token(HOSTS), FAKE_GH.encode())
-        for bad in (HOSTS.replace(b'user: j3w1', b'user: someone'),
+        for bad in (HOSTS.replace(f'user: {adm.c.OWNER}'.encode(), f'user: {OTHER_USER}'.encode()),
                     HOSTS + b'gitlab.com:\n    oauth_token: x\n',
                     HOSTS.replace(b'            oauth_token: ' + FAKE_GH.encode(), b'            oauth_token: gho_other' + b'1' * 32),
                     HOSTS.replace(FAKE_GH.encode(), b'keyring-stored'),
@@ -3781,7 +3786,8 @@ class CredentialTests(AdminCase):
     def test_placements_are_read_without_following_links_and_only_when_private(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            home = root / 'home/j3w1/.config/gh'
+            owner_home = pathlib.Path('/home') / adm.c.OWNER
+            home = root / 'home' / adm.c.OWNER / '.config/gh'
             home.mkdir(parents=True)
             target = home / 'hosts.yml'
             target.write_bytes(HOSTS)
@@ -3795,21 +3801,21 @@ class CredentialTests(AdminCase):
                 return real_open(path, flags, *a, dir_fd=dir_fd, **k)
             uid = os.getuid()
             with patch('os.open', side_effect=rooted):
-                self.assertEqual(cred.open_owned(pathlib.Path('/home/j3w1/.config/gh/hosts.yml'), uid), HOSTS)
+                self.assertEqual(cred.open_owned(owner_home / '.config/gh/hosts.yml', uid), HOSTS)
                 os.chmod(target, 0o640)
                 with self.assertRaises(cred.Refused):
-                    cred.open_owned(pathlib.Path('/home/j3w1/.config/gh/hosts.yml'), uid)
+                    cred.open_owned(owner_home / '.config/gh/hosts.yml', uid)
                 os.chmod(target, 0o600)
                 with self.assertRaises(cred.Refused):
-                    cred.open_owned(pathlib.Path('/home/j3w1/.config/gh/hosts.yml'), uid + 1)
+                    cred.open_owned(owner_home / '.config/gh/hosts.yml', uid + 1)
                 (home / 'link.yml').symlink_to(target)
                 with self.assertRaises(OSError):
-                    cred.open_owned(pathlib.Path('/home/j3w1/.config/gh/link.yml'), uid)
-                os.rename(home, root / 'home/j3w1/.config/real')
-                (root / 'home/j3w1/.config/gh').symlink_to(root / 'home/j3w1/.config/real')
+                    cred.open_owned(owner_home / '.config/gh/link.yml', uid)
+                os.rename(home, home.with_name('real'))
+                home.symlink_to(home.with_name('real'))
                 with self.assertRaises(OSError):
-                    cred.open_owned(pathlib.Path('/home/j3w1/.config/gh/hosts.yml'), uid)
-            for outside in ('/etc/passwd', '/home/other/x', '/home/j3w1/../../etc/shadow'):
+                    cred.open_owned(owner_home / '.config/gh/hosts.yml', uid)
+            for outside in ('/etc/passwd', ('/home/other/x' if adm.c.OWNER != 'other' else '/home/another/x'), f'{owner_home}/../../etc/shadow'):
                 with self.assertRaises(cred.Refused):
                     cred.open_owned(pathlib.Path(outside), uid)
 
@@ -3825,8 +3831,8 @@ class CredentialTests(AdminCase):
         return op['id'], unit
 
     def catalog(self, consumers=('admin-executor',)):
-        return {'native_placements': {'github-native': {'kind': 'gh-hosts', 'path': '/home/j3w1/.config/gh/hosts.yml',
-                                                         'class': 'NATIVE_NONEXPORTABLE', 'owner': 'j3w1',
+        return {'native_placements': {'github-native': {'kind': 'gh-hosts', 'path': f'{adm.c.HOME}/.config/gh/hosts.yml',
+                                                         'class': 'NATIVE_NONEXPORTABLE', 'owner': adm.c.OWNER,
                                                          'consumers': list(consumers)}}}
 
     def deliver(self, unit, name, catalog=None, admit=None):
@@ -3841,7 +3847,7 @@ class CredentialTests(AdminCase):
         op_id, unit = self.start_step()
         step = json.loads(self.deliver(unit, 'step'))
         self.assertEqual((step['op'], step['capability'], step['owner'], step['owner_id']),
-                         (op_id, 'github.identity', 'j3w1', OWNER_ID))
+                         (op_id, 'github.identity', adm.c.OWNER, OWNER_ID))
         self.assertEqual(self.deliver(unit, 'github-native'), FAKE_GH.encode())
         with self.assertRaises(cred.Refused):
             self.deliver(unit, 'github-native')
@@ -3944,23 +3950,23 @@ class ExecutorTests(unittest.TestCase):
         return open_, seen
 
     def test_every_github_step_proves_it_acts_as_the_owner_first(self):
-        open_, seen = self.github({('GET', '/user'): (200, {'login': 'mallory'}, {})})
+        open_, seen = self.github({('GET', '/user'): (200, {'login': WRONG_LOGIN}, {})})
         with self.assertRaises(ex.StepError) as e:
-            ex.run_step({'capability': 'github.read', 'owner': 'j3w1', 'op': 'op-0123456789ab',
-                         'args': {'repo': 'j3w1/os', 'kind': 'repo'}}, lambda name: FAKE_GH.encode(), open_)
+            ex.run_step({'capability': 'github.read', 'owner': adm.c.OWNER, 'op': 'op-0123456789ab',
+                         'args': {'repo': OS_REPO, 'kind': 'repo'}}, lambda name: FAKE_GH.encode(), open_)
         self.assertEqual(e.exception.code, 'identity')
         self.assertEqual(len(seen), 1)
 
     def test_a_comment_carries_the_operation_marker_and_returns_the_native_id(self):
-        open_, seen = self.github({('GET', '/user'): (200, {'login': 'j3w1'}, {'X-OAuth-Scopes': 'repo, workflow'}),
-                                   ('GET', '/repos/j3w1/os'): (200, {'visibility': 'private'}, {}),
-                                   ('POST', '/repos/j3w1/os/issues/62/comments'):
-                                       (201, {'id': 77, 'html_url': 'https://github.com/j3w1/os/issues/62#c77'}, {})})
-        out = ex.run_step({'capability': 'github.issue.comment', 'owner': 'j3w1', 'op': 'op-0123456789ab',
-                           'args': {'repo': 'j3w1/os', 'number': 62, 'body': 'Done.'}},
+        open_, seen = self.github({('GET', '/user'): (200, {'login': adm.c.OWNER}, {'X-OAuth-Scopes': 'repo, workflow'}),
+                                   ('GET', f'/repos/{OS_REPO}'): (200, {'visibility': 'private'}, {}),
+                                   ('POST', f'/repos/{OS_REPO}/issues/62/comments'):
+                                       (201, {'id': 77, 'html_url': f'https://github.com/{OS_REPO}/issues/62#c77'}, {})})
+        out = ex.run_step({'capability': 'github.issue.comment', 'owner': adm.c.OWNER, 'op': 'op-0123456789ab',
+                           'args': {'repo': OS_REPO, 'number': 62, 'body': 'Done.'}},
                           lambda name: FAKE_GH.encode(), open_)
         self.assertEqual(out['native']['comment_id'], 77)
-        self.assertEqual(seen[1][:2], ('GET', 'https://api.github.com/repos/j3w1/os'))
+        self.assertEqual(seen[1][:2], ('GET', f'https://api.github.com/repos/{OS_REPO}'))
         body = json.loads(seen[2][2])['body']
         self.assertTrue(body.endswith('<!-- om-op:op-0123456789ab -->'))
         self.assertNotIn(FAKE_GH, json.dumps(out))
@@ -3990,7 +3996,7 @@ class ExecutorTests(unittest.TestCase):
     def test_main_writes_a_result_without_credentials_or_tracebacks(self):
         with tempfile.TemporaryDirectory() as creds, tempfile.TemporaryDirectory() as state:
             pathlib.Path(creds, 'step').write_text(json.dumps({'op': 'op-0123456789ab', 'n': 1, 'capability': 'github.identity',
-                                                               'args': {}, 'plan_digest': 'sha256:x', 'owner': 'j3w1'}))
+                                                               'args': {}, 'plan_digest': 'sha256:x', 'owner': adm.c.OWNER}))
             pathlib.Path(creds, 'github-native').write_text(FAKE_GH)
             with patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': creds, 'STATE_DIRECTORY': state}), \
                     patch.object(ex, 'trusted_path'), patch.object(ex, 'gh', side_effect=RuntimeError(FAKE_GH)), \
@@ -4063,7 +4069,7 @@ class ReadbackRemoteTests(AdminCase):
     def unknown_comment(self):
         self.set_up()
         op = self.store.create({'capability': 'github.issue.comment', 'class': 'M', 'state': 'requested',
-                                'args': {'repo': 'j3w1/os', 'number': 62, 'body': 'Done.'}, 'steps': [],
+                                'args': {'repo': OS_REPO, 'number': 62, 'body': 'Done.'}, 'steps': [],
                                 'plan': {}, 'plan_digest': 'sha256:x', 'epoch': self.store.state()['epoch']})
         for s in ('planned', 'starting', 'running', 'unknown'):
             self.store.update(op['id'], lambda o, s=s: o.update(state=s))
@@ -4082,7 +4088,7 @@ class ReadbackRemoteTests(AdminCase):
             unit = next(a.split('=', 1)[1] for a in argv if a.startswith('--unit='))
             n = int(unit.rsplit('-', 1)[1])
             catalog = {'native_placements': {'github-native': {'kind': 'gh-hosts', 'class': 'NATIVE_NONEXPORTABLE',
-                                                               'path': '/home/j3w1/.config/gh/hosts.yml',
+                                                               'path': f'{adm.c.HOME}/.config/gh/hosts.yml',
                                                                'admitted_capabilities': ['github.issue.comment']}}}
             import om_secrets
             with patch.object(om_secrets, 'admit', side_effect=lambda cat, cap, cr: cat['native_placements'][cr]), \
@@ -4096,8 +4102,8 @@ class ReadbackRemoteTests(AdminCase):
             def open_(req, timeout=None):
                 path = req.full_url.split('https://api.github.com', 1)[1]
                 if path == '/user':
-                    return FakeResponse(200, {'login': 'j3w1'}, {})
-                if path.startswith('/repos/j3w1/os/issues/62/comments?'):
+                    return FakeResponse(200, {'login': adm.c.OWNER}, {})
+                if path.startswith(f'/repos/{OS_REPO}/issues/62/comments?'):
                     return FakeResponse(200, comments, {})
                 raise AssertionError('unexpected route ' + path)
             out = {'ok': True, **ex.run_step(step, lambda name: token, open_)}
@@ -4111,7 +4117,7 @@ class ReadbackRemoteTests(AdminCase):
 
     def test_a_native_answer_settles_an_unknown_effect_and_no_answer_leaves_it_unknown(self):
         op = self.unknown_comment()
-        mine = {'id': 9, 'user': {'login': 'j3w1'}, 'body': 'Done.\n\n<!-- om-op:' + op['id'] + ' -->'}
+        mine = {'id': 9, 'user': {'login': adm.c.OWNER}, 'body': 'Done.\n\n<!-- om-op:' + op['id'] + ' -->'}
         reply, ran = self.run_readback(op, [mine])
         self.assertEqual(reply['readback'], 'ran')
         self.assertEqual(ran[0]['kind'], 'readback')
@@ -4186,7 +4192,7 @@ class UncertainEffectTests(AdminCase):
                 if 'project' in args:
                     args['project'] = 'os'
                 if 'repo' in args:
-                    args['repo'] = 'j3w1/os'
+                    args['repo'] = OS_REPO
                 request = support.named({'v': 3, 'capability': name, 'args': args, 'source': {'kind': 'telegram'}})
                 op = self.store.read(self.admin.request(request, self.integration())['op']['id'])
                 self.assertEqual((op['state'], len(op['steps'])), ('running', 1))      # started at once, no approval
@@ -4250,7 +4256,7 @@ class UncertainEffectTests(AdminCase):
             raise urllib.error.URLError('synthetic lost response')
 
         with self.assertRaises(ex.StepError):
-            ex.gh(b'synthetic', 'POST', '/repos/j3w1/example/issues', {}, open_=transport)
+            ex.gh(b'synthetic', 'POST', f'/repos/{adm.c.GITHUB_USER}/example/issues', {}, open_=transport)
         self.assertTrue(intent['dispatched'])
 
     def test_preview_close_marks_only_after_validation_and_before_ssh_write(self):
@@ -4359,7 +4365,7 @@ class LauncherTests(AdminCase):
 
     def test_settle_records_what_the_executor_reported_and_unknown_when_it_reported_nothing(self):
         # Class O (github.identity): true success/definite failure/cancel stay intact; uncertainty settles failed.
-        self.assertEqual(self.settled({'ok': True, 'verdict': 'acting as j3w1'})['state'], 'succeeded')
+        self.assertEqual(self.settled({'ok': True, 'verdict': f'acting as {adm.c.OWNER}'})['state'], 'succeeded')
         self.assertEqual(self.settled({'ok': False, 'verdict': 'refused', 'outcome': 'not-dispatched'})['state'], 'failed')
         signal_probe = self.settled(None, service_result='signal')
         self.assertEqual((signal_probe['state'], signal_probe['verdict'], signal_probe['steps'][-1]['state']),
@@ -4388,7 +4394,7 @@ class LauncherTests(AdminCase):
                     self.assertEqual(out['verdict'], expected)
                     self.assertEqual(out['steps'][-1]['state'], 'failed')
         # Effectful operations under identical ambiguity remain unknown and keep their locks and readback contract.
-        locks = {'locks': ['github:j3w1/os']}
+        locks = {'locks': [f'github:{OS_REPO}']}
         for result, svc in ((None, 'timeout'),
                             ({'ok': False, 'outcome': 'unknown', 'verdict': 'transport error'}, 'exit-code')):
             with self.subTest(effectful='github.issue.comment', svc=svc, has_result=result is not None):
@@ -5720,7 +5726,7 @@ class LauncherTests(AdminCase):
 
     def test_reconcile_never_assumes_success(self):
         self.set_up()
-        locks = {'locks': ['github:j3w1/os']}
+        locks = {'locks': [f'github:{OS_REPO}']}
         running = self.store.create({'capability': 'github.issue.comment', 'state': 'requested', 'plan': locks,
                                      'steps': [{'n': 1, 'unit': adm.GOVX + 'aaaaaaaaaaaa-1.service', 'state': 'running'}]})
         for s in ('planned', 'starting', 'running'):
@@ -5940,7 +5946,7 @@ class LauncherTests(AdminCase):
 
         # a1.7: github label delete Refusal preserves refusal message in failure while keeping summary verdict.
         op_lbl = self.store.create({'capability': 'github.labels.delete', 'state': 'running',
-                                    'args': {'repo': 'j3w1/os', 'labels': ['old']},
+                                    'args': {'repo': OS_REPO, 'labels': ['old']},
                                     'steps': [{'n': 1, 'kind': 'label_snapshot', 'state': 'succeeded'}]})
         with patch.object(self.admin, 'launch_step', return_value={'op': self.admin.view(op_lbl), 'run': 'ok'}):
             fam_github.launch_labels_delete(self.admin, op_lbl, caps.get('github.labels.delete'))
@@ -6153,13 +6159,13 @@ class BrokerFrontTests(AdminCase):
 
     def test_a_credentialed_read_is_launched_not_run_in_the_broker(self):
         self.set_up()
-        with patch.object(self.admin, 'result', return_value={'ok': True, 'data': {'login': 'j3w1'}}):
+        with patch.object(self.admin, 'result', return_value={'ok': True, 'data': {'login': adm.c.OWNER}}):
             admitted = self.ask({'v': 3, 'capability': 'github.identity', 'args': {}})
             reply = {'result': self.hb.run_admitted(self.admin, 'github.identity', {}, self.who, admitted)}
         launched = [a for a in self.runner.argvs if a and a[0] == 'systemd-run']
         self.assertEqual(len(launched), 1)
         self.assertIn('--wait', launched[0])
-        self.assertEqual(reply['result']['result']['data']['login'], 'j3w1')
+        self.assertEqual(reply['result']['result']['data']['login'], adm.c.OWNER)
 
     def test_legacy_tools_refuse_even_from_a_stopped_open_chat(self):
         self.set_up('stopped')
@@ -6376,7 +6382,7 @@ class ContextAndInstallTests(unittest.TestCase):
     def test_security_names_the_owner_request_socket_and_its_same_uid_limit(self):
         text = (support.ROOT / 'docs/secure/SECURITY.md').read_text().split('**Who may connect.**', 1)[1]
         text = text.split('**What runs, and the notice first.**', 1)[0]
-        for fact in ('/run/om-admin/owner-requests.sock', '0660 root:j3w1', 'om-owner-requests@.service',
+        for fact in ('/run/om-admin/owner-requests.sock', '0660 root:<linux_user>', 'om-owner-requests@.service',
                      'root admission program', "admission unit's sandbox",
                      'Orca agents', 'non-Orca owner', 'read Needs you for ordinary questions and the generated `work.status`', 'same-UID attribution',
                      'not isolation', 'no administrator authority'):
@@ -6804,7 +6810,7 @@ class StopControlFailClosedTests(AdminCase):
         waiting = waiting_resp['op']
 
         # Prepare a real unknown op for resolve/readback/reconcile.
-        unknown = self._comment_repo('j3w1/pod', 'unknown-op')['op']
+        unknown = self._comment_repo(POD_REPO, 'unknown-op')['op']
         state_root = self.tmp / 'exec-state-unknown'
         state_root.mkdir()
         self.admin.settle(unknown['id'], 1, service_result='exit-code', exit_status='1', state_root=state_root)
@@ -6858,7 +6864,7 @@ class StopControlFailClosedTests(AdminCase):
                     with ctx:
                         # 1. Ordinary request admission.
                         with self.assertRaises(adm.Refusal) as e:
-                            self._comment_repo('j3w1/example.com', 'must-refuse-' + fault_kind)
+                            self._comment_repo(f'{adm.c.GITHUB_USER}/example.com', 'must-refuse-' + fault_kind)
                         self.assertEqual(e.exception.code, 'control_state_unavailable')
                         self.assertIn('setup apply', str(e.exception))
 
@@ -6988,7 +6994,7 @@ class StopControlFailClosedTests(AdminCase):
         state_root.mkdir()
 
         # Without a recorded cancellation, ordinary outcomes still follow the executor receipt.
-        op1 = self._comment_repo('j3w1/os', 'stop-no-dispatch')['op']
+        op1 = self._comment_repo(OS_REPO, 'stop-no-dispatch')['op']
         f1 = state_root / (op1['id'][3:] + '-1')
         f1.mkdir()
         (f1 / 'result.json').write_text(json.dumps({'ok': False, 'outcome': 'not-dispatched', 'verdict': 'stopped before send'}))
@@ -7000,7 +7006,7 @@ class StopControlFailClosedTests(AdminCase):
         self.store.set_mode('normal', by='owner', reason='resume 1')
 
         # The success receipt also settles using the ordinary outcome.
-        op2 = self._comment_repo('j3w1/pod', 'stop-after-effect')['op']
+        op2 = self._comment_repo(POD_REPO, 'stop-after-effect')['op']
         f2 = state_root / (op2['id'][3:] + '-1')
         f2.mkdir()
         (f2 / 'result.json').write_text(json.dumps({'ok': True, 'verdict': 'comment posted'}))
@@ -7012,7 +7018,7 @@ class StopControlFailClosedTests(AdminCase):
 
         # 3. Missing state.json while durable Stop + pending sweep are active refuses settle with zero write effects.
         self.store.set_mode('normal', by='owner', reason='resume 2')
-        op3 = self._comment_repo('j3w1/example.com', 'stop-then-enoent')['op']
+        op3 = self._comment_repo(f'{adm.c.GITHUB_USER}/example.com', 'stop-then-enoent')['op']
         f3 = state_root / (op3['id'][3:] + '-1')
         f3.mkdir()
         (f3 / 'result.json').write_text(json.dumps({'ok': True, 'verdict': 'comment posted'}))
@@ -7053,7 +7059,7 @@ class StopControlFailClosedTests(AdminCase):
             self.assertEqual(adm.internal_refusal(se.exception)['error'], 'control_state_needs_check')
 
             with self.assertRaises(adm.Refusal) as e:
-                self._comment_repo('j3w1/pod', 'eagain-admit')
+                self._comment_repo(POD_REPO, 'eagain-admit')
             self.assertEqual(e.exception.code, 'control_state_needs_check')
 
             with self.assertRaises(adm.Refusal) as e:
@@ -7112,7 +7118,7 @@ class StopControlFailClosedTests(AdminCase):
             with self.subTest(fault=fault_kind):
                 if self.store.state()['mode'] != 'normal':
                     self.store.set_mode('normal', by='owner', reason='resume ' + fault_kind)
-                op = self._comment_repo('j3w1/pod', 'a61-' + fault_kind)['op']
+                op = self._comment_repo(POD_REPO, 'a61-' + fault_kind)['op']
                 folder = state_root / (op['id'][3:] + '-1')
                 folder.mkdir()
                 (folder / 'result.json').write_text(json.dumps({'ok': True, 'verdict': 'comment posted'}))
@@ -8016,6 +8022,49 @@ class SettleMountNamespaceTests(unittest.TestCase):
         self.assertEqual(buf.getvalue().strip(), 'om-admin-settle: RuntimeError: operation failed [REDACTED]')
         err = OSError(13, 'unlabelled-value', '/private/unlabelled-value')
         self.assertNotIn('unlabelled-value', mod._format_error('om-admin-settle', err))
+
+
+class AdminGithubUserIdentityTests(unittest.TestCase):
+    def test_validate_policy_requires_exact_github_user_not_linux_owner(self):
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            ok = adm.validate_policy({'owner': {'login': 'alex-dev', 'github_id': 42}}, ['app'])
+            self.assertEqual(ok['owner'], {'login': 'alex-dev', 'github_id': 42})
+            for bad_login in ('alex', 'Alex-Dev', 'other-dev', ''):
+                with self.subTest(login=bad_login), self.assertRaises(adm.Refusal) as err:
+                    adm.validate_policy({'owner': {'login': bad_login, 'github_id': 42}}, ['app'])
+                self.assertEqual(err.exception.code, 'policy')
+                self.assertIn('alex-dev', str(err.exception))
+            for bad_id in (True, '42', 0, -1, None):
+                with self.subTest(github_id=bad_id), self.assertRaises(adm.Refusal) as err:
+                    adm.validate_policy({'owner': {'login': 'alex-dev', 'github_id': bad_id}}, ['app'])
+                self.assertEqual(err.exception.code, 'policy')
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            ok = adm.validate_policy({'owner': {'login': 'j3w1', 'github_id': 42}}, ['app'])
+            self.assertEqual(ok['owner']['login'], 'j3w1')
+
+    def test_label_card_scope_and_operation_project_strip_only_github_user(self):
+        import om_core as c
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store = st.Store(root / 'admin', root / 'anchor/instance')
+            store.init()
+            admin = adm.Admin(store, registered=['app'], relay=lambda _r: {'ok': True})
+            with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+                admin.github_label_card_scope({'repo': 'alex-dev/app'})
+                for bad_repo in ('alex/app', 'Alex-Dev/app', 'other/app'):
+                    with self.subTest(repo=bad_repo), self.assertRaises(adm.Refusal) as err:
+                        admin.github_label_card_scope({'repo': bad_repo})
+                    self.assertEqual(err.exception.code, 'card_scope')
+                self.assertEqual(adm.operation_project({'args': {'repo': 'alex-dev/app'}}), 'app')
+                self.assertEqual(adm.operation_project({'args': {'repo': 'alex/app'}}), 'alex/app')
+
+            with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+                admin.github_label_card_scope({'repo': 'j3w1/app'})
+                self.assertEqual(adm.operation_project({'args': {'repo': 'j3w1/app'}}), 'app')
 
 
 if __name__ == '__main__':

@@ -33,15 +33,16 @@ KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + byt
 OTHER_KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(1, 33))).decode()
 CLIENT_KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(2, 34))).decode()
 ADDRESS = '198.51.100.50'
-OWNER = {'login': 'j3w1', 'github_id': 4242}
+OWNER = {'login': c.OWNER, 'github_id': 4242}
+GATEWAY_USER = 'gateway_client' if c.OWNER != 'gateway_client' else 'gateway_edge'
 FAKE_GH = 'gho_' + 'S' * 36
 ITEMS = ('owner', 'edge', 'github-native', 'gateway-key')
-CONFIG = """Host laptop-1
+CONFIG = f"""Host laptop-1
     HostName 192.0.2.58
 
 Host dev gateway
     HostName=198.51.100.50
-    User gateway_client
+    User {GATEWAY_USER}
     IdentityFile ~/.ssh/id_ed25519_example_gateway
     HostName 10.0.0.9
 
@@ -56,7 +57,7 @@ def fingerprint(key):
 
 class ParsingTests(unittest.TestCase):
     def test_the_gateway_block_first_value_wins_and_match_ends_it(self):
-        self.assertEqual(setup.ssh_host(CONFIG), {'hostname': ADDRESS, 'user': 'gateway_client',
+        self.assertEqual(setup.ssh_host(CONFIG), {'hostname': ADDRESS, 'user': GATEWAY_USER,
                                                   'identityfile': '~/.ssh/id_ed25519_example_gateway'})
         with self.assertRaises(setup.Skip) as e:
             setup.ssh_host('Host laptop-1\n    HostName 192.0.2.58\n')
@@ -68,7 +69,7 @@ class ParsingTests(unittest.TestCase):
             hmac.new(salt, ADDRESS.encode(), 'sha1').digest()).decode()
         for name in (ADDRESS, '[' + ADDRESS + ']:22', 'gateway,' + ADDRESS, hashed):
             with self.subTest(name):
-                text = '# comment\n192.0.2.65 ' + OTHER_KEY + '\n' + name + ' ' + KEY + ' j3w1@edge\n' \
+                text = '# comment\n192.0.2.65 ' + OTHER_KEY + '\n' + name + ' ' + KEY + f' {c.OWNER}@edge\n' \
                        + ADDRESS + ' ecdsa-sha2-nistp256 AAAA\n@cert-authority ' + ADDRESS + ' ' + OTHER_KEY + '\n'
                 self.assertEqual(setup.known_host_key(text, ADDRESS), KEY)
 
@@ -106,7 +107,7 @@ class DeriveOwnerTests(unittest.TestCase):
     """The owner as GitHub knows them, from GitHub's answer for the owner's own gh login (GET /user)."""
 
     def setUp(self):
-        self.seen, self.handlers, self.answer = [], [], (200, {'login': 'j3w1', 'id': 4242})
+        self.seen, self.handlers, self.answer = [], [], (200, {'login': c.OWNER, 'id': 4242})
         for p in (patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch.object(cred, 'open_owned', side_effect=self.hosts),
                   patch.object(urllib.request, 'build_opener', side_effect=self.opener)):
@@ -118,8 +119,8 @@ class DeriveOwnerTests(unittest.TestCase):
         self.assertEqual(path, setup.GH_HOSTS)
         if self.hosts_error:
             raise self.hosts_error
-        return ('github.com:\n    users:\n        j3w1:\n            oauth_token: ' + FAKE_GH + '\n    git_protocol: https\n'
-                '    oauth_token: ' + FAKE_GH + '\n    user: j3w1\n').encode()
+        return (f'github.com:\n    users:\n        {c.OWNER}:\n            oauth_token: ' + FAKE_GH + '\n    git_protocol: https\n'
+                '    oauth_token: ' + FAKE_GH + f'\n    user: {c.OWNER}\n').encode()
 
     def opener(self, *handlers):
         self.handlers.append(handlers)
@@ -131,11 +132,11 @@ class DeriveOwnerTests(unittest.TestCase):
         return Mock(open=open_)
 
     def test_the_owner_is_githubs_answer_for_the_gh_login_and_only_the_kits_owner(self):
-        self.assertEqual(setup.derive_owner(), {'login': 'j3w1', 'github_id': 4242})
+        self.assertEqual(setup.derive_owner(), {'login': c.OWNER, 'github_id': 4242})
         self.assertEqual(self.seen, [('GET', 'https://api.github.com/user', 'Bearer ' + FAKE_GH)])
-        for answer, words in (((200, {'login': 'j3w1-bot', 'id': 99}), 'not j3w1'),
-                              ((200, {'login': 'j3w1', 'id': '4242'}), 'HTTP 200'),
-                              ((200, {'login': 'j3w1'}), 'HTTP 200'),
+        for answer, words in (((200, {'login': f'{c.OWNER}-bot', 'id': 99}), f'not {c.OWNER}'),
+                              ((200, {'login': c.OWNER, 'id': '4242'}), 'HTTP 200'),
+                              ((200, {'login': c.OWNER}), 'HTTP 200'),
                               ((401, {'message': 'Bad credentials'}), 'HTTP 401')):
             with self.subTest(answer):
                 self.answer = answer
@@ -167,7 +168,7 @@ class Home(unittest.TestCase):
         (self.home / '.ssh').mkdir(parents=True)
         (self.home / '.ssh/config').write_text(CONFIG)
         (self.home / '.ssh/known_hosts').write_text(ADDRESS + ' ' + KEY + '\n')
-        (self.home / '.ssh/id_ed25519_example_gateway.pub').write_text(CLIENT_KEY + ' j3w1@dev\n')
+        (self.home / '.ssh/id_ed25519_example_gateway.pub').write_text(CLIENT_KEY + f' {c.OWNER}@dev\n')
         self.policy = self.root / 'etc/admin.json'
         self.policy.parent.mkdir()
         self.catalog = catalog()
@@ -247,7 +248,7 @@ class PlanApplyTests(Home):
         self.assertIn('Then the bring-up', self.output())
         self.assertEqual(setup.run(True, self.registered, by='owner-ssh session 7'), 0)
         self.assertEqual(json.loads(self.policy.read_text()), {
-            'schema_version': 1, 'owner': OWNER, 'edge': {'address': ADDRESS, 'host_key': KEY, 'user': 'gateway_client'}})
+            'schema_version': 1, 'owner': OWNER, 'edge': {'address': ADDRESS, 'host_key': KEY, 'user': GATEWAY_USER}})
         self.assertEqual(oct(self.policy.stat().st_mode & 0o777), '0o644')
         (data,) = self.written
         self.assertEqual(data['bootstrap'], {'clientId': 'synthetic', 'clientSecret': 'synthetic'})
@@ -309,7 +310,7 @@ class PlanApplyTests(Home):
         self.assertEqual(len(self.written), 1)
 
     def test_an_accepted_owner_is_kept_and_another_account_is_a_trust_change(self):
-        accepted = {'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 1111}}
+        accepted = {'schema_version': 1, 'owner': {'login': c.OWNER, 'github_id': 1111}}
         self.policy.write_text(json.dumps(accepted))
         self.assertEqual(self.states()['owner'], 'kept')
         text = setup.render(setup.plan(self.registered))
@@ -321,7 +322,7 @@ class PlanApplyTests(Home):
 
     def test_an_accepted_value_is_kept_and_shown_never_overwritten(self):
         accepted = {'schema_version': 1, 'owner': OWNER,
-                    'edge': {'address': ADDRESS, 'host_key': OTHER_KEY, 'user': 'j3w1'}}
+                    'edge': {'address': ADDRESS, 'host_key': OTHER_KEY, 'user': c.OWNER}}
         self.policy.write_text(json.dumps(accepted))
         model = setup.plan(self.registered)
         self.assertEqual({i['item']: i['state'] for i in model['items'] if i['area'] == 'policy'},
@@ -416,7 +417,7 @@ class PlanApplyTests(Home):
 
     def test_a_placement_that_drifted_from_the_key_on_disk_is_brought_up_to_date(self):
         setup.run(True, self.registered)
-        (self.home / '.ssh/id_ed25519_example_gateway.pub').write_text(OTHER_KEY + ' j3w1@dev\n')
+        (self.home / '.ssh/id_ed25519_example_gateway.pub').write_text(OTHER_KEY + f' {c.OWNER}@dev\n')
         self.assertEqual({k: v for k, v in self.states().items() if v != 'set'}, {'gateway-key': 'would-set'})
         setup.run(True, self.registered)
         self.assertEqual(self.catalog['native_placements']['gateway-key']['fingerprint'], fingerprint(OTHER_KEY))
@@ -424,8 +425,8 @@ class PlanApplyTests(Home):
         self.assertEqual(len(self.brought_up), 1)
 
     def test_gateway_requires_a_dedicated_account_and_an_identity_in_the_ssh_directory(self):
-        for config in (CONFIG.replace('User gateway_client', 'User root'),
-                       CONFIG.replace('User gateway_client', 'User ' + c.OWNER),
+        for config in (CONFIG.replace(f'User {GATEWAY_USER}', 'User root'),
+                       CONFIG.replace(f'User {GATEWAY_USER}', 'User ' + c.OWNER),
                        CONFIG.replace('~/.ssh/', '~/')):
             with self.subTest(config=config):
                 setup.SSH_CONFIG.write_text(config)
@@ -1175,6 +1176,107 @@ class ControlStateRepairTests(Home):
         with self.assertRaises(adm.Refusal) as e:
             admin.effect_binding(stale_op, cap, locked=True)
         self.assertEqual(e.exception.code, 'epoch')
+
+
+class DeriveOwnerGithubUserTests(unittest.TestCase):
+    def _derive_with_login(self, login, github_id=4242, *, linux_user='alex', github_user='alex-dev'):
+        payload = {'login': login, 'id': github_id}
+        hosts_bytes = (
+            f'github.com:\n    oauth_token: {FAKE_GH}\n    user: {github_user}\n'
+            f'    git_protocol: https\n'
+        ).encode()
+        with patch.object(c, 'OWNER', linux_user), patch.object(c, 'GITHUB_USER', github_user), \
+                patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                patch.object(cred, 'open_owned', return_value=hosts_bytes), \
+                patch('om_admin_exec.opener', return_value=Mock(open=Mock())), \
+                patch('om_admin_exec.gh', return_value=(200, {}, payload)):
+            return setup.derive_owner()
+
+    def test_derive_owner_binds_exact_github_user_and_shows_github_spelling_on_case_mismatch(self):
+        bound = self._derive_with_login('alex-dev', 9001)
+        self.assertEqual(bound, {'login': 'alex-dev', 'github_id': 9001})
+
+        # Linux name that differs from configured github_user is refused.
+        with self.assertRaises(setup.Skip) as linux_err:
+            self._derive_with_login('alex', 9001)
+        self.assertIn('alex', str(linux_err.exception))
+        self.assertIn('alex-dev', str(linux_err.exception))
+
+        # Case mismatch is refused (exact comparison), showing GitHub's exact spelling so settings can be fixed.
+        with self.assertRaises(setup.Skip) as case_err:
+            self._derive_with_login('Alex-Dev', 9001)
+        self.assertIn('Alex-Dev', str(case_err.exception))
+        self.assertIn('alex-dev', str(case_err.exception))
+
+        # Another GitHub account is refused.
+        with self.assertRaises(setup.Skip) as other_err:
+            self._derive_with_login('someone-else', 9001)
+        self.assertIn('someone-else', str(other_err.exception))
+
+        # Non-int github_id stays refused.
+        for bad_id in (True, '9001', None):
+            with self.subTest(github_id=bad_id), self.assertRaises(setup.Skip):
+                self._derive_with_login('alex-dev', bad_id)
+
+        # Same-name parity when Linux and GitHub names match.
+        self.assertEqual(
+            self._derive_with_login('j3w1', 4242, linux_user='j3w1', github_user='j3w1'),
+            {'login': 'j3w1', 'github_id': 4242},
+        )
+
+    def test_placement_keeps_linux_owner_not_github_user(self):
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            entry = setup.placement('github-native', 'file', pathlib.Path('/home/alex/.config/gh/hosts.yml'))
+        self.assertEqual(entry['owner'], 'alex')
+
+    def test_derive_owner_shows_stored_hosts_spelling_on_case_mismatch_without_exposing_token(self):
+        hosts_bytes = (
+            'github.com:\n'
+            '    users:\n'
+            '        Alex-Dev:\n'
+            f'            oauth_token: {FAKE_GH}\n'
+            '    git_protocol: https\n'
+            f'    oauth_token: {FAKE_GH}\n'
+            '    user: Alex-Dev\n'
+        ).encode()
+        gh_mock = Mock()
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                patch.object(cred, 'open_owned', return_value=hosts_bytes), \
+                patch('om_admin_exec.opener', return_value=Mock(open=Mock())), \
+                patch('om_admin_exec.gh', gh_mock):
+            with self.assertRaises(setup.Skip) as err:
+                setup.derive_owner()
+        msg = str(err.exception)
+        self.assertIn('Alex-Dev', msg)
+        self.assertIn('alex-dev', msg)
+        self.assertNotIn(FAKE_GH, msg)
+        gh_mock.assert_not_called()
+
+        # Multiple users (block or inline mapping) must stay on the generic refusal without case guidance.
+        for extra_user in (
+            f'        other-user:\n            oauth_token: {FAKE_GH}\n',
+            '        other-user: {}\n',
+        ):
+            multi_hosts = (
+                'github.com:\n'
+                '    users:\n'
+                '        Alex-Dev:\n'
+                f'            oauth_token: {FAKE_GH}\n'
+                + extra_user +
+                f'    oauth_token: {FAKE_GH}\n'
+                '    user: Alex-Dev\n'
+            ).encode()
+            with self.subTest(extra_user=extra_user.strip()), \
+                    patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                    patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                    patch.object(cred, 'open_owned', return_value=multi_hosts), \
+                    patch('om_admin_exec.gh', gh_mock):
+                with self.assertRaises(setup.Skip) as err:
+                    setup.derive_owner()
+            self.assertNotIn('exact case required', str(err.exception))
+            self.assertNotIn(FAKE_GH, str(err.exception))
+            gh_mock.assert_not_called()
 
 
 if __name__ == '__main__':

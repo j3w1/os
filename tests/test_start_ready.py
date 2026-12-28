@@ -1296,6 +1296,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
     def _write_record(self, issue_num: int, *, state: str = 'launched',
                       handle: str | None = None, inc: str | None = 'inc_1'):
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (self.state_dir / 'os').mkdir(mode=0o700, parents=True, exist_ok=True)
         rec = {
             'schema': start_ready.RECORD_SCHEMA,
             'project': 'os',
@@ -1311,7 +1312,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'incarnation_id': inc,
             'lead_run': self.lead_run,
         }
-        path = self.state_dir / f'issue-{issue_num}.json'
+        path = self.state_dir / 'os' / f'issue-{issue_num}.json'
         path.write_text(json.dumps(rec, sort_keys=True) + '\n', encoding='utf-8')
         path.chmod(0o600)
         return path
@@ -1343,7 +1344,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             lead_run=self.lead_run,
             target='main',
         )
-        saved = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'launched')
         self.assertEqual(saved['terminal_handle'], 'term_coord-896')
 
@@ -1360,7 +1361,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(rc, 0, result)
         self.assertEqual(result['route']['effort'], 'high')
         self.assertEqual(launcher.call_args.args[1], result['route'])
-        receipt = json.loads((self.state_dir / 'issue-896.json').read_text())
+        receipt = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text())
         self.assertEqual(receipt['tier'], 'complex')
         self.assertEqual(receipt['route'], result['route'])
 
@@ -1378,12 +1379,12 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         rc_deep, res_deep = start_ready.run_start_issue(898, env=env)
         self.assertEqual(rc_deep, 0, res_deep)
         self.assertEqual(res_deep['route']['effort'], 'high')
-        self.assertEqual(json.loads((self.state_dir / 'issue-898.json').read_text())['tier'], 'complex')
+        self.assertEqual(json.loads((self.state_dir / 'os' / 'issue-898.json').read_text())['tier'], 'complex')
 
         rc_old, res_old = start_ready.run_start_issue(899, env=env)
         self.assertEqual(rc_old, 0, res_old)
         self.assertEqual(res_old['route']['effort'], 'medium')
-        self.assertEqual(json.loads((self.state_dir / 'issue-899.json').read_text())['tier'], 'standard')
+        self.assertEqual(json.loads((self.state_dir / 'os' / 'issue-899.json').read_text())['tier'], 'standard')
 
     def test_fresh_start_ready_refuses_unlabeled_complex_work(self):
         issue = dict(_gh_issue(896, '[Complex] Start ready issues', ['ready']), body='Tier: Complex')
@@ -1393,7 +1394,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(result['code'], 'coordinator_complex_label_required')
         self.assertIn('Add the `deep` label', result['message'])
         self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
-        self.assertFalse((self.state_dir / 'issue-896.json').exists())
+        self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
         launcher.assert_not_called()
 
     def test_fresh_start_ready_checks_the_cited_job_before_reserving(self):
@@ -1411,7 +1412,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             self.assertEqual(result['code'], 'coordinator_complex_label_required')
             self.assertNotIn('Could not verify', result['message'])
             self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
-            self.assertFalse((self.state_dir / 'issue-896.json').exists())
+            self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
             launcher.assert_not_called()
             issue['body'] = f'Brief: {brief} section Job B'
             self.assertEqual(start_ready._fresh_issue_tier(issue, env.project), 'standard')
@@ -1482,7 +1483,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             code, result = start_ready.run_start_issue(950, env=env)
         self.assertEqual(code, 3)
         self.assertIn('#949', result['message'])
-        self.assertFalse((self.state_dir / 'issue-950.json').exists())
+        self.assertFalse((self.state_dir / 'os' / 'issue-950.json').exists() or (self.state_dir / 'issue-950.json').exists())
         self.assertFalse(any(call[:3] == ['omctl', 'tasks', 'add'] for call in calls))
         launcher.assert_not_called()
 
@@ -1597,7 +1598,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(add.call_args.kwargs['display_name'], '#896 Next issue')
         self.assertTrue(launcher.call_args.kwargs['prepare_only'])
         self.assertEqual(launcher.call_args.kwargs['lead_run'], self.lead_run)
-        saved = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'unknown')
         self.assertEqual(saved['terminal_handle'], 'term_coord-896')
 
@@ -1614,10 +1615,10 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             for _ in range(3):
                 code, result = start_ready.prepare_watch_start(self.lead_run, env=env)
                 self.assertEqual((code, result['code'], result['unseen']), (3, 'coordinator_tabs_unseen', unseen), result)
-            self.assertFalse(path.exists() or (self.state_dir / 'issue-896.json').exists())
+            self.assertFalse(path.exists() or (self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
             launcher.assert_not_called()
             self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env, skip=['issue-896'])[1].get('issue'), 897)
-            (self.state_dir / 'issue-897.json').unlink()
+            (self.state_dir / 'os' / 'issue-897.json').unlink()
             self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env, seen=['term_left'])[1].get('issue'), 896)
 
     def test_a_tab_that_opens_in_the_folder_watch_just_made_does_not_lose_the_issue(self):
@@ -1646,7 +1647,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 else:
                     self.assertEqual((result.get('state'), result.get('issue')), ('prepared', 896), result)
                     path.rmdir()
-                    (self.state_dir / 'issue-896.json').unlink()
+                    (self.state_dir / 'os' / 'issue-896.json').unlink()
 
     def test_watch_starts_ready_issue_on_first_pass_after_its_dependency_closes(self):
         import om_monitor as monitor
@@ -2215,7 +2216,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 env, calls, launcher = self._build_env(**kwargs)
                 code, result = start_ready.prepare_watch_start(lead_run, env=env)
                 self.assertEqual((code, result['code']), (3, failure))
-                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
                 add.assert_not_called()
                 launcher.assert_not_called()
@@ -2230,7 +2231,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual((code, result['code']), (3, failure))
                 self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env),
                                  (0, {'ok': True, 'state': 'none'}))
-                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
                 add.assert_not_called()
                 launcher.assert_not_called()
@@ -2270,7 +2271,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                              (0, {'ok': True, 'state': 'none'}))
             add.assert_not_called()
         self.assertEqual(start_ready.run_start_issue(896, env=env)[1]['code'], 'worktree_exists')
-        self.assertFalse((self.state_dir / 'issue-896.json').exists())
+        self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
         launcher.assert_not_called()
 
     def test_refuses_overlapping_invocation_when_lock_held(self):
@@ -2365,7 +2366,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                                  (0, {'ok': True, 'state': 'none'}))
                 self.assertFalse(any(call[:3] == ['omctl', 'tasks', 'add'] for call in calls))
                 launcher.assert_not_called()
-                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
 
     def test_preview_excludes_registered_canonical_worktree(self):
         path = self.worktrees_root / 'os' / 'issue-896'
@@ -2791,7 +2792,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['waiting_or_parked_coordinators'], 1)
         launcher_wait.assert_called_once()
 
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
 
         # Once the release wait is cleared, all 12 panes count as working.
         env_cleared, _, launcher_cleared = self._build_env(
@@ -2945,7 +2946,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             lead_run=self.lead_run,
             target='main',
         )
-        saved_n = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved_n = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved_n['route'], codex_route)
         self.assertEqual(saved_n['state'], 'launched')
 
@@ -2995,7 +2996,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual(res_x['code'], 'coordinator_no_eligible_route')
                 launcher_none.assert_not_called()
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls_none))
-                self.assertFalse((self.state_dir / 'issue-898.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-898.json').exists() or (self.state_dir / 'issue-898.json').exists())
 
     def test_refuses_pod_build_slots_low_and_capacity_unreadable(self):
         # 15 live implement workers against implement cap 16 -> only 1 free build slot (< 2 required).
@@ -3250,7 +3251,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertFalse(any(cmd[:3] == ['omctl', 'tasks', 'add'] for cmd in calls))
                 self.assertFalse(any(cmd and cmd[0] == 'git' for cmd in calls))
                 self.assertFalse(any(cmd[:3] == ['orca', 'worktree', 'show'] for cmd in calls))
-                self.assertFalse((self.state_dir / 'issue-896.json').exists())
+                self.assertFalse((self.state_dir / 'os' / 'issue-896.json').exists() or (self.state_dir / 'issue-896.json').exists())
 
                 if label == 'dirty_dir':
                     self.assertEqual((wt / 'notes.tmp').read_text(encoding='utf-8'), 'keep me\n')
@@ -3294,7 +3295,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(result['code'], 'worktree_add_failed')
         self.assertTrue(result['detail']['retained_unknown'])
         self.assertFalse(worktree.exists())
-        record = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        record = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(record['state'], 'unknown')
         self.assertIn('TimeoutExpired', record['detail'])
         self.assertTrue(any(call[:3] == ['omctl', 'tasks', 'add'] for call in calls))
@@ -3390,11 +3391,11 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res1['code'], 'worktree_add_failed')
         self.assertTrue(res1['detail']['retained_unknown'])
         launcher1.assert_not_called()
-        saved1 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved1 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved1['state'], 'unknown')
 
         # 2. Creation race leaves a directory behind on non-zero exit -> unknown, blocks retry, no launcher.
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
 
         def race_dir(_args):
             wt.mkdir(parents=True, exist_ok=True)
@@ -3406,12 +3407,12 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res2['code'], 'worktree_add_failed')
         self.assertTrue(res2['detail']['retained_unknown'])
         launcher2.assert_not_called()
-        saved2 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved2 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved2['state'], 'unknown')
         wt.rmdir()
 
         # 3. Creation race leaves a dangling symlink on non-zero exit -> detected via lstat as unknown, no launcher.
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
 
         def race_dangling(_args):
             wt.parent.mkdir(parents=True, exist_ok=True)
@@ -3424,18 +3425,18 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res3['code'], 'worktree_add_failed')
         self.assertTrue(res3['detail']['retained_unknown'])
         launcher3.assert_not_called()
-        saved3 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved3 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved3['state'], 'unknown')
         wt.unlink()
 
         # 4. Exit 4 (Orca metadata pending) -> unknown, no launcher.
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
         env4, _, launcher4 = self._build_env(tasks_add_rc=4)
         code4, res4 = start_ready.run_start_issue(896, env=env4)
         self.assertEqual(code4, 3)
         self.assertEqual(res4['code'], 'worktree_metadata_pending')
         launcher4.assert_not_called()
-        saved4 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved4 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved4['state'], 'unknown')
 
         # 5. Exit 0 but worktree is missing or a symlink -> unverified unknown, no launcher.
@@ -3444,7 +3445,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             ('symlink_after_exit_0', lambda _args: (wt.parent.mkdir(parents=True, exist_ok=True), wt.symlink_to(self.root / 'missing'), (0, 'done', ''))[-1]),
         ):
             with self.subTest(case=label):
-                (self.state_dir / 'issue-896.json').unlink()
+                (self.state_dir / 'os' / 'issue-896.json').unlink()
                 if wt.is_symlink():
                     wt.unlink()
                 env5, _, launcher5 = self._build_env(tasks_add_override=side_effect)
@@ -3452,7 +3453,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 self.assertEqual(code5, 3)
                 self.assertEqual(res5['code'], 'worktree_add_unverified')
                 launcher5.assert_not_called()
-                saved5 = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+                saved5 = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
                 self.assertEqual(saved5['state'], 'unknown')
                 if wt.is_symlink():
                     wt.unlink()
@@ -3473,7 +3474,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res1['code'], 'coordinator_start_unconfirmed')
         launcher1.assert_called_once()
 
-        saved = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'unknown')
         self.assertEqual(saved['terminal_handle'], 'term_unconf-896')
 
@@ -3499,7 +3500,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code3, 3)
         self.assertEqual(res3['code'], 'worktree_exists')
         launcher3.assert_not_called()
-        settled = json.loads((self.state_dir / 'issue-896.json').read_text(encoding='utf-8'))
+        settled = json.loads((self.state_dir / 'os' / 'issue-896.json').read_text(encoding='utf-8'))
         self.assertEqual(settled['state'], 'failed_no_effect')
         self.assertEqual(settled['settled_from'], 'unknown')
         self.assertEqual(settled['settled_reason'], 'terminal_gone')
@@ -3550,7 +3551,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             (936, 'failed_no_effect', 'issue_closed'),
             (937, 'failed_no_effect', 'terminal_gone'),
         ):
-            rec = json.loads((self.state_dir / f'issue-{issue_num}.json').read_text(encoding='utf-8'))
+            rec = json.loads((self.state_dir / 'os' / f'issue-{issue_num}.json').read_text(encoding='utf-8'))
             self.assertEqual(rec['state'], expected_state)
             self.assertEqual(rec['settled_from'], 'unknown')
             self.assertEqual(rec['settled_reason'], expected_reason)
@@ -3576,7 +3577,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['resumable_coordinators'], 1)
         self.assertEqual(res['resumable_objectives'], [oid])
         self.assertEqual(res['settled_records'], [{'issue': 935, 'state': 'launched', 'reason': 'pod_objective_open'}])
-        saved = json.loads((self.state_dir / 'issue-935.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-935.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'launched')
         self.assertTrue(saved['confirmed'])
         self.assertEqual(saved['settled_reason'], 'pod_objective_open')
@@ -3630,10 +3631,10 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             code_bad, res_bad = start_ready.run_start_issue(896, env=env_bad)
         self.assertEqual(code_bad, 0)
         self.assertEqual(res_bad['settled_records'], [])
-        self.assertEqual(json.loads((self.state_dir / 'issue-935.json').read_text(encoding='utf-8'))['state'], 'unknown')
+        self.assertEqual(json.loads((self.state_dir / 'os' / 'issue-935.json').read_text(encoding='utf-8'))['state'], 'unknown')
 
         # Valid receipt with live pane settles to `launched` (`verified_receipt`) and keeps counting as working.
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
         (self.worktrees_root / 'os' / 'issue-896').rmdir()
         env_ok, _, _ = self._build_env(gh_issues=issues, live_terminals=[live_term])
         with patch.object(launch, 'coordinator_status_path', return_value=self.root / 'r.coordinator'), \
@@ -3642,7 +3643,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code_ok, 0)
         self.assertEqual(res_ok['working_coordinators'], 2)  # live #935 + newly started #896
         self.assertEqual(res_ok['settled_records'], [{'issue': 935, 'state': 'launched', 'reason': 'verified_receipt'}])
-        saved = json.loads((self.state_dir / 'issue-935.json').read_text(encoding='utf-8'))
+        saved = json.loads((self.state_dir / 'os' / 'issue-935.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['state'], 'launched')
         self.assertEqual(saved['settled_reason'], 'verified_receipt')
 
@@ -3670,7 +3671,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['state'], 'unknown')
 
         # Once Watch's prepared pane is gone from Orca, it settles to failed_no_effect (terminal_gone).
-        (self.state_dir / 'issue-896.json').unlink()
+        (self.state_dir / 'os' / 'issue-896.json').unlink()
         (self.worktrees_root / 'os' / 'issue-896').rmdir()
         env2, _, _ = self._build_env(
             gh_issues=issues,
@@ -3694,7 +3695,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(res['code'], 'orca_unavailable')
         launcher.assert_not_called()
-        self.assertEqual(json.loads((self.state_dir / 'issue-937.json').read_text(encoding='utf-8'))['state'], 'unknown')
+        self.assertEqual(json.loads((self.state_dir / 'os' / 'issue-937.json').read_text(encoding='utf-8'))['state'], 'unknown')
 
     def test_active_orca_workers_uses_detached_all_runs_subprocess_only(self):
         fake_env = {
@@ -3944,7 +3945,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         def reset_issue_896():
             import shutil
 
-            rec = self.state_dir / 'issue-896.json'
+            rec = self.state_dir / 'os' / 'issue-896.json'
             if rec.exists():
                 rec.unlink()
             wt = self.worktrees_root / 'os' / 'issue-896'
@@ -4718,7 +4719,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertFalse(res_sub['ok'])
         self.assertEqual(res_sub['code'], 'prepared_route_held')
         send_mock.assert_not_called()
-        saved = json.loads((self.state_dir / 'issue-971.json').read_text())
+        saved = json.loads((self.state_dir / 'os' / 'issue-971.json').read_text())
         self.assertFalse(saved.get('prompt_attempted'), 'Prepared pane must remain preserved while Claude is empty')
 
     def test_a2_6_restart_wins_tie_surfaces_weekly_error_on_both_branches(self):
@@ -4761,7 +4762,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         code, res = start_ready.run_start_issue(1148, env=env)
         self.assertEqual(code, 3, res)
         self.assertEqual(res['code'], 'reserved_role_worktree', res)
-        saved = json.loads((self.state_dir / 'issue-1148.json').read_text())
+        saved = json.loads((self.state_dir / 'os' / 'issue-1148.json').read_text())
         self.assertEqual(saved['state'], 'failed_no_effect')
 
     def test_1304_an_old_tab_that_stopped_the_start_is_named_and_owes_nothing(self):
@@ -4776,8 +4777,742 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                 rc, res = start_ready.run_start_issue(number, env=env)
                 self.assertEqual((rc, res['code']), (3, code), res)
                 self.assertIn('term_old-1149', res['message'])
-                saved = json.loads((self.state_dir / f'issue-{number}.json').read_text())
+                saved = json.loads((self.state_dir / 'os' / f'issue-{number}.json').read_text())
                 self.assertEqual(saved['state'], 'failed_no_effect')
+
+
+class StartReadyProjectRecords255Tests(unittest.TestCase):
+    """Regression tests for #255: per-project start-ready records, legacy flat reads, damaged isolation, and Watch mail."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        self.objectives_dir = self.root / 'objectives'
+        self.state_dir = self.root / 'state'
+        self.worktrees_root = self.root / 'worktrees'
+        self.uid = os.getuid()
+        self.lead_run = 'run_lead1234567890'
+        self.now = 1_796_548_000.0
+
+    def tearDown(self):
+        for root_dir, dirs, _files in os.walk(self.root):
+            for name in dirs:
+                with contextlib.suppress(OSError):
+                    os.chmod(pathlib.Path(root_dir) / name, 0o700)
+        self._tmp.cleanup()
+
+    def _project_env(
+        self,
+        *,
+        project: str = 'os',
+        gh_issues: list[dict] | None = None,
+        pod_objectives: list[dict] | None = None,
+        live_terminals: list[dict] | None = None,
+        launcher_return: dict | None = None,
+        lead_run: str | None = None,
+    ):
+        repo_slug = f'j3w1/{project}'
+        issues = [_gh_issue(2, f'{project} issue 2', ['ready'], repo=repo_slug)] if gh_issues is None else gh_issues
+        objs = [] if pod_objectives is None else pod_objectives
+        terms = [] if live_terminals is None else live_terminals
+        cfg = _pod_config()
+        calls: list[list[str]] = []
+        active_lead = lead_run or self.lead_run
+
+        def run_cmd(args: list[str], *, timeout: int = 30) -> tuple[int, str, str]:
+            calls.append(list(args))
+            if args[:3] == ['gh', 'issue', 'list']:
+                return 0, json.dumps(issues), ''
+            if args[:3] == ['pod', 'status', '--all']:
+                return 0, json.dumps({'schema': pod_reads.SCHEMA, 'objectives': objs}), ''
+            if args[:2] == ['pod', 'config']:
+                return 0, json.dumps(cfg), ''
+            if args[:3] == ['orca', 'worktree', 'ps']:
+                return _worktree_reply(())
+            if args[:3] == ['orca', 'orchestration', 'run-list']:
+                return 0, json.dumps({'runs': [], 'nextCursor': None}), ''
+            if args[:3] == ['orca', 'orchestration', 'worker-list']:
+                return 0, _worker_list_envelope([]), ''
+            if args[:3] == ['orca', 'terminal', 'list']:
+                return 0, json.dumps({
+                    'ok': True,
+                    'result': {
+                        'terminals': terms,
+                        'truncated': False,
+                        'totalCount': len(terms),
+                        'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
+                    },
+                }), ''
+            if args[:3] == ['omctl', 'tasks', 'add']:
+                (self.worktrees_root / args[3] / args[4]).mkdir(parents=True, exist_ok=True)
+                return 0, 'done', ''
+            raise AssertionError(f'Unexpected subprocess call: {args!r}')
+
+        def launch_coord(worktree_path, route, *, issue_number, **_kwargs):
+            if launcher_return is not None:
+                return dict(launcher_return)
+            return {
+                'ok': True,
+                'confirmed': True,
+                'receipt_verified': True,
+                'prompt_sent': True,
+                'action': 'started',
+                'issue': issue_number,
+                'goal': f'Deliver #{issue_number}',
+                'terminal': {
+                    'handle': f'term_{project}-{issue_number}',
+                    'incarnationId': f'inc_{project}_{issue_number}',
+                    'worktreePath': str(worktree_path),
+                    'worktreeId': f'wid_{project}_{issue_number}',
+                    'tabId': f'tab_{project}_{issue_number}',
+                    'leafId': f'leaf_{project}_{issue_number}',
+                    'ptyId': f'pty_{project}_{issue_number}',
+                },
+                'route': dict(route),
+            }
+
+        launcher = MagicMock(side_effect=launch_coord)
+        env = start_ready.StartReadyEnv(
+            project=project,
+            repo_slug=repo_slug,
+            pod_objectives_dir=self.objectives_dir,
+            state_dir=self.state_dir,
+            worktrees_root=self.worktrees_root,
+            run_cmd=run_cmd,
+            owner_uid=self.uid,
+            euid=self.uid,
+            now=lambda: self.now,
+            boot_id_reader=lambda: 'boot-1',
+            load_reader=lambda: (4.0, 24),
+            memory_reader=lambda: (20 * 1024**3, 12 * 1024**3),
+            verify_lead=lambda _proj: active_lead,
+            launch_coordinator=launcher,
+            quota_reader=lambda: _healthy_quota_snap(),
+            orca_db=self.root / 'no-orca.db',
+        )
+        return env, calls, launcher
+
+    def _write_raw_record(self, path: pathlib.Path, data: dict | str) -> pathlib.Path:
+        if path.is_relative_to(self.state_dir):
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(self.state_dir, 0o700)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        text = data if isinstance(data, str) else json.dumps(data, sort_keys=True) + '\n'
+        path.write_text(text, encoding='utf-8')
+        os.chmod(path, 0o600)
+        return path
+
+    def _valid_record(
+        self,
+        issue_num: int,
+        *,
+        project: str = 'os',
+        state: str = 'launched',
+        handle: str | None = None,
+        inc: str | None = 'inc_1',
+    ) -> dict:
+        return {
+            'schema': start_ready.RECORD_SCHEMA,
+            'project': project,
+            'repository': f'j3w1/{project}',
+            'issue': issue_num,
+            'task_slug': f'issue-{issue_num}',
+            'worktree': str(self.worktrees_root / project / f'issue-{issue_num}'),
+            'state': state,
+            'boot_id': 'boot-1',
+            'started_at': self.now - 100.0,
+            'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+            'terminal_handle': handle or f'term_{project}-{issue_num}',
+            'incarnation_id': inc,
+            'lead_run': self.lead_run,
+        }
+
+    def _watch_fixture(self, *, project: str = 'os', lead_run: str | None = None):
+        import om_monitor as mon
+
+        store = mon.st.Store(self.root / f'admin-{project}')
+        store.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        monitor = mon.Monitor(root=self.root, store=store)
+        monitor.clock = lambda: self.now
+        active_lead = lead_run or self.lead_run
+        contexts = [patch.object(monitor, '_watch_control_active', return_value=(True, {}))]
+        if project == 'os':
+            contexts.append(patch.object(monitor, '_dev_os_lead_run', return_value=active_lead))
+        else:
+            contexts.append(patch.object(monitor, '_project_lead_run', return_value=active_lead))
+        for ctx in contexts:
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+        def mails():
+            return mon.watch_change(store, lambda watch: [dict(row) for row in watch['rows'].values()])
+
+        def mark_all_delivered():
+            def deliver(watch):
+                for key in list(watch['rows']):
+                    watch['rows'].pop(key)
+                    watch['seen'][key] = self.now
+            mon.watch_change(store, deliver, self.now)
+
+        return mon, monitor, store, mails, mark_all_delivered
+
+    def test_255_c1_projects_have_separate_folders_and_same_issue_number_never_collides(self):
+        env_a, _, launcher_a = self._project_env(
+            project='alpha',
+            gh_issues=[_gh_issue(7, 'Alpha issue seven', ['ready'], repo='j3w1/alpha')],
+        )
+        env_b, _, launcher_b = self._project_env(
+            project='beta',
+            gh_issues=[_gh_issue(7, 'Beta issue seven', ['ready'], repo='j3w1/beta')],
+        )
+
+        code_a, res_a = start_ready.run_start_issue(7, env=env_a)
+        code_b, res_b = start_ready.run_start_issue(7, env=env_b)
+        self.assertEqual(code_a, 0, res_a)
+        self.assertEqual(code_b, 0, res_b)
+        launcher_a.assert_called_once()
+        launcher_b.assert_called_once()
+
+        rec_a = self.state_dir / 'alpha' / 'issue-7.json'
+        rec_b = self.state_dir / 'beta' / 'issue-7.json'
+        self.assertTrue(rec_a.is_file())
+        self.assertTrue(rec_b.is_file())
+        self.assertFalse((self.state_dir / 'issue-7.json').exists())
+        self.assertEqual(rec_a.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(rec_b.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(json.loads(rec_a.read_text(encoding='utf-8'))['project'], 'alpha')
+        self.assertEqual(json.loads(rec_b.read_text(encoding='utf-8'))['project'], 'beta')
+
+        # Even if a rollback to an older release cannot read the new subfolder record,
+        # the existing issue worktree still stops a second start.
+        rec_a.unlink()
+        code_dup, res_dup = start_ready.run_start_issue(7, env=env_a)
+        self.assertEqual(code_dup, 3)
+        self.assertEqual(res_dup['code'], 'worktree_exists')
+
+    def test_255_c2_today_case_242_other_project_flat_records_start_works_and_no_mail(self):
+        before_bytes: dict[pathlib.Path, bytes] = {}
+        for number in range(1, 243):
+            path = self._write_raw_record(
+                self.state_dir / f'issue-{number}.json',
+                self._valid_record(number, project='other-repo', state='launched'),
+            )
+            before_bytes[path] = path.read_bytes()
+
+        issue = _gh_issue(2, 'OS ready issue two', ['ready'], repo='j3w1/os')
+        path_wt = self.worktrees_root / 'os' / 'issue-2'
+        terminal = {
+            'handle': 'term_os-2', 'incarnationId': 'inc_os_2', 'ptyId': 'pty_os_2',
+            'worktreePath': str(path_wt), 'worktreeId': 'wid_os_2', 'tabId': 'tab_os_2', 'leafId': 'leaf_os_2',
+        }
+        env, _, launcher = self._project_env(
+            project='os',
+            gh_issues=[issue],
+            launcher_return={'ok': True, 'terminal': terminal},
+        )
+
+        dry_code, dry_res = start_ready.run_dry_run(env=env)
+        self.assertEqual(dry_code, 0, dry_res)
+        self.assertEqual([item['number'] for item in dry_res['eligible']], [2])
+
+        mon, monitor, _store, mails, _deliver = self._watch_fixture(project='os')
+        receipt = {'route': start_ready._default_codex_route()}
+        started = {'ok': True, 'issue': 2, 'state': 'started'}
+
+        def owner_unit(_code, lead_run, *args, timeout):
+            if not args:
+                return start_ready.prepare_watch_start(lead_run, env=env)[1]
+            return started
+
+        with (patch.object(mon.c, 'HOME', self.root),
+              patch.object(start_ready, '_add_watch_worktree', side_effect=lambda *_, **__: path_wt.mkdir(parents=True)),
+              patch.object(start_ready, 'watch_lead_worktree', return_value=str(path_wt.parent / 'lead')),
+              patch.object(monitor, '_watch_ready_unit', side_effect=owner_unit),
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt, None))):
+            res = monitor._watch_start_ready(8)
+
+        self.assertEqual(res, started)
+        launcher.assert_called_once()
+        self.assertEqual(mails(), [])
+        self.assertTrue((self.state_dir / 'os' / 'issue-2.json').is_file())
+        for flat_path, raw in before_bytes.items():
+            self.assertTrue(flat_path.is_file())
+            self.assertEqual(flat_path.read_bytes(), raw)
+
+    def test_255_c2_own_flat_records_stop_duplicate_start_and_settle_only_into_own_folder(self):
+        flat_11 = self._write_raw_record(
+            self.state_dir / 'issue-11.json',
+            self._valid_record(11, project='os', state='launched', handle='term_os-11', inc='inc_11'),
+        )
+        flat_12 = self._write_raw_record(
+            self.state_dir / 'issue-12.json',
+            self._valid_record(12, project='os', state='unknown', handle='term_os-12', inc='inc_12'),
+        )
+        flat_14 = self._write_raw_record(
+            self.state_dir / 'issue-14.json',
+            self._valid_record(14, project='os', state='reserved', handle=None, inc=None),
+        )
+        own_14 = self._write_raw_record(
+            self.state_dir / 'os' / 'issue-14.json',
+            self._valid_record(14, project='os', state='failed_no_effect', handle=None, inc=None),
+        )
+        raw_11, raw_12, raw_14 = flat_11.read_bytes(), flat_12.read_bytes(), flat_14.read_bytes()
+
+        live_11 = {
+            'handle': 'term_os-11', 'incarnationId': 'inc_11', 'executionHostId': 'local',
+            'connected': True, 'orphaned': False,
+            'worktreePath': str(self.worktrees_root / 'os' / 'issue-11'),
+            'agentIdentity': 'codex',
+        }
+        live_12 = {
+            'handle': 'term_os-12', 'incarnationId': 'inc_12', 'executionHostId': 'local',
+            'connected': True, 'orphaned': False,
+            'worktreePath': str(self.worktrees_root / 'os' / 'issue-12'),
+            'agentIdentity': 'codex',
+        }
+        issues = [
+            _gh_issue(11, 'Flat launched', ['ready']),
+            _gh_issue(12, 'Flat unknown', ['ready']),
+            _gh_issue(13, 'Fresh issue', ['ready']),
+            _gh_issue(14, 'Own folder wins', ['ready']),
+        ]
+
+        env_live, _, launcher_live = self._project_env(
+            project='os', gh_issues=issues, live_terminals=[live_11, live_12],
+        )
+        code_11, res_11 = start_ready.run_start_issue(11, env=env_live)
+        code_12, res_12 = start_ready.run_start_issue(12, env=env_live)
+        self.assertEqual((code_11, res_11['code']), (3, 'duplicate_issue_start'))
+        self.assertEqual((code_12, res_12['code']), (3, 'duplicate_issue_start'))
+        launcher_live.assert_not_called()
+
+        # When flat #12 settles (its terminal is gone), the settled record is written ONLY into os/issue-12.json.
+        env_settle, _, _ = self._project_env(project='os', gh_issues=issues, live_terminals=[live_11])
+        code_13, res_13 = start_ready.run_start_issue(13, env=env_settle)
+        self.assertEqual(code_13, 0, res_13)
+        self.assertEqual(
+            res_13['settled_records'],
+            [{'issue': 12, 'state': 'failed_no_effect', 'reason': 'terminal_gone'}],
+        )
+        own_12 = self.state_dir / 'os' / 'issue-12.json'
+        self.assertTrue(own_12.is_file())
+        self.assertEqual(json.loads(own_12.read_text(encoding='utf-8'))['state'], 'failed_no_effect')
+
+        # Own folder wins over flat reserved record for #14.
+        code_14, res_14 = start_ready.run_start_issue(14, env=env_settle)
+        self.assertEqual(code_14, 0, res_14)
+        self.assertEqual(json.loads(own_14.read_text(encoding='utf-8'))['state'], 'launched')
+
+        # Legacy flat files are never modified, moved, or deleted.
+        self.assertEqual(flat_11.read_bytes(), raw_11)
+        self.assertEqual(flat_12.read_bytes(), raw_12)
+        self.assertEqual(flat_14.read_bytes(), raw_14)
+
+    def test_255_c3_damaged_own_or_unidentifiable_flat_record_blocks_only_its_issue_and_reports(self):
+        self._write_raw_record(self.state_dir / 'os' / 'issue-21.json', '{not-json')
+        bad_schema = self._valid_record(22, project='os', state='launched')
+        bad_schema['state'] = ['bogus']
+        self._write_raw_record(self.state_dir / 'os' / 'issue-22.json', bad_schema)
+        self._write_raw_record(self.state_dir / 'issue-23.json', '{truncated-flat')
+        self._write_raw_record(self.state_dir / 'issue-24.json', '{corrupt-shadowed-flat')
+        self._write_raw_record(
+            self.state_dir / 'os' / 'issue-24.json',
+            self._valid_record(24, project='os', state='failed_no_effect', handle=None, inc=None),
+        )
+
+        issues = [
+            _gh_issue(21, 'Damaged json own', ['ready']),
+            _gh_issue(22, 'Damaged schema own', ['ready']),
+            _gh_issue(23, 'Damaged unidentifiable flat', ['ready']),
+            _gh_issue(24, 'Own folder shadows corrupt flat', ['ready']),
+            _gh_issue(25, 'Healthy issue', ['ready']),
+        ]
+        env, _, launcher = self._project_env(project='os', gh_issues=issues)
+
+        dry_code, dry_res = start_ready.run_dry_run(env=env)
+        self.assertEqual(dry_code, 0, dry_res)
+        self.assertEqual([item['number'] for item in dry_res['eligible']], [24, 25])
+        excluded = {item['number']: item['reason'] for item in dry_res['excluded']}
+        for blocked in (21, 22, 23):
+            self.assertIn(blocked, excluded)
+
+        for blocked in (21, 22, 23):
+            rc, res = start_ready.run_start_issue(blocked, env=env)
+            self.assertEqual(rc, 3, res)
+            self.assertEqual(res['code'], 'start_ready_record_damaged', res)
+        launcher.assert_not_called()
+
+        # Other issues start normally.
+        rc_25, res_25 = start_ready.run_start_issue(25, env=env)
+        self.assertEqual(rc_25, 0, res_25)
+        launcher.assert_called_once()
+
+        # Unidentifiable damaged flat record blocks #23 in another project too, while #25 starts there.
+        beta_issues = [
+            _gh_issue(23, 'Beta issue 23', ['ready'], repo='j3w1/beta'),
+            _gh_issue(25, 'Beta issue 25', ['ready'], repo='j3w1/beta'),
+        ]
+        env_beta, _, launcher_beta = self._project_env(project='beta', gh_issues=beta_issues)
+        rc_b23, res_b23 = start_ready.run_start_issue(23, env=env_beta)
+        self.assertEqual((rc_b23, res_b23['code']), (3, 'start_ready_record_damaged'))
+        rc_b25, res_b25 = start_ready.run_start_issue(25, env=env_beta)
+        self.assertEqual(rc_b25, 0, res_b25)
+        launcher_beta.assert_called_once()
+
+        # Watch reports damaged records once by name while still starting healthy issues (#24).
+        mon, monitor, _store, mails, deliver = self._watch_fixture(project='os')
+        wt_24 = self.worktrees_root / 'os' / 'issue-24'
+        term_24 = {
+            'handle': 'term_os-24', 'incarnationId': 'inc_os_24', 'ptyId': 'pty_os_24',
+            'worktreePath': str(wt_24), 'worktreeId': 'wid_os_24', 'tabId': 'tab_os_24', 'leafId': 'leaf_os_24',
+        }
+        env_watch, _, _ = self._project_env(
+            project='os', gh_issues=issues, launcher_return={'ok': True, 'terminal': term_24},
+        )
+        receipt = {'route': start_ready._default_codex_route()}
+
+        def owner_unit(_code, lead_run, *args, timeout):
+            if not args:
+                return start_ready.prepare_watch_start(lead_run, env=env_watch)[1]
+            return {'ok': True, 'issue': 24, 'state': 'started'}
+
+        with (patch.object(mon.c, 'HOME', self.root),
+              patch.object(start_ready, '_add_watch_worktree', side_effect=lambda *_, **__: wt_24.mkdir(parents=True)),
+              patch.object(start_ready, 'watch_lead_worktree', return_value=str(wt_24.parent / 'lead')),
+              patch.object(monitor, '_watch_ready_unit', side_effect=owner_unit),
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt, None))):
+            res_w = monitor._watch_start_ready(8)
+            self.assertEqual(res_w, {'ok': True, 'issue': 24, 'state': 'started'})
+            sent = mails()
+            self.assertEqual(len(sent), 3)
+            combined = '\n'.join(row['subject'] + ' ' + row['body'] for row in sent)
+            for name in ('os/issue-21.json', 'os/issue-22.json', 'issue-23.json'):
+                self.assertIn(name, combined)
+            # Second sweep after delivery sends no duplicate mail for the same damaged records.
+            deliver()
+            monitor._watch_start_ready(8)
+            self.assertEqual(mails(), [])
+
+    def test_255_c3_damaged_record_working_seat_count(self):
+        self._write_raw_record(self.state_dir / 'os' / 'issue-31.json', '{damaged')
+        issues = [
+            _gh_issue(31, 'Damaged issue 31', ['ready']),
+            _gh_issue(32, 'Healthy issue 32', ['ready']),
+        ]
+        wt_31 = str(self.worktrees_root / 'os' / 'issue-31')
+        live_31 = {
+            'handle': 'term_os-31', 'incarnationId': 'inc_31', 'executionHostId': 'local',
+            'connected': True, 'orphaned': False, 'worktreePath': wt_31, 'agentIdentity': 'codex',
+        }
+
+        # 1. Damaged record with neither live pane nor open objective: 0 working seats, issue still blocked.
+        env_none, _, _ = self._project_env(project='os', gh_issues=issues, live_terminals=[])
+        dry_code, dry_none = start_ready.run_dry_run(env=env_none)
+        self.assertEqual(dry_code, 0, dry_none)
+        self.assertEqual(dry_none['working_coordinators'], 0)
+        self.assertEqual([item['number'] for item in dry_none['eligible']], [32])
+
+        # 2. Damaged record with a live coordinator pane: counts as 1 working seat.
+        env_live, _, _ = self._project_env(project='os', gh_issues=issues, live_terminals=[live_31])
+        dry_code_live, dry_live = start_ready.run_dry_run(env=env_live)
+        self.assertEqual(dry_code_live, 0, dry_live)
+        self.assertEqual(dry_live['working_coordinators'], 1)
+
+        # 3. Damaged record with an open Pod objective (no live pane): counts as 1 working seat, not double-counted.
+        _write_pod_log(self.objectives_dir, 'issue-31', _issue_log_entry('issue-31', 31))
+        env_obj, _, _ = self._project_env(
+            project='os', gh_issues=issues, pod_objectives=[_pod_row('issue-31', worktree=wt_31)], live_terminals=[],
+        )
+        dry_code_obj, dry_obj = start_ready.run_dry_run(env=env_obj)
+        self.assertEqual(dry_code_obj, 0, dry_obj)
+        self.assertEqual(dry_obj['working_coordinators'], 1)
+
+        # 4. Damaged record when panes cannot be read (live_terminals=None): conservatively counts as 1 working seat.
+        damaged_rec = start_ready._read_state_records_readonly(env_none)[0]
+        counts_unreadable = start_ready._count_working_coordinators(
+            [damaged_rec], [], {}, REPO, live_terminals=None,
+        )
+        self.assertEqual(counts_unreadable.working, 1)
+        self.assertEqual(counts_unreadable.working_issues, [31])
+
+    def test_255_c4_unsafe_or_unreadable_folder_refuses_everything(self):
+        cases = [
+            'root_mode_0755',
+            'root_symlink',
+            'project_symlink',
+            'project_mode_0755',
+            'project_mode_0600',
+            'project_regular_file',
+            'project_max_files',
+            'reserved_project_name',
+        ]
+        if os.geteuid() != 0:
+            cases.append('project_unreadable_0000')
+
+        for case in cases:
+            with self.subTest(case=case):
+                case_state = self.root / f'state-{case}'
+                target = self.root / f'target-{case}'
+                target.mkdir(mode=0o700, exist_ok=True)
+                project = 'issue-7.json' if case == 'reserved_project_name' else 'os'
+                if case == 'root_mode_0755':
+                    case_state.mkdir(mode=0o755)
+                    os.chmod(case_state, 0o755)
+                elif case == 'root_symlink':
+                    case_state.symlink_to(target)
+                elif case == 'project_symlink':
+                    case_state.mkdir(mode=0o700)
+                    (case_state / 'os').symlink_to(target)
+                elif case == 'project_mode_0755':
+                    case_state.mkdir(mode=0o700)
+                    (case_state / 'os').mkdir(mode=0o755)
+                    os.chmod(case_state / 'os', 0o755)
+                elif case == 'project_mode_0600':
+                    case_state.mkdir(mode=0o700)
+                    (case_state / 'os').mkdir(mode=0o700)
+                    os.chmod(case_state / 'os', 0o600)
+                elif case == 'project_regular_file':
+                    case_state.mkdir(mode=0o700)
+                    (case_state / 'os').write_text('not a dir', encoding='utf-8')
+                    os.chmod(case_state / 'os', 0o600)
+                elif case == 'project_unreadable_0000':
+                    case_state.mkdir(mode=0o700)
+                    (case_state / 'os').mkdir(mode=0o700)
+                    os.chmod(case_state / 'os', 0o000)
+                elif case == 'project_max_files':
+                    case_state.mkdir(mode=0o700)
+                    (case_state / 'os').mkdir(mode=0o700)
+                    for idx in range(1, 6):
+                        self._write_raw_record(
+                            case_state / 'os' / f'issue-{idx}.json',
+                            self._valid_record(idx, project='os', state='failed_no_effect'),
+                        )
+                elif case == 'reserved_project_name':
+                    case_state.mkdir(mode=0o700)
+
+                env, _, launcher = self._project_env(
+                    project=project,
+                    gh_issues=[_gh_issue(50, 'Blocked by unsafe folder', ['ready'], repo=f'j3w1/{project}')],
+                )
+                env.state_dir = case_state
+                patch_ctx = (
+                    patch.object(start_ready, 'MAX_STATE_FILES', 4)
+                    if case == 'project_max_files' else contextlib.nullcontext()
+                )
+                try:
+                    with patch_ctx:
+                        dry_code, dry_res = start_ready.run_dry_run(env=env)
+                        run_code, run_res = start_ready.run_start_issue(50, env=env)
+                    self.assertEqual((dry_code, dry_res['code']), (3, 'start_ready_state_unreadable'), dry_res)
+                    self.assertEqual((run_code, run_res['code']), (3, 'start_ready_state_unreadable'), run_res)
+                    launcher.assert_not_called()
+                finally:
+                    if case in ('project_unreadable_0000', 'project_mode_0600'):
+                        os.chmod(case_state / 'os', 0o700)
+
+    def test_255_c5_watch_mails_lead_once_per_refusal_reason_and_per_repository(self):
+        self.state_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        os.chmod(self.state_dir, 0o755)
+
+        env_os, _, _ = self._project_env(
+            project='os',
+            gh_issues=[_gh_issue(60, 'Ready issue', ['ready'])],
+        )
+        mon, monitor, store, mails, deliver = self._watch_fixture(project='os')
+
+        def owner_unit(_code, lead_run, *args, timeout):
+            res = start_ready.prepare_watch_start(lead_run, env=env_os)[1]
+            out = dict(res) if res['ok'] else {'ok': False, 'code': res['code'], 'message': res.get('message', '')[:240]}
+            return out
+
+        with patch.object(monitor, '_watch_ready_unit', side_effect=owner_unit):
+            first = monitor._watch_start_ready(8)
+            self.assertEqual(first['ok'], False)
+            self.assertEqual(first['code'], 'start_ready_state_unreadable')
+            queued = mails()
+            self.assertEqual(len(queued), 1)
+            self.assertEqual(queued[0]['to'], 'run:' + self.lead_run)
+            self.assertIn('start_ready_state_unreadable', queued[0]['subject'] + ' ' + queued[0]['body'])
+            self.assertIn('0700', queued[0]['body'])
+
+            # Second look while still queued sends no second mail.
+            monitor._watch_start_ready(8)
+            self.assertEqual(len(mails()), 1)
+
+            # After delivery, another look with the same reason sends no second mail.
+            deliver()
+            monitor._watch_start_ready(8)
+            self.assertEqual(mails(), [])
+
+        # Same allowlisted refusal with two different exception texts sends no second mail.
+        with patch.object(monitor, '_watch_ready_unit',
+                          return_value={'ok': False, 'code': 'start_ready_state_unreadable',
+                                        'message': 'Could not safely open start-ready state directory: [Errno 13] Permission denied'}):
+            monitor._watch_start_ready(8)
+            self.assertEqual(mails(), [])
+
+        # Even after >8 days when Watch prunes expired seat-blocked marks from seen, an unchanged refusal sends no second mail.
+        self.now += 9 * 86400
+        mon.watch_change(store, lambda w: w['seen'].clear(), self.now)
+        with patch.object(monitor, '_watch_ready_unit',
+                          return_value={'ok': False, 'code': 'start_ready_state_unreadable',
+                                        'message': 'Could not safely open start-ready state directory: [Errno 40] Too many levels'}):
+            monitor._watch_start_ready(8)
+            self.assertEqual(mails(), [])
+
+        # Replacing the standing lead (new lead_run) does not re-send an unchanged refusal.
+        with patch.object(monitor, '_dev_os_lead_run', return_value='run_newlead1234567'), \
+                patch.object(monitor, '_watch_ready_unit',
+                             return_value={'ok': False, 'code': 'start_ready_state_unreadable',
+                                           'message': 'start-ready state directory must be an owner-owned 0700 directory.'}):
+            monitor._watch_start_ready(8)
+            self.assertEqual(mails(), [])
+
+        # Non-allowlisted transient or per-issue refusals send nothing to the lead.
+        for ignored_code in ('github_unavailable', 'issue_already_seated', 'window_frozen'):
+            with patch.object(monitor, '_watch_ready_unit',
+                              return_value={'ok': False, 'code': ignored_code, 'message': f'{ignored_code} detail'}):
+                monitor._watch_start_ready(8)
+                self.assertEqual(mails(), [], f'{ignored_code} must not mail the lead')
+
+        # A healthy none pass clears the active refusal; a submit-time start_ready_state_unreadable then mails once
+        # and does NOT repeat across subsequent prepare='prepared' + submit failures even after >8 days.
+        with patch.object(monitor, '_watch_ready_unit', return_value={'ok': True, 'state': 'none'}):
+            self.assertEqual(monitor._watch_start_ready(8), {'ok': True, 'state': 'none'})
+        wt_60 = self.worktrees_root / 'os' / 'issue-60'
+        term_60 = {
+            'handle': 'term_os-60', 'incarnationId': 'inc_os_60', 'ptyId': 'pty_os_60',
+            'worktreePath': str(wt_60), 'worktreeId': 'wid_os_60', 'tabId': 'tab_os_60', 'leafId': 'leaf_os_60',
+        }
+        prepared_60 = {
+            'ok': True, 'issue': 60, 'state': 'prepared', 'terminal': term_60,
+            'route': start_ready._default_codex_route(),
+        }
+        receipt_60 = {'route': start_ready._default_codex_route()}
+
+        def submit_fail_unit(_code, _lead, *args, timeout):
+            if not args:
+                return dict(prepared_60)
+            return {'ok': False, 'code': 'start_ready_state_unreadable',
+                    'message': 'Could not persist start-ready record for issue #60: Permission denied'}
+
+        with (patch.object(mon.c, 'HOME', self.root),
+              patch.object(start_ready, 'watch_lead_worktree', return_value=str(wt_60.parent / 'lead')),
+              patch.object(monitor, '_watch_ready_unit', side_effect=submit_fail_unit),
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt_60, None))):
+            sub1 = monitor._watch_start_ready(8)
+            self.assertEqual((sub1['ok'], sub1['code']), (False, 'start_ready_state_unreadable'))
+            self.assertEqual(len(mails()), 1)
+            deliver()
+            self.now += 9 * 86400
+            mon.watch_change(store, lambda w: w['seen'].clear(), self.now)
+            sub2 = monitor._watch_start_ready(8)
+            self.assertEqual((sub2['ok'], sub2['code']), (False, 'start_ready_state_unreadable'))
+            self.assertEqual(mails(), [])
+
+        # Once submit succeeds, the active submit-time refusal clears cleanly.
+        with (patch.object(mon.c, 'HOME', self.root),
+              patch.object(start_ready, 'watch_lead_worktree', return_value=str(wt_60.parent / 'lead')),
+              patch.object(monitor, '_watch_ready_unit',
+                           side_effect=[dict(prepared_60), {'ok': True, 'issue': 60, 'state': 'started'}]),
+              patch('om_coordinator_launch._verify_coordinator_replacement', return_value=(receipt_60, None))):
+            self.assertEqual(monitor._watch_start_ready(8), {'ok': True, 'issue': 60, 'state': 'started'})
+            self.assertNotIn('start_ready_active', mon.watch_change(store, lambda w: dict(w), self.now))
+
+        # Another repository's lead receives its own start_ready_state_unreadable notice.
+        beta_lead = 'run_betalead123456'
+        env_beta, _, _ = self._project_env(
+            project='beta',
+            gh_issues=[_gh_issue(61, 'Beta ready', ['ready'], repo='j3w1/beta')],
+            lead_run=beta_lead,
+        )
+        _mon_b, monitor_b, _store_b, mails_b, _deliver_b = self._watch_fixture(project='beta', lead_run=beta_lead)
+
+        def beta_unit(_code, lead_run, *args, timeout):
+            res = start_ready.prepare_watch_start(lead_run, env=env_beta)[1]
+            return dict(res) if res['ok'] else {'ok': False, 'code': res['code'], 'message': res.get('message', '')[:240]}
+
+        with patch.object(monitor_b, '_watch_ready_unit', side_effect=beta_unit):
+            res_b = monitor_b._watch_start_ready(8, project='beta')
+            self.assertEqual((res_b['ok'], res_b['code']), (False, 'start_ready_state_unreadable'))
+            beta_mails = mails_b()
+            self.assertEqual(len(beta_mails), 1)
+            self.assertEqual(beta_mails[0]['to'], 'run:' + beta_lead)
+            self.assertIn('start_ready_state_unreadable', beta_mails[0]['subject'] + ' ' + beta_mails[0]['body'])
+
+        # Owner-unit boundary validation accepts bounded message + damaged list and rejects malformed ones.
+        os.chmod(self.state_dir, 0o700)
+        good_reply = {
+            'ok': False,
+            'code': 'start_ready_state_unreadable',
+            'message': 'start-ready state directory must be an owner-owned 0700 directory.',
+            'damaged': [{'issue': 21, 'record': 'os/issue-21.json', 'detail': 'malformed JSON'}],
+        }
+        native = MagicMock()
+        with patch.dict(os.environ, {'POD_STATE_HOME': str(mon.c.HOME / '.local/state/pod-test')}, clear=False):
+            native.call.return_value = (0, json.dumps(good_reply).encode('utf-8'), b'')
+            self.assertEqual(monitor._watch_ready_unit('code', timeout=1, native=native), good_reply)
+
+            bad_reply = {'ok': False, 'code': 'start_ready_state_unreadable', 'message': 'x' * 300}
+            native.call.return_value = (0, json.dumps(bad_reply).encode('utf-8'), b'')
+            self.assertEqual(monitor._watch_ready_unit('code', timeout=1, native=native),
+                             {'ok': False, 'code': 'reservation_unknown'})
+
+
+class StartReadyAndPriorityGithubUserTests(unittest.TestCase):
+    def test_start_ready_env_default_repo_slug_uses_github_user_not_linux_owner(self):
+        import om_core as c
+        import om_roles_thin as roles_thin
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'HOME', pathlib.Path('/home/alex')), \
+                patch.object(roles_thin, 'CLAUDE_STATUS_DIR', pathlib.Path('/home/alex/.cache/om/claude-status')):
+            self.assertEqual(start_ready.StartReadyEnv().repo_slug, 'alex-dev/os')
+            self.assertEqual(
+                start_ready.default_start_ready_state_dir(),
+                pathlib.Path('/home/alex/.cache/om/claude-status/.start-ready'),
+            )
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(start_ready.StartReadyEnv().repo_slug, 'j3w1/os')
+
+    def test_priority_apply_ageing_passes_github_user_not_linux_owner(self):
+        import om_core as c
+        import om_roles_thin as roles_thin
+
+        captured = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env = start_ready.StartReadyEnv(repo_slug='alex-dev/os', state_dir=root / 'state')
+            selection = {'eligible': [{'number': 7, 'priority': 'unknown', 'objective': None}], 'excluded': []}
+            classified = {'restartable': [], 'excluded': []}
+
+            def fake_age(repo, row, now, *, run, owner, admitted, eligible):
+                captured.append((repo, owner))
+                return True
+
+            with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                    patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root), \
+                    patch.object(priority, 'age_waiting', side_effect=fake_age):
+                aged = priority._apply_ageing(1, env, None, selection, classified, lambda: True)
+            self.assertTrue(aged)
+            self.assertEqual(captured, [('alex-dev/os', 'alex-dev')])
+
+    def test_watch_priority_skips_cleanly_when_os_not_in_registered_repos(self):
+        import time
+        import om_core as c
+        import om_resume_stopped as resume
+
+        def fail_run(*_args, **_kwargs):
+            raise AssertionError('watch_priority must not invoke external commands when os is not registered')
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'config', return_value={'repos': ['app'], 'writable_profiles': []}), \
+                patch.object(resume, '_watch_restart_run_cmd', return_value=fail_run), \
+                patch.object(start_ready, '_start_ready_lock',
+                             side_effect=AssertionError('watch_priority must not take start-ready lock when os is unregistered')):
+            result = priority.watch_priority(7, time.monotonic() + 45)
+        self.assertEqual(result, {'ok': True, 'rows': [], 'omitted': 0, 'ageing': {'ok': True, 'aged': False}})
 
 
 if __name__ == '__main__':

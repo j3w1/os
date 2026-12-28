@@ -58,6 +58,7 @@ JOURNAL = BASE / 'move.json'
 ROLES = Path('/var/lib/ce-dev/admin/roles')
 PROC = Path('/proc')
 SWEEPS = ('ce-monitor.service', 'ce-om-projection.service', 'ce-om-projection-inputs.service')
+OM_SWEEPS = ('om-monitor.service', 'om-projection.service', 'om-projection-inputs.service')
 WRITABLE_MAP = {
     '.local/state/ce-dev/reports': '.local/state/om/reports',
     '.local/state/ce-gd': '.local/state/om-gd',
@@ -66,7 +67,7 @@ WRITABLE_KEEP = ('.local/state/ce-devbox/reports',)
 RELEASE_STATE = (
     '/var/lib/ce-dev/release-update-status.json', '/var/lib/ce-dev/release-sweep-ready.json',
     '/var/lib/ce-dev/release-lane.json', '/var/lib/ce-dev/machine-update-status.json',
-    '/var/lib/ce-dev/pending-toolchain-release.json',
+    '/var/lib/ce-dev/pending-toolchain-release.json', '/var/lib/ce-dev/toolchain-lock.json',
 )
 ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
 
@@ -132,7 +133,7 @@ def save(state, step, outcome):
     state['last'] = [step, outcome]
     om_manage.atomic(JOURNAL, json.dumps(state, sort_keys=True) + '\n', 0o600)
     with (BASE / 'steps.log').open('a') as log:
-        print(time.time_ns(), state['commit'], step, outcome, file=log, flush=True)
+        print(time.time_ns(), state.get('commit', '-'), step, outcome, file=log, flush=True)
         os.fsync(log.fileno())
     om_manage._sync_parent(JOURNAL)
 
@@ -165,12 +166,14 @@ def fingerprint(folder):
 
 def records(home, var):
     root = var / 'admin'
+    tg = var.parent / (var.name.split('-')[0] + '-telegram')
     result = {}
-    for path in (root / 'watch.json', root / 'owner-requests', Path(home) / '.local/state/pod'):
+    for key, path in (('watch.json', root / 'watch.json'), ('owner-requests', root / 'owner-requests'),
+                      ('monitor', var / 'monitor'), ('telegram', tg), ('pod', Path(home) / '.local/state/pod')):
         if exists(path):
             require(not path.is_symlink(), 'Saved record root must be real.')
-            result[path.name] = (fingerprint(path) if path.is_dir() else
-                                 hashlib.sha256(path.read_bytes()).hexdigest())
+            result[key] = (fingerprint(path) if path.is_dir() else
+                           hashlib.sha256(path.read_bytes()).hexdigest())
     return result
 
 
@@ -194,21 +197,25 @@ def account_move(kind, old, new, number):
     require(account(kind, new) == number and account(kind, old) is None, 'Numeric identity changed.')
 
 
-def move_aside(path, target_name, aside=None):
+def move_aside(path, target_name, aside=None, *, state=None):
+    dest = path.with_name(target_name)
+    if aside is not None:
+        entry = [str(path), str(dest)]
+        if entry not in aside:
+            aside.append(entry)
+    if state is not None:
+        save(state, 'aside', f'{path} -> {dest}')
     fd = om_manage._open_parent_nofollow(path)
     try:
         om_manage._renameat2(fd, path.name, target_name, om_manage._RENAME_NOREPLACE)
         os.fsync(fd)
     finally:
         os.close(fd)
-    dest = path.with_name(target_name)
-    if aside is not None:
-        aside.append([str(path), str(dest)])
     print(f'Moved path aside: {path} -> {dest}', file=sys.stderr, flush=True)
     return dest
 
 
-def rename(old, new, dev, ino, *, aside=None):
+def rename(old, new, dev, ino, *, aside=None, state=None, final_parent=None):
     """An interrupted rename is complete only if the original inode reached the target."""
     require(old.parent == new.parent, 'Move must stay in the same directory.')
     fd = om_manage._open_parent_nofollow(old)
@@ -227,9 +234,13 @@ def rename(old, new, dev, ino, *, aside=None):
             require(aside is not None, f'Occupied target: {new} (moving {old})')
             stamp = datetime.datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%d-%H%M%S') + '-' + str(time.time_ns())
             displaced = f'.os-back-aside-{new.name}-{stamp}'
+            dest = new.with_name(displaced)
+            rec = [str(new), str(dest)] + ([str(Path(final_parent) / displaced)] if final_parent else [])
+            aside.append(rec)
+            if state is not None:
+                save(state, 'aside', f'{new} -> {dest}')
             om_manage._renameat2(fd, new.name, displaced, om_manage._RENAME_NOREPLACE)
-            aside.append([str(new), str(new.with_name(displaced))])
-            print(f'Moved recreated path aside: {new} -> {new.with_name(displaced)}', file=sys.stderr, flush=True)
+            print(f'Moved recreated path aside: {new} -> {dest}', file=sys.stderr, flush=True)
         om_manage._renameat2(fd, old.name, new.name, om_manage._RENAME_NOREPLACE)
         os.fsync(fd)
     finally:
@@ -274,7 +285,7 @@ def preflight(proof):
     om_settings.check_not_invented(settings)
     home = settings['home']
     state = dict(commit=proof['commit'], home=home, owner=settings['linux_user'], done=[],
-                 moves=[], accounts=[], access=[], units=[], active=[], enabled=[], edits=[])
+                 moves=[], absent_targets=[], accounts=[], access=[], units=[], active=[], enabled=[], edits=[])
     state['boot'] = Path('/proc/sys/kernel/random/boot_id').read_text()
     state['login_after'] = 0
     errors = []
@@ -299,6 +310,8 @@ def preflight(proof):
                 check(old == Path(home) / 'Downloads/ce-browser', f'Unexpected mount: {old}')
                 state['download_mount'] = [str(old), str(new)]
             state['moves'].append([str(old), str(new)])
+        else:
+            state['absent_targets'].append(str(new))
     for name in ('/var/lib/ce-dev', '/usr/local/lib/ce-dev'):
         check([name, str(Path(name).with_name('om'))] in state['moves'], f'Missing installation: {name}')
     previous = om_kit.installed_release(Path('/usr/local/lib/ce-dev'))
@@ -544,10 +557,52 @@ def check_access():
     run('systemctl', 'reload', 'sshd')
 
 
+def stage_sshd_backup(state):
+    if state.get('sshd_backup'):
+        return
+    require(om_kit._owned(SSH, False), 'Unsafe sshd_config.')
+    info = SSH.lstat()
+    raw = SSH.read_bytes()
+    mode = stat.S_IMODE(info.st_mode)
+    name = f'original-sshd-{time.time_ns()}'
+    dest = BASE / name
+    tmp = BASE / f'.{name}.tmp'
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            os.fchmod(fd, 0o600)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(fd)
+        os.replace(tmp, dest)
+        om_manage._sync_parent(dest)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+    state['sshd_backup'] = {'name': name, 'sha256': hashlib.sha256(raw).hexdigest(), 'mode': mode}
+    save(state, 'access', 'backup-ready')
+
+
+def read_sshd_backup(state):
+    meta = state.get('sshd_backup')
+    if not isinstance(meta, dict):
+        return None
+    name, digest, mode = meta.get('name'), meta.get('sha256'), meta.get('mode')
+    if not (isinstance(name, str) and name and '/' not in name and name not in ('.', '..')
+            and isinstance(digest, str) and len(digest) == 64 and isinstance(mode, int)):
+        return None
+    path = BASE / name
+    if not exists(path) or not om_kit._owned(path, False):
+        return None
+    raw = path.read_bytes()
+    return (raw, mode) if hashlib.sha256(raw).hexdigest() == digest else None
+
+
 def access(state):
-    original = BASE / 'original-sshd'
-    if not exists(original):
-        shutil.copy2(SSH, original)
+    stage_sshd_backup(state)
+    loaded = read_sshd_backup(state)
+    require(loaded is not None, 'Saved original sshd_config missing or changed.')
+    orig_raw, orig_mode = loaded
     for a, b in state['access']:
         old, new = Path(a), Path(b)
         if not exists(new):
@@ -564,9 +619,8 @@ def access(state):
         require(re.fullmatch(r'[A-Za-z0-9_.-]+', drop.name), 'Unsafe SSH include name.')
         if str(drop) not in ACCESS:
             lines.append('Include ' + str(drop))
-    original = BASE / 'original-sshd'
-    om_manage.atomic(SSH, original.read_text().replace('Include /etc/ssh/sshd_config.d/*.conf', '\n'.join(lines)),
-                     stat.S_IMODE(original.stat().st_mode))
+    om_manage.atomic(SSH, orig_raw.decode().replace('Include /etc/ssh/sshd_config.d/*.conf', '\n'.join(lines)),
+                     orig_mode)
     check_access()
     state['login_after'] = time.clock_gettime(time.CLOCK_BOOTTIME)
     state['boot'] = Path('/proc/sys/kernel/random/boot_id').read_text()
@@ -668,8 +722,9 @@ def prepare_files(state):
         if exists(old):
             require(old.read_bytes() == new.read_bytes(), 'Login policy changed after verification.')
             old.unlink()
-    original = BASE / 'original-sshd'
-    om_manage.atomic(SSH, original.read_text(), stat.S_IMODE(original.stat().st_mode))
+    loaded = read_sshd_backup(state)
+    require(loaded is not None, 'Saved original sshd_config missing or changed.')
+    om_manage.atomic(SSH, loaded[0].decode(), loaded[1])
     check_access()
     for old, new in state['units']:
         if old.endswith('.mount'):
@@ -956,7 +1011,7 @@ def restore(state):
         aside = state.setdefault('aside', [])
         for folder in ('/home/ce-hermes', '/var/lib/ce-dev/hermes'):
             if folder in hermes_backup and exists(Path(folder)):
-                move_aside(Path(folder), '.os-return-hermes-state-' + str(time.time_ns()), aside)
+                move_aside(Path(folder), '.os-return-hermes-state-' + str(time.time_ns()), aside, state=state)
         files.update(hermes_backup)
     if 'install' in attempted:
         present = set(state.get('release_state', ()))
@@ -972,7 +1027,37 @@ def restore(state):
             temp = link.with_name('.rollback-' + str(time.time_ns()))
             temp.symlink_to(state[key])
             os.replace(temp, link)
-    require(records(state['home'], Path('/var/lib/ce-dev')) == state['records'], 'Saved records changed.')
+    expected = state['back_records'] if 'back_records' in state else state['records']
+    require(records(state['home'], Path('/var/lib/ce-dev')) == expected, 'Saved records changed.')
+
+
+def open_writers(roots):
+    prefixes = tuple(str(r).rstrip('/') for r in roots if str(r) != str(BASE))
+    if not prefixes:
+        return []
+    me, hits = str(os.getpid()), []
+    for entry in PROC.iterdir():
+        if not entry.name.isdigit() or entry.name == me:
+            continue
+        targets = []
+        for kind, probe in (('cwd', entry / 'cwd'), ('exe', entry / 'exe')):
+            with contextlib.suppress(OSError):
+                targets.append((kind, os.readlink(probe)))
+        with contextlib.suppress(OSError):
+            for fd in (entry / 'fd').iterdir():
+                with contextlib.suppress(OSError):
+                    targets.append(('fd', os.readlink(fd)))
+        for kind, tgt in targets:
+            clean = tgt.removesuffix(' (deleted)')
+            if any(clean == p or clean.startswith(p + '/') for p in prefixes):
+                try:
+                    comm = (entry / 'comm').read_text().strip()
+                except OSError:
+                    comm = '?'
+                tag = f'{comm}, cwd' if kind == 'cwd' else comm
+                hits.append(f'pid={entry.name} ({tag}) -> {clean}')
+                break
+    return hits
 
 
 def back_preflight(state, attempted):
@@ -1061,6 +1146,11 @@ def back_preflight(state, attempted):
     require(not errors, 'Rollback preflight refused (nothing changed):\n' + '\n'.join(dict.fromkeys(errors)))
 
 
+def unit_active(unit):
+    out = run('systemctl', 'show', '-p', 'ActiveState', '--value', unit, read=True)
+    return out.strip() if isinstance(out, str) else ''
+
+
 def back(state):
     attempted = set(state.get('reversing', state.get('attempted', ())))
     back_preflight(state, attempted)
@@ -1069,23 +1159,51 @@ def back(state):
         save(state, 'back', 'pending')
     attempted = set(state['reversing'])
     aside = state.setdefault('aside', [])
+    need_restore = ('files' in attempted or 'install' in attempted
+                    or any(step.startswith('edit:') for step in attempted))
+    # (1) Confirm Orca is inactive before stopping new units or reversing paths.
+    if 'install' in attempted or any(s.startswith('move:') for s in attempted):
+        orca_st = unit_active('orca-serve.service')
+        require(orca_st in ('', 'inactive'), f'Stop orca-serve.service before returning (state: {orca_st}).')
     installed_units = []
     if 'install' in attempted:
         installed_units = sorted({
             new for _, new in (*state['units'], *unit_pairs(state['home']))
             if '@.' not in new and not new.endswith('.mount') and exists(UNITS / new)
         })
-        stop_units = [*installed_units, *(['om.slice'] if str(run('systemctl', 'show', '-p', 'LoadState', '--value', 'om.slice', read=True) or '').strip() == 'loaded' else [])]
-        if stop_units and 'back-stop' not in state['done']:
+        om_slice = ['om.slice'] if str(run('systemctl', 'show', '-p', 'LoadState', '--value', 'om.slice', read=True) or '').strip() == 'loaded' else []
+        if (installed_units or om_slice) and 'back-stop' not in state['done']:
             run('systemctl', 'daemon-reload')
+        def stop_ordered():
+            # (2) Triggers first, (3) wait for active sweeps, (4) sockets, services, slices.
+            triggers = [u for u in installed_units if u.endswith(('.timer', '.path'))]
+            control('stop', triggers)
+            sweeps = [u for u in OM_SWEEPS if u in installed_units]
+            busy = [u for u in sweeps if unit_active(u) in ('active', 'activating', 'deactivating')]
+            if busy:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    subprocess.run(['systemd-run', '--wait', '--collect', '-p', 'After=' + ' '.join(busy),
+                                    '/usr/bin/true'], env=ENV, timeout=60, check=True)
+            for u in sweeps:
+                st = unit_active(u)
+                require(st in ('', 'inactive'), 'Scheduled job did not finish: ' + u)
+            control('stop', [u for u in installed_units if u.endswith('.socket')])
+            control('stop', [u for u in installed_units if u.endswith('.service')])
+            slices = list(dict.fromkeys([*(u for u in installed_units if u.endswith('.slice')), *om_slice]))
+            control('stop', slices)
+            for u in installed_units:
+                if not u.endswith('.slice'):
+                    st = unit_active(u)
+                    require(st not in ('active', 'activating', 'deactivating'), f'Unit did not stop: {u} ({st})')
         disable_units = [u for u in installed_units if not u.endswith('.slice')]
-        once(state, 'back-stop', lambda: control('stop', stop_units))
+        once(state, 'back-stop', stop_ordered)
         once(state, 'back-disable', lambda: control('disable', disable_units))
-        for active, prefix in ((Path('/usr/local/lib/om'), '.os-return-'),
-                               (Path('/opt/om-hermes'), '.os-return-hermes-')):
-            if exists(active):
-                checked_dir(active)
-                move_aside(active, prefix + str(time.time_ns()), aside)
+    # (5) Disable mapped .mount before unlink (even on interrupted enable), then unmount/stop it.
+    if 'enable' in attempted:
+        def disable_new_mount():
+            mounts = [new for _, new in state['units'] if new.endswith('.mount') and exists(UNITS / new)]
+            control('disable', mounts)
+        once(state, 'back-mount-disable', disable_new_mount)
     if 'mount' in attempted:
         def stop_new_mount():
             mount_units = [u for u in dict(state['units']).values()
@@ -1093,6 +1211,37 @@ def back(state):
             control('stop', mount_units)
             require(not os.path.ismount(state['download_mount'][1]), 'New Downloads mount is still busy.')
         once(state, 'back-mount', stop_new_mount)
+    # Check for unknown writers below still-unreversed moved roots before snapshotting records (never kill).
+    moved_live = [Path(b) for a, b, *_ in state['moves']
+                  if 'move:' + a in attempted and 'back-move:' + a not in state['done'] and exists(Path(b))]
+    writers = open_writers(moved_live)
+    has_cwd = any(', cwd) -> ' in w for w in writers)
+    has_other = any(', cwd) -> ' not in w for w in writers)
+    if has_cwd and has_other:
+        hint = 'stop them, change to / and run it again'
+    elif has_cwd:
+        hint = 'change to / and run it again'
+    else:
+        hint = 'stop them and retry --back'
+    require(not writers, f'Unknown writers open below moved paths ({hint}): ' + '; '.join(writers))
+    # (6) Snapshot current live records at rest as the sole reference for reversal.
+    if need_restore or any(s.startswith('move:') for s in attempted):
+        def capture_back_records():
+            var = DATA if exists(DATA) else Path('/var/lib/ce-dev')
+            state['back_records'] = records(state['home'], var)
+        once(state, 'back-records', capture_back_records)
+    if 'install' in attempted:
+        for active, prefix in ((Path('/usr/local/lib/om'), '.os-return-'),
+                               (Path('/opt/om-hermes'), '.os-return-hermes-')):
+            if exists(active):
+                checked_dir(active)
+                move_aside(active, prefix + str(time.time_ns()), aside, state=state)
+    if 'install' in attempted or 'files' in attempted:
+        for target in state.get('absent_targets', ()):
+            tp = Path(target)
+            if exists(tp):
+                stamp = datetime.datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%d-%H%M%S') + '-' + str(time.time_ns())
+                move_aside(tp, f'.os-back-aside-{tp.name}-{stamp}', aside, state=state)
     moved_dirs = tuple(b for _, b, *_ in state['moves'])
     if 'files' in attempted or 'install' in attempted:
         for dest in dict.fromkeys((*state['targets'], '/etc/om/browser-policies/om-browser.json',
@@ -1106,23 +1255,24 @@ def back(state):
         if 'branch:' + folder in attempted:
             once(state, 'back-branch:' + folder, lambda: branch(state, folder, new, old))
     if 'phone-store' in attempted and len(state.get('phone_store', ())) == 5:
-        _, om_store, saved_store, dev, ino = state['phone_store']
-        once(state, 'back-phone-store', lambda: rename(Path(saved_store), Path(om_store), dev, ino, aside=aside))
+        store_old, om_store, saved_store, dev, ino = state['phone_store']
+        once(state, 'back-phone-store', lambda: rename(Path(saved_store), Path(om_store), dev, ino,
+                                                       aside=aside, state=state, final_parent=str(Path(store_old).parent)))
     for a, b, *ident in reversed(state['moves']):
         if 'move:' + a in attempted:
-            once(state, 'back-move:' + a, lambda a=a, b=b, ident=ident: rename(Path(b), Path(a), *ident, aside=aside))
+            once(state, 'back-move:' + a, lambda a=a, b=b, ident=ident: rename(Path(b), Path(a), *ident, aside=aside, state=state))
     for kind, old, new, number in reversed(state['accounts']):
         if kind + ':' + old in attempted:
             once(state, 'back-' + kind + ':' + old, lambda: account_move(kind, new, old, number))
-    if 'files' in attempted or 'install' in attempted or any(step.startswith('edit:') for step in attempted):
+    if need_restore:
         once(state, 'back-restore', lambda: restore(state))
         if 'install' in attempted and exists(Path('/var/lib/ce-dev/rollback')):
             print('Note: new entries added under /var/lib/ce-dev/rollback during the move were kept; the next ordinary release prunes them.', file=sys.stderr, flush=True)
     agent_issues = []
-    if 'agents' in attempted and 'back-agents' not in state['done']:
+    if ('agents' in attempted or ('install' in attempted and state.get('agent_fields'))) and 'back-agents' not in state['done']:
         state.setdefault('attempted', []).append('back-agents')
         save(state, 'back-agents', 'pending')
-        agent_issues = move_agents.main(state, 'back') or []
+        agent_issues = move_agents.main(state, 'back', on_aside=lambda src, dst: save(state, 'aside', f'{src} -> {dst}')) or []
         if not agent_issues:
             state['done'].append('back-agents')
             save(state, 'back-agents', 'done')
@@ -1130,9 +1280,12 @@ def back(state):
             state['unrestored_agents'] = agent_issues
             save(state, 'back-agents', 'incomplete')
     if 'access' in attempted:
-        original = BASE / 'original-sshd'
-        if exists(original):
-            om_manage.atomic(SSH, original.read_text(), stat.S_IMODE(original.stat().st_mode))
+        loaded = read_sshd_backup(state)
+        if loaded is not None:
+            om_manage.atomic(SSH, loaded[0].decode(), loaded[1])
+        else:
+            print('Leaving /etc/ssh/sshd_config unchanged: saved SSH backup missing or digest mismatch.',
+                  file=sys.stderr, flush=True)
         cleanup = (list(state['targets']) + [str(UNITS / u) for u in installed_units]
                    if 'files' in attempted or 'install' in attempted else [b for a, b in state['access']])
         for dest in dict.fromkeys(cleanup):

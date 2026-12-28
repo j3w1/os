@@ -256,7 +256,7 @@ def gh_token(data: bytes) -> bytes:
                 pass
             elif indent == 8 and not value:
                 users.add(key)
-    if hosts != {'github.com'} or user != c.OWNER or users - {c.OWNER} or not tokens or len(set(tokens)) != 1:
+    if hosts != {'github.com'} or user != c.GITHUB_USER or users - {c.GITHUB_USER} or not tokens or len(set(tokens)) != 1:
         raise Refused('hosts.yml does not hold exactly the owner\'s github.com login')
     if not GH_TOKEN.fullmatch(tokens[0]):
         raise Refused('hosts.yml token has an unexpected shape (keyring storage is not supported)')
@@ -395,7 +395,7 @@ def _deliver_locked(unit, credential, store, op, op_id, n, catalog_reader, owner
     elif credential == 'step':
         payload = json.dumps({'op': op_id, 'n': n, 'capability': cap.id, 'args': op['args'],
                               'facts': (op.get('plan') or {}).get('facts'),
-                              'plan_digest': op['plan_digest'], 'owner': c.OWNER, 'owner_id': owner_github_id(),
+                              'plan_digest': op['plan_digest'], 'owner': c.GITHUB_USER, 'owner_id': owner_github_id(),
                               'created_at': op.get('created_at'),
                               # The owner's Telegram message it acts on, so what CE sends can answer it.
                               'reply_to': (op.get('source') or {}).get('message_id'),
@@ -404,7 +404,7 @@ def _deliver_locked(unit, credential, store, op, op_id, n, catalog_reader, owner
                                  if cap.id == 'github.labels.delete' and not step.get('kind') else {}),
                               # A readback step reads the operation it reads back: inputs, plan, effect steps.
                               **({'op_view': {'id': op_id, 'args': op['args'], 'created_at': op.get('created_at'),
-                                              'owner': c.OWNER, 'plan': op.get('plan'), 'cancel': op.get('cancel'),
+                                              'owner': c.GITHUB_USER, 'plan': op.get('plan'), 'cancel': op.get('cancel'),
                                               'steps': [s for s in op.get('steps', []) if not s.get('kind')],
                                               **({'label_archive': op.get('label_archive')}
                                                  if cap.id == 'github.labels.delete' else {})}}

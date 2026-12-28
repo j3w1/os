@@ -745,5 +745,40 @@ class RootAuthFileTests(unittest.TestCase):
                     self.assertEqual(unsafe_reads, [])
 
 
+class AuthRegistryGithubUserTests(unittest.TestCase):
+    def test_github_provider_expected_identity_uses_github_user_while_uid_keeps_linux_owner(self):
+        import importlib
+        import om_core as core
+
+        try:
+            with patch.object(core, 'OWNER', 'alex'), patch.object(core, 'GITHUB_USER', 'alex-dev'):
+                reloaded = importlib.reload(reg)
+                self.assertEqual(reloaded.GITHUB_OWNER, 'alex-dev')
+                gh_provider = reloaded.by_id('github')
+                self.assertEqual(gh_provider.expected_identity, 'alex-dev')
+
+                for login, expected_state in (
+                    ('alex-dev', reloaded.AUTHENTICATED),
+                    ('alex', reloaded.WRONG_IDENTITY),
+                    ('Alex-Dev', reloaded.WRONG_IDENTITY),
+                    ('other-dev', reloaded.WRONG_IDENTITY),
+                ):
+                    with self.subTest(login=login):
+                        gh_json = json.dumps({'hosts': {'github.com': [{'active': True, 'state': 'success', 'login': login}]}})
+                        git_done = SimpleNamespace(returncode=0, stdout='!/usr/bin/gh auth git-credential\n', stderr='')
+                        with patch.object(reloaded, '_run', return_value=(0, gh_json, '')), \
+                                patch.object(reloaded.subprocess, 'run', return_value=git_done), \
+                                patch.dict(os.environ, {}, clear=True):
+                            status = reloaded._github(gh_provider)
+                        self.assertEqual(status.state, expected_state)
+
+                with patch.object(reloaded.os, 'geteuid', return_value=0), \
+                        patch('pwd.getpwnam', return_value=SimpleNamespace(pw_uid=1234)) as pwnam:
+                    self.assertEqual(reloaded._file_owner_uid(), 1234)
+                pwnam.assert_called_once_with('alex')
+        finally:
+            importlib.reload(reg)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,6 +1,7 @@
 """Mocked work.yolo capability and the GitHub body-editor observation extension."""
 import copy
 from dataclasses import replace
+import re
 import unittest
 from unittest.mock import patch
 
@@ -95,28 +96,28 @@ class YoloCapabilityTests(unittest.TestCase):
         self.assertIn('work.yolo', caps.RETIRED)
         self.assertNotIn('work.yolo', caps.HERMES_CAPABILITIES)
         observation = caps.get('github.attribution')
-        self.assertEqual(observation.validate({'repo': 'j3w1/fixture', 'object': 'issue', 'number': 164,
+        self.assertEqual(observation.validate({'repo': f'{support.c.GITHUB_USER}/fixture', 'object': 'issue', 'number': 164,
                                                'body_editors': True}, CTX)['body_editors'], True)
         with self.assertRaises(caps.Invalid):
-            observation.validate({'repo': 'j3w1/fixture', 'object': 'issue_comment', 'id': 1,
+            observation.validate({'repo': f'{support.c.GITHUB_USER}/fixture', 'object': 'issue_comment', 'id': 1,
                                   'body_editors': True}, CTX)
 
     def test_body_editors_paginate_and_compare_both_owner_login_and_numeric_id(self):
-        step = {'owner': 'j3w1', 'owner_id': 77}
+        step = {'owner': support.c.OWNER, 'owner_id': 77}
         issue = {'node_id': 'fixture-node', 'body': 'scope'}
         def reply(editors, next_page=False, cursor=None, total=3):
             return (200, {}, {'data': {'node': {'body': 'scope', 'userContentEdits': {
                 'nodes': [{'editor': editor, 'editedAt': '2026-10-19T00:00:00Z', 'deletedAt': None} for editor in editors],
                 'totalCount': total, 'pageInfo': {'hasNextPage': next_page, 'endCursor': cursor}}}}})
-        pages = [reply([{'login': 'j3w1', 'databaseId': 77}], True, 'page2'),
-                 reply([{'login': 'j3w1', 'databaseId': 78}, {'login': 'agent', 'databaseId': 77}])]
+        pages = [reply([{'login': support.c.OWNER, 'databaseId': 77}], True, 'page2'),
+                 reply([{'login': support.c.OWNER, 'databaseId': 78}, {'login': 'agent' if support.c.OWNER != 'agent' else 'agent2', 'databaseId': 77}])]
         with patch.object(github, 'gh', side_effect=pages) as read:
             rows = github.body_editors(step, 'fixture', issue)
         self.assertEqual([r['owner'] for r in rows], [True, False, False])
         self.assertEqual(read.call_args_list[1].args[3]['variables']['after'], 'page2')
 
     def test_unavailable_incomplete_changed_and_hidden_edit_history_fail_closed(self):
-        step = {'owner': 'j3w1', 'owner_id': 77}
+        step = {'owner': support.c.OWNER, 'owner_id': 77}
         issue = {'node_id': 'fixture-node', 'body': 'scope'}
         base = {'data': {'node': {'body': 'scope', 'userContentEdits': {'nodes': [], 'totalCount': 0,
                 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}
@@ -129,7 +130,7 @@ class YoloCapabilityTests(unittest.TestCase):
                 github.body_editors(step, 'fixture', issue)
         hidden = copy.deepcopy(base)
         edits = hidden['data']['node']['userContentEdits']
-        edits.update(nodes=[{'editor': {'login': 'j3w1', 'databaseId': 77},
+        edits.update(nodes=[{'editor': {'login': support.c.OWNER, 'databaseId': 77},
                              'editedAt': '2026-10-19T00:00:00Z', 'deletedAt': '2026-10-19T01:00:00Z'}], totalCount=1)
         with patch.object(github, 'gh', return_value=(200, {}, hidden)):
             self.assertFalse(github.body_editors(step, 'fixture', issue)[0]['owner'])
@@ -145,15 +146,15 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
         import om_kit
         from om_admin_families import PlanError
 
-        # Defaults stay identical for the first machine.
-        self.assertEqual(fam_git.OWNER_REPO, 'j3w1/')
-        self.assertEqual(fam_git.repo_of('os'), 'j3w1/os')
-        self.assertEqual(fam_git.remote_url('os'), 'https://github.com/j3w1/os.git')
+        # Configured repositories follow the deployment. The release upstream stays fixed.
+        self.assertEqual(fam_git.OWNER_REPO, f'{support.c.GITHUB_USER}/')
+        self.assertEqual(fam_git.repo_of('os'), f'{support.c.GITHUB_USER}/os')
+        self.assertEqual(fam_git.remote_url('os'), f'https://github.com/{support.c.GITHUB_USER}/os.git')
         self.assertEqual(fam_dev.REPO, om_kit.RELEASE_REPO)
         self.assertEqual(fam_dev.REPO, 'j3w1/os')
         self.assertEqual(
-            caps.get('github.main').validate({'repo': 'j3w1/os'}, CTX)['repo'],
-            'j3w1/os',
+            caps.get('github.main').validate({'repo': f'{support.c.GITHUB_USER}/os'}, CTX)['repo'],
+            f'{support.c.GITHUB_USER}/os',
         )
 
         # Non-default GITHUB_USER switches owner repo validation, work reference URLs, and git repo/remote URLs.
@@ -200,6 +201,53 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
             with self.assertRaises(PlanError) as rel_err:
                 fam_dev.verify_ship_release({'release': {'tag': 'v0.6.1'}}, bad_release_binding)
             self.assertEqual(rel_err.exception.code, 'ship_binding')
+
+    def test_github_labels_delete_protects_os_workflow_labels_using_github_user(self):
+        import om_core
+
+        ctx = {'repos': {'alex-dev/os', 'alex-dev/app'}, 'projects': {'os', 'app'}}
+        cap = caps.get('github.labels.delete')
+        with patch.object(om_core, 'OWNER', 'alex'), \
+                patch.object(om_core, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(caps, 'GITHUB_USER', 'alex-dev'):
+            for label in ('wait:release', 'on-hold:owner', 'priority:now', 'release:0.6.700'):
+                with self.subTest(label=label), self.assertRaises(caps.Invalid) as err:
+                    cap.validate({'repo': 'alex-dev/os', 'names': [label], 'reason': 'cleanup'}, ctx)
+                self.assertEqual(err.exception.code, 'protected_label')
+            with self.assertRaises(caps.Invalid) as err:
+                cap.validate({'repo': 'alex/os', 'names': ['stale'], 'reason': 'cleanup'}, ctx)
+            self.assertEqual(err.exception.code, 'repo')
+            validated = cap.validate({'repo': 'alex-dev/app', 'names': ['wait:custom'], 'reason': 'cleanup'}, ctx)
+            self.assertEqual(validated['repo'], 'alex-dev/app')
+
+        with patch.object(om_core, 'OWNER', 'j3w1'), \
+                patch.object(om_core, 'GITHUB_USER', 'j3w1'), \
+                patch.object(caps, 'GITHUB_USER', 'j3w1'):
+            with self.assertRaises(caps.Invalid) as err:
+                cap.validate({'repo': 'j3w1/os', 'names': ['wait:release'], 'reason': 'cleanup'}, CTX)
+            self.assertEqual(err.exception.code, 'protected_label')
+
+    def test_work_references_pattern_built_on_read_from_active_github_user(self):
+        import om_settings
+
+        alt = dict(om_settings.fallback_values(), linux_user='alex', github_user='alex-dev', owner_name='Alex')
+        with patch.object(om_settings, 'core_snapshot', return_value=alt):
+            for cap_id in ('work.handover', 'work.how_decided'):
+                with self.subTest(cap_id=cap_id):
+                    cap = caps.get(cap_id)
+                    desc = cap.describe()
+                    pat = desc['inputs']['references']['pattern']
+                    self.assertIn(re.escape('alex-dev'), pat)
+                    self.assertNotIn('j3w1', pat)
+                    pub_pat = cap.describe(public_defaults=True)['inputs']['references']['pattern']
+                    self.assertIn('j3w1', pub_pat)
+                    args = {'summary': 'check', 'project': 'os', 'references': ['https://github.com/alex-dev/os/issues/2']}
+                    self.assertEqual(cap.validate(args, CTX)['references'], args['references'])
+                    with self.assertRaises(caps.Invalid):
+                        cap.validate(
+                            {'summary': 'check', 'project': 'os', 'references': ['https://github.com/j3w1/os/issues/2']},
+                            CTX,
+                        )
 
 
 if __name__ == '__main__':

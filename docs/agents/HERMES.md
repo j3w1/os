@@ -162,7 +162,7 @@ and buttons for **Bring back the Director** (primary), **Restart Orca when idle*
 and **Reboot**; each tap opens the existing 15-minute confirmation card bound to its operation plan digest.
 The generated view makes no hand-kept Workboard rows authoritative and never treats a staged
 change, a closed issue or a dropped Pod objective as installed delivery.
-The [Workboard](ROLES.md#the-workboard-and-j3w1s-steps) opens at
+The [Workboard](ROLES.md#the-workboard-and-the-owners-steps) opens at
 `/` in the private Browser UI. It refreshes while visible and uses the Browser's normal owner login, session
 and CSRF checks.
 

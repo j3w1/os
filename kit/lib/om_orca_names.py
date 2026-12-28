@@ -137,13 +137,13 @@ def route_label(model: str, effort: str) -> str:
     return f'{m}/{e}'
 
 
-def _owner_branch_prefix() -> str:
+def _owner_branch_prefixes() -> tuple[str, ...]:
     # Lazy import keeps `python3 -I om_orca_names.py dev-lead-place ...` stdlib-only.
     try:
-        from om_core import OWNER
+        from om_core import GITHUB_USER, OWNER
     except ModuleNotFoundError:
-        return ''
-    return str(OWNER or '').strip()
+        return ()
+    return tuple(dict.fromkeys(p for p in (str(OWNER or '').strip(), str(GITHUB_USER or '').strip()) if p))
 
 
 def is_branch_slug(value: str) -> bool:
@@ -153,8 +153,7 @@ def is_branch_slug(value: str) -> bool:
         return False
     if _BRANCH_PREFIX.match(text):
         return True
-    owner = _owner_branch_prefix()
-    if owner and text.lower().startswith(owner.lower() + '/'):
+    if any(text.lower().startswith(owner.lower() + '/') for owner in _owner_branch_prefixes()):
         return True
     if ' ' not in text and ('/' in text or (text == text.lower() and text.count('-') >= 2)):
         return True

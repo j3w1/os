@@ -677,7 +677,7 @@ def _apply_ageing(epoch_id, env, fd, selection, classified, admitted):
     for row in [*repairs, *candidates]:
         if row.get('number') and (row['priority'] == 'unknown' or promotion(
                 row['priority'], row.get('eligible_since'), now, False)) and age_waiting(
-                    env.repo_slug, row, now, run=env.exec, owner=core.OWNER, admitted=admitted,
+                    env.repo_slug, row, now, run=env.exec, owner=core.GITHUB_USER, admitted=admitted,
                     eligible=lambda repair: _still_eligible(env, fd, row, repair)):
             return True
     return False
@@ -688,7 +688,14 @@ def watch_priority(epoch_id, deadline):
     import om_core as core
     from om_peer import Refusal
     from om_resume_stopped import ResumeStoppedRefused, _watch_restart_run_cmd
-    from om_start_ready import StartReadyEnv, StartReadyRefused, _start_ready_lock
+    from om_start_ready import DEFAULT_PROJECT, StartReadyEnv, StartReadyRefused, _start_ready_lock
+
+    try:
+        repos = core.config()['repos']
+    except (OSError, ValueError, KeyError, TypeError):
+        repos = None
+    if repos is not None and DEFAULT_PROJECT not in repos:
+        return {'ok': True, 'rows': [], 'omitted': 0, 'ageing': {'ok': True, 'aged': False}}
 
     native = _watch_restart_run_cmd()
 

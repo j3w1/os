@@ -21614,5 +21614,33 @@ class RetiredBadAddressEntriesTests(WatchCase):
         self.assertEqual(sorted(p.name for p in self.store.root.iterdir()), aside)    # not treated as damage
 
 
+class MonitorGithubUserTests(unittest.TestCase):
+    def test_release_wait_unheld_and_standstill_aliases_use_github_user_not_linux_owner(self):
+        import om_core as c
+        import om_monitor as mon
+        import om_pod_reads as pod_reads
+
+        m = mon.Monitor.__new__(mon.Monitor)
+        wait_labels_json = json.dumps({'number': 10, 'labels': [{'name': 'wait:release'}]})
+        native = types.SimpleNamespace(call=lambda *_a, **_kw: (0, wait_labels_json, ''))
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            # Owner's own os repo (alex-dev/os) treats wait:* labels as held.
+            self.assertIs(m._release_wait_issue_unheld(native, 'alex-dev/os', 10), False)
+            # Linux-name repo (alex/os) and non-os repos do not treat wait:* as held.
+            self.assertIs(m._release_wait_issue_unheld(native, 'alex/os', 10), True)
+            self.assertIs(m._release_wait_issue_unheld(native, 'alex-dev/app', 10), True)
+
+            # _standstill_items matches alex-dev/app via GITHUB_USER alias, not alex/app.
+            row_gh = pod_reads.Row('issue-1', 'alex-dev/app', worktree='/home/alex/worktrees/app/issue-1',
+                                   run='run_1', problem='boom')
+            logs = {'jobs': [], 'problems': set()}
+            _, reason = m._standstill_items('app', 'other-alias/app', [row_gh], logs, None, {}, {}, {}, 1000.0, {})
+            self.assertEqual(reason, 'Pod logs or waits')
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertIs(m._release_wait_issue_unheld(native, 'j3w1/os', 10), False)
+
+
 if __name__ == '__main__':
     unittest.main()

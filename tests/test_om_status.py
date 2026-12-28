@@ -6133,5 +6133,57 @@ class ReleaseCatalogSourceTests(unittest.TestCase):
                 self.assertEqual(st.read_json(snapshot_path)['text'], 'good status')
 
 
+class StatusGithubUserTests(unittest.TestCase):
+    def test_sources_github_queries_assignment_roles_and_plan_digest_use_github_user(self):
+        import om_core as c
+        import om_pod_reads as pod_reads
+        from om_work import analyst_plans
+
+        src = status.Sources.__new__(status.Sources)
+        src._native_halted = False
+        src._cached_inputs = None
+        src.closed_known = []
+        src.closed_missing = 0
+        seen_cmds = []
+
+        def fake_command(cmd):
+            seen_cmds.append(list(cmd))
+            return {'total': 0, 'rows': []}
+
+        src.command = fake_command
+        seen_issue_cmds = []
+        src.issues = lambda cmd, fields, **kw: (seen_issue_cmds.append(list(cmd)), [])[1]
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(status, 'batch_assignment_roles_result',
+                             return_value=pod_reads.AssignmentRead(ok=True, roles={}, reason='')) as batch:
+            src.closed_issues('2026-12-01')
+            src('github')
+            src.agent_assignment_roles([], 'app')
+
+        self.assertTrue(any('q=user:alex-dev type:issue state:closed closed:>=2026-12-01' in a for a in seen_cmds[0]))
+        self.assertEqual(seen_issue_cmds[0][:5], ['gh', 'search', 'issues', '--owner', 'alex-dev'])
+        batch.assert_called_once_with([], 'alex-dev/app')
+
+        plan = types.SimpleNamespace(
+            project='app', slug='demo', status_complete=True, touches_complete=True,
+            touches=(('alex-dev/app', 5), ('alex/app', 6)),
+        )
+        fake_read = types.SimpleNamespace(
+            _native_call=lambda *_a, **_kw: (0, json.dumps({'data': {
+                'r0': {'issue': {'number': 5, 'title': 'Owned', 'state': 'OPEN'}},
+                'r1': {'issue': {'number': 6, 'title': 'Foreign', 'state': 'OPEN'}},
+            }}), ''),
+        )
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                patch.object(analyst_plans, 'read_open_plans', return_value=(plan,)):
+            display = status._digest_plans(fake_read, [])
+        labels = [label for label, _state in display[0][1]]
+        self.assertIn('app#5', labels[0])
+        self.assertNotIn('alex-dev/', labels[0])
+        self.assertIn('alex/app#6', labels[1])
+
+
 if __name__ == '__main__':
     unittest.main()

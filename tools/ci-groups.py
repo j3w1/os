@@ -70,7 +70,7 @@ GROUPS = {
         test_telegram_relay test_two_messages_1302 test_vault test_vault_cli
     """.split(),
     'Install, Windows & tools': """
-        test_ci_pipeline test_cleanup_state test_cli test_core test_delivery test_docs test_evidence test_hermes
+        test_ci_pipeline test_cleanup_state test_cli test_core test_delivery test_docs test_evidence test_github_user_guard test_hermes
         test_hermes_boundary test_hermes_broker test_hermes_env test_hermes_preserve test_hermes_recovery
         test_hermes_update test_install test_install_precompile_1372 test_installed_release test_inventory
         test_links_land_854 test_machine_update test_maintenance_inputs test_manage test_native_guard

@@ -158,7 +158,7 @@ never replayed: inspect tree/recovery and the native outcome, then explicitly us
 secrets recover --json` lists 30-day recovery items; the owner or an admitted recovery caller restores them
 with `omctl secrets recover ITEM apply`. No write creates an alias or runtime admission; delete does not
 revoke the provider credential or remove other copies. Owner-recovery and bootstrap keys stay excluded. See
-/home/j3w1/dev/os/docs/secure/SECRETS.md for the caller matrix and limits.
+`<home>/dev/os/docs/secure/SECRETS.md` for the caller matrix and limits.
 
 ### Ordinary caller matrix
 
@@ -220,7 +220,8 @@ exits 4. No journal, status, result, error or OS log may contain the value.
 
 ### Ordinary Member grants and API policy
 
-The owner chose all five ordinary projects for Member: `example`, `j3w1`, `providers`,
+The owner chose all five ordinary projects for Member. Their domains are the configured
+`secrets.main_project` (for example, `example`) and four fixed names, `j3w1`, `providers`,
 `infrastructure-runtime` and `historical-exposure-review`. The owner makes and reads back those
 grants in Infisical from an independent device, with organization role No Access and no
 `owner-recovery` membership. Only then record each project's observed environments and writable
@@ -331,7 +332,7 @@ are not installation tasks of the read-only commands.
   token expiry stay untested or unknown in metadata-only status.
 - `endpoint` is an explicitly reviewed Infisical Cloud HTTPS regional origin.
 - Each alias holds `secrets` and `runtime` maps. Each secret binds `domain`, `project_id`,
-  `environment`, `path`, `key`, `class`, `admitted`, `purpose`, `owner` (j3w1), `logical_id` and
+  `environment`, `path`, `key`, `class`, `admitted`, `purpose`, `owner` (the value of `linux_user`), `logical_id` and
   `recovery`. Optional `consumers` and `placements` are lists of reviewed nonsecret references;
   `source_reference` and `source_observed_utc` describe where a source came from and how fresh it is.
   Aliases may share exact bindings. Fields hold metadata only; values never belong in this file or
@@ -352,12 +353,12 @@ are not installation tasks of the read-only commands.
   alias may name that consumer or bind the same vault target, and the owner-recovery project ID may
   appear nowhere in an admin alias, dashed or compact. `get` serves admin aliases in owner contexts
   only; `run` and every coding context refuse them before authentication.
-- Optional top-level `native_placements` maps an id (`^[a-z][a-z0-9-]{0,47}$`) to a j3w1-owned file
-  the admin executor may use where it is:
-  - `kind` `gh-hosts` (only `/home/j3w1/.config/gh/hosts.yml`) or `ssh-key` (only a
-    `/home/j3w1/.ssh/id_*` private key, with its `SHA256:` `fingerprint`);
-  - `owner` j3w1, class `NATIVE_NONEXPORTABLE`, `purpose`, `logical_id`, `consumers` including
-    `admin-executor`, and optional source metadata, with no capability list;
+- Optional top-level `native_placements` maps an id (`^[a-z][a-z0-9-]{0,47}$`) to a file owned by
+  the configured owner user. The admin executor may use the file where it is:
+  - `kind` `gh-hosts` (only `<home>/.config/gh/hosts.yml`) or `ssh-key` (only a
+    `<home>/.ssh/id_*` private key, with its `SHA256:` `fingerprint`);
+  - `owner` set to the value of `linux_user`, class `NATIVE_NONEXPORTABLE`, `purpose`, `logical_id`,
+    `consumers` including `admin-executor`, and optional source metadata, with no capability list;
   - a plain absolute path with no `.`, `..`, empty or unusual components. Any component containing
     workstation identity directories, age identities and age folders, OS's own credentials (the vault bootstrap, the Hermes
     deploy key and bot token, `/etc/om/telegram/`) and `~/.orca` are refused.
@@ -418,7 +419,7 @@ but have no ordinary write grants. `status` reports the recorded grants without 
 
 ### Owner recovery
 
-`owner-recovery` is never a machine domain or alias. j3w1 uses a separate human session on an
+`owner-recovery` is never a machine domain or alias. The owner uses a separate human session on an
 independent owner device. The machine organization role must be No Access, with no ability to
 self-enroll or grant access. Ordinary project writes require the owner-made Member grants and
 schema-5 records described above; `password-manager` has its separate Member binding
@@ -441,7 +442,7 @@ No final migration destination is selected here. Those missing facts block live 
 do not repair the block by granting dev access or importing an age identity to dev.
 
 **Bounded owner procedure.** On an independent owner Windows device, sign in to the configured
-Infisical Cloud origin as j3w1, completing any human MFA there. Verify the organization and
+Infisical Cloud origin as the owner, completing any human MFA there. Verify the organization and
 owner-recovery project IDs, current environment slug and exact folder. Read back the dev machine's
 No Access organization role and absence of recovery membership/self-grant privileges. Select an
 exact, unused recovery key and record only its nonsecret location. Preserve all existing keys;
@@ -873,10 +874,10 @@ grants authority.
   reply-bound Telegram answer, or by the controller for the owner's private UI (channel `ui`), from the proposal's
   card on the Passwords page. Whichever answer comes first decides, once. No agent context can make one.
 - **The controller** is OS's root-installed code in its own unit (`om-browser-controller.service` in
-  `om.slice/om-browser.slice`, as j3w1 with NoNewPrivileges set). It is trusted to say whether it acts for the
-  owner's UI (`on_behalf: owner_ui`) or for a login's requester, so a compromise of that unit equals owner-level
-  Password Manager access, and nothing else of the broker's. Any other `on_behalf` or `label` is a label in the
-  audit, never authority.
+  `om.slice/om-browser.slice`, as the configured owner user with NoNewPrivileges set). It is trusted to
+  say whether it acts for the owner's UI (`on_behalf: owner_ui`) or for a login's requester, so a
+  compromise of that unit equals owner-level Password Manager access, and nothing else of the broker's.
+  Any other `on_behalf` or `label` is a label in the audit, never authority.
 - The browser and its native-messaging host get nothing: the native host asks the controller, which decides.
 - Each operation has an exact field set (`kit/lib/om_pm_api.py`). Nothing is executed, and no caller names a
   project, environment or key.
@@ -1243,7 +1244,7 @@ unresolved in Infisical (`unresolved_writes`).
 
 ### The broker's sockets and groups
 
-- `/run/om-secrets/broker.sock` (root:j3w1 0660) serves every caller in the [matrix](#who-may-call-what) except
+- `/run/om-secrets/broker.sock` (`root:<linux_user> 0660`) serves every caller in the [matrix](#who-may-call-what) except
   the relay. Each connection runs the broker in its own short-lived root unit (`om-secrets-broker@.service`: 90
   seconds, `MemoryMax=128M`, no capabilities).
 - **The relay socket**, `/run/om-secrets/relay.sock` (root:om-telegram 0660, `om-secrets-relay@.service`), runs the
@@ -1339,19 +1340,19 @@ folder.
 and a second copy on a separate device. Only the owner opens that project. Verify the public line
 against the configured recipient before relying on either copy. Agents never handle either identity.
 
-**To compare again,** j3w1 saves the identity from Infisical as a file on a registered workstation, runs `age-keygen -y <recovery.txt>`
-there, and compares the printed `age1…` line with `age_recipient` in `/etc/om/hermes.json` on dev (reading it
-needs `sudo`). If the lines ever differ, never change `age_recipient`: stop and report it, because existing backups open only with the identity
-they were encrypted to.
+**To compare again,** the owner saves the identity from Infisical as a file on a registered workstation,
+runs `age-keygen -y <recovery.txt>` there, and compares the printed `age1…` line with `age_recipient`
+in `/etc/om/hermes.json` on dev (reading it needs `sudo`). If the lines ever differ, never change
+`age_recipient`: stop and report it, because existing backups open only with the identity they were encrypted to.
 
-**For a restore,** j3w1 first saves the identity as a file on the workstation; `-Identity <recovery.txt>` names that
+**For a restore,** the owner first saves the identity as a file on the workstation; `-Identity <recovery.txt>` names that
 file. Delete this temporary file after each comparison or restore; the copy in Infisical and the second copy stay. The
 identity never goes to dev, into a chat or into a repository.
 
-**Warning:** if dev is lost, j3w1 must be able to sign in to Infisical without OS's Password Manager. The backup opens
+**Warning:** if dev is lost, the owner must be able to sign in to Infisical without OS's Password Manager. The backup opens
 only with the age recovery identity, so an identity or an Infisical sign-in kept only inside this Password Manager
 would leave the backup unreadable exactly when it is needed. Keep a second copy of the identity off dev, in a place
-j3w1 controls.
+the owner controls.
 
 ### Honest limits
 
@@ -1395,7 +1396,7 @@ omctl secrets get password-manager EXAMPLE_DEMO_PASSWORD [--entry e0123456789abc
 omctl secrets password add password-manager EXAMPLE_DEMO apply      # hidden prompt, twice
 omctl secrets default password-manager EXAMPLE_DEMO e0123456789abcdef apply
 omctl secrets note password-manager EXAMPLE_DEMO apply
-omctl secrets import password-manager /home/j3w1/passwords.csv
+omctl secrets import password-manager ~/passwords.csv
 omctl secrets sync on password-manager github.com vercel neon apply
 omctl secrets audit password-manager EXAMPLE_DEMO --limit 20
 omctl secrets removed password-manager
@@ -1423,16 +1424,17 @@ nothing and does not run.
 
 | Placement id | `kind` and path | Rows that need it |
 |---|---|---|
-| `github-native` | `gh-hosts`, `/home/j3w1/.config/gh/hosts.yml` | Family G: `github.identity`, `github.read`, `github.issue.comment`, `github.issue.create`, `github.issue.edit`, `github.pr.create`, `github.pr.merge`, `github.labels.delete`, `github.actions.rerun_failed`, `github.attribution`. Family git: `git.push`. Family D: `dev.pins.publish` |
+| `github-native` | `gh-hosts`, `<home>/.config/gh/hosts.yml` | Family G: `github.identity`, `github.read`, `github.issue.comment`, `github.issue.create`, `github.issue.edit`, `github.pr.create`, `github.pr.merge`, `github.labels.delete`, `github.actions.rerun_failed`, `github.attribution`. Family git: `git.push`. Family D: `dev.pins.publish` |
 | `gateway-key` | `ssh-key`, explicitly configured restricted identity with a verified fingerprint | Gateway observations and preview closure |
 
 No other row receives one: Pod starts, the other rows of this machine and task
 work use none. `owner.exec` runs as the owner with the owner’s own logins,
 and `secrets.reveal` reads a catalog value as root and a Password Manager value through the broker.
 
-- `github-native`: gh must keep the token in `hosts.yml`, for `github.com` and `j3w1` alone. A login
-  kept in a system keyring is refused at delivery. Every step proves the login is `j3w1` before it
-  acts.
+- `github-native`: gh must keep the token in `hosts.yml`, for `github.com` and the configured GitHub
+  account alone. A login kept in a system keyring is refused at delivery. Every step proves the
+  login matches `linux_user` before it acts. The step 1 lock keeps `linux_user` and `github_user`
+  at the same built-in value until step 2b.
 - `gateway-key` must be a dedicated forced-command identity. Verify the public key fingerprint
   independently. The owner's file must have no group or other permissions, one link and no symlink in its path.
 - Any other placement change goes through the reviewed `sudo omctl secrets configure FILE` plan
@@ -1441,11 +1443,12 @@ and `secrets.reveal` reads a catalog value as root and a Password Manager value 
 - Never place a dev → registered workstation key, a recovery or age identity, OS's own credentials or the bot token:
   the validator refuses them, as above.
 
-A placement in the catalog is metadata only; the file stays where it is and is read at effect time:
+A placement in the catalog is metadata only; the file stays where it is and is read at effect time.
+This example uses `alex` and `/home/alex` for the configured Linux login and home directory.
 
 ```json
 "native_placements": {
-  "github-native": {"kind": "gh-hosts", "path": "/home/j3w1/.config/gh/hosts.yml", "owner": "j3w1",
+  "github-native": {"kind": "gh-hosts", "path": "/home/alex/.config/gh/hosts.yml", "owner": "alex",
                     "class": "NATIVE_NONEXPORTABLE", "purpose": "...", "logical_id": "...",
                     "consumers": ["admin-executor"]}
 }

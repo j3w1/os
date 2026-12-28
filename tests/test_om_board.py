@@ -12165,14 +12165,14 @@ class GuideTests(unittest.TestCase):
     def test_the_guides_put_owner_steps_on_the_board_through_these_commands(self):
         owner = ' '.join((support.ROOT / 'docs/agents/ROLES.md').read_text().split())
         for phrase in ('omctl tasks board step add', 'omctl tasks board build --json', '~/.cache/om/board/',
-                       'the Director (in its own tab) and j3w1', 'The live Workboard at the configured viewer'):
+                       'the Director (in its own tab) and the owner', 'The live Workboard at the configured viewer'):
             self.assertIn(phrase, owner)
         director = (support.ROOT / 'kit/templates/roles/director.md').read_bytes()
         self.assertLessEqual(len(director), 12000, 'om_roles.guide reads at most 12000 bytes')
         self.assertIn('tasks board step add', director.decode())
         self.assertIn('After every Workboard update j3w1 asked for, give the configured Workboard URL.',
                       director.decode())
-        self.assertNotIn('Artifact tool', owner.split("### The Workboard and j3w1's steps")[1].split('## Disclosed')[0])
+        self.assertNotIn('Artifact tool', owner.split("### The Workboard and the owner's steps")[1].split('## Disclosed')[0])
         self.assertNotIn('upload', director.decode())
 
 
@@ -12364,9 +12364,9 @@ class PageFieldTests(Fixture):
         self.assertLessEqual(roles, guide.keys())
         self.assertTrue(all(row['route'] and row['owns'] for row in guide.values()))
 
-    def test_the_role_guide_includes_j3w1(self):
+    def test_the_role_guide_includes_the_owner(self):
         roles = {row['role']: row for row in board.role_catalogue()}
-        for name in ('j3w1',):
+        for name in ('The owner',):
             with self.subTest(role=name):
                 self.assertTrue(roles[name]['route'])
                 self.assertTrue(roles[name]['owns'])
@@ -19691,6 +19691,70 @@ assert.ok(omittedHtml.includes('Weekly delivery counters unavailable.'));
                 input=script, capture_output=True, text=True, check=False, timeout=30,
             )
             self.assertEqual(proc.returncode, 0, f'Node dashboard check failed:\n{proc.stdout}\n{proc.stderr}')
+
+
+class BoardGithubUserTests(unittest.TestCase):
+    def test_repo_pod_work_ref_and_issue_title_use_github_user_not_linux_owner(self):
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertEqual(board._repo('alex-dev/app'), 'app')
+            self.assertEqual(board._repo('alex/app'), 'alex/app')
+            self.assertEqual(board._pod_work_ref('app#12'), ('alex-dev/app', 'issue-12'))
+            self.assertEqual(board._pod_work_ref('pod:alex-dev--app/issue-12'), ('alex-dev/app', 'issue-12'))
+            titles = {}
+            board._store_issue_title(titles, 'app#12', 'Real title')
+            self.assertEqual(titles.get('alex-dev/app#12'), 'Real title')
+            self.assertNotIn('alex/app#12', titles)
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'Alex-Dev'):
+            self.assertEqual(board._pod_work_ref('pod:alex-dev--app/issue-12'), ('Alex-Dev/app', 'issue-12'))
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(board._repo('j3w1/os'), 'os')
+            self.assertEqual(board._pod_work_ref('pod:j3w1--os/issue-2'), ('j3w1/os', 'issue-2'))
+
+    def test_board_project_owned_issue_uses_github_user_not_linux_owner(self):
+        import om_core as c
+
+        read = types.SimpleNamespace(
+            agent_terminals=lambda: ([], 'rt-1', True),
+            agent_terminals_at=NOW,
+            agent_analyst_run=lambda *_a, **_k: None,
+            holder=lambda *_a, **_k: None,
+            agent_assignment_roles=lambda *_a, **_k: {},
+            agent_run_holders=lambda *_a, **_k: {},
+            agent_worker=lambda *_a, **_k: {},
+            agent_roster=lambda *_a, **_k: None,
+        )
+        data = {
+            'github': [
+                {
+                    'number': 10, 'title': 'Owned OS open', 'url': 'https://github.com/alex-dev/os/issues/10',
+                    'repository': {'nameWithOwner': 'alex-dev/os'},
+                    'labels': [],
+                },
+                {
+                    'number': 12, 'title': 'Owned OS wait', 'url': 'https://github.com/alex-dev/os/issues/12',
+                    'repository': {'nameWithOwner': 'alex-dev/os'},
+                    'labels': [{'name': 'wait:release'}],
+                },
+                {
+                    'number': 11, 'title': 'Linux name foreign', 'url': 'https://github.com/alex/os/issues/11',
+                    'repository': {'nameWithOwner': 'alex/os'},
+                    'labels': [],
+                },
+            ],
+            'pod': [], 'closed': [], 'roles': [], 'operations': [], 'requests': [],
+            'recovery': [], 'work': [], 'orca': {'runtime': 'rt-1', 'worktrees': []},
+        }
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            view = board.project(read, data, None, now=NOW)
+        by_id = {row['id']: row for row in view['work']}
+        self.assertIn('os#10', by_id)
+        self.assertNotIn('os#12', by_id)
+        self.assertNotIn('os#11', by_id)
+        self.assertNotIn('alex/os#11', by_id)
 
 
 if __name__ == '__main__':
