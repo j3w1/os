@@ -37,7 +37,7 @@ jobs:
           function Assert-CleanTemp([string]$TempDir, [string]$Label) {
             $left = @(Get-ChildItem -LiteralPath $TempDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'ce-hermes-*' })
             if ($left.Count -gt 0) {
-              throw "Leftover ce-hermes-* in $TempDir after $Label: $($left.Name -join ', ')"
+              throw "Leftover ce-hermes-* in $TempDir after ${Label}: $($left.Name -join ', ')"
             }
             Write-Host "CLEAN_TEMP[$Label]: ok (no ce-hermes-*)"
           }
