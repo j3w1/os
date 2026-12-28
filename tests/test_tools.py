@@ -122,6 +122,17 @@ class ReviewRiskPathTests(unittest.TestCase):
         self.git('mv', 'README.md', 'renamed.md')
         self.assertEqual(profile(self.base, self.commit()), 'review-deep')
 
+    def test_review_risk_paths_match_tracked_files_and_drop_legacy_prefix(self):
+        from fnmatch import fnmatchcase
+        import om_review_risk as rr
+
+        patterns = rr.risk_paths((ROOT / 'docs/agents/ROLES.md').read_text(encoding='utf-8'))
+        tracked = [p for p in git(ROOT, 'ls-files', '-z').stdout.split('\0') if p]
+        unmatched = [pat for pat in patterns if not any(fnmatchcase(path, pat) for path in tracked)]
+        legacy = [pat for pat in patterns if re.search(r'(?<![A-Za-z0-9])ce[_-]', pat)]
+        self.assertEqual(unmatched, [], f'review-risk-paths entries match no tracked file: {unmatched}')
+        self.assertEqual(legacy, [], f'review-risk-paths entries still use legacy prefix: {legacy}')
+
 
 class ManifestTests(unittest.TestCase):
     """SHA256SUMS lists exactly the tracked files, in both directions."""
