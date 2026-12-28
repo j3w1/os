@@ -27,12 +27,12 @@ from omctl import cli, model, registry
 from omctl.model import Refused, Usage
 import test_admin as admin_tests
 
-POLICY = {'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 4242}}
+POLICY = {'schema_version': 1, 'owner': {'login': support.c.OWNER, 'github_id': 4242}}
 SETUP = {'release': '4.0.0', 'at': '2026-10-03T12:00:00+00:00', 'by': 'owner-ssh session 7'}
 HERMES = {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'om-hermes.service', 'scope': None}
 OWNER = {'kind': 'owner', 'peer': 'owner', 'session': '7', 'tty': '/dev/pts/1'}
 TELEGRAM = {'kind': 'telegram'}
-COMMENT = {'repo': 'j3w1/os', 'number': 62, 'body': 'x' * 300}
+COMMENT = {'repo': admin_tests.OS_REPO, 'number': 62, 'body': 'x' * 300}
 RETIRED = ('approve', 'deny', 'grant', 'revoke', 'mode', 'activate', 'deactivate')
 
 
@@ -226,7 +226,7 @@ class StatusTests(Fixture):
 
     def test_with_sudo_setup_mode_and_the_unknown_outcomes_are_shown_and_nothing_waits_for_approval(self):
         running = self.request('github.issue.comment', COMMENT)
-        unsure = self.request('github.issue.comment', dict(COMMENT, repo='j3w1/example.com'))
+        unsure = self.request('github.issue.comment', dict(COMMENT, repo=f'{support.c.GITHUB_USER}/example.com'))
         self.unknown(unsure)
         rc, out = self.run_cli('status', '--json')
         m = json.loads(out)
@@ -849,9 +849,9 @@ class AdminOwnerScratchAndProbeHomeTests(unittest.TestCase):
         import om_admin_fam_owner as fam_owner
         import om_core
 
-        # Default preserves exact /home/j3w1/.cache/.
-        self.assertIn('/home/j3w1/.cache/', fam_owner._scratch_prefixes())
-        self.assertFalse(fam_owner._recursive_delete_outside_scratch('rm -rf /home/j3w1/.cache/build'))
+        # The active deployment allows its own cache.
+        self.assertIn(f'{support.c.HOME}/.cache/', fam_owner._scratch_prefixes())
+        self.assertFalse(fam_owner._recursive_delete_outside_scratch(f'rm -rf {support.c.HOME}/.cache/build'))
 
         # Non-default configured home: configured .cache is scratch; another account's .cache and home root are not.
         with patch.object(om_core, 'HOME', pathlib.Path('/home/alex')):
