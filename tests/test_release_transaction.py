@@ -2685,7 +2685,10 @@ class TransactionRecordTests(unittest.TestCase):
             content = json.loads(marker.read_text())
             self.assertEqual([(r['version'], r['source_commit']) for r in content['history']],
                              [('2.16.1', f'{1:040x}'), ('2.16.2', f'{2:040x}')])
-            self.assertTrue(all(r['completed_at'].endswith('+08:00') for r in content['history']))
+            self.assertTrue(all(
+                r['completed_at'].endswith(support.configured_time(datetime.fromisoformat(r['completed_at'])).offset)
+                for r in content['history']
+            ))
             plan.changes = []
             self.assertEqual(rel.apply('dev'), 0)
             self.assertEqual(json.loads(marker.read_text()), content)

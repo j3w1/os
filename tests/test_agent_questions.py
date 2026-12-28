@@ -353,10 +353,13 @@ class QuestionHookInstallTests(unittest.TestCase):
 
     def expected_policy(self):
         templates = ROOT / 'kit/templates'
-        owner = om_settings.core_snapshot()['owner_name']
+        snap = om_settings.core_snapshot()
+        owner = snap['owner_name']
+        tz_label = b'China' if snap['time_zone'] == 'Asia/Shanghai' else snap['time_zone'].encode()
         core = (templates / 'AGENTS.md').read_bytes().rstrip()
         core = str(support.c.HOME).encode().join(part.replace(b'j3w1', owner.encode())
                                                 for part in core.split(b'/home/j3w1'))
+        core = core.replace(b'short China times', b'short ' + tz_label + b' times')
         # Keep the published theme name and all unrelated bytes intact.
         profiles = (templates / 'PROFILES.md').read_bytes().replace(
             b'unless j3w1 overrides', f'unless {owner} overrides'.encode())

@@ -33,9 +33,13 @@ def _expected_profiles():
 
 
 def _expected_plugin_rules():
+    import om_settings
     policy = (ROOT / 'kit/templates/AGENTS.md').read_text()
+    snap = om_settings.core_snapshot()
+    tz_label = 'China' if snap['time_zone'] == 'Asia/Shanghai' else snap['time_zone']
     replacements = {'/home/j3w1': str(c.HOME), 'j3w1': c._DEPLOY['owner_name']}
     policy = re.sub(r'/home/j3w1|j3w1', lambda match: replacements[match[0]], policy)
+    policy = policy.replace('short China times', f'short {tz_label} times')
     return policy.rstrip() + '\n\n' + _expected_profiles()
 
 

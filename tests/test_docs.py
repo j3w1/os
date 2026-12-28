@@ -1815,10 +1815,26 @@ class StandingOrdersTests(unittest.TestCase):
                 patch.object(om_install, 'browser_documents', return_value={}):
             generated = om_release.generated_documents('dev')[str(om_release.ETC / 'AGENTS.md')]
         source = (ROOT / self.CORE).read_bytes()
-        owner = om_settings.core_snapshot()['owner_name'].encode()
+        snap = om_settings.core_snapshot()
+        owner = snap['owner_name'].encode()
+        tz_label = b'China' if snap['time_zone'] == 'Asia/Shanghai' else snap['time_zone'].encode()
         expected = str(om_core.HOME).encode().join(part.replace(b'j3w1', owner)
                                                    for part in source.split(b'/home/j3w1'))
+        expected = expected.replace(b'short China times', b'short ' + tz_label + b' times')
         self.assertEqual(generated.encode(), expected)
+        # Keep one literal rendered check for each of Asia/Shanghai and Europe/Berlin.
+        for zone, phrase in (('Asia/Shanghai', 'short China times'), ('Europe/Berlin', 'short Europe/Berlin times')):
+            with self.subTest(zone=zone), \
+                    patch.object(om_settings, 'core_snapshot', return_value=dict(snap, time_zone=zone)), \
+                    patch.object(om_release, 'KIT', ROOT / 'kit'), \
+                    patch.object(om_release, 'visible_memory_gib', return_value=64), \
+                    patch.object(om_core, 'env_values', return_value={'PATH': '/fixture/bin', 'HISTFILE': '/fixture/bash_history'}), \
+                    patch.object(om_install, 'hermes_documents', return_value={}), \
+                    patch.object(om_install, 'secrets_documents', return_value={}), \
+                    patch.object(om_install, 'admin_documents', return_value={}), \
+                    patch.object(om_install, 'browser_documents', return_value={}):
+                rendered = om_release.generated_documents('dev')[str(om_release.ETC / 'AGENTS.md')]
+                self.assertIn(phrase, rendered)
 
     def test_remaining_november_candidates(self):
         core = (ROOT / self.CORE).read_text()

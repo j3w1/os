@@ -6719,13 +6719,16 @@ class ContinuityTests(AdminCase):
                 self.assertNotIn(cap, visible)
 
     def test_completion_time_requires_proof_of_the_announced_state(self):
+        from datetime import datetime
         op = {'id': 'op-0123456789ab', 'capability': 'github.issue.comment', 'state': 'failed', 'notices': 1,
               'initiator': {'kind': 'hermes-gateway'}, 'updated_at': '2026-10-07T11:30:00+00:00'}
         step = {'state': 'failed', 'settled_at': '2026-10-06T10:03:00+00:00'}
         transition = {'state': 'failed', 'at': '2026-10-06T10:04:00+00:00'}
+        transition_shown = support.configured_time(datetime.fromisoformat(transition['at'])).day_hhmm
+        step_shown = support.configured_time(datetime.fromisoformat(step['settled_at'])).day_hhmm
         for name, history, steps, shown in (
-            ('matching transition', [{'state': 'running'}, transition], [step], 'Tue 18:04'),
-            ('matching material settlement', [], [step], 'Tue 18:03'),
+            ('matching transition', [{'state': 'running'}, transition], [step], transition_shown),
+            ('matching material settlement', [], [step], step_shown),
             ('different transition', [{'state': 'unknown', 'at': transition['at']}], [step], None),
             ('missing time', [{'state': 'failed'}], [{'state': 'failed'}], None),
             ('invalid time', [dict(transition, at='not a time')], [step], None),
