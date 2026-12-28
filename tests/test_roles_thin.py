@@ -12044,7 +12044,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             },
         )
 
-    def _native(self, project, rows_by_path, *, absent_error='selector_not_found'):
+    def _native(self, project, rows_by_path, *, absent_error='selector_not_found', runtime_id=None):
         test = self
 
         class Parenting(FakeNative):
@@ -12059,9 +12059,13 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                         if item is not None and sel in ('path:' + item['path'], 'id:' + item['id']):
                             row = item
                             break
+                    meta = {'_meta': {'runtimeId': runtime_id}} if runtime_id else {}
                     if row is not None:
-                        return {'ok': True, 'result': {'worktree': dict(row)}}
-                    return {'ok': False, 'error': {'code': absent_error}, 'result': {}}
+                        return {'ok': True, 'result': {'worktree': dict(row)}, **meta}
+                    err = {'code': absent_error}
+                    if absent_error == 'selector_not_found' and runtime_id:
+                        err['data'] = {'selector': sel}
+                    return {'ok': False, 'error': err, 'result': {}, **meta}
                 if words[:2] == ('worktree', 'set') and '--parent-worktree' in words:
                     self.calls.append((words, write))
                     child_sel = words[words.index('--worktree') + 1]
@@ -12262,12 +12266,186 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             # Arbitrary other parent is reported and NOT replaced by reconcile
             other_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/other'),
                          'instanceId': 'inst-other', 'path': str(self.home / 'worktrees/acme/other')}
+            rows[other_row['path']] = other_row
             self._set_parent(self.acme_lead_row, other_row)
             with patch('sys.stderr', new_callable=io.StringIO) as err:
                 rec3 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
             self.assertNotIn('sidebar_parent', rec3)
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], other_row['id'])
             self.assertIn('The worktree has another Orca parent', err.getvalue())
+
+    def test_dead_parent_counts_as_missing_and_unapplied_placement_warns_in_reconcile(self):
+        import om_admin_fam_pod as fam
+
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        dead_dir = self.home / 'worktrees/ce-dev/director'
+        dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
+
+        # Real Orca selector_not_found envelope preserves _meta.runtimeId and error.data.selector
+        raw_envelope = json.dumps({
+            'id': '8370495c-17c6-4639-866b-77ac886e1b25',
+            'ok': False,
+            'error': {'code': 'selector_not_found', 'message': 'selector_not_found',
+                      'data': {'selector': 'id:' + dead_row['id']}},
+            '_meta': {'runtimeId': 'rt-live-1'},
+        }).encode()
+        parsed = fam.parse_orca(1, raw_envelope, b'')
+        self.assertEqual(parsed.get('_meta'), {'runtimeId': 'rt-live-1'})
+        self.assertEqual(parsed.get('selector'), 'id:' + dead_row['id'])
+
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            # Start lead with no parent -> parented under ★ Director
+            native = self._native('acme', rows, runtime_id='rt-live-1')
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # No parent on reconcile -> set to ★ Director with no warnings
+            self.acme_lead_row.update(parentWorktreeId=None, parentWorktreeInstanceId=None, lineage={}, workspaceLineage={})
+            rec_none = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec_none.get('sidebar_parent'), 'set to ★ Director')
+            self.assertEqual(rec_none.get('warnings') or [], [])
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Dead parent (Dec 28 shape: parentWorktreeId empty, stale lineage/workspaceLineage, absent in Orca & on disk)
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            self.acme_lead_row['parentWorktreeInstanceId'] = None
+            rec_dead_empty = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec_dead_empty.get('sidebar_parent'), 'set to ★ Director')
+            self.assertEqual(rec_dead_empty.get('warnings') or [], [])
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Dead parent (non-empty parentWorktreeId pointing at deleted worktree)
+            self._set_parent(self.acme_lead_row, dead_row)
+            rec_dead_id = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec_dead_id.get('sidebar_parent'), 'set to ★ Director')
+            self.assertEqual(rec_dead_id.get('warnings') or [], [])
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Living other parent -> never replaced, and warning with seat + reason in reconcile warnings
+            other_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/other'),
+                         'instanceId': 'inst-other', 'path': str(self.home / 'worktrees/acme/other'),
+                         'hostId': 'local', 'isMainWorktree': False, 'isArchived': False}
+            rows[other_row['path']] = other_row
+            self._set_parent(self.acme_lead_row, other_row)
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_living = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_living)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], other_row['id'])
+            self.assertTrue(any('lead acme' in w and 'another Orca parent' in w for w in rec_living.get('warnings') or []),
+                            rec_living.get('warnings'))
+
+            # Orca not readable during dead-parent probe -> untouched, warning with seat + reason in reconcile warnings
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            outage_native = self._native('acme', rows, absent_error='unavailable', runtime_id='rt-live-1')
+            outage_native.live = True
+            outage_native.pane = native.pane
+            outage_native.runs = native.runs
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_outage = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=outage_native)
+            self.assertNotIn('sidebar_parent', rec_outage)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w for w in rec_outage.get('warnings') or []),
+                            rec_outage.get('warnings'))
+
+    def test_dead_parent_refuses_different_runtime_other_host_or_unreadable_path_with_warning(self):
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        dead_dir = self.home / 'worktrees/ce-dev/director'
+        dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
+
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            native = self._native('acme', rows, runtime_id='rt-live-1')
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+
+            # Different runtimeId on selector_not_found probe -> unknown, untouched, warning
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            orig_orca = native.orca
+
+            def other_runtime_orca(*words, write=False, timeout=30):
+                reply = orig_orca(*words, write=write, timeout=timeout)
+                if words[:2] == ('worktree', 'show') and words[-1] == 'id:' + dead_row['id']:
+                    reply = dict(reply, _meta={'runtimeId': 'rt-other-2'})
+                return reply
+
+            with patch.object(native, 'orca', side_effect=other_runtime_orca), \
+                 patch('sys.stderr', new_callable=io.StringIO):
+                rec_rt = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_rt)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w for w in rec_rt.get('warnings') or []), rec_rt.get('warnings'))
+
+            # Saved id without a readable local path -> unknown, untouched, warning
+            opaque_row = {'id': 'opaque-remote-parent-id', 'instanceId': 'inst-opaque', 'path': ''}
+            self._set_parent(self.acme_lead_row, opaque_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_opaque = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_opaque)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w for w in rec_opaque.get('warnings') or []), rec_opaque.get('warnings'))
+
+            # Folder still exists on disk even though Orca says selector_not_found -> untouched, warning
+            dead_dir.mkdir(parents=True, exist_ok=True)
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_disk = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_disk)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w for w in rec_disk.get('warnings') or []), rec_disk.get('warnings'))
+
+    def test_dead_parent_rereads_child_before_set_and_refuses_parent_set_in_meantime(self):
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        dead_dir = self.home / 'worktrees/ce-dev/director'
+        dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
+        raced_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/raced'),
+                     'instanceId': 'inst-raced', 'path': str(self.home / 'worktrees/acme/raced'),
+                     'hostId': 'local', 'isMainWorktree': False, 'isArchived': False}
+
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            native = self._native('acme', rows, runtime_id='rt-live-1')
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            native.calls.clear()
+            orig_orca = native.orca
+
+            def race_orca(*words, write=False, timeout=30):
+                reply = orig_orca(*words, write=write, timeout=timeout)
+                # Right after the dead-parent probe answers selector_not_found, another caller sets a living parent.
+                if words[:2] == ('worktree', 'show') and words[-1] == 'id:' + dead_row['id']:
+                    rows[raced_row['path']] = raced_row
+                    self._set_parent(self.acme_lead_row, raced_row)
+                return reply
+
+            with patch.object(native, 'orca', side_effect=race_orca), \
+                 patch('sys.stderr', new_callable=io.StringIO):
+                rec_race = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_race)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], raced_row['id'])
+            self.assertEqual([w for w, _ in native.calls if w[:2] == ('worktree', 'set') and '--parent-worktree' in w], [])
+            self.assertTrue(any('lead acme' in w for w in rec_race.get('warnings') or []), rec_race.get('warnings'))
 
     def test_doubtful_or_unprotected_project_director_is_reported_and_lead_is_not_moved(self):
         import om_project_contract as contract
