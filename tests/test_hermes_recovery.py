@@ -1237,6 +1237,11 @@ class ReadBackScriptTests(RecoveryRepoCase):
         if not pwsh:
             self.skipTest('pwsh unavailable; the read-back script was not run (set CE_PWSH)')
         super().setUp()
+        # A second publication: main's tip is not the only backup there.
+        (self.home / 'SOUL.md').write_text('the newer persona')
+        self.assertEqual(self.preserve(), 0)
+        self.newest = self.remote('rev-parse', 'main').strip()
+        self.assertNotEqual(self.newest, self.published())
         self.pwsh, self.units, self.calls, self.break_at = pwsh, [], [], {}
         import ce_hermes_update as upd
         e = self.stack.enter_context
@@ -1285,7 +1290,7 @@ class ReadBackScriptTests(RecoveryRepoCase):
         p = subprocess.run(['/bin/sh', '-c', command], capture_output=True, text=True)
         return p.returncode, p.stdout, p.stderr
 
-    def read_back(self):
+    def read_back(self, repository='j3w1/private-state'):
         import socket
         import threading
         settings = [w for w in pr.lfs_config('j3w1/private-state') if w != '-c']
@@ -1302,7 +1307,7 @@ class ReadBackScriptTests(RecoveryRepoCase):
             self.process = subprocess.Popen(
                 [self.pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
                  str(ROOT / 'machines/windows/Export-HermesRestore.ps1'), '-ReadBack', '-Server', 'dev-server',
-                 '-Repository', 'j3w1/private-state', '-Url', 'file://' + str(self.bare),
+                 '-Repository', repository, '-Url', 'file://' + str(self.bare),
                  '-Identity', str(self.base / 'owner.key')],
                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
             waiting = threading.Thread(target=lambda: result.update(out=self.process.communicate(timeout=240)[0]))
@@ -1328,11 +1333,16 @@ class ReadBackScriptTests(RecoveryRepoCase):
         self.assertFalse(st.RESTORE_TMP.exists())
         self.assertFalse(pr.scratch_root().exists())
 
+    def export(self, command):
+        return json.loads((pathlib.Path(command.split('--import ')[1].split()[0]) / pr.EXPORT).read_text())
+
     def test_one_command_reads_the_newest_backup_back(self):
-        live = self.tree(self.home)
+        live, sent = self.tree(self.home), []
+        self.break_at = {'--target scratch': lambda c: sent.append(self.export(c))}
         code, out = self.read_back()
         self.assertEqual(code, 0, out)
         self.assertRegex(out.rstrip().splitlines()[-1], r'^PASSED: [1-9][0-9,]* files read back and compared$')
+        self.assertEqual([doc['revision'] for doc in sent], [self.newest], 'the tip of main, not an older backup')
         self.assertIn('ends by itself within 24 hours', out)
         self.assertNotIn('AGE-SECRET-KEY', out)
         for name in ('SOUL.md', 'state.db', 'sessions/saved'):
@@ -1344,12 +1354,19 @@ class ReadBackScriptTests(RecoveryRepoCase):
     def test_a_failure_names_its_step_and_leaves_nothing(self):
         def spoil(command):
             part = pathlib.Path(command.split('--import ')[1].split()[0]) / 'payload/personal.tar.zst.age'
-            part.write_bytes(part.read_bytes()[:-1] + b'x')
+            data = part.read_bytes()
+            part.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
 
         def other_print(command):
-            return 0, 'Export SHA-256       ' + 'a' * 64 + '\n  Read back            3 files, 0 links and 1 databases, exactly as backed up\n', ''
+            return 0, self.proof('a' * 64) + self.READ + '\n', ''
+
+        def phrase_in_a_name(command):
+            digest_ = digest(pathlib.Path(command.split('--import ')[1].split()[0]) / pr.EXPORT)
+            return 0, self.proof(digest_) + '  no release ships    skills/x' + self.READ + '\n', ''
         for text, action, step in (('--target scratch', spoil, 'reading back on the server'),
                                    ('--target scratch', other_print, 'reading back on the server'),
+                                   ('--target scratch', phrase_in_a_name, 'reading back on the server'),
+                                   ('--target scratch', lambda c: (1, 'ZZMARK\n', 'refused: ZZMARK\n'), 'reading back on the server'),
                                    ('--import-prepare', lambda c: (1, '', 'sudo: a password is required\n'),
                                     'asking the server for a one-time key'),
                                    ('mktemp', lambda c: (0, '/home/x\n', ''), 'copying to the server')):
@@ -1360,10 +1377,45 @@ class ReadBackScriptTests(RecoveryRepoCase):
                 self.assertEqual(code, 1, out)
                 self.assertEqual(out.rstrip().splitlines()[-1], 'FAILED at: ' + step)
                 self.assertNotIn('PASSED', out)
+                self.assertNotIn('ZZMARK', out, 'what the server prints is not shown')
                 self.assertNotIn('/home/x', ' '.join(self.calls), 'a folder this run did not make is never touched')
                 if any(c.startswith('mkdir ') for c in self.calls):
                     self.assert_nothing_left(out)
                 self.assertEqual([p.name for p in self.pc.iterdir() if 'hermes' in p.name], [], out)
+
+    READ = '  Read back            3 files, 0 links and 1 databases, exactly as backed up'
+
+    def proof(self, value):
+        return '  Export SHA-256       ' + value + ' (compare with what Export-HermesRestore.ps1 printed)\n'
+
+    def test_a_backup_in_the_older_form_is_refused_on_the_pc(self):
+        manifest = {**json.loads(self.remote('show', 'main:manifest.json')), 'schema_version': 2}
+        env = {**os.environ, **pr.git_env(), 'GIT_INDEX_FILE': str(self.base / 'older.index')}
+
+        def bare(*args, text=None):
+            return subprocess.run(['git', '--git-dir', str(self.bare), '-c', 'user.name=t', '-c', 'user.email=t@x', *args], env=env,
+                                  input=text, capture_output=True, text=True, check=True).stdout.strip()
+        bare('read-tree', 'main')
+        bare('update-index', '--add', '--cacheinfo', '100644,' + bare('hash-object', '-w', '--stdin', text=json.dumps(manifest)) + ',manifest.json')
+        bare('update-ref', 'refs/heads/main', bare('commit-tree', bare('write-tree'), '-p', 'main', '-m', 'older form'))
+        code, out = self.read_back()
+        self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: exporting on this PC'), out)
+        self.assertIn('older form', out)
+        self.assertEqual([c for c in self.calls if 'mktemp' in c or 'scp' in c], [], 'nothing went to the server')
+
+    def test_a_wrong_repository_ends_like_every_failure(self):
+        code, out = self.read_back(repository='someone/else')
+        self.assertEqual((code, out.rstrip().splitlines()[-1]), (1, 'FAILED at: checking what was entered'), out)
+        self.assertEqual(self.calls, [])
+
+    def test_a_folder_the_pc_cannot_remove_stops_neither_the_server_cleanup_nor_the_result(self):
+        self.addCleanup(self.pc.chmod, 0o700)
+        self.break_at = {'--target scratch': lambda c: self.pc.chmod(0o500)}
+        code, out = self.read_back()
+        self.assertFalse(os.path.lexists(self.folder()), out)
+        self.assertIn('Left on this PC, encrypted: ' + str(self.pc), out)
+        self.assertRegex(out.rstrip().splitlines()[-1], '^PASSED: ')
+        self.assertEqual(code, 0, out)
 
     def test_a_file_that_is_not_ours_keeps_the_folder(self):
         def lay(command):
