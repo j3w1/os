@@ -1049,7 +1049,7 @@ pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -ReadBack -Ser
 It asks for `Identity`, the path of your recovery identity file, unless you add `-Identity`. The key stays on your
 workstation. The server reads every file into a private folder, compares it and removes the folder. The last line is
 `PASSED: 1,157 files read back and compared` (with your number) or `FAILED at:` and the step; no key and no file name
-of the backup is shown. The script removes its own files on both machines, also after a failure.
+of the backup is shown. The script removes its own files on both machines, also after a failure or Ctrl+C.
 
 - The server must have the OS version that knows version 3 copies, and must allow your account `sudo` without a
   password; the script never asks for one.

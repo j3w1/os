@@ -73,10 +73,10 @@ function Invoke-ReadBack {
 }
 
 if ($ReadBack) {
-    $Step='';$Folder='';$Copied=@();$Files=[long]0;$Ssh=''
+    $Step='';$Folder='';$Copied=@();$Files=[long]0;$Ssh='';$Ended=$false
     $Local=Join-Path ([IO.Path]::GetTempPath()) ('ce-hermes-read-back-'+[guid]::NewGuid().ToString('N'))
-    try {Invoke-ReadBack}
-    catch {$Files=0;Write-Host "Reason: $($_.Exception.Message)"}
+    try {Invoke-ReadBack;$Ended=$true}
+    catch {$Files=0;$Ended=$true;Write-Host "Reason: $($_.Exception.Message)"}
     finally {
         if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}
         if ($Folder) {
@@ -84,6 +84,8 @@ if ($ReadBack) {
             & $Ssh -T $Server "rm -f $($Copied -join ' '); rmdir $Folder/payload; rmdir $Folder"
             if ($LASTEXITCODE -ne 0) {Write-Host "Left on the server, encrypted: $Folder. Please look at it before you remove it."}
         }
+        # After Ctrl+C nothing below runs, and PowerShell itself ends with code 0: say it here.
+        if (-not $Ended) {[Console]::WriteLine("FAILED at: $Step")}
     }
     if ($Files -le 0) {Write-Host "FAILED at: $Step";exit 1}
     Write-Host 'Nothing was restored. The one-time key on the server ends by itself within 24 hours.'

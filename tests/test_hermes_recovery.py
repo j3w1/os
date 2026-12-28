@@ -1214,7 +1214,10 @@ import json, os, pathlib, socket, sys
 with socket.socket(socket.AF_UNIX) as s:
     s.connect(str(pathlib.Path(sys.argv[0]).with_name('answer')))
     s.sendall(json.dumps([pathlib.Path(sys.argv[0]).name, os.getcwd(), *sys.argv[1:]]).encode() + b'\\n')
-    reply = json.loads(s.makefile().readline())
+    try:
+        reply = json.loads(s.makefile().readline())
+    except KeyboardInterrupt:
+        sys.exit(130)
 sys.stdout.write(reply['out'])
 sys.stderr.write(reply['err'])
 sys.exit(reply['rc'])
@@ -1380,8 +1383,8 @@ class ReadBackScriptTests(RecoveryRepoCase):
             os.killpg(self.process.pid, signal.SIGINT)
             return 130, '', ''
         self.break_at = {'--target scratch': abort}
-        code, out = self.read_back()
-        self.assertNotEqual(code, 0, out)
+        _, out = self.read_back()                       # the code is PowerShell's own after Ctrl+C: 0
+        self.assertEqual(out.rstrip().splitlines()[-1], 'FAILED at: reading back on the server', out)
         self.assertNotIn('PASSED', out)
         self.assert_nothing_left(out)
 
