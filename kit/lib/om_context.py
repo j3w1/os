@@ -46,20 +46,6 @@ def classify(cgroup, nnp, uid):
     return 'UNCLASSIFIED SESSION'
 
 
-_UNSET = object()
-
-
-def _validated_home(home=_UNSET) -> str:
-    import om_core
-    import om_settings
-    raw = om_core.HOME if home is _UNSET else home
-    home_str = str(raw) if raw is not None else ''
-    err = om_settings._check_value(om_settings._BY_SECTION['']['home'], home_str)
-    if err:
-        raise ValueError(err)
-    return home_str.rstrip('/')
-
-
 def inspect(pid=None, proc_root=pathlib.Path('/proc')):
     pid=pid or os.getppid(); p=proc_root/str(pid)
     result={'pid':pid,'host':socket.gethostname(),'mode':'UNKNOWN','full_sandbox_certified':False}
@@ -72,8 +58,8 @@ def inspect(pid=None, proc_root=pathlib.Path('/proc')):
         try: result['cwd']=os.readlink(p/'cwd')
         except OSError: result['cwd']='unavailable'
         result['mount_namespace']=os.readlink(p/'ns/mnt')
-        from om_core import HOME, OWNER
-        home_str = _validated_home(HOME)
+        from om_core import HOME, OWNER, validated_home
+        home_str = str(validated_home(HOME))
         mounts=[]
         for line in (p/'mountinfo').read_text().splitlines():
             f=line.split()

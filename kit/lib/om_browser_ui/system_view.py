@@ -37,8 +37,16 @@ MOUNTINFO_MAX_BYTES = 256 * 1024
 
 DISK_WARN_PERCENT = 80
 DISK_FAIL_PERCENT = 95
+def _home_own_fs_root(home=None) -> str:
+    h = om_core.validated_home() if home is None else om_core.validated_home(home)
+    try:
+        return '/' + str(h.relative_to('/home') / 'dev')
+    except ValueError:
+        return str(h / 'dev')
+
+
 HOME_BIND_PATH = om_core.HOME / 'dev'
-HOME_OWN_FS_ROOT = f'/{om_core.OWNER}/dev'
+HOME_OWN_FS_ROOT = _home_own_fs_root()
 HOME_ON_ROOT_ROOT = str(om_core.HOME / 'dev')
 
 MONITOR_FINDINGS_PATH = pathlib.Path('/run/om-admin/om/monitor-findings.json')

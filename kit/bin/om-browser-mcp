@@ -27,7 +27,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
 import om_browser_instances as instances  # noqa: E402
-from om_core import HOME  # noqa: E402
+from om_core import HOME, validated_home  # noqa: E402
 from om_phone_cards import FOLD_START_OPTIONS, FOLD_START_PROMPTS, FOLD_START_REFERENCE  # noqa: E402
 
 SOCKET = str(instances.MAIN.control_socket)
@@ -152,19 +152,6 @@ def orca_cli(environ):
     return None
 
 
-_UNSET = object()
-
-
-def _validated_home(home=_UNSET) -> str:
-    import om_settings
-    raw = HOME if home is _UNSET else home
-    home_str = str(raw) if raw is not None else ''
-    err = om_settings._check_value(om_settings._BY_SECTION['']['home'], home_str)
-    if err:
-        raise ValueError(err)
-    return home_str.rstrip('/')
-
-
 def orca_identity(terminal, worktree):
     """Readable fields from Orca's own records (labels only). No native handle, repoId or other id is copied."""
     title = terminal.get('title')
@@ -178,7 +165,7 @@ def orca_identity(terminal, worktree):
     path = pathlib.PurePosixPath(worktree['path'])
     parts = path.parts
     project = None
-    home_parts = pathlib.PurePosixPath(_validated_home()).parts
+    home_parts = pathlib.PurePosixPath(str(validated_home(HOME))).parts
     if len(parts) == len(home_parts) + 3 and parts[:len(home_parts) + 1] == (*home_parts, 'worktrees'):
         project = identity_label(parts[len(home_parts) + 1], 60)
     elif len(parts) == len(home_parts) + 2 and parts[:len(home_parts) + 1] == (*home_parts, 'dev'):

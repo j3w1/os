@@ -21,7 +21,7 @@ import os
 import pathlib
 import stat
 
-from om_core import HOME
+from om_core import HOME, validated_home
 from omctl.model import Refused
 
 HOLD_ROOT = pathlib.Path('/')
@@ -29,20 +29,7 @@ HOLD_ANCESTORS = ('var', 'lib', 'om-hold')
 HOLD_NAME = 'hold'
 HOLD_PATH = HOLD_ROOT.joinpath(*HOLD_ANCESTORS, HOLD_NAME)
 CUSTODY_UID = 0
-_UNSET = object()
-
-
-def _validated_home(home=_UNSET) -> pathlib.Path:
-    import om_settings
-    raw = HOME if home is _UNSET else home
-    home_str = str(raw) if raw is not None else ''
-    err = om_settings._check_value(om_settings._BY_SECTION['']['home'], home_str)
-    if err:
-        raise ValueError(err)
-    return pathlib.Path(home_str)
-
-
-_CANONICAL_HOME = _validated_home()
+_CANONICAL_HOME = HOME
 RECORDS_HOME = _CANONICAL_HOME
 
 _DIR_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -275,7 +262,10 @@ def assert_records_endpoints_custody(
     expected_uid = os.geteuid() if owner_uid is None else owner_uid
     if type(expected_uid) is not int or expected_uid < 0:
         raise StageDHoldError('records-endpoint-unsafe-custody', boundary=boundary)
-    root = RECORDS_HOME if home_root is None else home_root
+    try:
+        root = validated_home(RECORDS_HOME if home_root is None else home_root)
+    except ValueError as e:
+        raise StageDHoldError(str(e), boundary=boundary) from None
     for endpoint in (records_root, records_state):
         if endpoint is not None:
             target = endpoint

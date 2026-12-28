@@ -9,7 +9,7 @@ import argparse
 import pathlib
 import shutil
 
-from om_core import DEV_HOST, HOME, OWNER, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply
+from om_core import DEV_HOST, HOME, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply, validated_home
 from omctl.style import echo
 from om_manage import confirm, managed_write
 from om_policy import slice_text
@@ -26,6 +26,15 @@ def home_verified() -> tuple:
     rc, out = capture(['findmnt', '-n', '-o', 'SOURCE,FSTYPE', '--mountpoint', '/home'])
     ok = rc == 0 and out.endswith('ext4') and shutil.disk_usage('/home').total > 600_000_000_000
     return ok, out
+
+
+def _rollback_authorized_keys(home=None) -> tuple[pathlib.Path, pathlib.Path]:
+    h = validated_home(HOME) if home is None else validated_home(home)
+    try:
+        rel = h.relative_to('/home')
+    except ValueError:
+        raise ValueError(f'Configured home {h} is not under /home; inspect {ROLLBACK} manually.') from None
+    return ROLLBACK / rel / '.ssh/authorized_keys', h / '.ssh/authorized_keys'
 
 
 def home_finalize(apply: bool = False) -> int:
@@ -46,8 +55,7 @@ def home_finalize(apply: bool = False) -> int:
         raise ValueError('Unexpected rollback path type.')
     if not BOOT_MARKER.exists() or BOOT_MARKER.read_text().strip() == boot_id():
         raise ValueError('Reboot and prove fresh SSH access first; no recorded post-reboot boundary.')
-    before = ROLLBACK / OWNER / '.ssh/authorized_keys'
-    after = HOME / '.ssh/authorized_keys'
+    before, after = _rollback_authorized_keys()
     if not before.exists() or before.read_bytes() != after.read_bytes():
         raise ValueError('SSH key copies differ; inspect before deleting rollback data.')
     echo('PLAN: remove only /root/home-before-data-disk; keep the mounted /home.')

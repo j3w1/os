@@ -732,20 +732,31 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         import om_context
         import om_hold
         import om_kit
+        import om_system
         from om_browser_ui import server as ui_server, system_view
 
         self.assertEqual(om_hold._CANONICAL_HOME, Path('/home/j3w1'))
-        self.assertEqual(om_hold._validated_home(), Path('/home/j3w1'))
+        self.assertEqual(om_core.validated_home(), Path('/home/j3w1'))
         self.assertEqual(ui_server.DOWNLOADS, Path('/home/j3w1/Downloads/om-browser'))
         self.assertEqual(system_view.HOME_BIND_PATH, Path('/home/j3w1/dev'))
         self.assertEqual(system_view.HOME_OWN_FS_ROOT, '/j3w1/dev')
         self.assertEqual(system_view.HOME_ON_ROOT_ROOT, '/home/j3w1/dev')
+        self.assertEqual(
+            om_system._rollback_authorized_keys(),
+            (om_system.ROLLBACK / 'j3w1/.ssh/authorized_keys', Path('/home/j3w1/.ssh/authorized_keys')),
+        )
+        # HOME_OWN_FS_ROOT and ROLLBACK key path derive from HOME, not OWNER (e.g. home=/home/alex, owner=sam).
+        with patch.object(om_core, 'OWNER', 'sam'):
+            self.assertEqual(system_view._home_own_fs_root(Path('/home/alex')), '/alex/dev')
+            self.assertEqual(
+                om_system._rollback_authorized_keys(Path('/home/alex')),
+                (om_system.ROLLBACK / 'alex/.ssh/authorized_keys', Path('/home/alex/.ssh/authorized_keys')),
+            )
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('OM_KIT_SOURCE', None)
             self.assertEqual(om_kit.source_root(), Path('/home/j3w1/dev/os'))
 
         mcp = self._load_browser_mcp()
-        self.assertEqual(mcp._validated_home(), '/home/j3w1')
         self.assertEqual(
             mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/worktrees/os/issue-2', 'displayName': 'issue-2'})['project'],
             'os',
@@ -793,13 +804,20 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         for bad_home in ('', None, '/', '//', 'relative/home', '/home/alex/../other', '/root'):
             with self.subTest(bad_home=bad_home):
                 with self.assertRaisesRegex(ValueError, r'^home: '):
-                    om_hold._validated_home(bad_home)
-                with self.assertRaisesRegex(ValueError, r'^home: '):
-                    om_context._validated_home(bad_home)
-                with self.assertRaisesRegex(ValueError, r'^home: '):
-                    mcp._validated_home(bad_home)
+                    om_core.validated_home(bad_home)
+                with patch.object(om_hold, 'RECORDS_HOME', bad_home), self.assertRaises(om_hold.StageDHoldError) as hold_err:
+                    om_hold.assert_records_endpoints_custody(None, None)
+                self.assertTrue(hold_err.exception.reason.startswith('home: '))
                 with patch.object(mcp, 'HOME', bad_home), self.assertRaisesRegex(ValueError, r'^home: '):
                     mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/dev/os', 'displayName': 'os'})
+
+        # om_hold imports cleanly under python3 -I without raising on import.
+        res = subprocess.run(
+            [sys.executable, '-I', '-c', f"import sys; sys.path.insert(0, {str(support.ROOT / 'kit/lib')!r}); import om_hold; print(om_hold._CANONICAL_HOME)"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), '/home/j3w1')
 
 
 if __name__ == '__main__':

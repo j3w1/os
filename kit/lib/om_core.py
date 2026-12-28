@@ -39,6 +39,17 @@ ROLE_SPEC = {'dev': {'vcpu': DEV_VCPU, 'ram_gib': 64}, 'edge': {'vcpu': 2, 'ram_
 
 # ---------- where things live ----------
 HOME = pathlib.Path(_DEPLOY['home'])
+_UNSET = object()
+
+
+def validated_home(home=_UNSET) -> pathlib.Path:
+    """Return a validated absolute non-root home path from settings, or raise ValueError."""
+    raw = HOME if home is _UNSET else home
+    home_str = str(raw) if raw is not None else ''
+    err = _settings._check_value(_settings._BY_SECTION['']['home'], home_str)
+    if err:
+        raise ValueError(err)
+    return pathlib.Path(home_str.rstrip('/'))
 # Paths under HOME are derived where they are used (HOME / 'dev', ...), so a test that points
 # HOME at a temporary directory moves them all. These names are for the fixed, real layout.
 
