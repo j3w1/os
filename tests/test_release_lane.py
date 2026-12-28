@@ -2908,17 +2908,17 @@ class RecordAndHoldA3Tests(unittest.TestCase):
         (root / 'bin').mkdir(parents=True, exist_ok=True)
         (root / 'VERSION').write_text(version + '\n')
         (root / 'bin/omctl').write_text('#!/bin/sh\necho ok\n')
+        (root / 'bin/omctl').chmod(0o755)
         (root / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
         (root / 'lib/om_core.py').write_text('# kit ' + version + '\n')
+        (root / lane.RELEASE_FILE).write_text(json.dumps({
+            'version': version, 'source_commit': commit_char * 40,
+        }) + '\n')
         manifest = {
-            rel: hashlib.sha256((root / rel).read_bytes()).hexdigest()
-            for rel in ('VERSION', 'bin/omctl', 'lib/om_install.py', 'lib/om_core.py')
+            str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob('*') if p.is_file()
         }
         (root / lane.MANIFEST_FILE).write_text(json.dumps(manifest, sort_keys=True) + '\n')
-        md = hashlib.sha256((root / lane.MANIFEST_FILE).read_bytes()).hexdigest()
-        (root / lane.RELEASE_FILE).write_text(json.dumps({
-            'version': version, 'source_commit': commit_char * 40, 'manifest_sha256': md,
-        }) + '\n')
         return root
 
     def test_frozen_worker_verdict_hold_and_mail_with_unusable_installed_folder(self):
@@ -2971,6 +2971,8 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                     "assert held is not None and held['status'] == 'HOLD' and held.get('interrupted') is True, held\n"
                     "assert len(notices) == 1, notices\n"
                     "rj._directory = lambda kind: job_file.parent\n"
+                    "rj.core.uidgid = lambda: (os.getuid(), os.getgid())\n"
+                    "rj.os.chown = lambda *a, **kw: None\n"
                     "class FakeOrca:\n"
                     "    def __init__(self, timeout=30): pass\n"
                     "    def orca(self, *words, write=False):\n"
