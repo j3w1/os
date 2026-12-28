@@ -20527,9 +20527,10 @@ class BatchA7MonitorRegressionTests(MonitorCase):
             }).encode()
             fake_native = Mock()
             fake_native.call.return_value = (0, refusal_payload, b'')
+            pod_home = c.HOME / '.local/state/pod'
             with patch.object(mon.c, 'HOME', root), \
                     patch('om_admin_fam_pod.pod_state_env', return_value={}), \
-                    patch('om_pod_reads.pod_objectives_home', return_value=c.HOME / '.local/state/pod'):
+                    patch('om_pod_reads.pod_objectives_home', return_value=pod_home):
                 parsed = m._watch_ready_unit(mon.WATCH_READY_START_CODE, 'run_lead1234567890', timeout=30, native=fake_native)
             self.assertEqual(parsed, {
                 'ok': False, 'code': 'host_memory_low', 'eligible': 2,
