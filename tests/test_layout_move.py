@@ -4633,6 +4633,228 @@ class MoveTests(unittest.TestCase):
                         m.preflight({'commit': 'a' * 40})
                 self.assertIn(f'Target unit is already loaded: {pre_u}', str(ctx.exception))
 
+    def test_reboot_recovery_run_dirs_swapped_dev_sysusers_orca_enabled_and_empty_om_tmpfiles(self):
+        import hashlib
+        import io
+        import os
+        import subprocess
+        m = self.move
+        bak_bytes = b'bak'
+        bak_sha = hashlib.sha256(bak_bytes).hexdigest()
+
+        # 1) /run missing or recreated with new inode after a NEW boot -> back_preflight + back succeed and run systemd-tmpfiles --create on restored ce-*.conf before start.
+        # 2) /run missing in the SAME boot -> back_preflight refuses.
+        sub1 = self.root / 'rb_run'
+        run_dir = sub1 / 'run'
+        run_dir.mkdir(parents=True)
+        sshd1 = sub1 / 'sshd_config'
+        sshd1.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        fake_proc1 = sub1 / 'proc'
+        fake_proc1.mkdir()
+        ce_tmpf = sub1 / 'etc/tmpfiles.d/ce-admin.conf'
+        ce_tmpf.parent.mkdir(parents=True)
+        ce_tmpf.write_text('d /run/ce-admin/om 0750 root root -\n')
+        (self.root / 'before.tar').write_bytes(bak_bytes)
+
+        # Simulate /run/ce-admin moved to /run/om-admin in boot-1 with (dev=140, ino=390);
+        # also /run/ce-browser recreated in boot-2 with a DIFFERENT inode.
+        (run_dir / 'ce-browser').mkdir()
+        moves_run = [
+            [str(run_dir / 'ce-admin'), str(run_dir / 'om-admin'), 140, 390],
+            [str(run_dir / 'ce-browser'), str(run_dir / 'om-browser'), 140, 999999999],
+        ]
+        base_state = dict(
+            commit='a' * 40, home=str(sub1), boot='boot-1',
+            done=['access', 'login', 'stop', 'backup', 'move:' + str(run_dir / 'ce-admin'),
+                  'move:' + str(run_dir / 'ce-browser'), 'files'],
+            attempted=['access', 'login', 'stop', 'backup', 'move:' + str(run_dir / 'ce-admin'),
+                       'move:' + str(run_dir / 'ce-browser'), 'files'],
+            moves=moves_run, absent_targets=[], accounts=[], branches=[], edits=[],
+            access=[], units=[], targets=[], originals=[str(ce_tmpf)],
+            active=['ce-monitor.timer'], enabled=['ce-monitor.timer'],
+            keep_enabled=['orca-serve.service'],
+            records={}, backup=bak_sha,
+        )
+        # Same boot -> missing /run/om-admin MUST still refuse!
+        with patch.object(m, 'boot_id', return_value='boot-1', create=True), \
+                patch.object(m, '_is_run_path', side_effect=lambda p: str(p).startswith(str(run_dir) + '/'), create=True):
+            with self.assertRaisesRegex(ValueError, r'Unexpected source'):
+                m.back_preflight(dict(base_state), set(base_state['attempted']))
+
+        # New boot -> /run entries void, --back finishes, runs systemd-tmpfiles --create on ce-admin.conf BEFORE start, and re-enables orca-serve.service (never starts it!).
+        call_order = []
+
+        def fake_run1(*args, **kw):
+            call_order.append(args)
+            if args[:2] == ('systemctl', 'show') and 'UnitFileState' in args:
+                return 'enabled\n'
+            if args[:2] == ('systemctl', 'show'):
+                return 'inactive\n'
+            return ''
+
+        def fake_ctrl1(action, units):
+            call_order.append(('control', action, list(units)))
+
+        def fake_exists1(p):
+            return p.is_relative_to(self.root) and p.exists()
+
+        with patch.object(m, 'boot_id', return_value='boot-2', create=True), \
+                patch.object(m, '_is_run_path', side_effect=lambda p: str(p).startswith(str(run_dir) + '/'), create=True), \
+                patch.object(m, 'TMPFILES', ce_tmpf.parent, create=True), \
+                patch.object(m, 'PROC', fake_proc1), patch.object(m, 'SSH', sshd1), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                patch.object(m, 'control', side_effect=fake_ctrl1), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'exists', side_effect=fake_exists1), \
+                patch.object(m, 'run', side_effect=fake_run1), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            m.back(dict(base_state))
+        tmpf_idx = next((i for i, c in enumerate(call_order) if c[:2] == ('systemd-tmpfiles', '--create')), None)
+        start_idx = next((i for i, c in enumerate(call_order) if c[:2] == ('control', 'start')), None)
+        enable_calls = [c[2] for c in call_order if c[:2] == ('control', 'enable')]
+        start_calls = [c[2] for c in call_order if c[:2] == ('control', 'start')]
+        self.assertIsNotNone(tmpf_idx, f'systemd-tmpfiles --create not called after reboot: {call_order}')
+        self.assertIn(str(ce_tmpf), call_order[tmpf_idx])
+        self.assertLess(tmpf_idx, start_idx, 'systemd-tmpfiles --create must run before starting services')
+        self.assertTrue(any('orca-serve.service' in u for u in enable_calls), enable_calls)
+        self.assertFalse(any('orca-serve.service' in u for u in start_calls), start_calls)
+
+        # 3) Swapped st_dev after new boot (moves + phone_store) -> passes; wrong inode after new boot -> refuses.
+        # 4) Empty folder recreated under old name on reboot between move and files -> moved aside cleanly.
+        sub2 = self.root / 'rb_dev'
+        etc_dir = sub2 / 'etc'
+        etc_dir.mkdir(parents=True)
+        moved_om = etc_dir / 'om'
+        moved_om.mkdir()
+        (moved_om / 'marker.txt').write_text('real-data\n')
+        recreated_ce = etc_dir / 'ce-dev'
+        recreated_ce.mkdir()  # empty folder recreated by tmpfiles.d/ce-*.conf after reboot
+        om_st = moved_om.lstat()
+        swapped_dev = om_st.st_dev + 77  # recorded in prior boot under a different block device number
+        pstore_dir = sub2 / 'home/om-phone'
+        pstore_dir.mkdir(parents=True)
+        saved_store = pstore_dir / '.os-before-phone-store'
+        saved_store.mkdir()
+        ps_st = saved_store.lstat()
+        swapped_state = dict(
+            commit='a' * 40, home=str(sub2), boot='boot-1',
+            done=['access', 'login', 'stop', 'backup', 'move:' + str(recreated_ce), 'phone-store'],
+            attempted=['access', 'login', 'stop', 'backup', 'move:' + str(recreated_ce), 'phone-store'],
+            moves=[[str(recreated_ce), str(moved_om), swapped_dev, om_st.st_ino]],
+            phone_store=[str(sub2 / 'home/ce-dev-phone/store'), str(pstore_dir / 'store'),
+                         str(saved_store), ps_st.st_dev + 77, ps_st.st_ino],
+            absent_targets=[], accounts=[], branches=[], edits=[], access=[], units=[],
+            targets=[], active=[], enabled=[], records={}, backup=bak_sha,
+        )
+        # Same boot with swapped dev -> MUST refuse!
+        with patch.object(m, 'boot_id', return_value='boot-1', create=True):
+            with self.assertRaisesRegex(ValueError, r'Unexpected source'):
+                m.back_preflight(dict(swapped_state), set(swapped_state['attempted']))
+        # New boot with wrong inode -> MUST refuse!
+        bad_ino = dict(swapped_state, moves=[[str(recreated_ce), str(moved_om), swapped_dev, om_st.st_ino + 1]])
+        with patch.object(m, 'boot_id', return_value='boot-2', create=True):
+            with self.assertRaisesRegex(ValueError, r'Unexpected source'):
+                m.back_preflight(bad_ino, set(bad_ino['attempted']))
+        # New boot with swapped dev + matching inode + empty recreated old dir -> back_preflight passes and rename moves empty dir aside!
+        aside = []
+        with patch.object(m, 'boot_id', return_value='boot-2', create=True):
+            m.back_preflight(dict(swapped_state), set(swapped_state['attempted']))
+            m.rename(moved_om, recreated_ce, swapped_dev, om_st.st_ino, aside=aside, boot_changed=True)
+            m.rename(saved_store, pstore_dir / 'store', ps_st.st_dev + 77, ps_st.st_ino, aside=aside, boot_changed=True)
+        self.assertEqual((recreated_ce / 'marker.txt').read_text(), 'real-data\n')
+        self.assertTrue((pstore_dir / 'store').is_dir())
+        self.assertTrue(any('.os-back-aside-ce-dev-' in rec[1] for rec in aside), aside)
+
+        # 5) ConditionNeedsUpdate=/etc: _etc_needs_update checks exit code 0 vs 1, and preflight refuses when True.
+        with patch.object(m.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertTrue(m._etc_needs_update())
+        with patch.object(m.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
+            self.assertFalse(m._etc_needs_update())
+        pf_sub = self.root / 'rb_sysusers'
+        (pf_sub / 'old').mkdir(parents=True)
+        (pf_sub / 'units').mkdir()
+        (pf_sub / 'sshd').write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        with patch.object(m, 'hold'), patch.object(m, 'checked_dir'), patch.object(m, 'OLD', pf_sub / 'old'), \
+                patch.object(m, 'SSH', pf_sub / 'sshd'), patch.object(m, 'UNITS', pf_sub / 'units'), \
+                patch.object(m, 'fresh_login', return_value=[1, '1']), \
+                patch.object(m, 'plan_files'), patch.object(m, 'role_plan'), \
+                patch.object(m, 'unit_pairs', return_value=[]), \
+                patch.object(m, '_etc_needs_update', return_value=True, create=True), \
+                patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m.om_settings, 'load', return_value={'home': str(pf_sub), 'linux_user': 'root'}), \
+                patch.object(m.om_settings, 'check_not_invented'), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.637', 'source_commit': 'b' * 40}), \
+                patch.object(m, 'exists', return_value=False), \
+                patch.object(m.move_agents, 'main'):
+            with self.assertRaisesRegex(ValueError, r'ConditionNeedsUpdate=/etc|reboot'):
+                m.preflight({'commit': 'a' * 40})
+
+        # 6) quiesce() disables orca-serve.service when recorded in keep_enabled.
+        q_calls = []
+        q_state = {'home': str(sub1), 'active': [], 'enabled': ['ce-monitor.timer'],
+                   'keep_enabled': ['orca-serve.service'], 'moves': [], 'units': []}
+        with patch.object(m, 'control', side_effect=lambda act, us: q_calls.append((act, list(us)))), \
+                patch.object(m, 'records', return_value={}):
+            m.quiesce(q_state)
+        self.assertTrue(any(act == 'disable' and 'orca-serve.service' in us for act, us in q_calls), q_calls)
+
+        # 7) forward() refuses original_login PID if boot_id changed before stop.
+        fwd_state = dict(
+            commit='a' * 40, home=str(sub1), boot='boot-1',
+            done=['access', 'login'], attempted=['access', 'login'],
+            original_login=[os.getpid(), '0'],
+            moves=[], accounts=[], branches=[], edits=[], access=[], units=[],
+            targets=[], active=[], enabled=[], records={},
+        )
+        with patch.object(m, 'boot_id', return_value='boot-2', create=True), \
+                patch.object(m, 'back'):
+            with self.assertRaisesRegex(ValueError, r'reboot|boot|SSH login'):
+                m.forward(fwd_state, {'commit': 'a' * 40})
+
+        # 8) Finding 3: post-reboot cleanup removes ONLY empty dirs from om-*.conf (plus empty om parent targets) via rmdir, never non-empty dirs.
+        sub3 = self.root / 'rb_om_tmpf'
+        (sub3 / 'etc/tmpfiles.d').mkdir(parents=True)
+        om_conf = sub3 / 'etc/tmpfiles.d/om-admin.conf'
+        empty_leaf = sub3 / 'etc/om/admin'
+        empty_hold = sub3 / 'var/lib/om-hold'
+        nonempty_dir = sub3 / 'var/lib/om-keep'
+        for d in (empty_leaf, empty_hold, nonempty_dir):
+            d.mkdir(parents=True)
+        (nonempty_dir / 'real.txt').write_text('keep\n')
+        om_conf.write_text(f'd {empty_leaf} 0755 root root -\nd {empty_hold} 0755 root root -\nd {nonempty_dir} 0755 root root -\n')
+        sshd3 = sub3 / 'sshd_config'
+        sshd3.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        fake_proc3 = sub3 / 'proc'
+        fake_proc3.mkdir()
+        (self.root / 'before.tar').write_bytes(bak_bytes)
+        st3 = dict(
+            commit='a' * 40, home=str(sub3), boot='boot-1',
+            done=['access', 'login', 'stop', 'backup', 'files', 'back-restore'],
+            attempted=['access', 'login', 'stop', 'backup', 'files'],
+            moves=[[str(sub3 / 'etc/ce-dev'), str(sub3 / 'etc/om'), 1, 2]],
+            absent_targets=[],
+            accounts=[], branches=[], edits=[], access=[], units=[],
+            targets=[str(om_conf)], originals=[],
+            active=[], enabled=[], records={}, backup=bak_sha,
+        )
+        st3['done'].append('back-move:' + str(sub3 / 'etc/ce-dev'))
+        with patch.object(m, 'boot_id', return_value='boot-2', create=True), \
+                patch.object(m, 'TMPFILES', om_conf.parent, create=True), \
+                patch.object(m, 'PROC', fake_proc3), patch.object(m, 'SSH', sshd3), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'records', return_value={}), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch.object(m, 'run', return_value='inactive\n'), \
+                patch('sys.stderr', new_callable=io.StringIO):
+            m.back(st3)
+        self.assertFalse(empty_leaf.exists(), 'empty om-*.conf leaf should be rmdir-ed after reboot')
+        self.assertFalse((sub3 / 'etc/om').exists(), 'empty om parent dir should be rmdir-ed after reboot')
+        self.assertFalse(empty_hold.exists(), 'empty om-hold dir should be rmdir-ed after reboot')
+        self.assertTrue((nonempty_dir / 'real.txt').is_file(), 'non-empty dir must NEVER be removed')
+
 
 if __name__ == '__main__':
     unittest.main()
