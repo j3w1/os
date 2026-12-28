@@ -4003,6 +4003,7 @@ export const pick = (obj, ...paths) => { for (const p of paths) { const v = p.sp
 export const show = (v) => String(v);
 export const tipAddsInfo = (node, tip) => Boolean(tip);
 export const when = (v) => String(v);
+export const chinaClock = () => "16:18";
 export function events(cb) { globalThis.__events = doc => { globalThis.__status = doc; cb(doc); }; }
 export async function api(method, path) {
   globalThis.__note(['api', method, path]);

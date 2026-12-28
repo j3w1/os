@@ -61,6 +61,7 @@ class PriorityQueueTests(unittest.TestCase):
         self.assertNotIn('title', queue['rows'][1])
         queue['rows'].append({'work': '#9', 'priority': 'later'})
         driver = """
+            import './tests/ui/page-deployment.mjs';
             import {renderPriorityQueue} from './kit/browser/ui/static/om-work-read.js';
             const esc = text => text.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
             console.log(renderPriorityQueue(JSON.parse(process.argv[2]), {esc}));

@@ -111,7 +111,7 @@ import vm from 'node:vm';
 
 globalThis.window = globalThis;
 globalThis.document = {{
-  querySelector: () => null,
+  querySelector: s => s === 'meta[name="om-deployment"]' ? {{ content: '{{"timeZone":"Asia/Shanghai"}}' }} : null,
   getElementById: () => null,
   documentElement: {{ dataset: {{}} }},
   addEventListener: () => {{}},
@@ -268,6 +268,7 @@ class AgentsSourceTests(unittest.TestCase):
         script = f"""
 import assert from 'node:assert/strict';
 import {{ pathToFileURL }} from 'node:url';
+import {json.dumps((ROOT / "tests/ui/page-deployment.mjs").as_uri())};
 const {{ isCountedWorkingAgent, countWorkingAgents, extractBoardWorkState }} = await import(pathToFileURL({json.dumps(str((STATIC / 'om-work-pages.js').resolve()))}).href);
 const cases = [
   [{{ node: 'role:programme/director', role: 'director', status: 'working' }}, true, 'Director counted'],
@@ -1586,6 +1587,7 @@ assert.match(markup, /data-am-model="gpt-6\.3-astra"\s+data-identity="codex"[^>]
         script = f"""
 import assert from 'node:assert/strict';
 import {{ pathToFileURL }} from 'node:url';
+import {json.dumps((ROOT / "tests/ui/page-deployment.mjs").as_uri())};
 const {{ isCountedWorkingAgent, extractBoardWorkState }} = await import(pathToFileURL({json.dumps(str((STATIC / 'om-work-pages.js').resolve()))}).href);
 const writerRows = {json.dumps(writer_rows)};
 // 1. Real board._page_agents() writer output: Director, Lead, implementer, unassigned helper, and silent-working counted (5); idle excluded.

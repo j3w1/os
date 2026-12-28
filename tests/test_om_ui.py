@@ -286,6 +286,7 @@ class BundledAssetsTests(unittest.TestCase):
         dashboard = (support.ROOT / 'kit/browser/ui/static/om-dashboard.js').as_uri()
         driver = """
 import assert from 'node:assert/strict';
+import './tests/ui/page-deployment.mjs';
 const { buildDashboardModel } = await import(process.argv[2]);
 const now = Date.parse('2026-12-03T16:00:00+08:00');
 const board = {
@@ -313,7 +314,7 @@ const stale = buildDashboardModel({ board, snapshot: 'stale' }, null, now);
 assert.equal(stale.inbox.cards.length, 0);
 """
         result = subprocess.run(['node', '--input-type=module', '-', dashboard],
-                                input=driver, text=True, capture_output=True, timeout=15)
+                                cwd=support.ROOT, input=driver, text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_phone_device_names_follow_the_document_route(self):
@@ -898,6 +899,7 @@ class TypedPartsUiTests(unittest.TestCase):
 import assert from 'node:assert/strict';
 import {{pathToFileURL}} from 'node:url';
 const base = {json.dumps(str(static))};
+import {json.dumps((support.ROOT / "tests/ui/page-deployment.mjs").as_uri())};
 const {{validateTypedParts, validateOwnerCards}} = await import(pathToFileURL(base + '/om-work-read.js'));
 const {{typedWordOf}} = await import(pathToFileURL(base + '/om-work-pages.js'));
 
@@ -1015,6 +1017,7 @@ for (const bad of [null, [], [{{kind: 'instruction', text: 'Hi', extra: 'x'}}]])
 import assert from 'node:assert/strict';
 import {{pathToFileURL}} from 'node:url';
 const base = {json.dumps(str(static))};
+import {json.dumps((support.ROOT / "tests/ui/page-deployment.mjs").as_uri())};
 const {{validateTypedParts, validateOwnerCards}} = await import(pathToFileURL(base + '/om-work-read.js'));
 const {{extractBoardWorkState}} = await import(pathToFileURL(base + '/om-work-pages.js'));
 const {{at, fullSteps, fallbackBoard, edgeFullBoard, oddBlanks}} = JSON.parse(process.argv[2]);
@@ -1173,6 +1176,7 @@ globalThis.window = globalThis;
 globalThis.location = {{ search: '' }};
 globalThis.document = {{
   documentElement: {{}},
+  querySelector: s => s === 'meta[name="om-deployment"]' ? {{ content: '{{"timeZone":"Asia/Shanghai"}}' }} : null,
   addEventListener() {{}},
   querySelectorAll() {{ return []; }},
 }};
@@ -1383,6 +1387,7 @@ globalThis.window = globalThis;
 globalThis.location = {{ search: '' }};
 globalThis.document = {{
   documentElement: {{}},
+  querySelector: s => s === 'meta[name="om-deployment"]' ? {{ content: '{{"timeZone":"Asia/Shanghai"}}' }} : null,
   addEventListener() {{}},
   querySelectorAll() {{ return []; }},
 }};
