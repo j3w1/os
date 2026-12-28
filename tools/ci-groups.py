@@ -55,7 +55,7 @@ GROUPS = {
         test_restart_window_1222 test_restart_window_freeze test_restart_window_plan
         test_restart_window_preflight test_resume_stopped test_return_after_reboot_152 test_roles_thin test_seat_recovery_663
         test_seat_report test_seats_return_1304 test_second_orca_start_1304 test_start_ready test_trusted_orca
-        test_unanswered_read_1304 test_worktree test_wp31_host_mcp_quota
+        test_unanswered_read_1304 test_watch_search_reason test_worktree test_wp31_host_mcp_quota
     """.split(),
     'Telegram, cards & settings': """
         test_admin test_admin_activate test_admin_binding test_admin_callers test_admin_capabilities
