@@ -1,7 +1,7 @@
 """OM Browser backup and restore (ce_browser_preserve), mocked: a fake profile and session in a temporary
 folder, real age, zstd and tar, and every root-only path, unit and credential patched.
 
-What must hold: a plan changes nothing; a backup is refused without a recipient or with a DEST that is
+What must hold: a plan publishes nothing; a backup is refused without a recipient or with a DEST that is
 not the owner's to choose; the browser is stopped for the copy and started again, also after a failure;
 nothing unencrypted reaches the disk and the key store secret appears in no command line, environment,
 output, manifest or record; a restore decrypts only with the one-use transport key, verifies before it
@@ -977,6 +977,115 @@ exit 0
 """
 
 
+class HeadroomTests(unittest.TestCase):
+    """Use the real shared LFS accounting and local journal, without Git, encryption or Telegram."""
+
+    size = 1024 ** 2
+
+    def setUp(self):
+        e = self.enterContext
+        root = pathlib.Path(e(tempfile.TemporaryDirectory()))
+        (root / '.git').mkdir()
+        e(patch.object(P, 'STATE', root))
+        e(patch.object(P, 'repo_dir', return_value=root))
+        e(patch.object(P, 'current_facts', return_value={'bytes': 10, 'files': 1, 'excluded': {}}))
+        e(patch.object(P, 'unit_running', return_value=False))
+        e(patch.object(P, 'repo_preflight', return_value=dict(problems=[], private=True, head=None)))
+        e(patch.object(pr, 'verify_origin'))
+        e(patch.object(pr, 'git')).return_value.returncode = 0
+        e(patch.object(pr, 'commit_objects', return_value={'hermes': 2 * self.size}))
+        self.usage = e(patch.object(pr, 'lfs_usage'))
+        self.relay = e(patch('ce_telegram_relay.control', return_value={'ok': True}))
+        self.settings = dict(state_repo='j3w1/example', branch='main', lfs_cap_bytes=10 * self.size)
+
+    def publish(self, used, *, apply=False):
+        # Of ten units, four are reserved for Hermes and two of the used units are Hermes's own.
+        self.usage.return_value = {'total': used * self.size}
+        before = self.settings.copy()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            if apply:
+                code = self.apply_backup()
+            else:
+                code = P.publish_main(self.settings, 'recipient', False)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.settings, before)
+        return out.getvalue()
+
+    def apply_backup(self):
+        import ce_hermes_update as upd
+        made = dict(size=self.size, sha256='a' * 64, manifest=dict(files=1, bytes=10, created_at='now'))
+        room = P.lfs_room(self.settings['state_repo'], self.settings, P.repo_dir())
+        with contextlib.ExitStack() as stack:
+            e = stack.enter_context
+            e(patch.object(upd, 'management', return_value=contextlib.nullcontext()))
+            for module, name in ((pr, 'checkout'), (pr, 'remote_head'), (P, 'resume'), (P, 'local_head'),
+                                 (P, 'start_branch'), (P, 'backup_record'), (P, 'deliver')):
+                e(patch.object(module, name, return_value=None))
+            e(patch.object(shutil, 'disk_usage')).return_value.free = P.MARGIN + self.size
+            e(patch.object(P, 'capture_into', return_value=made))
+            e(patch.object(P, 'commit_backup', return_value=('b' * 40, room)))
+            return P.publish_apply(self.settings, 'recipient', False, {'bytes': 10})
+
+    def assert_warning(self, text, fits):
+        for words in ('only 1 more browser backup' if fits else 'no more browser backups',
+                      'raise lfs_cap_bytes', '/etc/ce-dev/hermes.json', 'switch state_repo',
+                      'new, empty private repository'):
+            self.assertIn(words, text.lower())
+
+    def test_plan_uses_last_valid_published_size_and_apply_uses_the_new_size(self):
+        self.assertIn('Headroom           unknown (no prior browser backup size yet)', self.publish(5))
+        P.record(dict(kind='backup', result='published', bytes=2 * self.size))
+        self.assertIn('Headroom           about 3 more browser backups of the last size (1.0 MiB) fit',
+                      self.publish(3, apply=True))
+        P.record(dict(kind='backup', result='published', bytes=self.size))
+        for size in (None, -1, 0, True, '12'):
+            P.record(dict(kind='backup', result='published', bytes=size))
+        P.record(dict(kind='backup', result='failed', bytes=42))
+        P.record(dict(kind='restore', result='published', bytes=17))
+        with P.records().open('ab') as f:
+            f.write(b'[]\n{bad json\n\xff\n')
+        self.assertIn('Headroom           about 3 more browser backups of the last size (1.0 MiB) fit', self.publish(3))
+        self.assertIn('Headroom           about 2 more browser backups', self.publish(4))
+        self.relay.assert_not_called()
+
+    def test_low_headroom_warns_every_time_but_notifies_once_per_repo_cap_and_count(self):
+        P.record(dict(kind='backup', result='published', bytes=self.size))
+        for count, (used, fits, words) in enumerate((
+            (5, 1, '1 more browser backup of the last size (1.0 MiB) fits'),
+            (6, 0, 'no more browser backups of the last size (1.0 MiB) fit'),
+        ), 1):
+            for apply in (False, False, True, True):
+                out = self.publish(used, apply=apply)
+                self.assertIn('Headroom           ' + words, out)
+                self.assert_warning(out, fits)
+                self.assertEqual(self.relay.call_count, count)
+            request, = self.relay.call_args.args
+            self.assertEqual((request['v'], request['op']), (1, 'notice.send'))
+            self.assert_warning(request['text_html'], fits)
+            cap = self.settings['lfs_cap_bytes']
+            self.assertEqual(request['dedupe_key'], f'browser-backup-headroom:j3w1/example:{cap}:{fits}')
+            row = P.last_record('headroom_notice')
+            self.assertEqual((row['repo'], row['cap'], row['fits']), ('j3w1/example', cap, fits))
+        self.settings['lfs_cap_bytes'] += 1
+        self.assert_warning(self.publish(6), 0)
+        self.assertEqual(self.relay.call_count, 3)
+        self.settings['state_repo'] = 'j3w1/another'
+        self.assert_warning(self.publish(6), 0)
+        self.assertEqual(self.relay.call_count, 4)
+
+    def test_relay_failure_never_fails_the_backup_or_prevents_a_retry(self):
+        self.relay.side_effect = [OSError('unreachable'), {'ok': False}, {'ok': 1}, {'ok': True}]
+        for _ in range(3):
+            self.assert_warning(self.publish(5, apply=True), 1)
+            self.assertIsNone(P.last_record('headroom_notice'))
+        P.record(dict(kind='backup', result='published', bytes=self.size))
+        self.assert_warning(self.publish(5), 1)
+        self.assertEqual(P.last_record('headroom_notice')['fits'], 1)
+        self.assert_warning(self.publish(5, apply=True), 1)
+        self.assertEqual(self.relay.call_count, 4)
+
+
 @unittest.skipUnless(AGE and shutil.which('git-lfs'), 'age, zstd and git-lfs are needed for the repository tests')
 class RepositoryTests(hermes_tests.ApplyCase):
     """Backups published to the ce-browser branch of a real bare repository with Git LFS over file://,
@@ -994,6 +1103,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         deploy.write_text('a key file\n')
         e = self.stack.enter_context
         e(patch.object(hp, 'DEPLOY_KEY', deploy))
+        e(patch('ce_telegram_relay.control', return_value={'ok': True}))
         e(patch.object(pr, 'private', return_value=True))
         e(patch.object(upd, 'management', return_value=contextlib.nullcontext()))
 
