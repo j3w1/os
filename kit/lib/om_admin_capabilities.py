@@ -680,6 +680,7 @@ _OWNER_OS = f'{GITHUB_USER}/os'
 _OWNER_POD = f'{GITHUB_USER}/pod'
 _PM_GITHUB = f'/personal/github/{GITHUB_USER}/'
 _EDGE_DEPS = ('Restricted gateway SSH credential with pinned host key', 'ce-edge/v1')
+_EDGE_TARGET = EDGE_HOST or 'the gateway (none set up)'
 
 
 def _observe(cid, summary, argv_note, inputs=None, *, positive=({},), negative=(({'extra': 1}, 'unknown_key'),),
@@ -1008,10 +1009,10 @@ CAPABILITIES = (
 
     # ---- E: restricted gateway operations ----
     Capability('edge.health', 'E', 'Edge reachability, nginx, TLS renewal, certificate expiry and a pending reboot.', 'O', 'required', {},
-               EDGE_HOST, 'govx', 'read only: gateway summary', 'native.version and native.checks (null means unknown)', peers=_OBSERVE,
+               _EDGE_TARGET, 'govx', 'read only: gateway summary', 'native.version and native.checks (null means unknown)', peers=_OBSERVE,
                audience=('gateway-key',), dependencies=_EDGE_DEPS, idempotency='read', positive=({},),
                negative=(({'script': 'x'}, 'unknown_key'),), implemented='M2'),
-    Capability('edge.preview.list', 'E', 'Edge preview routes.', 'O', 'required', {}, EDGE_HOST, 'govx', 'read only: route.list', 'gateway previews by full hostname', peers=_OBSERVE, audience=('gateway-key',),
+    Capability('edge.preview.list', 'E', 'Edge preview routes.', 'O', 'required', {}, _EDGE_TARGET, 'govx', 'read only: route.list', 'gateway previews by full hostname', peers=_OBSERVE, audience=('gateway-key',),
                dependencies=_EDGE_DEPS, idempotency='read', positive=({},), negative=(({'all': 1}, 'unknown_key'),),
                implemented='M2'),
     Capability('edge.preview.remove', 'E', 'Remove one edge preview route.', 'M', 'required',

@@ -619,7 +619,9 @@ class AdmissionFlowTests(AdminCase):
             with self.subTest(cap_id), self.assertRaises(adm.Refusal) as e:
                 self.ask(cap_id, args)
             self.assertEqual(e.exception.code, 'edge_not_configured')
+            self.assertIn('not in the accepted policy', str(e.exception))
         self.assertEqual(self.store.list(), [])
+        self.assertEqual(self.runner.argvs, [])
 
     def test_local_session_setup_error_is_distinct_from_gateway_and_monitor_classifies_both(self):
         import types
