@@ -4741,8 +4741,12 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
             wall = datetime.datetime.fromtimestamp(ts, src_tz)
             return wall.replace(tzinfo=dst_tz).timestamp()
 
+        doc['clock'] = 'UTC'
         for row in doc['samples']:
             row['sampled_at'] = reanchor(row['sampled_at'])
+            utc_dt = datetime.datetime.fromtimestamp(row['sampled_at'], datetime.timezone.utc)
+            row['hour'] = utc_dt.strftime('%Y-%m-%dT%H')
+            row['day'] = utc_dt.strftime('%Y-%m-%d')
             for point in (*row.get('pools', {}).values(), row.get('fable_weekly')):
                 if isinstance(point, dict):
                     for key in ('updated_at', 'resets_at'):
@@ -4847,11 +4851,14 @@ class NormalizedOrcaUsageProjectionTests(unittest.TestCase):
         self.assertEqual(published['board']['build'][0]['usage']['per_day'], usage['per_day'])
 
     def test_unobserved_pool_stays_none_and_never_becomes_a_zero_or_bridged_bar(self):
+        from zoneinfo import ZoneInfo
         import om_orca_quota as oq
+        import om_settings
 
         doc = self._history_759()
+        tz = ZoneInfo(om_settings.core_snapshot()['time_zone'])
         for row in doc['samples']:
-            if row['hour'] >= '2026-11-25T19':
+            if datetime.datetime.fromtimestamp(row['sampled_at'], tz).strftime('%Y-%m-%dT%H') >= '2026-11-25T19':
                 row['pools'].pop('agy-gemini', None)
                 row['pools'].pop('agy-claude', None)
         with tempfile.TemporaryDirectory() as tmp:

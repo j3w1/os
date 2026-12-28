@@ -1307,18 +1307,20 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(self.lines(dev, [foreign, *reads[:2]])[0], lines[0])
         self.assertEqual(self.lines(dev, [overflow, *reads])[0], 'Dev 4.6.161 · Gateway version unknown')
         self.assertEqual(status.release_lines(dev, reads)[0], 'Dev 4.6.161 · Gateway version unknown')
+        t4 = support.configured_time(dt.datetime.fromisoformat('2026-11-14T01:20:00+00:00'))
+        t5 = support.configured_time(dt.datetime.fromisoformat('2026-11-14T01:40:00+00:00'))
         later = self.edge_read('edge.health', '4.6.161', '2026-11-14T01:20:00+00:00')
         self.assertEqual(self.lines(dev, [later, *reads])[0],
-                         'Dev 4.6.161 · Gateway 4.6.161 observed by edge.health on Nov 14 at 09:20 China time')
+                         f'Dev 4.6.161 · Gateway 4.6.161 observed by edge.health on {t4.month_day} at {t4.hhmm}{t4.suffix}')
         moved = self.edge_read('edge.health', '4.6.160', '2026-11-14T01:20:00+00:00')
         self.assertEqual(self.lines(dev, [moved, *reads])[0],
-                         'Dev 4.6.161 · Gateway 4.6.160 observed by edge.health on Nov 14 at 09:20 China time')
+                         f'Dev 4.6.161 · Gateway 4.6.160 observed by edge.health on {t4.month_day} at {t4.hhmm}{t4.suffix}')
         rotated = dict(self.EDGE, host_key='ssh-ed25519 ' + 'B' * 68)
         lines = lambda ops: status.release_lines(dev, ops, edge=rotated)
         self.assertEqual(lines([moved])[0], 'Dev 4.6.161 · Gateway version unknown')
         fresh = self.edge_read('edge.health', '4.6.161', '2026-11-14T01:40:00+00:00', edge=rotated)
         self.assertEqual(lines([moved, fresh])[0],
-                         'Dev 4.6.161 · Gateway 4.6.161 observed by edge.health on Nov 14 at 09:40 China time')
+                         f'Dev 4.6.161 · Gateway 4.6.161 observed by edge.health on {t5.month_day} at {t5.hhmm}{t5.suffix}')
 
     def test_a_malformed_edge_time_never_stops_the_status_refresh(self):
         def read(name):
@@ -3966,7 +3968,11 @@ class OrcaQuotaReaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             for name, history, expect in (('whole', rows, []), ('agy gone', gone, ['agy_gemini', 'agy_claude'])):
-                (root / oq.HISTORY_NAME).write_text(json.dumps({'schema': oq.HISTORY_SCHEMA, 'samples': history}))
+                stored = []
+                for item in history:
+                    utc_dt = dt.datetime.fromtimestamp(item['sampled_at'], dt.timezone.utc)
+                    stored.append(dict(item, hour=utc_dt.strftime('%Y-%m-%dT%H'), day=utc_dt.strftime('%Y-%m-%d')))
+                (root / oq.HISTORY_NAME).write_text(json.dumps({'schema': oq.HISTORY_SCHEMA, 'clock': 'UTC', 'samples': stored}))
                 published = oq.read_daily_usage(now=now, state_dir=root, days=7)
                 self.assertTrue(published['available'], name)
                 usage = proj.workboard_usage({}, published, now, paused_agents=[], soft_drained_agents=[])
@@ -3983,16 +3989,17 @@ class OrcaQuotaReaderTests(unittest.TestCase):
 
         tz = ZoneInfo(om_settings.core_snapshot()['time_zone'])
         now = dt.datetime(2026, 11, 21, 0, 3, tzinfo=tz).timestamp()
+        utc_dt = dt.datetime.fromtimestamp(now, dt.timezone.utc)
         reset = now + 3600
         point = {'used_percent': 20, 'resets_at': reset, 'updated_at': now}
-        row = {'hour': '2026-11-21T00', 'day': '2026-11-21', 'sampled_at': now,
+        row = {'hour': utc_dt.strftime('%Y-%m-%dT%H'), 'day': utc_dt.strftime('%Y-%m-%d'), 'sampled_at': now,
                'pools': {'claude-max': dict(point, updated_at=now - 300), 'codex': point}}
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             history = root / oq.HISTORY_NAME
 
             def read(sample):
-                history.write_text(json.dumps({'schema': oq.HISTORY_SCHEMA, 'samples': [sample]}))
+                history.write_text(json.dumps({'schema': oq.HISTORY_SCHEMA, 'clock': 'UTC', 'samples': [sample]}))
                 return oq.read_daily_usage(now=now, state_dir=root, days=7)
 
             result = read(row)
@@ -4002,8 +4009,8 @@ class OrcaQuotaReaderTests(unittest.TestCase):
             self.assertEqual(result['sample_count'], 1)
             for bad in (
                 dict(row, sampled_at=1e100),
-                dict(row, hour='2026-11-21T04'),
-                dict(row, day='2026-11-20'),
+                dict(row, hour=(utc_dt + dt.timedelta(hours=4)).strftime('%Y-%m-%dT%H')),
+                dict(row, day=(utc_dt - dt.timedelta(days=1)).strftime('%Y-%m-%d')),
                 dict(row, pools={'codex': dict(point, updated_at=1e100)}),
                 dict(row, pools={'codex': dict(point, resets_at=1e100)}),
                 dict(row, pools={'codex': dict(point, updated_at=now + 3600)}),
@@ -5906,9 +5913,12 @@ class ObservePodLocalTests(unittest.TestCase):
                 ),
                 agy_runner=lambda: {'ok': False},
             )
+            from zoneinfo import ZoneInfo
+            import om_settings
             hist_samples, hist_err = oq._load_history(f1_dir / oq.HISTORY_NAME)
             self.assertIsNone(hist_err)
-            h15 = next(row for row in hist_samples if row['hour'] == '2026-12-03T15')
+            h15_key = dt.datetime.fromtimestamp(t_155655, ZoneInfo(om_settings.core_snapshot()['time_zone'])).strftime('%Y-%m-%dT%H')
+            h15 = next(row for row in hist_samples if row['hour'] == h15_key)
             self.assertEqual(h15['pools']['claude-max']['updated_at'], t_155655)
             self.assertEqual(h15['pools']['claude-max']['used_percent'], 80.0)
             self.assertEqual(h15['pools']['codex']['updated_at'], t_155810)
@@ -5989,7 +5999,8 @@ class ObservePodLocalTests(unittest.TestCase):
             skew_fc = oq.read_daily_usage(now=t_155945, state_dir=f4_skew_dir, quota_snapshot=s_skew)['forecasts']
             self.assertIn('claude-max', skew_fc)
             self.assertIs(skew_fc['claude-max']['outBefore'], True)
-            self.assertEqual(skew_fc['claude-max']['out'], 'Thu 16:00')
+            self.assertEqual(skew_fc['claude-max']['out'],
+                             support.configured_time(dt.datetime.fromtimestamp(t_160030, dt.timezone.utc)).day_hhmm)
             self.assertAlmostEqual(skew_fc['claude-max']['resetIn'], (skew_reset - t_160030) / 3600.0, places=6)
 
             # a2 finding 5: do not round resetIn to 0 before validating a positive remaining interval.
