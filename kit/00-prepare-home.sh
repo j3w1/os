@@ -7,6 +7,7 @@ _om_out=$(/usr/bin/python3 -IB - <<'PYTHON'
 import os, re, stat, tomllib
 
 _USER_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,31}\Z')
+_HOST_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 _UNSAFE_RE = re.compile(r'[\s%$`"\';&|<>()\\{}\[\]*?~!\x00-\x1f\x7f:]')
 
 def _valid_home(value):
@@ -32,11 +33,13 @@ except (OSError, tomllib.TOMLDecodeError):
     raise SystemExit('Cannot read /etc/om/settings.toml as TOML.')
 
 name = data.get('machine_name')
+if name is not None and (not isinstance(name, str) or not _HOST_RE.fullmatch(name)):
+    raise SystemExit('Unsafe or invalid machine_name in /etc/om/settings.toml.')
 user = data.get('linux_user')
 home = _valid_home(data.get('home'))
 if not isinstance(user, str) or user == 'root' or not _USER_RE.fullmatch(user):
     raise SystemExit('Unsafe or invalid linux_user in /etc/om/settings.toml.')
-print(name if isinstance(name, str) else '')
+print(name or '')
 print(user)
 print(home)
 PYTHON
@@ -49,7 +52,7 @@ owner_home=${_om_settings[2]:-}
 [[ -n $expected_host ]] || { echo 'Set machine_name in /etc/om/settings.toml or pass EXPECTED_HOST after the disk.' >&2; exit 1; }
 [[ $(cat /proc/sys/kernel/hostname) == "$expected_host" ]] || { echo 'Current hostname does not match the expected host.' >&2; exit 1; }
 D=${1:-}
-[[ $# -le 2 && -b $D && $D =~ ^/dev/sd[a-z]+$ ]] || { echo 'Usage: sudo bash 00-prepare-home.sh /dev/sdb [EXPECTED_HOST]' >&2; exit 1; }
+[[ $# -le 2 && -b $D && $D =~ ^/dev/sd[a-z]+$ ]] || { echo 'Usage: sudo bash 00-prepare-home.sh /dev/sdb [EXPECTED_HOST] (requires /etc/om/settings.toml with valid linux_user and home even when EXPECTED_HOST is given)' >&2; exit 1; }
 exec 9>/run/om-home-prepare.lock
 flock -n 9 || { echo 'Another /home operation is running.'; exit 1; }
 if mountpoint -q /home; then

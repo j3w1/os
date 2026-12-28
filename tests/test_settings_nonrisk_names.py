@@ -85,6 +85,8 @@ class PrepareHomeSettingsTests(unittest.TestCase):
                 ('root_user', 'machine_name = "anvil"\nlinux_user = "root"\nhome = "/srv/alex"\n'),
                 ('bad_user_upper', 'machine_name = "anvil"\nlinux_user = "Alex"\nhome = "/srv/alex"\n'),
                 ('bad_user_meta', 'machine_name = "anvil"\nlinux_user = "alex;id"\nhome = "/srv/alex"\n'),
+                ('bad_host_newline', 'machine_name = "anvil\\nroot"\nlinux_user = "alex"\nhome = "/srv/alex"\n'),
+                ('bad_host_invalid', 'machine_name = "Bad_Host"\nlinux_user = "alex"\nhome = "/srv/alex"\n'),
             )
             for label, body in bad_cases:
                 with self.subTest(case=label):
