@@ -677,7 +677,9 @@ class PolicyHomeTests(unittest.TestCase):
         self.assertEqual(re.findall(r'^([1-5])\. ', defaults, re.M), list('12345'))
         for phrase in ('No discretionary backups, archives or bundles',
                        'Evidence and delivery', "Hermes's prune, Orca's #191",
-                       'A completed objective has landed and closed in Pod.', 'the theme design workbench',
+                       'What counts as done and when a resource may go are defined in '
+                       '[Completion and evidence-led cleanup](#completion-and-evidence-led-cleanup).',
+                       'the theme design workbench',
                        'unmerged commits and uncommitted changes',
                        'Live and open work stays protected', 'Confirmation only for new risky acts',
                        'already-authorized model and plan use', 'production deploys',
@@ -685,14 +687,27 @@ class PolicyHomeTests(unittest.TestCase):
                        'Password Manager Default confirmations stay unchanged',
                        'Owner-only blockers', 'No downstream source patches to third-party tools',
                        'supported plugins, hooks and extensions', 'gap blocks an authorized outcome'):
-            self.assertIn(phrase, defaults)
+            self.assertIn(phrase, ' '.join(defaults.split()))
+        self.assertNotIn('A completed objective has landed and closed in Pod.', defaults)
         cleanup = home.split('## Completion and evidence-led cleanup\n', 1)[1].split('\n## ', 1)[0]
+        cleanup_flat = ' '.join(cleanup.split())
         self.assertNotIn('archives first', cleanup)
-        self.assertIn('never removes uncommitted changes in a live worktree', ' '.join(cleanup.split()))
+        self.assertNotIn('orca/saved-', cleanup)
+        core_def = ('A job is done when its outcome is final and recorded. '
+                    'A resource may go only when its last user has finished and removing it loses nothing.')
+        self.assertEqual(cleanup_flat.count(core_def), 1)
+        self.assertIn('unique unpublished work stays in place — a saved push is a separate publication, '
+                      'never a way to make deletion allowed', cleanup_flat)
+        self.assertIn('An ending that broke off is repeated by hand with the command Pod names in `next`.',
+                      cleanup_flat)
+        self.assertIn("A job whose coordinator is gone is ended from a new, empty tab "
+                      "(`pod resume`, then `pod record --note`), never from a lead's or a working coordinator's tab.",
+                      cleanup_flat)
+        self.assertIn('never removes uncommitted changes in a live worktree', cleanup_flat)
         self.assertIn('A blocked Pod closure retains its worktrees', cleanup)
         removal = ("A lead removes the worktrees, branches, scratch and evidence of its repository's completed work "
                    "without backups or confirmation; this never covers live or open work.")
-        self.assertIn(removal, ' '.join(cleanup.split()))
+        self.assertIn(removal, cleanup_flat)
         self.assertIn('](#completion-and-evidence-led-cleanup)); this never covers live or open work.', ' '.join(defaults.split()))
         core_removal = ("Leads remove worktrees, branches, scratch and evidence for their repo's completed work "
                         "without backup or confirmation, never live or open work.")

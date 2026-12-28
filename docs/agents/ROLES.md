@@ -94,7 +94,8 @@ no owner tap. Release decisions follow the [OS evening release](../run/MAINTAIN.
    stays as implemented; this policy does not change it.
 2. **Completed work is settled without asking**, by the lead of its repository and without backups or confirmation
    ([Completion and evidence-led cleanup](#completion-and-evidence-led-cleanup)); this never covers live
-   or open work. A completed objective has landed and closed in Pod.
+   or open work. What counts as done and when a resource may go are defined in
+   [Completion and evidence-led cleanup](#completion-and-evidence-led-cleanup).
    Ordinary protections stay: dirty, active or shared work and unique unpublished work (its
    unmerged commits and uncommitted changes) are left in place and reported. The Director clears
    completed work that has no lead the same way. Nobody deletes what j3w1 designated to keep: the workstation
@@ -799,16 +800,25 @@ this is a cooperative boundary.
 
 ## Completion and evidence-led cleanup
 
+**A job is done when its outcome is final and recorded. A resource may go only when its last user has finished and removing it loses nothing.** Report the two results separately.
+
+- [ ] **Outcome.** Pod is closed, all required work is accounted for and the result is handed off. A delivery proves its recorded candidate on the declared target by ancestry or a clean merge that leaves the target tree unchanged (including a squash or a bundle whose constituent pull request closed unmerged); a closed pull request, closed issue, empty opening diff or matching branch name alone proves nothing. In a repository with a release train, use its declared target and any required installed release receipt. Never delete the train, default, target or a role branch.
+- [ ] **Other endings.** A reasoned `pod drop` ends the attempt; record delivery separately if proved (as for an externally merged bundle). An abandoned change gets no success claim, automatic issue closure or disposal of unique work. A no-delivery job ends on accepted results with no open criterion. A direct job outside Pod needs its own explicit completion evidence (absence of a log is not proof). A review checkout ends on acceptance and worker settlement, independently of the parent merge, only if disposable.
+- [ ] **Waits.** A required install, live proof, unsettled worker or unknown merge keeps the job open until resolved. An independent follow-up may outlive the checkout when recorded on the issue with an owner, date and evidence source and no dependency on that checkout. Never silently turn a required criterion into a follow-up. Keep the issue open while obligations remain.
+- [ ] **Last use, per resource.** Check every objective's primary and coordinator folders, branch as source or target, issue consumers, workers, release reservations, active sessions and explicit keeps. Open a successor before ending its predecessor. A continuing coordinator keeps its own tab and seat even if another task folder may go. After final handoff and confirmed exit, only the exact retired tab is eligible; never close a live or shared pane.
+- [ ] **Safe disposal.** Recheck repository, worktree instance, branch, expected tip, cleanliness, ignored user files, other checkouts, open pull requests and content immediately before removing anything. Dirty, unique, shared, reserved, foreign-locked or unknown stays in place with a reason. Only Pod releases its own lock. Verify what actually disappeared.
+
 Cleanup is a routine consequence of delivery: the lead's own step, never an owner cleanup question,
 an audit or a separate approval. A measurement or probe that registers an Orca folder closes its terminals and unregisters the folder with `orca project setup-delete --setup ID` when finished, or reuses one hidden folder. Never leave scratch folder registrations behind; list removed folders in the closing report.
 
 - Pod removes its settled workers' worktrees inside `pod deliver`, the closing `pod record` and
   `pod drop`; nobody removes one by hand.
-- A job is done when its delivery is merged and the Pod objective has closed. Record later checks on the issue with an owner and date.
 - With `close_out` on in Pod's preferences, Pod locks the folder of an open job (`Pod job open`): never unlock it or
   force its removal. When the job ends, Pod unlocks the folder once no other open job uses it; when its work
-  is on the target, Pod also closes the issue and deletes the GitHub branch. `ended` says what it did or why not; when
-  `next` names a command, run it. Pod leaves an issue open for example while it has an unticked box, so keep one for
+  is on the target, Pod also closes the issue and deletes the GitHub branch. `ended` says what it did or why not.
+  An ending that broke off is repeated by hand with the command Pod names in `next`. A job whose coordinator is
+  gone is ended from a new, empty tab (`pod resume`, then `pod record --note`), never from a lead's or a working
+  coordinator's tab. Pod leaves an issue open for example while it has an unticked box, so keep one for
   everything that still has to happen.
   `pod status --all --landed` lists the jobs that have landed and are still open.
 - Orca removes a finished folder and its local branch by itself, about once an hour; Pod prepares that when a job ends.
@@ -820,10 +830,12 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   lock you know is stale, never one that says `Pod job open`, `git worktree unlock FOLDER`.
 - Start a new task from the reviewed base on main.
 - A lead removes the worktrees, branches, scratch and evidence of its repository's completed work without backups or
-  confirmation; this never covers live or open work. The keep list and the definition of completed work are in
+  confirmation; this never covers live or open work. The keep list is in
   [Owner defaults](#owner-defaults), item 2. In the turn the job is done, the lead does what Pod has not done:
   - closes the issue as completed when nothing in it is still to happen, for `os` with “Shipped in OS X.Y.Z”;
-  - pushes unique unpublished work to `orca/saved-*`, then closes the coordinator's tab (`orca terminal close`);
+  - closes the coordinator's retired tab (`orca terminal close`) only after final handoff and confirmed exit, never a
+    live or shared pane; unique unpublished work stays in place — a saved push is a separate publication, never a way
+    to make deletion allowed;
   - and removes the task worktree (`omctl tasks remove PROJECT TASK apply`), its local branch (`git branch -d`), its
     GitHub branch (`git push origin --delete BRANCH`), its scratch folder (`~/.cache/ce-dev/tasks/PROJECT/TASK`) and
     its completed evidence and archive, without backups or archives.
