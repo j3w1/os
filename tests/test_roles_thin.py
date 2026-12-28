@@ -12132,8 +12132,12 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
 
             # Monitoring sweep repairs a missing lead parent to acme/director
             self.acme_lead_row.update(parentWorktreeId=None, parentWorktreeInstanceId=None, lineage={}, workspaceLineage={})
-            inv = [{'path': str(self.acme_lead), 'host_id': 'local', 'is_main': False,
-                    'is_archived': False, 'parent_worktree_id': None}]
+            inv = [
+                {'path': str(self.acme_dir), 'host_id': 'local', 'is_main': False,
+                 'is_archived': False, 'parent_worktree_id': None},
+                {'path': str(self.acme_lead), 'host_id': 'local', 'is_main': False,
+                 'is_archived': False, 'parent_worktree_id': None},
+            ]
             with patch('ce_admin_fam_pod.worktree_inventory_snapshot', return_value=(inv, 'runtime', None)):
                 repaired = rt.repair_missing_sidebar_parents(self.store, native=native)
             self.assertEqual(repaired, ['acme lead parent set to acme Director.'])
