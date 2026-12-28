@@ -18,6 +18,7 @@ import time
 from types import SimpleNamespace
 
 import om_admin_store as st
+import om_settings
 from om_owner_requests import (
     Refused, check_owner_wording, check_post_format, markdown_to_owner_html, owner_text_style_warnings,
     owner_wording_fixes, plain_owner_html_fix, post_format_fixes,
@@ -67,15 +68,40 @@ POST_KIND_ANCHORS = {
 }
 RAW_ENTITY_HINT = re.compile(r'&(?:amp;)?(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|quot|apos|nbsp);')
 THE_OWNER_HINT = re.compile(r'\bthe owner\b', re.IGNORECASE)
-STYLE_HINTS = {
+def _owner_name() -> str:
+    return str(om_settings.core_snapshot()['owner_name'])
+
+
+def style_hint(key: str) -> str:
+    if key == 'the_owner':
+        return f'write "{_owner_name()}", never "the owner"'
+    return _STATIC_STYLE_HINTS[key]
+
+
+class _StyleHints(dict):
+    def __getitem__(self, key):
+        return style_hint(key) if key == 'the_owner' else super().__getitem__(key)
+
+    def get(self, key, default=None):
+        return style_hint(key) if key == 'the_owner' else super().get(key, default)
+
+    def items(self):
+        return [(k, style_hint(k) if k == 'the_owner' else v) for k, v in super().items()]
+
+    def values(self):
+        return [style_hint(k) if k == 'the_owner' else v for k, v in super().items()]
+
+
+_STATIC_STYLE_HINTS = {
     'filler_line': 'a line is only an acknowledgement word; it was kept, since Delivered or Received can be a real state, '
                    'so drop it yourself if it only acknowledges',
     'filler': 'the text is only filler; say the fact instead (the 👍 already confirms receipt)',
     'wall_of_text': 'a paragraph is a wall of text; use short lines with bold key words',
     'repeated_line': 'a line is repeated; say each fact once',
     'raw_entity': 'text contains a raw HTML entity (such as &#39; or &quot;); type the character itself',
-    'the_owner': 'write "j3w1", never "the owner"',
+    'the_owner': '',
 }
+STYLE_HINTS = _StyleHints(_STATIC_STYLE_HINTS)
 
 
 def _visible(text: str) -> str:
@@ -1283,7 +1309,7 @@ def _direct_handover(admin, *, summary: str, words: str | None = None, project: 
         if isinstance(reply_result, str) and RESULT_ID.fullmatch(reply_result):
             body += f'\nreply to result {reply_result}'
         if role == 'director' and type(message_id) is int and message_id > 0:
-            body += ("\nIf this touches an open Analyst plan, forward j3w1's words to it first."
+            body += (f"\nIf this touches an open Analyst plan, forward {_owner_name()}'s words to it first."
                      f"\nTelegram message ID: {message_id}. Answer in this chat with: "
                      f"omctl tasks result tg-{message_id} 'TEXT' --reply-to {message_id} --chat")
         return body
@@ -1886,7 +1912,7 @@ def relay_work(admin, req, who, peer=None, *, fds=()):
         if action == 'edit':
             if raw_text.lstrip().startswith('/') or 'forward_source' in req:
                 raise Refused('Edit handover requires a non-command owner edit.')
-            labelled = f'j3w1 edited: {raw_text}'
+            labelled = f'{_owner_name()} edited: {raw_text}'
             proj = req.get('project')
             target_project = proj if isinstance(proj, str) and proj in (getattr(admin, 'registered', None) or ()) else None
         else:
@@ -2006,7 +2032,7 @@ def _print_result_style_warnings(reply, stream) -> None:
     style = reply.get('style') if isinstance(reply, dict) else None
     for note in style if isinstance(style, list) else ():
         if note in STYLE_HINTS:
-            print('Telegram style: ' + STYLE_HINTS[note] + ' (docs/agents/HERMES.md#telegram-text-standard).', file=stream)
+            print('Telegram style: ' + style_hint(note) + ' (docs/agents/HERMES.md#telegram-text-standard).', file=stream)
     rn_warnings = reply.get('release_notice_warnings') if isinstance(reply, dict) else None
     for warn in rn_warnings if isinstance(rn_warnings, list) else ():
         if isinstance(warn, str) and warn:
@@ -2130,7 +2156,7 @@ def record_result_cli(argv=None) -> int:
 
     ap = argparse.ArgumentParser(prog='omctl tasks result')
     ap.add_argument('id', help='Stable result identifier (e.g. tg-12345 or work-ref), or draft text with --check.')
-    ap.add_argument('text', nargs='?', default=None, help='Short nonsecret result text to deliver to j3w1 on Telegram.')
+    ap.add_argument('text', nargs='?', default=None, help=f'Short nonsecret result text to deliver to {_owner_name()} on Telegram.')
     ap.add_argument('--check', action='store_true',
                     help='Run the Telegram format, wording and style checks locally without requiring a role, '
                          'opening sockets, recording or sending anything.')

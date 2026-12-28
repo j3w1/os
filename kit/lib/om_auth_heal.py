@@ -84,17 +84,25 @@ def render_plan(report: dict) -> str:
     return '\n'.join(lines)
 
 
+def owner_terminal_root_refusal() -> str:
+    import om_settings
+    linux_user = str(om_settings.core_snapshot()['linux_user'])
+    return f'Run omctl auth heal apply as {linux_user}, not root and not through sudo.'
+
+
 def require_owner_terminal():
     """Refuse before any credential inspection or flow, using kernel context evidence."""
     from om_context import inspect, classify
+    import om_settings
     from omctl.model import Refused
     uid, euid = os.getuid(), os.geteuid()
+    linux_user = str(om_settings.core_snapshot()['linux_user'])
     try:
-        owner = pwd.getpwuid(uid).pw_name == reg.OWNER
+        owner = pwd.getpwuid(uid).pw_name == linux_user
     except KeyError:
         owner = False
     if uid != euid or euid == 0 or not owner:
-        raise Refused('Run omctl auth heal apply as j3w1, not root and not through sudo.')
+        raise Refused(owner_terminal_root_refusal())
     context = inspect(os.getpid())
     cgroup = context.get('cgroup', '')
     mode = classify(cgroup, context.get('no_new_privileges'), euid)

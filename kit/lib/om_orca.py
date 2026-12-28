@@ -1097,12 +1097,14 @@ def repos(apply=False,as_json=False):
 
 def native_mobile_pair():
     """Use Orca's live offer; only its QR may leave memory, to the owner's stdout."""
-    from om_auth_heal import require_owner_terminal
+    from om_auth_heal import owner_terminal_root_refusal, require_owner_terminal
+    import om_settings
     from omctl.model import Refused
     try:require_owner_terminal()
     except Refused as error:
+        linux_user = str(om_settings.core_snapshot()['linux_user'])
         reasons = {
-            'Run omctl auth heal apply as j3w1, not root and not through sudo.': 'requires j3w1 without sudo',
+            owner_terminal_root_refusal(): f'requires {linux_user} without sudo',
             'Credential configuration requires the owner shell. Exit the coding sandbox first.': 'requires an ordinary owner login shell outside Orca',
             'Authentication repair requires an interactive owner terminal (stdin and stdout).': 'requires interactive stdin and stdout',
         }
