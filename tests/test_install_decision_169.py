@@ -1,6 +1,7 @@
 """Install a release without a card, or ask and say why (#169). Data only; one test for each reason."""
 import ast
 import hashlib
+import re
 import unittest
 
 import support
@@ -292,7 +293,8 @@ class CardListTests(unittest.TestCase):
     # Work with passwords, administrator rights and updates that the scan by imports below does not see.
     ACTIVE = {
         'Passwords': {
-            'kit/browser/extension/background.js', 'kit/browser/extension/content.js',
+            'kit/bin/om-browser-native', 'kit/browser/engine/lib/pages.js', 'kit/browser/extension/background.js',
+            'kit/browser/extension/content.js',
             'kit/browser/extension/lib/offers.js', 'kit/browser/ui/static/om-passwords.js',
             'kit/lib/om_browser_ctl/facade.py', 'kit/lib/om_browser_ctl/fill.py', 'kit/lib/om_browser_ctl/fold_vnc.py',
             'kit/lib/om_browser_ctl/native.py', 'kit/lib/om_browser_native.py', 'kit/lib/om_browser_ui/server.py',
@@ -305,16 +307,32 @@ class CardListTests(unittest.TestCase):
             'kit/lib/omctl/registry.py'},
         'Cut workflow': {'.github/workflows/ship-release.yml', 'tools/build-release.py'},
     }
-    # They only read a value or call a read-only check. A new file here needs a look, not a new line by habit.
+    # Not on the list, each with its reason. A new file here needs a look, not a new line by habit.
     READERS = {
-        'Passwords': {'kit/browser/engine/test/live/certificate-controller.py', 'kit/lib/om_browser_ctl/certs.py'},
+        'Passwords': {
+            'kit/browser/engine/test/live/certificate-controller.py': 'a test program',
+            'kit/lib/om_browser_ctl/certs.py': 'reads which private host has a certificate window',
+            'kit/lib/om_browser_ctl/policy.py': 'reads the fixed id of the extension',
+            'kit/lib/om_monitor.py': 'reads the time of the last sign-in and a count',
+            'kit/lib/om_neighbour.py': 'uses the reader for protected JSON files',
+            'kit/lib/om_neighbour_restart.py': 'uses the check of the process at the other end',
+            'kit/lib/om_redact.py': 'removes secrets from text that is shown'},
         'Updater': {
-            'kit/bin/om-pod-verifier', 'kit/lib/om_monitor.py', 'kit/lib/om_orca.py', 'kit/lib/om_orca_update.py',
-            'kit/lib/om_retention.py', 'kit/lib/om_worktree.py'},
-        'Administrator rights': set(),
+            'kit/bin/om-pod-verifier': 'uses the client for local Orca calls',
+            'kit/lib/om_monitor.py': 'reads the state of installs and settles their mail',
+            'kit/lib/om_orca.py': 'takes the lock that keeps installs apart',
+            'kit/lib/om_orca_update.py': 'takes the same lock; updates Orca, not OS',
+            'kit/lib/om_retention.py': 'asks which old releases are still needed',
+            'kit/lib/om_worktree.py': 'reads the state of installs before a cleanup'},
+        'Administrator rights': {}, 'Cut workflow': {},
     }
-    MODULES = {'Passwords': {'om_pm_api', 'om_pm_store', 'om_vault', 'om_vault_api'},
+    MODULES = {'Passwords': {'om_browser_native', 'om_password_manager', 'om_pm_api', 'om_pm_store', 'om_secrets',
+                             'om_secrets_broker', 'om_vault', 'om_vault_api'},
                'Updater': {'om_protected_tree', 'om_release_jobs', 'om_release_lane'}}
+    # Shipped text of every kind: also JavaScript, units and workflows.
+    TEXT = {'Passwords': r"\b(?:pm\.(?:write|confirm|save|propose|adopt)|(?:native\.)?save_offer)\b"
+                         r"|type=[\"']?password|\.type\s*===?\s*[\"']password|PASSWORD\b",
+            'Administrator rights': r'/etc/(?:sudoers\.d|polkit-1)', 'Cut workflow': r'contents:\s*write'}
 
     def setUp(self):
         self.groups = read_list(decision.LIST_FILE.read_text(encoding='utf-8'))
@@ -343,11 +361,15 @@ class CardListTests(unittest.TestCase):
     def test_a_file_that_touches_a_protected_area_is_on_the_list_or_a_known_reader(self):
         found = {group: set() for group in self.READERS}
         for path in self.paths:
-            if not path.startswith(('kit/lib/', 'kit/bin/', 'kit/browser/')) or path.endswith(('.js', '.json', '.css')):
+            if not path.startswith(('kit/', '.github/', 'install.sh')) or path.endswith(('.md', '.css')):
                 continue
-            text = (support.ROOT / path).read_text(encoding='utf-8', errors='replace')
-            if '/etc/sudoers.d' in text or '/etc/polkit-1' in text:
-                found['Administrator rights'].add(path)
+            try:
+                text = (support.ROOT / path).read_text(encoding='utf-8')
+            except UnicodeDecodeError:
+                continue                     # a picture or a font
+            for group, pattern in self.TEXT.items():
+                if '/test/' not in path and re.search(pattern, text):
+                    found[group].add(path)
             try:
                 tree = ast.parse(text)
             except (SyntaxError, ValueError):
@@ -359,7 +381,7 @@ class CardListTests(unittest.TestCase):
                     found[group].add(path)
         for group, paths in found.items():
             with self.subTest(group=group):
-                self.assertEqual({path for path in paths if not self.listed(path)}, self.READERS[group])
+                self.assertEqual({path for path in paths if not self.listed(path)}, self.READERS[group].keys())
 
     def test_a_damaged_list_is_refused(self):
         with self.assertRaises(Unreadable):

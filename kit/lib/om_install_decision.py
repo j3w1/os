@@ -29,6 +29,8 @@ GROUP = re.compile(r'\[([A-Za-z][A-Za-z ]*)\]')
 PATTERN = re.compile(r'[A-Za-z0-9._@+*-]+(?:/[A-Za-z0-9._@+*-]+)*')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 SUM_LINE = re.compile(r'([0-9a-f]{64})  (\S.*)')
+PATH_PART = re.compile(r'[A-Za-z0-9._@+-][A-Za-z0-9._@+ -]{0,254}')   # the names om_protected_tree unpacks
+IDENTITY = ('VERSION', 'RELEASE.json')
 SHOWN = 3
 
 
@@ -45,6 +47,7 @@ class Reason(NamedTuple):
         names = ', '.join(self.paths[:SHOWN]) + (f' and {len(self.paths) - SHOWN} more' if len(self.paths) > SHOWN else '')
         return {
             'list_unreadable': 'the card list cannot be read',
+            'list_differs': 'the card list is not the one of the installed release',
             'files_unreadable': f'the file list of the {self.subject} release cannot be read',
             'pattern_without_file': f'the card list names files that the {self.subject} release does not have: {names}',
             'protected_changed': f'{self.subject} changed: {names}',
@@ -98,6 +101,8 @@ class Files(NamedTuple):
 
 def read_list(text: str) -> dict[str, tuple[str, ...]]:
     """The patterns by group, or Unreadable."""
+    if not isinstance(text, str):
+        raise Unreadable('not text')
     groups: dict[str, list[str]] = {}
     current = None
     for line in text.splitlines():
@@ -121,14 +126,18 @@ def read_list(text: str) -> dict[str, tuple[str, ...]]:
 
 def read_files(files: Files) -> dict[str, str]:
     """Path to digest for one release, only when the bytes are the ones its record names."""
-    if not files.sums or not files.digest or hashlib.sha256(files.sums).hexdigest() != files.digest:
+    if (not isinstance(files, Files) or not isinstance(files.sums, bytes) or not isinstance(files.digest, str)
+            or hashlib.sha256(files.sums).hexdigest() != files.digest):
         raise Unreadable('missing or different SHA256SUMS')
     found: dict[str, str] = {}
     for line in files.sums.decode('utf-8').splitlines():
         entry = SUM_LINE.fullmatch(line)
-        if not entry or entry[2] in found:
+        if not entry or entry[2] in found or any(
+                not PATH_PART.fullmatch(part) or part in ('.', '..', '.git') for part in entry[2].split('/')):
             raise Unreadable('invalid SHA256SUMS line')
         found[entry[2]] = entry[1]
+    if any(name not in found for name in IDENTITY):
+        raise Unreadable('missing version or release identity')
     return found
 
 
@@ -160,7 +169,7 @@ def decide(card_list: str | None, installed: Files, new: Files, reviews=None) ->
     Without `reviews`, or when their records cannot be read (None), every protected change asks."""
     reasons, releases = [], {}
     try:
-        groups = read_list(card_list or '')
+        groups = read_list(card_list)
     except ValueError:
         reasons.append(Reason('list_unreadable', ''))
     for name, files in (('installed', installed), ('new', new)):
@@ -171,6 +180,10 @@ def decide(card_list: str | None, installed: Files, new: Files, reviews=None) ->
     if reasons:
         return Decision(tuple(reasons))
 
+    # A lost line leaves a readable list, so the list must be the very one that was installed.
+    if hashlib.sha256(card_list.encode('utf-8')).hexdigest() != releases['installed'].get(CARD_LIST):
+        return Decision((Reason('list_differs', ''),))
+
     # A renamed file leaves its pattern without a file, so an old list never passes over it.
     for name, paths in releases.items():
         empty = tuple(pattern for patterns in groups.values() for pattern in patterns
@@ -179,7 +192,7 @@ def decide(card_list: str | None, installed: Files, new: Files, reviews=None) ->
             reasons.append(Reason('pattern_without_file', name, empty))
     old, target = releases['installed'], releases['new']
     changed = sorted(path for path in old.keys() | target.keys() if old.get(path) != target.get(path))
-    counted = [review for review in reviews or () if _counts(review)]
+    counted = [review for review in (reviews if isinstance(reviews, (list, tuple)) else ()) if _counts(review)]
     rows = tuple(Row(path, group, _way(path, old.get(path), target.get(path), counted))
                  for group, patterns in groups.items() for path in changed
                  if any(fnmatchcase(path, pattern) for pattern in patterns))

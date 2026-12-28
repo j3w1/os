@@ -2,6 +2,10 @@
 # The installed release reads its own copy of this list, so the old list judges the new release.
 # Whole, case-sensitive paths from the repository root. A * also matches across folders.
 # Every pattern must find a file in the installed and in the new release. Otherwise OS asks.
+#
+# For reviewers: does this change add a file that decides, asks for or carries out something protected?
+# Then it belongs on the list. A test finds new password and release files. It does not find a new kind of
+# administrator or updater file: that stays a question for the review.
 
 [Passwords]
 kit/lib/om_auth*
@@ -10,7 +14,25 @@ kit/lib/om_pm_*
 kit/lib/om_secrets*
 kit/lib/om_vault*
 kit/bin/om-secrets*
+kit/bin/om-browser-native
 kit/templates/om-secrets*
+kit/templates/om-pm-*
+kit/browser/engine/lib/pages.js
+kit/browser/extension/background.js
+kit/browser/extension/content.js
+kit/browser/extension/lib/*
+kit/browser/extension/manifest.json
+kit/browser/ui/static/om-passwords.js
+kit/lib/om_browser_ctl/auth.py
+kit/lib/om_browser_ctl/broker.py
+kit/lib/om_browser_ctl/facade.py
+kit/lib/om_browser_ctl/fill.py
+kit/lib/om_browser_ctl/fold_vnc.py
+kit/lib/om_browser_ctl/login.py
+kit/lib/om_browser_ctl/native.py
+kit/lib/om_browser_native.py
+kit/lib/om_browser_ui/server.py
+kit/lib/om_telegram_relay.py
 
 [Administrator rights]
 kit/lib/om_access.py
@@ -19,14 +41,25 @@ kit/lib/om_polkit.py
 kit/bin/om-admin*
 kit/templates/om-admin*
 kit/templates/om-gov*
+kit/templates/om-owner-requests*
+kit/lib/om_agent.py
+kit/lib/om_decisions.py
+kit/lib/om_owner_requests.py
+kit/lib/om_peer.py
+kit/lib/om_policy.py
 
 [Updater]
 install.sh
+kit/bin/omctl
 kit/install-card-paths.txt
 kit/lib/om_install.py
 kit/lib/om_install_decision.py
 kit/lib/om_kit.py
+kit/lib/om_machine_update.py
 kit/lib/om_manage.py
+kit/lib/omctl/cli.py
+kit/lib/omctl/handlers.py
+kit/lib/omctl/registry.py
 kit/lib/om_protected_tree.py
 kit/lib/om_release.py
 kit/lib/om_release_jobs.py
@@ -35,4 +68,5 @@ kit/lib/om_release_lane.py
 [Cut workflow]
 # The workflow builds and publishes with this tool, so it is as powerful as the workflow itself.
 .github/workflows/cut-release.yml
+.github/workflows/ship-release.yml
 tools/build-release.py
