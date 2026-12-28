@@ -293,19 +293,11 @@ def _default_machine() -> dict[str, Any]:
         except OSError:
             return False
 
-    def dev_visible() -> bool:
-        try:
-            with os.scandir('/dev/block') as entries:
-                return any(True for _ in entries)
-        except OSError:
-            return False
-
     return {
         'user_info': user_info,
         'home_stat': home_stat,
         'is_dir': lambda p: pathlib.Path(p).is_dir(),
         'is_block': is_block,
-        'dev_visible': dev_visible,
         'active_swaps': active_swaps,
         'catalog_domains': _catalog_domains,
         'open_previews': _open_previews,
@@ -460,11 +452,6 @@ def validate(
             errors.extend(_check_machine(out, probe))
         else:
             errors.extend(_check_account(out, probe['user_info'](out['linux_user'])))
-            device = out['disk']['home_device']
-            can_see_dev = probe.get('dev_visible')
-            if device and callable(can_see_dev) and can_see_dev() and not probe['is_block'](device):
-                errors.append('disk.home_device: path is not a block device on this machine, '
-                              'set it to the home device or leave it empty')
     if errors:
         raise SettingsError('Invalid settings:\n- ' + '\n- '.join(errors), tuple(errors))
     return out
@@ -575,8 +562,8 @@ def load_core() -> dict[str, Any]:
     """Load /etc/om/settings.toml for om_core.py, allowing a missing file only in a checkout.
 
     Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
-    ProtectHome/PrivateDevices/ProcSubset=pid). When host block devices are visible (/dev/block), also
-    verifies disk.home_device; full host filesystem, preview, and swap checks run via --machine.
+    ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, preview, and swap checks run
+    via --machine so a shifted block device name after reboot never halts every runtime command and alert.
     """
     global _REAL_SETTINGS_READ
     _REAL_SETTINGS_READ = True

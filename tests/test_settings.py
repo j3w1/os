@@ -842,37 +842,50 @@ class SettingsIssue324Tests(unittest.TestCase):
                 with redirect_stdout(out):
                     self.assertEqual(s.main(['check', str(path), '--machine']), 0)
 
-    def test_missing_home_device_after_hand_edit_refused_unconfined_and_allowed_for_confined_readers(self):
-        data = s.fallback_values()
+    def test_missing_home_device_after_hand_edit_refused_by_machine_check_without_halting_runtime_start(self):
+        import om_install
+
+        data = self._non_invented_settings('new-previews.north.test')
         data['disk']['home_device'] = '/dev/om-missing-test-device'
         with tempfile.TemporaryDirectory() as tmp:
-            path = _write_toml(pathlib.Path(tmp), 'settings.toml', data, mode=0o644)
-            unconfined_missing = {
+            folder = pathlib.Path(tmp)
+            reg = folder / 'previews'
+            reg.mkdir()
+            path = _write_toml(folder, 'settings.toml', data, mode=0o644)
+            machine_missing = {
                 'user_info': lambda u: (1000, data['home']) if u == data['linux_user'] else None,
                 'is_dir': lambda p: p == data['home'],
+                'home_stat': lambda p: os.stat_result((0o040700, 0, 0, 1, 1000, 1000, 0, 0, 0, 0))
+                if p == data['home'] else None,
                 'is_block': lambda _: False,
-                'dev_visible': lambda: True,
                 'active_swaps': lambda: [],
+                'catalog_domains': lambda: frozenset(s.vault_domains(data)),
+                'open_previews': lambda: [],
             }
-            unconfined_present = dict(unconfined_missing, is_block=lambda p: p == '/dev/om-missing-test-device')
-            confined_reader = {
-                'user_info': lambda u: (1000, data['home']) if u == data['linux_user'] else None,
-                'is_dir': lambda _: False,
-                'is_block': lambda _: False,
-                'dev_visible': lambda: False,
-                'active_swaps': lambda: None,
-            }
-            with patch.object(s, 'SETTINGS_PATH', path), patch('om_settings.os.fstat', side_effect=self._root_fstat()):
-                # Unconfined runtime caller refuses missing disk.home_device naming the setting.
-                with patch.object(s, '_default_machine', return_value=unconfined_missing):
+            machine_present = dict(machine_missing, is_block=lambda p: p == '/dev/om-missing-test-device')
+            with patch.object(s, 'PREVIEW_REG_PATH', reg), \
+                    patch.object(s, 'SETTINGS_PATH', path), \
+                    patch('om_settings.os.fstat', side_effect=self._root_fstat()):
+                # Taking a hand-edited file into use (check --machine / install / update preflight) refuses
+                # a missing disk.home_device and names the setting.
+                with patch.object(s, '_default_machine', return_value=machine_missing):
+                    err = io.StringIO()
+                    with redirect_stderr(err):
+                        self.assertEqual(s.main(['check', str(path), '--machine']), 1)
+                    self.assertIn('disk.home_device', err.getvalue())
                     with self.assertRaisesRegex(s.SettingsError, 'disk\\.home_device'):
-                        s.load_core()
-                # When the configured block device exists on the host, load_core() accepts it.
-                with patch.object(s, '_default_machine', return_value=unconfined_present):
+                        om_install.settings_preflight(path)
+                    # Runtime program startup (load_core) does not stop when disk.home_device is absent,
+                    # because no runtime program reads it and shifted /dev/sdX names must not halt omctl/Watch/Telegram.
                     self.assertEqual(s.load_core()['disk']['home_device'], '/dev/om-missing-test-device')
-                # Readers with few rights (PrivateDevices=yes) keep the account check only.
-                with patch.object(s, '_default_machine', return_value=confined_reader):
-                    self.assertEqual(s.load_core()['disk']['home_device'], '/dev/om-missing-test-device')
+                # When the configured block device exists, check --machine and settings_preflight accept it.
+                with patch.object(s, '_default_machine', return_value=machine_present):
+                    out = io.StringIO()
+                    with redirect_stdout(out):
+                        self.assertEqual(s.main(['check', str(path), '--machine']), 0)
+                    om_install.settings_preflight(path)
+                # Real is_block probe handles missing paths cleanly without raising OSError.
+                self.assertFalse(s._default_machine()['is_block']('/dev/om-definitely-missing-block-device'))
 
 
 if __name__ == '__main__':
