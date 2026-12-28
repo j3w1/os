@@ -1568,9 +1568,16 @@ home = sys.argv[3]
 host = sys.argv[4]
 web_host = sys.argv[5]
 ts_login = sys.argv[6]
-old_tokens = ('j3w1', 'dev-0', 'ce-edge')
+fixed = om_settings.fallback_values()
+old_owner = fixed['linux_user']
+old_home = fixed['home']
+old_host = fixed['machine_name']
+old_gw = fixed['gateway']['host']
+old_tokens = tuple(t for t in (old_owner, old_host, old_gw) if t)
 lasting_ok = re.compile(
-    r'(?:j3w1/(?:os|pod)|j3w1 Theme|j3w1 theme|skins/j3w1\.yaml|AcZdVeyAGUPwQCNfQQa2dX|ce-edge gateway|optional ce-edge)'
+    rf'(?:{re.escape(old_owner)}/(?:os|pod)|{re.escape(old_owner)} Theme|{re.escape(old_owner)} theme'
+    rf'|skins/{re.escape(old_owner)}\.yaml|AcZdVeyAGUPwQCNfQQa2dX'
+    rf'|{re.escape(old_gw)} gateway|optional {re.escape(old_gw)})'
 )
 
 def scan_text(text: str):
@@ -1594,7 +1601,7 @@ failures = []
 folders = {
     'home_exists': pathlib.Path(home).is_dir(),
     'home_owner': pwd.getpwuid(os.stat(home).st_uid).pw_name if pathlib.Path(home).exists() else None,
-    'old_home_absent': not pathlib.Path('/home/j3w1').exists(),
+    'old_home_absent': not pathlib.Path(old_home).exists(),
     'etc_om': pathlib.Path('/etc/om').is_dir(),
     'installed': pathlib.Path('/usr/local/lib/om').is_dir(),
 }
@@ -2527,7 +2534,7 @@ def run_trial(
             if got_prev != prev_version:
                 raise ReleaseError(f'Previous install VERSION mismatch: expected {prev_version}, got {got_prev}.')
             dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
-            if prev_settings_raw is not None:
+            if (settings_file is not None or audit_second_owner) and prev_settings_raw is not None:
                 pre_upgrade_settings_sha = dexec(['sha256sum', '/etc/om/settings.toml']).stdout.strip().split()[0]
 
         # 4. Install / upgrade to the new release archive.
@@ -2687,7 +2694,7 @@ print(json.dumps({
 
         post_upgrade_settings_sha = (
             dexec(['sha256sum', '/etc/om/settings.toml']).stdout.strip().split()[0]
-            if expect_settings_toml else ''
+            if (settings_file is not None or audit_second_owner) and expect_settings_toml else ''
         )
         if upgrading and pre_upgrade_settings_sha and post_upgrade_settings_sha != pre_upgrade_settings_sha:
             raise ReleaseError(

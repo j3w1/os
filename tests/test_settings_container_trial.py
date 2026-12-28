@@ -131,9 +131,13 @@ class SecondOwnerContainerTrialTests(unittest.TestCase):
         self.assertNotIn('second_owner_trial', pr_yml)
         self.assertNotIn('second_owner_measure', pr_yml)
 
-    def test_tls_renew_timer_template_has_no_hardcoded_ce_edge(self):
+    def test_tls_renew_timer_template_uses_generic_gateway_wording(self):
+        import om_settings
+
         timer = (ROOT / 'kit' / 'templates' / 'om-browser-tls-renew.timer').read_text(encoding='utf-8')
-        self.assertNotIn('ce-edge', timer)
+        default_gw = om_settings.fallback_values()['gateway']['host']
+        self.assertIn("the gateway's wildcard renewal", timer)
+        self.assertNotIn(default_gw, timer)
 
 
 if __name__ == '__main__':
