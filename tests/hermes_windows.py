@@ -39,7 +39,8 @@ class Fixture {
         if (tool == "git") {
             // Empty export isolates the transport from git, LFS and encryption.
             if (args[0] == "ls-remote") Console.WriteLine(new string('a',40) + "\trefs/heads/main");
-            if (args[0] == "clone") {
+            if (Array.IndexOf(args, "clone") >= 0) {
+                Record("clone");
                 Directory.CreateDirectory(last);
                 File.WriteAllText(Path.Combine(last, "manifest.json"), "{\"schema_version\":3,\"components\":{}}");
             }
@@ -54,8 +55,10 @@ class Fixture {
                 File.WriteAllText(FileAt("digest"), BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant());
             }
         } else if (last.EndsWith("--import-prepare")) {
+            Record("prepare");
             Console.WriteLine("  age1" + new string('q',58));
         } else if (last.Contains("mktemp")) {
+            Record("mktemp");
             Console.WriteLine("/tmp/hermes-read-back.Abcdef0123");
         } else if (last.StartsWith("mkdir ")) {
             Record("mkdir");
@@ -84,6 +87,7 @@ class Fixture {
 
 def exercise(folder):
     folder.mkdir()
+    (folder / 'events').touch()
     identity = folder / 'placeholder'
     identity.touch()
     env = dict(os.environ, CASE_DIR=str(folder), PATH=str(folder.parent) + os.pathsep + os.environ['PATH'],
@@ -101,6 +105,9 @@ def exercise(folder):
             raise AssertionError(f'outer timeout after {events}') from None
     events = (folder / 'events').read_text().splitlines()
     out = (folder / 'console').read_text(encoding='utf-8')
+    if 'mkdir' not in events:
+        step = next((s for s in out.splitlines() if s.startswith('FAILED at:')), 'no result')
+        raise AssertionError(f'fixture did not reach mkdir: exit {code}, {step}, {events}')
     assert 'FIXTURE_' not in out, 'raw transport output appeared'
     assert 'mkdir' in events and events[-1] == 'cleanup', events
     if folder.name == 'stdin':
