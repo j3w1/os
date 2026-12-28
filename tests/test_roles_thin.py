@@ -6767,6 +6767,111 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
         self.assertEqual(held.exception.conflict, 'pid=225 exe=claude')
 
+    def test_348_unreadable_owner_process_refusal_names_comm_and_unit_within_broker_limit(self):
+        import om_hermes_broker as broker
+
+        self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
+        denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['sandbox'], environ=[], tty=0)
+        (denied / 'comm').write_text('chromium-sandbo\n')
+        (denied / 'cgroup').write_text('0::/system.slice/orca-serve.service\n')
+        real_readlink = os.readlink
+
+        def deny_cwd(path, *args, **kwargs):
+            if str(path) == str(denied / 'cwd'):
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real_readlink(path, *args, **kwargs)
+
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            stack.enter_context(patch.object(rt.time, 'sleep'))
+            stack.enter_context(patch.object(os, 'readlink', side_effect=deny_cwd))
+            with self.assertRaises(rt.RoleProblem) as held:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held.exception.code, 'rebind_process_unverified')
+            self.assertEqual(
+                held.exception.conflict,
+                'pid=231 comm=chromium-sandbo unit=orca-serve.service field=cwd cause=permission_denied',
+            )
+
+            # comm with spaces, "=" and newline is sanitized to [A-Za-z0-9._-]{1,15}
+            (denied / 'comm').write_text('bad name=x\nmore\n')
+            with self.assertRaises(rt.RoleProblem) as held_bad:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(
+                held_bad.exception.conflict,
+                'pid=231 comm=bad_name_x unit=orca-serve.service field=cwd cause=permission_denied',
+            )
+
+            # Unreadable/missing comm and cgroup fall back to unknown and keep the same refusal
+            (denied / 'comm').unlink()
+            (denied / 'cgroup').unlink()
+            with self.assertRaises(rt.RoleProblem) as held_unk:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(
+                held_unk.exception.conflict,
+                'pid=231 comm=unknown unit=unknown field=cwd cause=permission_denied',
+            )
+
+        # STANDING_CENSUS_DETAIL still accepts old format without comm/unit, and STANDING_CENSUS_TIMEOUT is unchanged
+        self.assertIsNotNone(rt.STANDING_CENSUS_DETAIL.fullmatch('pid=231 field=cwd cause=permission_denied'))
+        self.assertEqual(rt.STANDING_CENSUS_TIMEOUT, 'pid=unknown field=inventory cause=timeout')
+
+        # Longest possible 128-byte line passes through om_hermes_broker (triggers second look and preserves conflict)
+        max_detail = 'pid=9999999999 comm=123456789012345 unit=12345678901234567890 field=inventory cause=permission_denied'
+        max_stdout = f'rebind_process_unverified {max_detail}\n'.encode('ascii')
+        self.assertEqual(len(max_stdout), 128)
+        self.assertIsNotNone(rt.STANDING_CENSUS_DETAIL.fullmatch(max_detail))
+        manager = {'pid': 730, 'start_ticks': '65'}
+        proof = {'process': {'pid': 600, 'start_ticks': '62'}, 'pane_key': 'tab:leaf'}
+        with (patch.object(rt, 'settled_standing_role', return_value=True),
+              patch.object(broker, '_standing_user_manager', side_effect=[None, manager]),
+              patch.object(broker, '_standing_ssh_sessions', side_effect=[{}, {}]),
+              patch.object(broker, '_role_provider_observation', side_effect=[
+                  (1, max_stdout, b''),
+                  (0, json.dumps(proof).encode(), b''),
+              ]) as observe):
+            self.assertEqual(broker.standing_role_read({}, timeout=4), proof)
+            self.assertEqual(observe.call_count, 2)
+        with (patch.object(rt, 'settled_standing_role', return_value=True),
+              patch.object(broker, '_standing_user_manager', side_effect=[manager, manager]),
+              patch.object(broker, '_standing_ssh_sessions', side_effect=[{}, {}]),
+              patch.object(broker, '_role_provider_observation', return_value=(1, max_stdout, b''))):
+            with self.assertRaises(broker.Refusal) as br:
+                broker.standing_role_read({}, timeout=4)
+            self.assertEqual(br.exception.conflict, max_detail)
+
+    def test_348_standing_path_reference_allows_own_shell_jsonl_and_refuses_suffix_outside_or_second_agent(self):
+        jsonl_arg = f'/home/j3w1/.claude/projects/x/{self.SESSION}.jsonl'
+
+        # 1. Seat's own descendant shell reading SESSION-ID.jsonl -> allowed
+        self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
+        helper = self.add_proc(225, 222, exe=self.shell_bin, cmdline=['zsh', jsonl_arg], environ=[], tty=0)
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            self.assertEqual(rt.standing_role_process(self.record, proc=self.proc)['process']['pid'], 222)
+
+            # 2. Trailing suffix (/ID.jsonl.sh) -> still refused
+            (helper / 'cmdline').write_bytes(b'\0'.join(map(os.fsencode, ['zsh', jsonl_arg + '.sh'])) + b'\0')
+            with self.assertRaises(rt.RoleProblem) as held_suffix:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held_suffix.exception.code, 'role_session_live_elsewhere')
+
+            # 3. Shell outside the seat's descent with the exact SESSION-ID.jsonl -> still refused
+            shutil.rmtree(helper)
+            outside = self.add_proc(226, 1, exe=self.shell_bin, cmdline=['zsh', jsonl_arg], environ=[], tty=0)
+            with self.assertRaises(rt.RoleProblem) as held_out:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held_out.exception.code, 'role_session_live_elsewhere')
+
+            # 4. Second agent on the same session -> still refused
+            shutil.rmtree(outside)
+            self.add_proc(227, 1, exe=self.claude, cmdline=rt.provider_argv(self.record), environ=[], tty=0)
+            with self.assertRaises(rt.RoleProblem) as held_agent:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held_agent.exception.code, 'role_session_live_elsewhere')
+
     def test_lead_reconcile_uses_bounded_observer_when_restricted_census_cannot_read_cwd(self):
         import fcntl
         import om_hermes_broker as broker
