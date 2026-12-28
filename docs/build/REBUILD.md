@@ -57,8 +57,8 @@ is a `omctl` command.
 
 ## 2. Install Arch Linux
 
-1. Follow the [installation checklist](ESXI-ARCH.md#archinstall) and check the target disk and administrator account independently.
-2. On the **VM console**, as `j3w1`, turn on the services, join the tailnet and read the host key:
+1. Follow the [installation checklist](ESXI-ARCH.md#archinstall) and check the target disk and administrator account independently. Until step 2b unlocks custom owner identities, this release requires the built-in owner identity in `kit/lib/om_settings.py` (`owner_name`, `linux_user`, `home`, and `github_user`); creating a different Linux user will fail settings validation in step 4.
+2. On the **VM console**, as the configured owner user, turn on the services, join the tailnet and read the host key:
 
    ```bash
    sudo systemctl enable --now NetworkManager vmtoolsd sshd tailscaled
@@ -80,7 +80,7 @@ is a `omctl` command.
 From **a registered workstation**, in PowerShell 7 and the
 unpacked release folder from step 1. Repeat this enrollment for each registered workstation;
 keep an existing destination key deliberately rather than overwriting it. The old section
-anchor remains available.
+anchor remains available. In the SSH examples below, `alex` is an example login; replace it with the machine's actual Linux login (the built-in owner login until step 2b unlocks custom owner identities).
 
 1. Create this workstation's dev key only if it has none, and make the first,
    fingerprint-checked login:
@@ -92,7 +92,7 @@ anchor remains available.
    if (Test-Path -LiteralPath $Key) { throw 'Key exists. Reuse it deliberately; do not overwrite it.' }
    ssh-keygen -t ed25519 -a 100 -f $Key -C "$env:COMPUTERNAME -> development host"
    ssh-add $Key
-   ssh -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=ask "j3w1@$DevTs"
+   ssh -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=ask "alex@$DevTs"
    ```
 
    Answer `yes` only if the fingerprint matches the console's. Use the install password for
@@ -104,14 +104,14 @@ anchor remains available.
 
    ```powershell
    Get-Content -LiteralPath "$Key.pub" |
-       ssh "j3w1@$DevTs" 'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys'
-   ssh -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i $Key "j3w1@$DevTs" 'hostname; id'
+       ssh "alex@$DevTs" 'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys'
+   ssh -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -i $Key "alex@$DevTs" 'hostname; id'
    ```
 
 3. Inspect and retain the independently verified Ed25519 pin, then configure this destination
    with [the generic workstation client](../run/SSH.md#workstation-ssh-client-any-registered-workstation).
    Set `WorkstationName = $env:COMPUTERNAME`, `Destination = 'YOUR_MACHINE_NAME'`,
-   `DestinationUser = 'j3w1'`, and the actual `$Key` path; an existing key may have a different
+   `DestinationUser = 'alex'`, and the actual `$Key` path; an existing key may have a different
    filename. Apply only when its plan and safety checks pass. Finally, from a real terminal:
 
    ```powershell
@@ -158,8 +158,11 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
    ```
 
    Fill in the actual deployment values, including the owner account, machine name, home device
-   and gateway. Set `gateway.enabled = true` and supply its host and LAN address. Check the file
-   against the machine, put it in place with root ownership and mode 0644, then run the preflight:
+   and gateway. Set `gateway.enabled = true` and supply its host and LAN address. Until step 2b
+   unlocks custom owner identities, `om_settings.py check` requires `owner_name`, `linux_user`,
+   `home`, `github_user`, and `gateway.enabled = true` to match the built-in values in
+   `kit/lib/om_settings.py`. Check the file against the machine, put it in place with root
+   ownership and mode 0644, then run the preflight:
 
    ```bash
    sudo python3 /root/om-bootstrap/os/kit/lib/om_settings.py check /root/om-bootstrap/settings.toml --machine --strict-perms
@@ -200,7 +203,7 @@ Nothing else may be running.
 2. Open a **new** workstation session before closing the old one, and check the mount:
 
    ```powershell
-   ssh YOUR_MACHINE_NAME 'hostname; findmnt /home; df -h /home; ls -ld /home/j3w1/.ssh'
+   ssh YOUR_MACHINE_NAME 'hostname; findmnt /home; df -h /home; ls -ld "$HOME/.ssh"'
    ```
 
    `/home` must come from `/dev/sdb1`.
@@ -279,7 +282,8 @@ reachable only over the tailnet, and preview ports 20000–20999 accept only the
 
 ## 8. Log in to the providers
 
-From the dev owner shell, one provider at a time, as [PROVIDERS.md](../agents/PROVIDERS.md) describes:
+Follow [PROVIDERS.md](../agents/PROVIDERS.md) from the dev owner shell, one provider at a time.
+Use your own Git author name in place of `alex`.
 
 ```bash
 omctl auth check
@@ -289,11 +293,11 @@ omctl auth login neon-context --org-id ORG_ID apply    # your Neon organisation 
 omctl auth login neon-wrappers apply
 omctl auth check --json            # the final live identity of every provider
 omctl host check --auth
-git config --global user.name 'j3w1'
+git config --global user.name 'alex'
 git config --global user.email 'YOUR_ACTUAL_COMMIT_EMAIL'
 ```
 
-Required: GitHub (`j3w1`), Codex (ChatGPT subscription), Vercel, DigitalOcean (`example`
+Required: GitHub (the configured GitHub account), Codex (ChatGPT subscription), Vercel, DigitalOcean (`example`
 context) and the Neon account. Claude and Junie each have their own section in
 [PROVIDERS.md](../agents/PROVIDERS.md). A file being present never means a provider is ready. No login runs inside Orca or
 a sandbox, and no API key replaces a subscription login.
@@ -327,13 +331,13 @@ a sandbox, and no API key replaces a subscription login.
    omctl host orca skills apply
    ```
 
-   Never register `ce-edge` as an Orca SSH host and never install Node on edge.
+   Never register the gateway as an Orca SSH host and never install Node on it.
 
 3. Check Orca's own default worktree folder. When it is not `~/worktrees`, the command fails and names
    the one step in Orca Settings on a paired device; do that step and continue:
 
    ```bash
-   sudo omctl projects orca-default /home/j3w1/worktrees
+   sudo omctl projects orca-default ~/worktrees
    ```
 
 4. Start OM Hermes and restore its memory and history from the state repository
