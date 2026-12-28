@@ -156,6 +156,11 @@ def director_body(words, mid):
 class RelayCase(unittest.TestCase):
     real_afk_observations = False
 
+    def configure_workboard(self):
+        host = 'board.example.test'
+        self.enterContext(patch.object(support.c, 'VIEWER_NAME', host))
+        self.enterContext(patch.multiple(r, VIEWER_NAME=host, WORKBOARD=f'https://{host}/'))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = pathlib.Path(self.tmp.name)
@@ -6089,6 +6094,7 @@ class DeviceApprovalCardTests(AuthCase):
         self.assertEqual(self.fake.called('sendMessage'), [])
 
     def test_the_page_number_prompt_account_and_expiry_are_visible_without_a_viewer_link(self):
+        self.configure_workboard()
         prompt = self.prompt(self.ask(kind='human', factor='device_approval', challenge=self.CHALLENGE))
         sent = self.fake.called('sendMessage')[-1].fields
         self.assertIn('<b>15</b>', sent['text'])
@@ -6506,13 +6512,13 @@ class InputTests(AuthCase):
         self.assertFalse([req for req in self.admission.requests if req['op'] == 'pm.input.deliver'])
 
     def test_any_plain_text_is_held_from_hermes_while_a_password_is_asked_for(self):
-        self.prompt(self.input_request())
+        self.prompt(self.input_request(account_label='/personal/github/fixture/'))
         self.fake.message(OWNER, 'correct horse battery staple')
         self.relay.poll_once()
         self.assert_nothing_for_hermes()
         question = self.held_question()
         self.assertEqual(question['reply_markup']['inline_keyboard'][0][0]['text'],
-                         f'Use as the password for /personal/github/{support.c.GITHUB_USER}/')
+                         'Use as the password for /personal/github/fixture/')
 
     held_question = InterceptTests.held_question
 
@@ -11574,7 +11580,8 @@ class CardStyleTests(RelayCase):
         from om_owner_requests import workboard_card_slug
         from fake_telegram import render
 
-        self.assertEqual(r.WORKBOARD, f'https://{support.c.VIEWER_NAME}/')
+        self.assertEqual(r.WORKBOARD, f'https://{support.c.VIEWER_NAME}/' if support.c.VIEWER_NAME else '')
+        self.configure_workboard()
         link = r.telegram_link(f'https://{support.c.VIEWER_NAME}/#row=fixture%23493', 'fixture#493 on the Workboard')
         self.assertEqual(self.relay._owner_row_link(self.row()), link)
         # Real owner cards with a validated request id link directly to /steps/<card-slug>.
@@ -11686,6 +11693,7 @@ class CardStyleTests(RelayCase):
         self.assertIn('Use the <b>original question card</b> above to answer.', self.relay._owner_text(row, reply_hint=False))
 
     def test_8_om_work_links_to_canonical_workboard_root(self):
+        self.configure_workboard()
         before = len(self.fake.called('sendMessage'))
         self.fake.command(OWNER, '/os_work')
         self.relay.poll_once()
@@ -26137,6 +26145,7 @@ class RecoverRelayTests(RelayCase):
     """Model-free /os_recover relay command and callback boundary tests (#684)."""
 
     def test_om_recover_command_and_callbacks_bypass_hermes_and_open_confirm_card(self):
+        self.configure_workboard()
         import om_admin as adm
         import om_admin_fam_dev as fam_dev
         import om_admin_store as st

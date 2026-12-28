@@ -58,8 +58,15 @@ HEALTH = 'edge.health'
 HEALTH_OK = dict(version='1.2.3', nginx_config_valid=True, nginx_running=True,
                  renewal=dict(last_success=1, active=True), expiry=dict(last_success=1, active=True),
                  certificates=[], wildcard_expires_at=4102444800, kernel_restart_pending=False, firewall_loaded=True)
-SMOKE = f'smoke.{c.PREVIEW_DOMAIN}'
-OTHER = f'other.{c.PREVIEW_DOMAIN}'
+
+
+def preview_host(label):
+    host = f'{label}.{c.PREVIEW_DOMAIN}'
+    return f'{label}2.{c.PREVIEW_DOMAIN}' if host.casefold() == c.VIEWER_NAME.casefold() else host
+
+
+SMOKE = preview_host('smoke')
+OTHER = preview_host('other')
 ROUTE = dict(id=SMOKE, hostname=SMOKE, owner='team', kind='preview', target='192.0.2.2:20001',
              visibility='public', health_path='/', expires_at=2000000000, certificate=c.PREVIEW_DOMAIN,
              dns={'mode': 'external'})

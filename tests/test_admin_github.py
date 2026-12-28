@@ -32,9 +32,9 @@ FAKE_GH = 'gho_' + 'T' * 36
 API = 'https://api.github.com'
 REPO = f'{c.GITHUB_USER}/os'
 R = '/repos/' + REPO
-LOOKALIKE = c.GITHUB_USER[:-1] + ('l' if c.GITHUB_USER[-1] != 'l' else '1')
-FORK_REPO = 'mallory/os' if c.GITHUB_USER != 'mallory' else 'another/os'
-FOREIGN_REPO = 'someone/else' if c.GITHUB_USER != 'someone' else 'another/else'
+LOOKALIKE = c.GITHUB_USER[:-1] + ('l' if c.GITHUB_USER[-1].casefold() != 'l' else '1')
+FORK_REPO = 'mallory/os' if c.GITHUB_USER.casefold() != 'mallory' else 'another/os'
+FOREIGN_REPO = 'someone/else' if c.GITHUB_USER.casefold() != 'someone' else 'another/else'
 HEAD, MERGED, PUSHED = 'b' * 40, 'c' * 40, 'd' * 40
 ROWS = ('github.issue.create', 'github.issue.edit', 'github.pr.create', 'github.pr.merge', 'github.actions.rerun_failed')
 CTX = {'repos': {REPO, f'{c.GITHUB_USER}/example.com', f'{c.GITHUB_USER}/pod'}, 'projects': {'os', 'example.com', 'pod'}}
@@ -969,8 +969,10 @@ class AttributionTests(Case):
         self.assertFalse(self.attribution(a_comment(body='Mention om-op without the marker'))['receipt'])
 
     def test_a_lookalike_login_or_another_account_is_not_the_owner(self):
-        upper = c.GITHUB_USER.upper() if c.GITHUB_USER.upper() != c.GITHUB_USER else WRONG_LOGIN
-        for login, user_id in ((c.GITHUB_USER, 4242), (LOOKALIKE, 4242), (upper, 4242),
+        variant = c.GITHUB_USER.swapcase()
+        if variant == c.GITHUB_USER:  # A numeric login has no case variant.
+            variant = WRONG_LOGIN
+        for login, user_id in ((c.GITHUB_USER, 4242), (LOOKALIKE, 4242), (variant, 4242),
                                (WRONG_LOGIN, 777), (LOOKALIKE, OWNER_ID)):
             with self.subTest(login=login, user_id=user_id):
                 native = self.attribution(a_comment(login=login, user_id=user_id))
@@ -1347,10 +1349,11 @@ class ReadbackTests(Case):
 
     def test_a_re_run_is_settled_by_the_attempt_that_began_after_its_step(self):
         args = positive('github.actions.rerun_failed')
+        other_actor = 'someone-else' if c.GITHUB_USER.casefold() != 'someone-else' else 'someone'
         for want, answer in (('succeeded', a_run(2, 'queued', None, started='2026-10-03T12:01:05Z')),
                              ('failed', a_run(1, started='2026-10-03T11:00:00Z')),
                              (None, a_run(2, started='2026-10-03T12:00:00Z')),        # inside the clock tolerance
-                             (None, a_run(2, started='2026-10-03T12:01:05Z', actor='someone-else' if c.GITHUB_USER != 'someone-else' else 'someone'))):
+                             (None, a_run(2, started='2026-10-03T12:01:05Z', actor=other_actor))):
             with self.subTest(want=want, started=answer['run_started_at']):
                 self.assertEqual(self.read('github.actions.rerun_failed', args, {('GET', RUN): (200, answer)}), want)
 

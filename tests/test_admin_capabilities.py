@@ -109,8 +109,9 @@ class YoloCapabilityTests(unittest.TestCase):
             return (200, {}, {'data': {'node': {'body': 'scope', 'userContentEdits': {
                 'nodes': [{'editor': editor, 'editedAt': '2026-10-19T00:00:00Z', 'deletedAt': None} for editor in editors],
                 'totalCount': total, 'pageInfo': {'hasNextPage': next_page, 'endCursor': cursor}}}}})
+        other_login = 'agent' if support.c.GITHUB_USER.casefold() != 'agent' else 'agent2'
         pages = [reply([{'login': support.c.GITHUB_USER, 'databaseId': 77}], True, 'page2'),
-                 reply([{'login': support.c.GITHUB_USER, 'databaseId': 78}, {'login': 'agent' if support.c.GITHUB_USER != 'agent' else 'agent2', 'databaseId': 77}])]
+                 reply([{'login': support.c.GITHUB_USER, 'databaseId': 78}, {'login': other_login, 'databaseId': 77}])]
         with patch.object(github, 'gh', side_effect=pages) as read:
             rows = github.body_editors(step, 'fixture', issue)
         self.assertEqual([r['owner'] for r in rows], [True, False, False])

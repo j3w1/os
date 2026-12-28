@@ -45,8 +45,9 @@ OWNER_ID = 4242
 OWNER_NAME = adm.c._DEPLOY['owner_name']
 OS_REPO = f'{adm.c.GITHUB_USER}/os'
 POD_REPO = f'{adm.c.GITHUB_USER}/pod'
-OTHER_USER = 'someone' if adm.c.GITHUB_USER != 'someone' else 'someone-else'
-WRONG_LOGIN = 'mallory' if adm.c.GITHUB_USER != 'mallory' else 'mallory-2'
+OWNER_LOGINS = {adm.c.GITHUB_USER.casefold(), adm.c.OWNER.casefold()}
+OTHER_USER = next(name for name in ('someone', 'someone-else', 'someone-2') if name not in OWNER_LOGINS)
+WRONG_LOGIN = next(name for name in ('mallory', 'mallory-2', 'mallory-3') if name not in OWNER_LOGINS)
 SERVED_BASE = 900_000_000_000  # the shared relay seam supplied by the sibling worker at integration
 REGISTERED = ['os', 'example.com', 'pod']
 CTX = {'projects': set(REGISTERED), 'policy': {}}
