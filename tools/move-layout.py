@@ -118,7 +118,9 @@ def identity():
             'Use sudo python3 -IB from the checked release.')
     require(BASE == Path('/var/lib/os-move') and TREE.name == 'tree', 'Use the independent protected release folder.')
     checked_dir(TREE)
-    require(not BASE.stat().st_mode & 0o077, 'The move directory must be private to root.')
+    binfo = BASE.lstat()
+    require(stat.S_ISDIR(binfo.st_mode) and binfo.st_uid == 0 and binfo.st_gid == 0
+            and stat.S_IMODE(binfo.st_mode) == 0o700, 'The move directory must be root:root 0700.')
     source = BASE / 'source.json'
     require(om_kit._owned(source, False), 'Unprotected release record.')
     proof = json.loads(source.read_bytes())
@@ -278,6 +280,222 @@ def unit_pairs(home):
                     for p in (path, path.with_name('om-browser')))
 
 
+def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var/lib/ce-secrets-broker/pm'),
+                         tg_dir=Path('/var/lib/ce-telegram'), hermes_home=Path('/home/ce-hermes')):
+    """Read-only check: list discovered stored format names (never values) and stop on unknown/missing/unreadable."""
+    import om_browser_preserve
+    import om_decisions
+    import om_hermes_state
+    import om_orca_resume
+    import om_pm_preserve
+    import om_pm_store
+    import om_start_ready
+    import om_telegram_relay
+
+    errors, seen = [], []
+    def load_json(path):
+        try:
+            doc = json.loads(path.read_bytes())
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            errors.append(f'Unreadable stored record {path}: {type(exc).__name__}')
+            return None
+        if not isinstance(doc, dict):
+            errors.append(f'Stored record is not a JSON object: {path}')
+            return None
+        return doc
+
+    def check_field(path, key, expected):
+        if not exists(path):
+            return
+        doc = load_json(path)
+        if doc is None:
+            return
+        val = doc.get(key)
+        if not isinstance(val, str) or not val:
+            errors.append(f'Missing {key} in stored record {path}')
+            return
+        seen.append(f'{path.name}:{key}={val}')
+        if val != expected:
+            errors.append(f'Unknown {key} {val!r} in {path} (expected {expected!r})')
+
+    check_field(pm_dir / 'store.json', 'format', om_pm_store.FORMAT)
+    check_field(pm_dir / 'backup.json', 'branch', om_pm_store.BACKUP_BRANCH)
+    for rec_path, ok_kinds, ok_branch in (
+        (var / 'password-manager/records.jsonl', {'backup', 'commit', om_pm_preserve.RECORD_KIND}, om_pm_store.BACKUP_BRANCH),
+        (var / 'browser/records.jsonl', {'backup', 'commit'}, om_browser_preserve.BRANCH),
+    ):
+        if not exists(rec_path):
+            continue
+        try:
+            lines = [ln for ln in rec_path.read_bytes().decode('utf-8').splitlines() if ln.strip()]
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f'Unreadable stored record {rec_path}: {type(exc).__name__}')
+            continue
+        for idx, ln in enumerate(lines, 1):
+            try:
+                row = json.loads(ln)
+            except ValueError as exc:
+                errors.append(f'Unreadable JSON line {idx} in {rec_path}: {type(exc).__name__}')
+                break
+            if not isinstance(row, dict):
+                errors.append(f'Invalid record line {idx} in {rec_path}')
+                break
+            kind, branch = row.get('kind'), row.get('branch')
+            if not isinstance(kind, str) or not kind:
+                errors.append(f'Missing kind on line {idx} in {rec_path}')
+                break
+            seen.append(f'{rec_path.name}:kind={kind}')
+            if kind not in ok_kinds:
+                errors.append(f'Unknown kind {kind!r} in {rec_path}')
+                break
+            if branch is not None:
+                seen.append(f'{rec_path.name}:branch={branch}')
+                if branch != ok_branch:
+                    errors.append(f'Unknown branch {branch!r} in {rec_path} (expected {ok_branch!r})')
+                    break
+    if exists(hermes_home / '.hermes/cron/jobs.json'):
+        marker = hermes_home / '.hermes' / om_hermes_state.JOBS_REVIEWED
+        if exists(marker):
+            seen.append(f'hermes:{om_hermes_state.JOBS_REVIEWED}')
+        else:
+            errors.append(f'Missing Hermes schedule marker {marker}')
+    resume_dir = var / 'admin/orca-resume'
+    if exists(resume_dir) and resume_dir.is_dir():
+        for wf in sorted(resume_dir.glob('win-*.json')):
+            check_field(wf, 'schema', om_orca_resume.SCHEMA)
+    sr_dir = Path(home) / '.cache/ce-dev/claude-status/.start-ready'
+    if exists(sr_dir) and sr_dir.is_dir():
+        for rec in sorted((*sr_dir.glob('issue-*.json'), *sr_dir.glob('*/issue-*.json'))):
+            check_field(rec, 'schema', om_start_ready.RECORD_SCHEMA)
+    req_dir = var / 'admin/requests'
+    if exists(req_dir) and req_dir.is_dir():
+        for rf in sorted(req_dir.glob('*.json')):
+            doc = load_json(rf)
+            if doc is not None:
+                prun = (doc.get('proposer') or {}).get('run') if isinstance(doc.get('proposer'), dict) else None
+                if isinstance(prun, str) and prun.startswith(('ce-recover:', 'om-recover:')):
+                    seen.append(f'{rf.name}:proposer.run={prun.split(":", 1)[0]}')
+                    if not om_decisions.RECOVER_RUN.fullmatch(prun):
+                        errors.append(f'Unknown recover proposer prefix in {rf}')
+    notices = tg_dir / 'notices.json'
+    if exists(notices):
+        doc = load_json(notices)
+        if doc is not None:
+            for k in doc:
+                if isinstance(k, str) and 'digest:' in k:
+                    seen.append(f'notices.json:digest={k.split(":", 1)[0]}')
+                    if not om_telegram_relay.OM_DIGEST_KEY.fullmatch(k):
+                        errors.append(f'Unknown digest key prefix in {notices}')
+                        break
+    if seen:
+        print('Stored formats verified: ' + ', '.join(sorted(set(seen))), flush=True)
+    return errors
+
+
+SETTINGS_OLD_RE = re.compile(
+    r'/(?:usr/local/lib|etc|var/lib|opt|home)/ce-(?:dev(?:box)?|telegram|hermes)\b'
+    r'|/usr/local/bin/ce-devctl\b|ce-(?:pod-verifier|browser-mcp)\b'
+    r'|\b(?:CE_DEV_OWNER_SESSION|CE_BROWSER_SCOPE|CE_BROWSER_ROLE|CE_CONTEXT|CE_AGENT_UNIT|CE_HERMES_SCOPE)\b'
+)
+SETTINGS_SKIP_CFG = frozenset({
+    'chromium', 'chromium-headless', 'Electron', 'google-chrome-for-testing',
+    'mozilla', 'antigravity', 'ce-dev', 'pulse', 'dconf', 'JetBrains',
+})
+SETTINGS_SKIP_SUB = frozenset({
+    'Cache', 'Code Cache', 'GPUCache', 'logs', 'log', 'transcripts', 'history', 'tmp', 'cache',
+    '__pycache__', 'sessions', 'projects', 'debug', 'file-history', 'shell-snapshots', 'todos',
+    'plans', 'backups', 'telemetry', 'statsig', 'paste-cache', 'image-cache', 'plugins',
+    'state', 'runs', 'terminals', 'worktrees', 'node_modules', '.git',
+})
+SETTINGS_SKIP_ETC = frozenset({
+    'ce-dev', 'om', 'ssh', 'tmpfiles.d', 'sysusers.d', 'sudoers.d', 'nginx', 'polkit-1', 'chromium', 'opt',
+})
+SETTINGS_MAY_STAY_ETC = {
+    'passwd': 'system user DB', 'passwd-': 'system user DB',
+    'group': 'system user DB', 'group-': 'system user DB',
+    'shadow': 'system user DB', 'shadow-': 'system user DB',
+    'gshadow': 'system user DB', 'gshadow-': 'system user DB',
+    'profile.d/ce-dev.sh': 'replaced by installer',
+}
+
+
+def check_settings_paths(home, *, etc=Path('/etc')):
+    """Read-only scan of known settings places for old paths/CE_ envs; prints filenames only."""
+    hp = Path(home)
+    etc = Path(etc)
+    rewrite = {
+        *(hp / rel for rel in move_agents.FILES),
+        *(hp / rel for rel in move_agents.POLICY_FILES),
+        hp / move_agents.POD_CONFIG,
+        *(hp / rel for rel in move_agents.NEON_WRAPPERS),
+    }
+    candidates = [hp / n for n in ('.bashrc', '.profile', '.bash_profile', '.zshrc', '.gitconfig', '.gitignore', '.claude.json')]
+    for d in (hp / '.local/bin', hp / '.npm-global/bin', hp / '.local/state/claude', hp / '.local/state/codex',
+              hp / '.gemini/config', hp / '.junie', hp / '.config/environment.d'):
+        if d.is_dir():
+            candidates.extend(sorted(d.iterdir()))
+    cfg = hp / '.config'
+    if cfg.is_dir():
+        for c in sorted(cfg.iterdir()):
+            if c.name in SETTINGS_SKIP_CFG:
+                continue
+            if c.is_file() or c.is_symlink():
+                candidates.append(c)
+            elif c.is_dir():
+                for dp, dns, fns in os.walk(c):
+                    rel = os.path.relpath(dp, cfg)
+                    if rel.startswith('orca'):
+                        dns[:] = [d for d in dns if d in ('codex-runtime-home', 'home', 'config', 'mcp')]
+                    else:
+                        dns[:] = [d for d in dns if d not in SETTINGS_SKIP_SUB]
+                    candidates.extend(Path(dp) / fn for fn in sorted(fns))
+    if etc.is_dir():
+        for name in ('passwd', 'passwd-', 'group', 'group-', 'shadow', 'shadow-', 'gshadow', 'gshadow-', 'environment'):
+            candidates.append(etc / name)
+        for sub in ('profile.d', 'environment.d', 'cron.d', 'logrotate.d', 'bash_completion.d'):
+            sd = etc / sub
+            if sd.is_dir():
+                candidates.extend(sorted(sd.iterdir()))
+        sd_sys = etc / 'systemd/system'
+        if sd_sys.is_dir():
+            for d in sorted(sd_sys.glob('*.d')):
+                if d.is_dir() and not d.name.startswith(('ce-', 'om-')):
+                    candidates.extend(sorted(d.iterdir()))
+    checked, errors = [], []
+    seen = set()
+    for p in candidates:
+        sp = str(p)
+        if sp in seen:
+            continue
+        seen.add(sp)
+        try:
+            if p.is_symlink():
+                hit = bool(SETTINGS_OLD_RE.search(os.readlink(p)))
+            elif p.is_file() and p.stat().st_size <= 2_000_000 and not p.name.endswith(('.jsonl', '.log', '.sqlite', '.db', '.wal', '.shm', '.png', '.jpg', '.webp', '.pyc', '.bin', '.pak')):
+                hit = bool(SETTINGS_OLD_RE.search(p.read_bytes().decode('utf-8', 'ignore')))
+            else:
+                continue
+        except OSError:
+            continue
+        if not hit:
+            continue
+        checked.append(sp)
+        if p in rewrite:
+            continue
+        rel_etc = sp[len(str(etc)) + 1:] if sp.startswith(str(etc) + '/') else None
+        rel_home = sp[len(str(hp)) + 1:] if sp.startswith(str(hp) + '/') else None
+        if rel_etc in SETTINGS_MAY_STAY_ETC:
+            continue
+        if rel_home and (rel_home.endswith('.bak') or '.claude.json.tmp.' in rel_home
+                         or rel_home.startswith('.config/orca/orca-') and rel_home.endswith('.json')
+                         or rel_home.startswith('.config/1688topl/')):
+            continue
+        errors.append(f'Unexpected old path/env in settings file: {sp}')
+    if checked:
+        print('Settings scan hits (filenames only): ' + ', '.join(sorted(checked)), flush=True)
+    return errors
+
+
 def preflight(proof):
     hold()
     checked_dir(OLD)
@@ -314,6 +532,13 @@ def preflight(proof):
             state['absent_targets'].append(str(new))
     for name in ('/var/lib/ce-dev', '/usr/local/lib/ce-dev'):
         check([name, str(Path(name).with_name('om'))] in state['moves'], f'Missing installation: {name}')
+    tg_store = Path('/var/lib/ce-telegram')
+    check(exists(tg_store) and not tg_store.is_symlink() and tg_store.is_dir(),
+          'Missing /var/lib/ce-telegram store.')
+    for fmt_err in check_stored_formats(home):
+        check(False, fmt_err)
+    for set_err in check_settings_paths(home):
+        check(False, set_err)
     previous = om_kit.installed_release(Path('/usr/local/lib/ce-dev'))
     check(previous['state'] == 'ok' and re.fullmatch(r'0\.6\.\d+', previous['version']) and
             int(previous['version'].split('.')[-1]) >= 632, 'Unrecognized starting release.')
@@ -757,6 +982,11 @@ def reconcile_hermes():
 
 
 def forward(state, proof):
+    if 'access' not in state['done']:
+        fmt_errs = check_stored_formats(state['home'])
+        require(not fmt_errs, 'Stored format precheck failed:\n' + '\n'.join(fmt_errs))
+        set_errs = check_settings_paths(state['home'])
+        require(not set_errs, 'Settings path precheck failed:\n' + '\n'.join(set_errs))
     once(state, 'access', lambda: access(state))
     if 'login' not in state['done']:
         print('Use a new SSH connection and run the same command with --prove-access.')
@@ -790,12 +1020,16 @@ def forward(state, proof):
     if 'download_mount' in state:
         once(state, 'mount', lambda: control('start', [u for u in dict(state['units']).values() if u.endswith('.mount')]))
         require(os.path.ismount(state['download_mount'][1]), 'New Downloads mount missing.')
+    if 'install' not in state['done']:
+        import om_release
+        require(om_release._in_layout_move(), 'Installer did not recognize active layout move.')
     once(state, 'install', lambda: install(proof))
     if exists(Path('/etc/hermes/config.yaml')) and account('user', 'om-hermes') is not None:
         once(state, 'hermes-config', reconcile_hermes)
     if state.get('agent_fields'):
         once(state, 'agent-readback', lambda: move_agents.main(state, 'installed'))
-    require(records(state['home'], DATA) == state['records'], 'Saved record count or content changed.')
+    once(state, 'records-verify', lambda: require(records(state['home'], DATA) == state['records'],
+                                                  'Saved record count or content changed.'))
     units = dict(state['units'])
     once(state, 'enable', lambda: control('enable', [units[u] for u in state['enabled']]))
     to_start = [units[u] for u in state['active']]
@@ -1211,10 +1445,14 @@ def back(state):
             control('stop', mount_units)
             require(not os.path.ismount(state['download_mount'][1]), 'New Downloads mount is still busy.')
         once(state, 'back-mount', stop_new_mount)
-    # Check for unknown writers below still-unreversed moved roots before snapshotting records (never kill).
+    # Check for unknown writers below still-unreversed moved roots and displaced targets before snapshotting records (never kill).
     moved_live = [Path(b) for a, b, *_ in state['moves']
                   if 'move:' + a in attempted and 'back-move:' + a not in state['done'] and exists(Path(b))]
-    writers = open_writers(moved_live)
+    if 'install' in attempted:
+        moved_live.extend(p for p in (Path('/usr/local/lib/om'), Path('/opt/om-hermes')) if exists(p))
+    if 'install' in attempted or 'files' in attempted:
+        moved_live.extend(Path(t) for t in state.get('absent_targets', ()) if exists(Path(t)))
+    writers = open_writers(list(dict.fromkeys(moved_live)))
     has_cwd = any(', cwd) -> ' in w for w in writers)
     has_other = any(', cwd) -> ' not in w for w in writers)
     if has_cwd and has_other:
@@ -1284,6 +1522,11 @@ def back(state):
         if loaded is not None:
             om_manage.atomic(SSH, loaded[0].decode(), loaded[1])
         else:
+            ssh_text = SSH.read_text() if exists(SSH) else ''
+            ssh_mutated = 'Include /etc/ssh/sshd_config.d/*.conf' not in ssh_text.splitlines()
+            require(not ssh_mutated,
+                    'Cannot restore mutated /etc/ssh/sshd_config: saved SSH backup missing or digest mismatch; '
+                    'leaving /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/00-om.conf untouched.')
             print('Leaving /etc/ssh/sshd_config unchanged: saved SSH backup missing or digest mismatch.',
                   file=sys.stderr, flush=True)
         cleanup = (list(state['targets']) + [str(UNITS / u) for u in installed_units]

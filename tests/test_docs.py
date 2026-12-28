@@ -74,7 +74,7 @@ class GitHubMetadataGuidanceTests(unittest.TestCase):
 
     def test_wait_label_rules_documented_in_roles(self):
         guide = (ROOT / 'docs/agents/ROLES.md').read_text()
-        for token in ('wait:date', 'wait:upstream', 'wait:event', 'on-hold:owner',
+        for token in ('wait:date', 'wait:upstream', 'wait:event', 'on-hold:j3w1',
                       'Owner', 'Waits on', 'Check', 'Recheck', 'gh issue edit'):
             self.assertIn(token, guide)
 
@@ -385,7 +385,7 @@ class LifecycleGuidanceTests(unittest.TestCase):
 
 class PolicyHomeTests(unittest.TestCase):
     ROLE_HOME = 'docs/agents/ROLES.md'
-    GUIDES = ('kit/templates/hermes-seed/skills/om-operator/SKILL.md',
+    GUIDES = ('kit/templates/hermes-seed/skills/ce-operator/SKILL.md',
               'kit/templates/roles/lead.md', 'kit/templates/roles/director.md')
     RETIRED = ('references/decision-48.md', 'references/director.md',
                'references/project-lead.md', 'references/operator-operations.md',
@@ -526,7 +526,7 @@ class PolicyHomeTests(unittest.TestCase):
                     self.assertTrue(lines[lines.index(never_print) + 1].startswith('Disclosed Orca tokens'))
 
     def test_superseded_active_operator_authority_is_deleted(self):
-        active = ROOT / 'kit/templates/hermes-seed/skills/om-operator'
+        active = ROOT / 'kit/templates/hermes-seed/skills/ce-operator'
         self.assertEqual([p.relative_to(active).as_posix() for p in active.rglob('*') if p.is_file()],
                          ['SKILL.md'])
         for rel in self.RETIRED:
@@ -2243,8 +2243,8 @@ class DisplayNameTests(unittest.TestCase):
     #: Kept prose on purpose, each with its reason.
     KEPT = {
         # The OM Hermes guide's tag and footer: om_hermes_paths.guide_line writes and matches the footer.
-        ('kit/templates/hermes-seed/skills/om-operator/SKILL.md', 'tags: [CE, OM Hermes]'),
-        ('kit/templates/hermes-seed/skills/om-operator/SKILL.md', 'CE guide for omctl'),
+        ('kit/templates/hermes-seed/skills/ce-operator/SKILL.md', 'tags: [CE, OM Hermes]'),
+        ('kit/templates/hermes-seed/skills/ce-operator/SKILL.md', 'CE guide for omctl'),
         ('docs/run/ADMIN.md', 'CE guide for omctl'), ('docs/agents/HERMES.md', 'CE guide for omctl'),
     }
     #: Code spans and comments that hold a literal identifier, each with its reason. Matched exactly.
@@ -3711,7 +3711,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             '2. RELAY UNCHANGED, EVERY HOP. j3w1 words first, verbatim. Add only mechanics that OS enforces or a written rule demands, labelled as yours, with its source, at the earliest point it allows (e.g. "next idle turn", never "end of job"). Any other limit, delay or exception, or a clash with a written rule: ask your lead (lead: a card to j3w1). Never choose silently.',
             '3. A RULE-END RELAY NAMES THE SEATS. When a rule ends, list each live seat it affects (from the process) and its target, and get an ack that repeats the list.',
             '4. READ BACK. At your next wake after any change to a seat, re-read the primary source and report any difference.',
-            '5. LEADS: A STOP HOLDS WATCH. On any stop or finish-only order, put every ready issue with no seat on on-hold:owner in the same step (named exceptions excepted), and lift the holds when the stop ends.',
+            '5. LEADS: A STOP HOLDS WATCH. On any stop or finish-only order, put every ready issue with no seat on on-hold:j3w1 in the same step (named exceptions excepted), and lift the holds when the stop ends.',
         )
         for rule in five_rules:
             with self.subTest(rule=rule[:30]):

@@ -81,7 +81,7 @@ def admin_audit(event,**fields):
         finally:os.close(fd)
     except OSError as e:
         entry['log_refused']=clean(str(ADMIN_SESSIONS)+': '+errno.errorcode.get(e.errno,'error')+' ('+str(e.strerror)+')')
-        print(json.dumps({'om_admin_session_record':entry}),file=sys.stderr,flush=True)
+        print(json.dumps({'ce_admin_session_record':entry}),file=sys.stderr,flush=True)
     return entry
 
 def project_snapshot():

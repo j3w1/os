@@ -86,8 +86,10 @@ from om_auth import neon_exec
 try: neon_exec(SCOPE,sys.argv[1:])
 except Exception as e: print('ERROR: '+str(e),file=sys.stderr);sys.exit(2)
 '''.replace('SCOPE',repr(scope)).replace('LIB',str(INSTALLED/'lib'))
-        if p.exists() and p.read_text()!=text and '# Managed by omctl' not in p.read_text():
-            raise ValueError('Existing non-kit wrapper '+str(p)+'; inspect before replacing.')
+        if p.exists():
+            cur = p.read_text()
+            if cur != text and not any(m in cur for m in ('# Managed by omctl', '# Managed by ce-devbox', '# Managed by ce-devctl')):
+                raise ValueError('Existing non-kit wrapper '+str(p)+'; inspect before replacing.')
         atomic(p,text,0o700)
 
 

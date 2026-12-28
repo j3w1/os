@@ -386,7 +386,7 @@ class ImplementHoldTests(CoordinatorDesk):
         parked = (pod_reads.Wait('issue-1166', 'parked', 'later', 1),)
         for name, stop in (
                 ('parked', lambda: self.desk.rows.__setitem__(0, dataclasses.replace(self.desk.rows[0], waits=parked))),
-                ('on hold', lambda: self.desk.issues[1166].update(labels=[{'name': 'on-hold:owner'}])),
+                ('on hold', lambda: self.desk.issues[1166].update(labels=[{'name': 'on-hold:j3w1'}])),
                 ('objective closed', lambda: self.desk.rows.clear())):
             for hold in ([], [self.HOLD]):
                 with self.subTest(name, hold=bool(hold)):

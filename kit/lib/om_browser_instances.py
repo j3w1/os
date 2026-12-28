@@ -151,7 +151,7 @@ def browser_policy(template: str, instance=None) -> str:
             for entry in policy['URLBlocklist']
             if UNIFIED_VIEWER_NAME or entry not in ('.@WEB_ADDRESS@', '.')
         ]
-    policy['URLAllowlist'] = [instance.downloads.as_uri() + '/.om-uploads/session-']
+    policy['URLAllowlist'] = [instance.downloads.as_uri() + '/.ce-uploads/session-']
     return json.dumps(policy, indent=2) + '\n'
 
 # Only command entry points set this scope, from their argv. Controller connections use an explicit

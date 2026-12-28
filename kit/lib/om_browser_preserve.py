@@ -389,7 +389,7 @@ def keyrings(session=None) -> list:
 def manifest_of(facts: dict) -> dict:
     last = launch.last_version(launch.paths().PROFILE)
     return {'schema': 1, 'kind': KIND, 'created_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-            'host': socket.gethostname(), 'om_version': om_version(),
+            'host': socket.gethostname(), 'ce_version': om_version(),
             'chromium_last_version': launch.version_text(last) if last else None,
             'profile_name': profile_name(), 'keyrings': keyrings(), 'keyring_secret': True,
             'roots': facts['roots'], 'files': facts['files'], 'bytes': facts['bytes'],
@@ -592,8 +592,8 @@ def restart_browser():
 # live on their own branch, in their own root-only checkout, so OM Hermes's main, its read-back and its
 # your workstation export never see a browser object; only the LFS budget is shared, and Hermes keeps priority on it.
 
-BRANCH = instances.MAIN.mcp_name
-FOLDER = instances.MAIN.mcp_name
+BRANCH = 'ce-browser'
+FOLDER = 'ce-browser'
 PAYLOADS = FOLDER + '/payload'
 PAYLOAD_NAME = re.compile(r'(\d{8}T\d{6}Z)(?:-\d+)?\.tar\.zst\.age\Z')
 LFS_ATTRIBUTES = 'payload/*.age filter=lfs diff=lfs merge=lfs -text\n'
@@ -824,7 +824,7 @@ def backup_record(made, recipient) -> dict:
     """The record beside a payload: numbers only, never a name from the profile."""
     m = made['manifest']
     return {'schema': 1, 'kind': 'ce-browser-backup-record', 'created_at': m['created_at'], 'host': m['host'],
-            'om_version': m['om_version'], 'chromium_last_version': m['chromium_last_version'],
+            'ce_version': m['ce_version'], 'chromium_last_version': m['chromium_last_version'],
             'profile_name': m['profile_name'], 'files': m['files'], 'bytes': m['bytes'],
             'roots': m['roots'], 'excluded': {k: v['files'] for k, v in m['excluded'].items() if v['files']},
             'encrypted_bytes': made['size'], 'sha256': made['sha256'], 'recipient': recipient}
@@ -1522,7 +1522,7 @@ def restore_import(path, target, do_apply) -> int:
                  if target == 'scratch' else 'the LIVE profile'))
             echo('  Import SHA-256       ' + unpacked['sha256'] + ' (compare with what Export-BrowserRestore.ps1 printed)')
             echo('  Backup               taken ' + m['created_at'] + ' on ' + str(m.get('host')) + ' by OS '
-                 + str(m.get('om_version')) + '; ' + str(m['files']) + ' files, ' + launch.mib(m['bytes']))
+                 + str(m.get('ce_version')) + '; ' + str(m['files']) + ' files, ' + launch.mib(m['bytes']))
             for level, check, detail in rows:
                 echo('  ' + {'PASS': '✓', 'FAIL': '✕', 'WARN': '!', 'INFO': 'i', 'NOT_TESTED': '·'}[level] + ' '
                      + check.ljust(18) + ' ' + detail)

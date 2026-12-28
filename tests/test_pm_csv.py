@@ -21,7 +21,7 @@ NOW = '2026-10-16T05:00:00Z'
 SENTINEL = 'P@ss-1-sentinel-Zq7'
 #: R3's special-character passwords, synthetic.
 SPECIAL = ['"P@ss-1 #+>"":)"', 'P@ss-1 #+>":)', 'hash#plus+gt>', 'quote"inside', 'colon:paren)', 'comma,inside',
-           'back\\slash', ' leading space', 'trailing space ', '  both  ', '${HOME}', 'om-enc:b64:QQ==',
+           'back\\slash', ' leading space', 'trailing space ', '  both  ', '${HOME}', 'ce-enc:b64:QQ==',
            'Ünïcödé façade', '😀 emoji 🎉', 'שלום עולם', 'مرحبا', 'line\nbreak', 'crlf\r\ninside', 'tab\tinside']
 EDGE = ('name,url,username,password,note\r\n'
         'example.test,https://example.test/login,user1,"P@ss-1 #+>"":)",\r\n'

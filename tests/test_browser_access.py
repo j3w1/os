@@ -165,7 +165,7 @@ class BrowserAccessPolicyTests(unittest.TestCase):
         for instance in (instances.MAIN,):
             doc = json.loads(instances.browser_policy(template, instance))
             self.assertIn('file://*', doc['URLBlocklist'])
-            self.assertEqual(doc['URLAllowlist'], [instance.downloads.as_uri() + '/.om-uploads/session-'])
+            self.assertEqual(doc['URLAllowlist'], [instance.downloads.as_uri() + '/.ce-uploads/session-'])
 
     def test_file_alias_normalization_keeps_upload_exclusions(self):
         with tempfile.TemporaryDirectory() as tmp:

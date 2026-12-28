@@ -54,7 +54,7 @@ def default_start_ready_state_dir() -> pathlib.Path:
     return pathlib.Path(c.HOME) / '.cache/om/claude-status' / '.start-ready'
 DEFAULT_TARGET = 'main'
 READY_LABEL = 'ready'
-HOLD_LABEL = 'on-hold:owner'
+HOLD_LABEL = 'on-hold:j3w1'
 WAIT_LABELS = priority.WAIT_LABELS
 WAIT_LABEL_PREFIX = priority.WAIT_LABEL_PREFIX
 HOLD_LABEL_PREFIX = priority.HOLD_LABEL_PREFIX

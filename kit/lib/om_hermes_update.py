@@ -500,8 +500,8 @@ def pristine(release: pathlib.Path) -> dict:
     Older releases remain readable for rollback; only a current-recipe release proves pristine.
     """
     data = marker(release)
-    if (data.get('build') != hp.BUILD or 'om_patch' in data
-            or any(os.path.lexists(release / path) for path in ('.om-patches.json', 'src/.om-patches.json'))):
+    if (data.get('build') != hp.BUILD or 'ce_patch' in data
+            or any(os.path.lexists(release / path) for path in ('.ce-patches.json', 'src/.ce-patches.json'))):
         raise ValueError('The Hermes release is not a pristine build from recipe ' + str(hp.BUILD) + '.')
     return data
 
@@ -1063,15 +1063,15 @@ def _pristine_predicates(release, now=None, runtime=None, spool_files=None) -> d
         'record': record, 'record_age_s': age,
         'pid_match': type(now.get('pid')) is int and type(runtime.get('pid')) is int
             and now['pid'] > 0 and now['pid'] == runtime['pid'],
-        'start_match': current, 'om_delivery_absent': runtime.get('pristine_code') is True,
-        'om_delivery_present': runtime.get('pristine_code') is False,
+        'start_match': current, 'ce_delivery_absent': runtime.get('pristine_code') is True,
+        'ce_delivery_present': runtime.get('pristine_code') is False,
         'code_sha_present': present, 'code_sha_match': False,
         'busy_known': type(runtime.get('busy')) is bool,
         'spool_files': spool_files if type(spool_files) is int and spool_files >= 0 else None,
         'reason': 'unknown',
     }
-    if predicates['om_delivery_present']:
-        predicates['om_delivery_binds_record'] = runtime.get('om_delivery_binds_record') is True
+    if predicates['ce_delivery_present']:
+        predicates['ce_delivery_binds_record'] = runtime.get('ce_delivery_binds_record') is True
     return predicates
 
 
@@ -1100,7 +1100,7 @@ def pristine_running(release, *, now=None) -> dict:
     elif not predicates['pid_match']:
         predicates['record'] = 'mismatch'
         reason = 'service_mismatch'
-    elif not predicates['om_delivery_absent']:
+    elif not predicates['ce_delivery_absent']:
         reason = 'om_extension_present'
     elif not predicates['code_sha_match']:
         reason = 'code_sha_mismatch'

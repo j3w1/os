@@ -128,7 +128,7 @@ class RetiredDecisionTests(DecisionFixture):
             'unproved relay': stored_row(self, stored_consent('publish'), state='unknown', **tapped, delivery={
                 'retry_id': 'retry-publish', 'receipt': None, 'attempted_at': self.now,
                 'detail': 'decision recorded; Path B mailbox receipt is unproved'}),
-            'derived': stored_row(self, stored_standing('activate', 'default'), state='answered', origin='om-derived',
+            'derived': stored_row(self, stored_standing('activate', 'default'), state='answered', origin='ce-derived',
                                   card='not_required', **dict(tapped, answer_source={
                                       'kind': 'default', 'owner_record': owner, 'applied_at': self.now}),
                                   delivery={'retry_id': 'retry-derived', 'receipt': None, 'final': True})}
@@ -268,7 +268,7 @@ REPLACE_BINDING = {'diff_sha256': 'sha256:' + 'f' * 64,
                                 'current_sha256': '1' * 64, 'target_sha256': '2' * 64,
                                 'diff_lines': 6, 'added': 2, 'removed': 1}],
                    'live_effects': [],
-                   'document': {'filename': 'om-replace-ffffffffffff.diff', 'sha256': 'f' * 64,
+                   'document': {'filename': 'ce-replace-ffffffffffff.diff', 'sha256': 'f' * 64,
                                 'size': 128, 'message_id': 91, 'file_unique_id': 'exact-file', 'file_size': 128},
                    'installed_commit': 'a' * 40}
 PROJECT_ADD = {'argv': ['omctl', 'projects', 'add', 'new-repo', 'apply'], 'as': 'root'}
@@ -501,7 +501,7 @@ class RecoverConfirmTests(unittest.TestCase):
     def _proposer(self, **over):
         return {
             'role': d.RECOVER_PROPOSER, 'project': 'os',
-            'run': 'om-recover:rec-' + 'a' * 24, 'terminal': 'telegram-relay', 'worktree': 'none',
+            'run': 'ce-recover:rec-' + 'a' * 24, 'terminal': 'telegram-relay', 'worktree': 'none',
             **over,
         }
 

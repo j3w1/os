@@ -1,6 +1,6 @@
 'use strict';
 // lib/modules.js finds the engine's dependencies where the host installed them. The host names them through a link
-// (~/.npm-global/om-browser-engine/current -> the lock's digest), and Node resolves a module to its real path, so a
+// (~/.npm-global/ce-browser-engine/current -> the lock's digest), and Node resolves a module to its real path, so a
 // module in the folder must count as inside it; one found in a parent folder's node_modules must not (4.4.0 refused
 // every module on dev: modules_outside).
 

@@ -42,7 +42,7 @@ class Config:
     relay_socket: pathlib.Path = pathlib.Path('/run/om-telegram/browser.sock')
     node: pathlib.Path = pathlib.Path('/usr/bin/node')
     engine: pathlib.Path = KIT / 'browser/engine/engine.js'
-    engine_modules: pathlib.Path = HOME / '.npm-global/om-browser-engine/current/node_modules'
+    engine_modules: pathlib.Path = HOME / '.npm-global/ce-browser-engine/current/node_modules'
     guide: pathlib.Path = KIT / 'browser/guide.md'
     display: str = ':47'
     xauthority: pathlib.Path = pathlib.Path('/run/om-browser/xauth')
@@ -79,9 +79,9 @@ class Config:
     @property
     def uploads(self) -> pathlib.Path:
         """Staged copies of uploaded files: inside the downloads folder, which the browser unit can read."""
-        return self.downloads / '.om-uploads'
+        return self.downloads / '.ce-uploads'
 
     @property
     def extension_copies(self) -> pathlib.Path:
         """The copies of agents' unpacked extensions the browser loads (files.stage_extension): the same place."""
-        return self.downloads / '.om-extensions'
+        return self.downloads / '.ce-extensions'

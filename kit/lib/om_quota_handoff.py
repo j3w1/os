@@ -32,7 +32,7 @@ METERED_PROVIDERS = ('claude',)
 AGY_POOLS = ('agy-gemini', 'agy-claude')
 WEEKLY_RESET_POOLS = ('claude-max', 'codex', 'agy-gemini', 'agy-claude')
 HOLD_TARGETS = PROVIDERS + AGY_POOLS
-AGY_HOLD_OWNER = 'om-quota'
+AGY_HOLD_OWNER = 'ce-quota'
 AGY_DRAIN_REASON = 'quota drain'
 AGY_PAUSE_REASON = 'quota pause'
 AGY_SESSION_PAUSE_REASON = 'agy 5-hour window empty'
@@ -630,7 +630,7 @@ def _format_iso_utc(ts: float) -> str:
 
 
 def _reset_overlay_source_id(pool: str, old_resets_at: float, new_resets_at: float) -> str:
-    return f'om-quota-reset:{pool}:{int(old_resets_at)}:{int(new_resets_at)}'
+    return f'ce-quota-reset:{pool}:{int(old_resets_at)}:{int(new_resets_at)}'
 
 
 def _is_auto_agy_episode(tracked, pool: str) -> bool:

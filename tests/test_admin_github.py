@@ -48,7 +48,7 @@ def positive(cap_id):
 
 
 def marked(text, op=OP):
-    return text + '\n\n<!-- om-op:' + op + ' -->'
+    return text + '\n\n<!-- ce-op:' + op + ' -->'
 
 
 def an_issue(number=63, title='Test', body=None, login='j3w1', created='2026-10-03T12:05:00Z', **extra):
@@ -206,7 +206,7 @@ class RepositoryLabelDeletionTests(unittest.TestCase):
             dict(self.step, label_archive=self.proof), token=self.token, open_=github), 'succeeded')
 
     def test_protected_names_refuse_in_planner_and_executor(self):
-        for name in ('ready', 'READY', 'on-hold:owner', 'priority:future', 'ReLeAsE:future'):
+        for name in ('ready', 'READY', 'on-hold:j3w1', 'priority:future', 'ReLeAsE:future'):
             with self.subTest(name=name):
                 args = dict(self.args, names=[self.name, name])
                 github = GitHub()
@@ -551,7 +551,7 @@ class IssueTests(Case):
         github = GitHub(world('github.issue.create'))
         out = run('github.issue.create', positive('github.issue.create'), github)
         self.assertEqual(github.calls(), [('GET', '/user'), ('GET', ISSUES), ('GET', R), ('POST', R + '/issues')])
-        self.assertEqual(github.writes()[0]['body'], {'title': 'Test', 'body': 'Body.\n\n<!-- om-op:' + OP + ' -->'})
+        self.assertEqual(github.writes()[0]['body'], {'title': 'Test', 'body': 'Body.\n\n<!-- ce-op:' + OP + ' -->'})
         self.assertEqual((out['native']['created'], out['data']['number']), (True, 63))
         self.assertClean(out, github)
 
@@ -575,7 +575,7 @@ class IssueTests(Case):
         self.assertTrue(out['native']['created'])
 
     def test_text_that_already_holds_a_marker_is_refused_before_any_request(self):
-        args = dict(positive('github.issue.create'), body='Copied.\n<!-- om-op:op-aaaaaaaaaaaa -->')
+        args = dict(positive('github.issue.create'), body='Copied.\n<!-- ce-op:op-aaaaaaaaaaaa -->')
         github = GitHub(world('github.issue.create'))
         self.refused('marker_in_body', 'github.issue.create', args, github)
         self.assertEqual(github.seen, [])

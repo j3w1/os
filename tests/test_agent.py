@@ -281,7 +281,7 @@ class AdminAuditLogTests(unittest.TestCase):
         entry, err = self.audit(repo='demo')
         self.assertEqual(self.profile.read_text(), 'export PATH\n')
         self.assertIn(why, entry['log_refused'])
-        self.assertEqual(json.loads(err)['om_admin_session_record'], entry)
+        self.assertEqual(json.loads(err)['ce_admin_session_record'], entry)
         return entry
 
     def test_a_link_to_the_owners_profile_is_never_followed(self):

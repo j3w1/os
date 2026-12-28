@@ -272,7 +272,7 @@ class ModelChipAndPoolTests(unittest.TestCase):
             self.assertEqual(holds['expired_paused'], {'agy-claude'})
             self.assertEqual(holds['paused_meta']['agy-gemini'], {
                 'agent': 'agy-gemini',
-                'owner': 'om-quota',
+                'owner': 'ce-quota',
                 'reason': 'agy 5-hour window empty',
                 'until': active_until,
                 'ttl': 1800,
@@ -301,7 +301,7 @@ class ModelChipAndPoolTests(unittest.TestCase):
                 'state': 'paused',
                 'scope': 'pool',
                 'target': 'agy-gemini',
-                'owner': 'om-quota',
+                'owner': 'ce-quota',
                 'reason': 'agy 5-hour window empty',
                 'until': active_until,
             }])

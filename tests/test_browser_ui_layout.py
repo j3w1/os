@@ -1739,7 +1739,7 @@ function gridPicture() {
 async function sockets(context, doc = () => ({ type: 'status', status, owner_has_control: false, waits: [] }), desktop = [],
   presence = () => ({}), observe = () => {}) {
   // These fixtures start at actual size as the device's remembered choice; the Fit default has its own check (#526).
-  await context.addCookies([{ name: '__Host-om-viewer-view', value: 'actual', url: ORIGIN + '/', secure: true, sameSite: 'Strict' }]);
+  await context.addCookies([{ name: '__Host-ce-viewer-view', value: 'actual', url: ORIGIN + '/', secure: true, sameSite: 'Strict' }]);
   await context.routeWebSocket(/.*/, ws => {
     observe(ws);
     if (ws.url().endsWith('/ws/events')) { ws.send(JSON.stringify(doc())); return; }
@@ -1858,7 +1858,7 @@ async function phoneFixes526(browser) {
   };
   await context.route('**/*', serve);
   await sockets(context, () => currentDoc, input);
-  await context.addCookies([{ name: '__Host-om-viewer-bar-pin', value: 'off', url: ORIGIN + '/', secure: true, sameSite: 'Strict' }]);
+  await context.addCookies([{ name: '__Host-ce-viewer-bar-pin', value: 'off', url: ORIGIN + '/', secure: true, sameSite: 'Strict' }]);
   try {
     const page = await context.newPage();
     page.on('pageerror', e => errors.push('pageerror: ' + e.message));

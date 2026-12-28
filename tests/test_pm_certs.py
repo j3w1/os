@@ -329,7 +329,7 @@ class Operations(Fixtures):
         self.assertEqual(out['state'], 'close')
         self.assertEqual(self.window.read_bytes(), pm.WINDOW_CLOSED)
         self.assertEqual(pm.WINDOW_CLOSED, b'{"SSLErrorOverrideAllowedForOrigins":[]}\n')
-        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['om-cert-window.json'],
+        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['ce-cert-window.json'],
                          'the broker writes no other file there')
         windows = [e for e in self.audit() if e['op'] == 'pm.cert_window' and e['outcome'] == 'ok'
                    and e['action'] in ('open', 'close')]
@@ -351,7 +351,7 @@ class Operations(Fixtures):
         self.call('controller', {'operation': 'pm.cert_window', 'state': 'reset'})
         permit = self.call('controller', {'operation': 'pm.cert_window', 'state': 'prepare',
                                           'host': LAN, 'sha256': LEAF})['permit']
-        with patch.object(pm, 'CERT_WINDOW', self.base / 'no-such-folder' / 'om-cert-window.json'):
+        with patch.object(pm, 'CERT_WINDOW', self.base / 'no-such-folder' / 'ce-cert-window.json'):
             for state in ('open', 'close'):
                 with self.subTest(state):
                     self.refused('controller', {'operation': 'pm.cert_window', 'host': LAN, 'sha256': LEAF,
@@ -464,12 +464,12 @@ class Window(StoreCase):
         self.assertEqual(steps[0], ('fsync',), 'the data is synced before the rename')
         self.assertEqual(steps[1], ('replace', True, 0o644, pm.window_text([LAN])))
         self.assertEqual(steps[2], ('fsync',), 'and the folder after it')
-        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['om-cert-window.json'],
+        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['ce-cert-window.json'],
                          'an interrupted write\'s temporary file is removed')
         with patch.object(pm.os, 'write', side_effect=OSError('disk full')), self.assertRaises(OSError):
             pm.write_window([])
         self.assertEqual(self.window.read_bytes(), pm.window_text([LAN]), 'a failed write leaves the previous one')
-        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['om-cert-window.json'])
+        self.assertEqual(sorted(p.name for p in self.window.parent.iterdir()), ['ce-cert-window.json'])
 
     def test_an_old_window_is_closed_by_the_next_broker_request_and_a_closed_one_costs_one_stat(self):
         pm.write_window([LAN])

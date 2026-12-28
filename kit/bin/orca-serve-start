@@ -11,7 +11,7 @@ for _ in $(seq 1 30); do
 done
 [[ ${TS:-} =~ ^100\. ]] || { echo 'No Tailscale IP; refusing localhost/public advertisement.' >&2; exit 1; }
 args=(serve --json --port 6768 --pairing-address "$TS")
-[[ ${OM_ORCA_MOBILE_PAIRING:-0} == 1 ]] && args+=(--mobile-pairing)
+[[ ${CE_ORCA_MOBILE_PAIRING:-0} == 1 ]] && args+=(--mobile-pairing)
 # One clipboard adapter, no tool copies or launcher bind. Native Orca launch prep
 # still invokes `command codex`; the adapter resolves the owner's current tool.
 export PATH="/usr/local/lib/om/orca-terminal:$PATH"

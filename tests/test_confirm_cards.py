@@ -672,7 +672,7 @@ class AdmissionTests(CardCase):
                 r['decision'], capability='owner.exec', args={'argv': ['true'], 'as': 'root'})),
             'new arguments under the old seal': lambda r: r.update(decision=dict(r['decision'], args={'consequence': 'x'})),
             'another decision type': lambda r: r['decision'].update(type='default'),
-            'an agent-written origin': lambda r: r.update(decision_origin='om-derived'),
+            'an agent-written origin': lambda r: r.update(decision_origin='ce-derived'),
             'an answer that was not a card tap': lambda r: r.update(answer_source={'kind': 'chat'}),
             'a typed answer': lambda r: r.update(answer_option=None),
             'another Telegram message': lambda r: r['answer_source'].update(message_id=1),
@@ -2923,14 +2923,14 @@ class DrainCardTests(CardCase):
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='pod-hold')
         row = self.shown(prop['card'])
         expected = ['--drain', 'codex', '--drain', 'claude', '--drain', 'antigravity',
-                    '--owner', 'om-drained', '--reason', 'DRAINED card ' + row['id'] + ' out', '--ttl', '3600']
+                    '--owner', 'ce-dev-drained', '--reason', 'DRAINED card ' + row['id'] + ' out', '--ttl', '3600']
         self.assertIn(expected, self.pod_commands)
         self.pod_paused['codex'] = {'reason': 'an independent owner pause'}
         self.pod_drained.pop('codex')
         declined = self.tap(row, option=1)
         with patch('om_admin_fam_pod.send_to_run', return_value={'state': 'unknown'}):
             self.deliver(declined['id'])
-        self.assertIn(['--unpause', 'claude', '--unpause', 'antigravity', '--owner', 'om-drained'],
+        self.assertIn(['--unpause', 'claude', '--unpause', 'antigravity', '--owner', 'ce-dev-drained'],
                       self.pod_commands)
         self.assertIn('codex', self.pod_paused)
         self.admin._gate(caps.get('dev.roles.start'))
@@ -2940,7 +2940,7 @@ class DrainCardTests(CardCase):
         import om_orca_maintenance as om
         from om_orca_window import utc
 
-        hold = {'owner': 'om-quota', 'reason': 'quota pause', 'ttl': 600, 'until': utc(self.now + 600)}
+        hold = {'owner': 'ce-quota', 'reason': 'quota pause', 'ttl': 600, 'until': utc(self.now + 600)}
         self.pod_paused['claude'] = dict(hold)
         prop = self.propose('dev.orca.maintain', {'action': 'restart', 'drain': True}, client_ref='pod-conflict')
         row = self.shown(prop['card'])
@@ -4948,7 +4948,7 @@ class ReplaceCardTests(CardCase):
         entries = [{**entry, 'path': '/' + str(i) + '/'} for i in range(5)]
         plan['entries'] = entries
         binding = {k: plan[k] for k in ('diff_sha256', 'entries', 'live_effects', 'installed_commit')}
-        binding['document'] = {'filename': 'om-replace-' + plan['diff_sha256'][7:19] + '.diff',
+        binding['document'] = {'filename': 'ce-replace-' + plan['diff_sha256'][7:19] + '.diff',
                                'sha256': plan['diff_sha256'][7:], 'size': len(plan['diff_bytes']),
                                'message_id': 1, 'file_unique_id': 'fixture', 'file_size': len(plan['diff_bytes'])}
         value = {'type': 'confirm', 'capability': 'dev.config.replace', 'args': {},

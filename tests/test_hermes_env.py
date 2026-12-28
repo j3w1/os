@@ -444,8 +444,8 @@ class GoldenTests(unittest.TestCase):
              'ProtectKernelTunables=yes', 'ProtectKernelModules=yes', 'ProtectControlGroups=yes', 'RestrictNamespaces=~cgroup',
              'LockPersonality=yes', 'InaccessiblePaths=-/run/user -/run/dbus -/root', 'UMask=0077',
              'BindPaths=/home/om-hermes', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
-             'BindReadOnlyPaths=-/usr/local/lib/om/templates/hermes-seed/skills/om-operator:'
-             '/home/om-hermes/.hermes/skills/om-operator']
+             'BindReadOnlyPaths=-/usr/local/lib/om/templates/hermes-seed/skills/ce-operator:'
+             '/home/om-hermes/.hermes/skills/ce-operator']
     ENVIRONMENT = {'HOME': '/home/om-hermes', 'HERMES_HOME': '/home/om-hermes/.hermes', 'HERMES_MANAGED_DIR': '/etc/hermes',
                    'PYTHONNOUSERSITE': '1', 'USER': 'om-hermes', 'LOGNAME': 'om-hermes', 'HERMES_SUPERVISED_CHILD': '1',
                    'HERMES_DISABLE_LAZY_INSTALLS': '1', 'MESSAGING_CWD': '/home/om-hermes/workspace',

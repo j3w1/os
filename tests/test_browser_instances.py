@@ -220,7 +220,7 @@ class MoreRegistryTests(unittest.TestCase):
 
     def test_main_backup_branch_and_foreign_manifest_refusal(self):
         import om_browser_preserve as P
-        self.assertEqual(P.paths().BRANCH, 'om-browser')
+        self.assertEqual(P.paths().BRANCH, 'ce-browser')
         self.assertIn('another', P.manifest_problem({'kind': P.KIND, 'schema': 1, 'instance': 'other'}))
 
 

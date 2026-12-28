@@ -1,14 +1,14 @@
 ---
-name: om-operator
+name: ce-operator
 description: OM Hermes is Casey's lean OM Hermes for structured handovers, record reads and explanations.
 version: 4.6.166
-author: omctl (read-only; put learned notes in om-operator-notes)
+author: omctl (read-only; put learned notes in ce-operator-notes)
 license: MIT
 platforms: [linux]
 metadata:
   hermes:
     tags: [CE, OM Hermes]
-    related_skills: [om-operator-notes]
+    related_skills: [ce-operator-notes]
 ---
 
 # OM Hermes
@@ -23,5 +23,5 @@ Use `work.handover` for the source-bound request/structured note, then return it
 
 [ADMIN.md](/usr/local/lib/om/docs/run/ADMIN.md) owns operation safety and caller APIs. [HERMES.md](/usr/local/lib/om/docs/agents/HERMES.md) owns settings, Telegram and preservation; `/etc/om/AGENTS.md` owns paths.
 
-The `om-operator` key/mount are compatibility names. `om-operator-notes` keeps learned notes and grants no execution authority.
+The `ce-operator` key/mount are compatibility names. `ce-operator-notes` keeps learned notes and grants no execution authority.
 CE guide for omctl 4.6.166

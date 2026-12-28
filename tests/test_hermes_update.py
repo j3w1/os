@@ -620,11 +620,11 @@ class JoinedPristineProofTests(unittest.TestCase):
             vector = result['pristine_predicates']
             self.assertEqual(vector['reason'], 'pass')
             self.assertEqual(vector['record'], 'current')
-            for key in ('unit_active', 'release_match', 'pid_match', 'start_match', 'om_delivery_absent',
+            for key in ('unit_active', 'release_match', 'pid_match', 'start_match', 'ce_delivery_absent',
                         'code_sha_present', 'code_sha_match', 'busy_known'):
                 self.assertIs(vector[key], True, key)
-            self.assertFalse(vector['om_delivery_present'])
-            self.assertNotIn('om_delivery_binds_record', vector)
+            self.assertFalse(vector['ce_delivery_present'])
+            self.assertNotIn('ce_delivery_binds_record', vector)
             text = json.dumps(vector)
             for value in (str(new), PIN['commit'], str(os.getpid()), 'synthetic'):
                 self.assertNotIn(value, text)
@@ -667,8 +667,8 @@ class JoinedPristineProofTests(unittest.TestCase):
                     PRISTINE_RUNNING(new)
                 vector = caught.exception.predicates
                 self.assertEqual(vector['reason'], 'om_extension_present')
-                self.assertEqual((vector['om_delivery_present'], vector['om_delivery_absent'],
-                                  vector['om_delivery_binds_record'], vector['spool_files']), (True, False, binds, 1))
+                self.assertEqual((vector['ce_delivery_present'], vector['ce_delivery_absent'],
+                                  vector['ce_delivery_binds_record'], vector['spool_files']), (True, False, binds, 1))
 
     def test_retiring_the_old_extension_cannot_prove_a_native_write_from_the_new_pid(self):
         with GatewayRecordMachine() as m, self.native(m) as (new, path):
@@ -1033,7 +1033,7 @@ class BuildTests(unittest.TestCase):
                 patch.object(upd, 'validate') as validate:
             release = upd.build(PIN)
             build = next(c for c in m.calls if c[0] == 'systemd-run')
-            self.assertNotIn('om_patch', upd.pristine(release))
+            self.assertNotIn('ce_patch', upd.pristine(release))
         self.assertIn('--uid=om-hermes', build)
         self.assertIn('--property=ProtectHome=tmpfs', build)
         self.assertIn('--property=NoNewPrivileges=yes', build)
@@ -1048,16 +1048,16 @@ class BuildTests(unittest.TestCase):
             r = m.release(PIN)
             self.assertEqual(upd.pristine(r)['build'], hp.BUILD)
             doc = upd.marker(r)
-            (r / hp.MARKER).write_text(json.dumps(dict(doc, om_patch=None)))
+            (r / hp.MARKER).write_text(json.dumps(dict(doc, ce_patch=None)))
             with self.assertRaisesRegex(ValueError, 'not a pristine build'):
                 upd.pristine(r)
             (r / hp.MARKER).write_text(json.dumps(doc))
             (r / 'src').mkdir()
-            (r / 'src/.om-patches.json').write_text('{}')
+            (r / 'src/.ce-patches.json').write_text('{}')
             with self.assertRaisesRegex(ValueError, 'not a pristine build'):
                 upd.pristine(r)
-            (r / 'src/.om-patches.json').unlink()
-            (r / 'src/.om-patches.json').symlink_to(r / 'absent')
+            (r / 'src/.ce-patches.json').unlink()
+            (r / 'src/.ce-patches.json').symlink_to(r / 'absent')
             with self.assertRaisesRegex(ValueError, 'not a pristine build'):
                 upd.pristine(r)
             old = m.release(PIN, build=hp.BUILD - 1)
@@ -1068,7 +1068,7 @@ class BuildTests(unittest.TestCase):
     def test_a_patch_marker_at_the_release_root_is_also_refused(self):
         with Machine() as m:
             r = m.release(PIN)
-            (r / '.om-patches.json').write_text('{}')
+            (r / '.ce-patches.json').write_text('{}')
             with self.assertRaisesRegex(ValueError, 'not a pristine build'):
                 upd.pristine(r)
 

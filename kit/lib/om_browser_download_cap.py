@@ -6,7 +6,7 @@ at `/home/j3w1/Downloads/om-browser`. Profiles and logins remain unchanged.
 The backing image lives in a root-owned directory on `/home` (`/home/.om-browser-downloads/downloads.img`),
 preallocated to exactly 2,000,000,000 bytes (`nodev,nosuid,noexec`, no fallback to uncapped `/home`).
 The 2,000,000,000-byte size is aggregate staging capacity: ext4 metadata, existing downloads, staged
-uploads (`.om-uploads`) and extension staging copies all consume headroom inside the same filesystem.
+uploads (`.ce-uploads`) and extension staging copies all consume headroom inside the same filesystem.
 """
 from __future__ import annotations
 

@@ -133,7 +133,7 @@ def npm_tree_problem() -> str | None:
         tree = tree.resolve(strict=True)
     except OSError:
         return 'there is no current npm tool tree'
-    if not (tree / '.om-complete').is_file():
+    if not (tree / '.ce-complete').is_file():
         return 'its installation never completed'
     try:
         manifest, lock = (tree / 'package.json').read_text(), (tree / 'package-lock.json').read_text()
@@ -456,7 +456,7 @@ def resolved_for(resolved, scope) -> bool:
 
 
 NPM_ROOT = HOME / '.npm-global'
-NPM_TREES = NPM_ROOT / 'om-tools'
+NPM_TREES = NPM_ROOT / 'ce-tools'
 NPM_TOOLS = pathlib.Path('templates/npm-tools')
 
 
@@ -765,7 +765,7 @@ def install_npm_locked(manifest, lock) -> pathlib.Path:
     ident = hashlib.sha256((manifest + lock).encode()).hexdigest()[:16]
     tree = NPM_TREES / ident
     _owned_dir(NPM_TREES)
-    if not (tree / '.om-complete').is_file():
+    if not (tree / '.ce-complete').is_file():
         stage = NPM_TREES / ('.stage-' + ident)
         shutil.rmtree(stage, ignore_errors=True)
         shutil.rmtree(tree, ignore_errors=True)
@@ -779,8 +779,8 @@ def install_npm_locked(manifest, lock) -> pathlib.Path:
             got = json.loads((stage / 'node_modules' / package / 'package.json').read_text()).get('version')
             if got != version:
                 raise ValueError(package + ' installed ' + str(got) + ', not the locked ' + version + '.')
-        (stage / '.om-complete').write_text(ident + '\n')
-        os.chown(stage / '.om-complete', *uidgid())
+        (stage / '.ce-complete').write_text(ident + '\n')
+        os.chown(stage / '.ce-complete', *uidgid())
         os.rename(stage, tree)
     _owned_dir(NPM_ROOT / 'bin')
     for name, target in _npm_bins(tree, packages).items():
@@ -803,7 +803,7 @@ def install_npm_locked(manifest, lock) -> pathlib.Path:
 #: In the kit: the engine's package.json and package-lock.json (the controller's Node engine).
 ENGINE = pathlib.Path('browser/engine')
 #: Owner-owned and outside every worker-writable path, like the npm tools: one folder per lock, `current`.
-ENGINE_TREES = NPM_ROOT / 'om-browser-engine'
+ENGINE_TREES = NPM_ROOT / 'ce-browser-engine'
 
 
 def browser_engine_inputs(kit) -> tuple | None:
@@ -855,7 +855,7 @@ def browser_engine_state(kit) -> dict:
         return {'state': 'absent', 'detail': 'this release ships no browser engine'}
     ident = engine_ident(*inputs)
     current = ENGINE_TREES / 'current'
-    if (ENGINE_TREES / ident / '.om-complete').is_file() and current.is_symlink() and os.readlink(current) == ident:
+    if (ENGINE_TREES / ident / '.ce-complete').is_file() and current.is_symlink() and os.readlink(current) == ident:
         return {'state': 'current', 'ident': ident}
     return {'state': 'install', 'ident': ident}
 
@@ -876,7 +876,7 @@ def install_browser_engine(kit) -> dict:
         deps = checked_engine_lock(manifest, lock)
         tree = ENGINE_TREES / ident
         _owned_dir(ENGINE_TREES)
-        if not (tree / '.om-complete').is_file():
+        if not (tree / '.ce-complete').is_file():
             stage = ENGINE_TREES / ('.stage-' + ident)
             shutil.rmtree(stage, ignore_errors=True)
             shutil.rmtree(tree, ignore_errors=True)
@@ -894,8 +894,8 @@ def install_browser_engine(kit) -> dict:
                 if got != version:
                     raise ValueError('The browser engine installed ' + package + ' ' + str(got) + ', not the locked '
                                      + version + '; its previous dependencies stay current.')
-            (stage / '.om-complete').write_text(ident + '\n')
-            os.chown(stage / '.om-complete', *uidgid())
+            (stage / '.ce-complete').write_text(ident + '\n')
+            os.chown(stage / '.ce-complete', *uidgid())
             os.rename(stage, tree)
         current = ENGINE_TREES / 'current'
         previous = os.readlink(current) if current.is_symlink() else None

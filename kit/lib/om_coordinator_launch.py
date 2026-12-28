@@ -215,8 +215,8 @@ COORDINATOR_RECEIPT_TIMEOUT = 10.0
 COORDINATOR_RECEIPT_POLL_SECONDS = 0.25
 COORDINATOR_RECEIPT_MAX_POLLS = 40
 COORDINATOR_RECEIPT_CALL_TIMEOUT = 5.0
-COORDINATOR_AGY_AGENT_PREFIX = 'om-coordinator-'
-COORDINATOR_AGY_AGENT_RE = re.compile(r'om-coordinator-[0-9a-f]{16}\Z')
+COORDINATOR_AGY_AGENT_PREFIX = 'ce-coordinator-'
+COORDINATOR_AGY_AGENT_RE = re.compile(r'ce-coordinator-[0-9a-f]{16}\Z')
 COORDINATOR_AGY_ALLOWED_TOOLS = ('read_file', 'write_file', 'edit_file', 'run_command', 'manage_task')
 COORDINATOR_AGY_DENY_RULES = ('mcp(*)', 'read_url(*)', 'execute_url(*)')
 COORDINATOR_AGY_CUSTOMIZATION_DIRS = ('.agents', '.agent', '_agents', '_agent')
@@ -2231,7 +2231,7 @@ def ensure_analyst_run(native, binding, topic, *, expected=None):
 
     retry_request = str(uuid.uuid5(
         uuid.NAMESPACE_URL,
-        f"om-analyst-run:{handle}:{binding['incarnationId']}:{binding['worktreePath']}:{topic}",
+        f"ce-analyst-run:{handle}:{binding['incarnationId']}:{binding['worktreePath']}:{topic}",
     ))
     create_argv = (
         'orchestration', 'run-create',
@@ -2286,7 +2286,7 @@ def analyst_objective_id(worktree, binding, run_id, *, task=None, workspace_id=N
         _, task = direct_worktree(worktree)
     ws_part = workspace_id if workspace_id is not None else str(worktree)
     digest = hashlib.sha256(
-        f"om-analyst-objective:{binding['handle']}:{binding['incarnationId']}:{run_id}:{ws_part}".encode()
+        f"ce-analyst-objective:{binding['handle']}:{binding['incarnationId']}:{run_id}:{ws_part}".encode()
     ).hexdigest()[:10]
     slug = re.sub(r'[^a-z0-9-]+', '-', task.lower()).strip('-')[:24] or 'seat'
     return f'analyst-{slug}-{digest}'
@@ -7448,7 +7448,7 @@ def _existing_designer_assignments(worktree, objective_row, fp, pod_runner):
 
 def _confirm_designer_retention(native, designer_handle, *, task_id, dispatch_id, started_note):
     """Send explicit readiness/retention confirmation through the exact own active dispatch."""
-    confirm_retry = str(uuid.uuid5(uuid.NAMESPACE_URL, f'om-designer-confirm:{dispatch_id}:{task_id}'))
+    confirm_retry = str(uuid.uuid5(uuid.NAMESPACE_URL, f'ce-designer-confirm:{dispatch_id}:{task_id}'))
     body = (
         f'Retention confirmed for Designer seat (dispatch={dispatch_id}, task={task_id}). '
         'Proceed with design work; send status/reply updates and reserve worker_done only for '
@@ -7562,7 +7562,7 @@ def _worker_show_proves_stopped(reply, dispatch_id):
 def _stop_and_discard_mismatched_designer(native, pod_runner, worktree, *, bound_objective,
                                           assignment_id, dispatch_id):
     """Stop + settle a verified route-mismatched Designer worker, reconciling timeouts and transient errors."""
-    stop_retry = str(uuid.uuid5(uuid.NAMESPACE_URL, f'om-designer-mismatch-stop:{dispatch_id}'))
+    stop_retry = str(uuid.uuid5(uuid.NAMESPACE_URL, f'ce-designer-mismatch-stop:{dispatch_id}'))
     stopped = False
     try:
         _local_call(
@@ -8031,7 +8031,7 @@ def dispatch_designer(worktree, title, *, spec=None, spec_file=None, profile=DES
             native=native,
         )
         # Never spawn a second Pod dispatch after this point; prove active durable keep-open on the exact Dispatch.
-        keep_retry = str(uuid.uuid5(uuid.NAMESPACE_URL, f'om-designer-keep-open:{dispatch_id}'))
+        keep_retry = str(uuid.uuid5(uuid.NAMESPACE_URL, f'ce-designer-keep-open:{dispatch_id}'))
         keep_reply = None
         keep_lost = False
         try:

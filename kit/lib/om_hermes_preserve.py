@@ -1127,7 +1127,7 @@ def restore_main(revision, do_apply) -> int:
 #: How long a transport key may wait for its export; an older one is destroyed, never used.
 TRANSPORT_TTL = 24 * 3600
 EXPORT = 'EXPORT.json'
-EXPORT_KIND = 'om-hermes-restore-export'
+EXPORT_KIND = 'ce-hermes-restore-export'
 COMPONENT_FILE = re.compile(r'payload/[A-Za-z0-9._-]+\.tar\.zst\.age\Z')
 
 

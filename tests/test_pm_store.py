@@ -157,7 +157,7 @@ class StoreCase(unittest.TestCase):
         self.enterContext(patch.object(pm, 'relay_control', side_effect=self.fake_relay))
         # The certificate policy window (R12 c) in a folder of its own, never /etc.
         (self.base / 'browser-policies').mkdir()
-        self.window = self.base / 'browser-policies' / 'om-cert-window.json'
+        self.window = self.base / 'browser-policies' / 'ce-cert-window.json'
         self.enterContext(patch.object(pm, 'CERT_WINDOW', self.window))
 
     def store(self):
@@ -265,7 +265,7 @@ class Document(StoreCase):
         self.assertEqual(set(document), {'format', 'schema_version', 'store_id', 'generation', 'written_at',
                                          'body_sha256', 'body'})
         self.assertEqual((document['format'], document['schema_version'], document['generation']),
-                         ('om-password-manager-store', 1, 1))
+                         ('ce-password-manager-store', 1, 1))
         self.assertEqual(document['body'], pms.empty_body())
         self.assertTrue(st.initialized())
 
@@ -309,7 +309,7 @@ class Document(StoreCase):
                 self.assertEqual([p.name for p in (self.base / 'pm').iterdir() if p.name.endswith('.tmp')], [])
         # A crash that left a torn temporary file behind: readers never see it, and the next write removes it.
         torn = self.base / 'pm' / ('.store.' + uuid.uuid4().hex + '.tmp')
-        torn.write_bytes(b'{"format": "om-password-manager-store", "bo')
+        torn.write_bytes(b'{"format": "ce-password-manager-store", "bo')
         os.chmod(torn, 0o600)
         self.assertEqual(self.store().load()['generation'], self.generation())
         with self.store().writing() as tx:
@@ -481,7 +481,7 @@ class Document(StoreCase):
         self.assertEqual(self.call('owner', {'operation': 'pm.status'})['backup'],
                          {'generation': 2, 'backed_up_generation': None, 'pending_changes': None})
         (self.base / 'pm' / 'backup.json').write_text(json.dumps({'schema_version': 1, 'store_id': store_id,
-                                                                  'repo': 'j3w1/test-state', 'branch': 'om-password-manager',
+                                                                  'repo': 'j3w1/test-state', 'branch': 'ce-password-manager',
                                                                   'generation': 2, 'at': '2026-10-16T00:00:00Z',
                                                                   'commit': None, 'sha256': None}))
         self.assertEqual(self.call('owner', {'operation': 'pm.status'})['backup'],
@@ -1070,7 +1070,7 @@ class Values(Fixtures):
             with self.subTest(bad=repr(bad)[:20]):
                 self.refused('owner', {'operation': 'pm.write', 'alias': PROD, 'action': 'add_entry',
                                        'account': EXAMPLE, 'value_b64': bad}, 'refused')
-        exact = [' leading', 'trailing ', '\ttab', 'crlf\r\n', '${REF}', 'om-enc:b64:aGk=', '‮RTL', 'x' * 4096]
+        exact = [' leading', 'trailing ', '\ttab', 'crlf\r\n', '${REF}', 'ce-enc:b64:aGk=', '‮RTL', 'x' * 4096]
         for value in exact:
             with self.subTest(value=repr(value[:12])):
                 result = self.write('owner', 'add_entry', value_b64=api.to_b64(value))
@@ -3132,7 +3132,7 @@ class Adoption(StoreCase):
                                                       'name': 'GITHUB_USER1_PASSWORD'})['value'], PW1)
 
     def test_values_the_vault_trims_or_expands_are_adopted_exactly(self):
-        values = [' leading', 'trailing ', '\ttab\n', '${REF}', 'om-enc:literal', 'emoji \U0001F600', 'x' * 4096]
+        values = [' leading', 'trailing ', '\ttab\n', '${REF}', 'ce-enc:literal', 'emoji \U0001F600', 'x' * 4096]
         ids = {}
         for n, value in enumerate(values):
             record = self.server.account(('web', 'exact', 'u' + str(n)), password=value)
@@ -3287,7 +3287,7 @@ class Adoption(StoreCase):
         self.server.put('prod', '/web/broken/one', 'ACCOUNT', '{"schema_version": 1}')
         self.server.mkdir('prod', '/web/empty/two')
         self.server.account(('web', 'badvalue', 'user1'))
-        self.server.put('prod', '/web/badvalue/user1', 'PASSWORD', 'om-enc:b64:!!sntl-pw1')
+        self.server.put('prod', '/web/badvalue/user1', 'PASSWORD', 'ce-enc:b64:!!sntl-pw1')
         self.server.account(('web', 'public', 'user1'), origins=['https://public.example.test', 'https://01.2.3.4'])
         taken = self.server.account(('web', 'taken', 'user1'), password=PW2)
         local = new_account('/web/taken/user1/', passwords=(PW3,))

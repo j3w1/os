@@ -833,7 +833,7 @@ class ResumeStoppedTests(unittest.TestCase):
                 self.assertEqual(res['code'], 'waits_unmet')
 
     def test_holds_block_restart_and_refuse_execution(self):
-        # 1) GitHub on-hold:owner label
+        # 1) GitHub on-hold:j3w1 label
         self._write_objective_log('issue-810', issue_num=810)
         row = _make_row('issue-810', run='run_810')
         env = self._build_env(
@@ -841,7 +841,7 @@ class ResumeStoppedTests(unittest.TestCase):
             waits=[],
             orca_runs={'run_810': {'id': 'run_810', 'coordinator_handle': None}},
             orca_terminals={row['worktree']: []},
-            issues={810: {'state': 'OPEN', 'labels': [{'name': 'on-hold:owner'}]}},
+            issues={810: {'state': 'OPEN', 'labels': [{'name': 'on-hold:j3w1'}]}},
             verify_lead=lambda project: 'run_dclead',
         )
         code, dry = rs.run_dry_run(env=env)
@@ -1222,7 +1222,7 @@ class ResumeStoppedTests(unittest.TestCase):
             issues={
                 916: {'state': 'OPEN', 'labels': []},
                 919: {'state': 'OPEN', 'labels': []},
-                663: {'state': 'OPEN', 'labels': [{'name': 'on-hold:owner'}]},
+                663: {'state': 'OPEN', 'labels': [{'name': 'on-hold:j3w1'}]},
             },
             verify_lead=lambda project: 'run_dclead',
             resume_coordinator=fake_resumer,
@@ -1234,7 +1234,7 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertTrue(res1['ok'])
         by_obj1 = {r['objective']: r for r in res1['results']}
         self.assertEqual(by_obj1['issue-663']['outcome'], 'held')
-        self.assertEqual(by_obj1['issue-663']['reason'], 'on-hold:owner')
+        self.assertEqual(by_obj1['issue-663']['reason'], 'on-hold:j3w1')
         self.assertEqual(by_obj1['issue-916']['outcome'], 'reused')
         self.assertEqual(by_obj1['issue-916']['reason'], 'restored_pane_adopted')
         self.assertEqual(by_obj1['issue-919']['outcome'], 'launched')
@@ -1244,7 +1244,7 @@ class ResumeStoppedTests(unittest.TestCase):
         text1 = rs.render_resume_all_text(res1)
         lines1 = text1.splitlines()
         self.assertEqual(len(lines1), 4)  # header + 1 line per objective
-        self.assertIn('issue-663: held (on-hold:owner)', text1)
+        self.assertIn('issue-663: held (on-hold:j3w1)', text1)
         self.assertIn('issue-916: reused (restored_pane_adopted; antigravity/gemini-4-neon/medium; term_7614691e)', text1)
         self.assertIn('issue-919: launched (fresh_resume; antigravity/gemini-4-neon/medium; term_new919)', text1)
 
@@ -2977,7 +2977,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             # 1b) Source issue labeled wait:* / on-hold:* or with malformed labels fails closed before prompt_attempted.
             digest = sr.watch_receipt_digest(receipt)
             for case_name, labels_payload in (
-                ('on-hold:owner', [{'name': 'on-hold:owner'}]),
+                ('on-hold:j3w1', [{'name': 'on-hold:j3w1'}]),
                 ('wait:event', [{'name': 'wait:event'}]),
                 ('malformed-entry', [{}]),
                 ('tier-conflict', [{'name': 'deep'}]),

@@ -283,8 +283,8 @@ function Get-ServerFirewall($Spec,[string]$Sshd) {
     }
     $Managed=@();$PeerBlock=@();$Disable=@();$Conflicts=@();$CoveredAllows=@()
     foreach ($Rule in @(Get-NetFirewallRule -PolicyStore ActiveStore)) {
-        if ($Rule.Name -eq 'OM-Workstation-SSH') {$Managed+=,$Rule;continue}
-        if ($Rule.Name -eq 'OM-Workstation-SSH-Other-Sources') {$PeerBlock+=,$Rule;continue}
+        if ($Rule.Name -eq 'CE-Workstation-SSH') {$Managed+=,$Rule;continue}
+        if ($Rule.Name -eq 'CE-Workstation-SSH-Other-Sources') {$PeerBlock+=,$Rule;continue}
         if ($Rule.Enabled -ne 'True' -or $Rule.Direction -ne 'Inbound' -or $Rule.Action -ne 'Allow') {continue}
         $Port=$Rule | Get-NetFirewallPortFilter
         if ($Port.Protocol -notin @('TCP','6','Any','256')) {continue}
@@ -492,7 +492,7 @@ function Invoke-WorkstationSSHServer($Spec,[bool]$Apply) {
         if (-not $Firewall.PeerBlock.Count) {
             # Protect the exclusive SSH port before installing/restarting its new policy.
             $NewPeerBlock=$true
-            New-NetFirewallRule -Name 'OM-Workstation-SSH-Other-Sources' -DisplayName "CE $($Spec.WorkstationName) SSH other sources" -Direction Inbound -Enabled True -Profile Any -Action Block -EdgeTraversalPolicy Block -Protocol TCP -DynamicTarget Any -LocalPort 22 -RemotePort Any -LocalAddress $Spec.VerifiedTailnetIp -RemoteAddress (Get-ServerOtherSources $Spec.VerifiedSourceTailnetIp) -Program Any -Service Any | Out-Null
+            New-NetFirewallRule -Name 'CE-Workstation-SSH-Other-Sources' -DisplayName "CE $($Spec.WorkstationName) SSH other sources" -Direction Inbound -Enabled True -Profile Any -Action Block -EdgeTraversalPolicy Block -Protocol TCP -DynamicTarget Any -LocalPort 22 -RemotePort Any -LocalAddress $Spec.VerifiedTailnetIp -RemoteAddress (Get-ServerOtherSources $Spec.VerifiedSourceTailnetIp) -Program Any -Service Any | Out-Null
         }
         [IO.File]::Replace($Candidate,$Spec.SshdConfigPath,[NullString]::Value)
         if ($HadKeys) {[IO.File]::Replace($KeyCandidate,$Spec.AuthorizedKeysPath,[NullString]::Value)} else {[IO.File]::Move($KeyCandidate,$Spec.AuthorizedKeysPath)}
@@ -501,7 +501,7 @@ function Invoke-WorkstationSSHServer($Spec,[bool]$Apply) {
         if (-not $Firewall.Managed.Count) {
             # Record intent before the create so a partially applied failure is also removed.
             $NewRule=$true
-            New-NetFirewallRule -Name 'OM-Workstation-SSH' -DisplayName "CE $($Spec.WorkstationName) sshd (tailnet only)" -Direction Inbound -Enabled True -Profile Any -Action Allow -EdgeTraversalPolicy Block -Protocol TCP -DynamicTarget Any -LocalPort 22 -RemotePort Any -LocalAddress $Spec.VerifiedTailnetIp -RemoteAddress $Spec.VerifiedSourceTailnetIp -Program $Sshd -Service sshd | Out-Null
+            New-NetFirewallRule -Name 'CE-Workstation-SSH' -DisplayName "CE $($Spec.WorkstationName) sshd (tailnet only)" -Direction Inbound -Enabled True -Profile Any -Action Allow -EdgeTraversalPolicy Block -Protocol TCP -DynamicTarget Any -LocalPort 22 -RemotePort Any -LocalAddress $Spec.VerifiedTailnetIp -RemoteAddress $Spec.VerifiedSourceTailnetIp -Program $Sshd -Service sshd | Out-Null
         }
         Invoke-ServerNative $Sc @('config','sshd','depend=',($DesiredDependencies -join '/'),'start=','delayed-auto') | Out-Null
         Set-ServerRecovery $DesiredRecovery
@@ -528,8 +528,8 @@ function Invoke-WorkstationSSHServer($Spec,[bool]$Apply) {
             foreach ($Restore in @(
                 {Assert-ServerPath $Spec.SshdConfigPath;[IO.File]::Copy((Join-Path $Transaction 'sshd_config.original'),$Spec.SshdConfigPath,$true);Set-Acl -LiteralPath $Spec.SshdConfigPath -AclObject $ConfigAcl},
                 {Assert-ServerPath $Spec.AuthorizedKeysPath -Missing;if ($HadKeys) {[IO.File]::Copy((Join-Path $Transaction 'authorized_keys.original'),$Spec.AuthorizedKeysPath,$true);Set-Acl -LiteralPath $Spec.AuthorizedKeysPath -AclObject $KeyAcl} elseif (Test-Path -LiteralPath $Spec.AuthorizedKeysPath) {Remove-Item -LiteralPath $Spec.AuthorizedKeysPath -Force}},
-                {if ($NewRule -and (Get-NetFirewallRule -Name 'OM-Workstation-SSH' -ErrorAction SilentlyContinue)) {Remove-NetFirewallRule -Name 'OM-Workstation-SSH'}},
-                {if ($NewPeerBlock -and (Get-NetFirewallRule -Name 'OM-Workstation-SSH-Other-Sources' -ErrorAction SilentlyContinue)) {Remove-NetFirewallRule -Name 'OM-Workstation-SSH-Other-Sources'}},
+                {if ($NewRule -and (Get-NetFirewallRule -Name 'CE-Workstation-SSH' -ErrorAction SilentlyContinue)) {Remove-NetFirewallRule -Name 'CE-Workstation-SSH'}},
+                {if ($NewPeerBlock -and (Get-NetFirewallRule -Name 'CE-Workstation-SSH-Other-Sources' -ErrorAction SilentlyContinue)) {Remove-NetFirewallRule -Name 'CE-Workstation-SSH-Other-Sources'}},
                 {foreach ($Rule in $Disabled) {Enable-NetFirewallRule -Name $Rule.Name | Out-Null}},
                 {Invoke-ServerNative $Sc @('config','sshd','depend=',$(if ($Dependencies.Count) {$Dependencies -join '/'} else {'/'}),'start=',$(switch ($Registry.Start) {2 {if ($Registry.DelayedAutoStart -eq 1) {'delayed-auto'} else {'auto'}} 3 {'demand'} 4 {'disabled'} default {throw 'Unrestorable sshd startup mode.'}})) | Out-Null},
                 {Set-ServerRecovery $Recovery}
@@ -547,8 +547,8 @@ function Invoke-WorkstationSSHServer($Spec,[bool]$Apply) {
                     $RestoredRegistry.Start -ne $Registry.Start -or ($Registry.Start -eq 2 -and [bool]$RestoredRegistry.DelayedAutoStart -ne [bool]$Registry.DelayedAutoStart) -or
                     -not (Test-ServerSameRecovery $Recovery (Get-ServerRecovery))) {throw 'Restored startup/recovery differs.'}
                 foreach ($Rule in $Disabled) {if ((Get-NetFirewallRule -Name $Rule.Name).Enabled -ne 'True') {throw 'Restored firewall rule is not enabled.'}}
-                if ($NewRule -and (Get-NetFirewallRule -Name 'OM-Workstation-SSH' -ErrorAction SilentlyContinue)) {throw 'New firewall rule remains.'}
-                if ($NewPeerBlock -and (Get-NetFirewallRule -Name 'OM-Workstation-SSH-Other-Sources' -ErrorAction SilentlyContinue)) {throw 'New source block remains.'}
+                if ($NewRule -and (Get-NetFirewallRule -Name 'CE-Workstation-SSH' -ErrorAction SilentlyContinue)) {throw 'New firewall rule remains.'}
+                if ($NewPeerBlock -and (Get-NetFirewallRule -Name 'CE-Workstation-SSH-Other-Sources' -ErrorAction SilentlyContinue)) {throw 'New source block remains.'}
                 if ($Service.State -eq 'Running') {(Get-Service sshd).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))}
                 if ((Get-CimInstance Win32_Service -Filter "Name='sshd'").State -ne $Service.State) {throw 'Restored service state differs.'}
             } catch {$RollbackErrors+=,"rollback verification: $_"}

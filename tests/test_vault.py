@@ -309,7 +309,7 @@ class VaultTests(VaultCase):
         self.factory.assert_not_called(); self.assertEqual(self.client.write_count, 0)
 
     def test_roundtrip_through_trimming_expanding_vault_and_legacy_fetch(self):
-        for value in (' P@ss-1\n', 'synthetic-${LITERAL}', 'om-enc:literal', 'synthetic-plain', 'synthetic-ñ\n'):
+        for value in (' P@ss-1\n', 'synthetic-${LITERAL}', 'ce-enc:literal', 'synthetic-plain', 'synthetic-ñ\n'):
             self.client.db.clear()
             self.call('create', target=TARGET, value_b64=api.to_b64(value))
             stored = self.client.db[(self.project, 'dev', '/', 'FIXTURE')]['secretValue']
@@ -321,7 +321,7 @@ class VaultTests(VaultCase):
         self.assertNotIn(VALUE, json.dumps(self.journal()))
 
     def test_malformed_stored_form_refused_before_replacing(self):
-        self.client.put(self.project, stored='om-enc:broken')
+        self.client.put(self.project, stored='ce-enc:broken')
         self.error('malformed', 'set', target=TARGET, value_b64=api.to_b64(OTHER))
         self.assertEqual(self.client.write_count, 0)
         client = s.Client(self.c['endpoint']); client.token = 'synthetic'

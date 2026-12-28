@@ -1315,7 +1315,7 @@ def main(argv=None):
         if a.action in ('pair','pair-complete'):
             om_hold.assert_no_hold('host.orca.' + a.action)
             runtime=pathlib.Path('/run/systemd/system/orca-serve.service.d/90-om-pairing.conf')
-            if a.action=='pair':atomic(runtime,'[Service]\nEnvironment=OM_ORCA_MOBILE_PAIRING=1\n')
+            if a.action=='pair':atomic(runtime,'[Service]\nEnvironment=CE_ORCA_MOBILE_PAIRING=1\n')
             else:runtime.unlink(missing_ok=True)
             run(['systemctl','daemon-reload'])
         window=lambda: om_orca_window.step(drained,'restart',om_orca_window.command_id(),'host.orca.'+a.action)

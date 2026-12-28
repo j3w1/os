@@ -235,8 +235,8 @@ class GeminiCoordinatorTests(desks.CoordinatorDesk):
         self.assertTrue(item['waiting'])
 
     def test_a_held_job_stays_away_also_when_its_tab_is_there(self):
-        self.asleep(waits=(('parked', 'later'),)).issues[1166]['labels'] = [{'name': 'on-hold:owner'}]
-        self.assertUntouched(self.back(), 'on-hold:owner')
+        self.asleep(waits=(('parked', 'later'),)).issues[1166]['labels'] = [{'name': 'on-hold:j3w1'}]
+        self.assertUntouched(self.back(), 'on-hold:j3w1')
 
 
 class GeminiStreamTests(unittest.TestCase):

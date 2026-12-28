@@ -941,7 +941,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 last = state['quota_handoff_last']
                 self.assertEqual(last['assessments']['agy-gemini']['stage'], 'healthy')
                 self.assertEqual(last['assessments']['agy-claude']['stage'], 'hard_handoff')
-                self.assertEqual(pod_calls, [('pause', 'agy-claude', 'om-quota', 'quota pause')])
+                self.assertEqual(pod_calls, [('pause', 'agy-claude', 'ce-quota', 'quota pause')])
                 self.assertEqual(list(pod_state['paused']), ['agy-claude'])
                 self.assertEqual(list(pod_state['drained']), [])
                 self.assertEqual(len(notices), 1)
@@ -993,7 +993,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 now[0] += 120.0
                 agy_state['gem'] = 0.0
                 monitor.sweep()
-                self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'om-quota', 'quota pause'))
+                self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'ce-quota', 'quota pause'))
                 self.assertEqual(set(pod_state['paused']), {'agy-claude', 'agy-gemini'})
                 self.assertEqual(list(pod_state['drained']), [])
                 self.assertEqual(len(notices), 2)
@@ -1002,7 +1002,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 now[0] += 120.0
                 agy_state['gem'] = 0.025
                 monitor.sweep()
-                self.assertEqual(pod_calls[-1], ('unpause', 'agy-gemini', 'om-quota', None))
+                self.assertEqual(pod_calls[-1], ('unpause', 'agy-gemini', 'ce-quota', None))
                 self.assertEqual(list(pod_state['paused']), ['agy-claude'])
 
             # The recorded reset alone clears the matching hold when the provider times out.
@@ -1014,7 +1014,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 last7 = monitor.load()['quota_handoff_last']
                 self.assertEqual(last7['assessments']['agy-claude']['stage'], 'unknown')
                 self.assertEqual(last7['assessments']['agy-gemini']['stage'], 'unknown')
-                self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'om-quota', None))
+                self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None))
                 self.assertTrue(last7['actions'][-1]['verified'])
                 self.assertEqual(pod_state['paused'], {})
                 self.assertEqual(monitor.load()['quota_handoff']['paused_providers'], {})
@@ -1110,7 +1110,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 recovered = dict(quota, stage='healthy', remaining_percent=100.0, resets_at=reset + 86400)
                 self.assertEqual(reconcile({pool: recovered}, reset)['actions'], [])
                 self.assertEqual(pod_state['paused'][pool], hold)
-        self.assertEqual(calls, [('pause', pool, 'om-quota', 'quota pause')])
+        self.assertEqual(calls, [('pause', pool, 'ce-quota', 'quota pause')])
 
     def test_agy_ownership_foreign_manual_provider_and_native_json_fail_closed(self):
         """#752 slice b: manual, foreign, unrecorded, provider-wide, config-changed holds stay intact; malformed/absent/wrong-path JSON fails closed."""
@@ -1121,14 +1121,14 @@ class QuotaHandoffTests(unittest.TestCase):
         read_cfg, hold_runner, calls, modes, pod_state = self._make_fake_pod_env(clock=lambda: now)
         # Pre-seed Director's manual agy-claude drain (no owner), foreign-owned agy-gemini pause, and provider-wide antigravity pause.
         pod_state['paused'] = {
-            'antigravity': {'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
+            'antigravity': {'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
             'agy-gemini': {'owner': 'other-tool', 'reason': 'maintenance', 'until': None, 'ttl': None},
         }
         pod_state['drained'] = {
             'agy-claude': {'owner': None, 'reason': 'standard: short jobs only', 'until': None, 'ttl': None},
         }
         records = {'paused_providers': {'antigravity': {
-            'episode': 'agy-pause:antigravity:1', 'trigger': 'auto', 'owner': 'om-quota',
+            'episode': 'agy-pause:antigravity:1', 'trigger': 'auto', 'owner': 'ce-quota',
             'stage': 'paused', 'resets_at': now - 10, 'hold_verified': True,
         }}}
 
@@ -1151,7 +1151,7 @@ class QuotaHandoffTests(unittest.TestCase):
         self.assertEqual(by_pool['agy-claude']['code'], 'manual_hold')
 
         # Unrecorded hold carrying owner=om-quota without an episode record is ALSO skipped (never cleared).
-        pod_state['paused'] = {'agy-gemini': {'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None}}
+        pod_state['paused'] = {'agy-gemini': {'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None}}
         pod_state['drained'] = {}
         healthy_both = {
             'agy-gemini': assessments['agy-gemini'],
@@ -1182,7 +1182,7 @@ class QuotaHandoffTests(unittest.TestCase):
             admin, rec_prov, low_gem, paused_now=[], now=now,
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
         )
-        self.assertEqual(calls, [('pause', 'agy-gemini', 'om-quota', 'quota pause')])
+        self.assertEqual(calls, [('pause', 'agy-gemini', 'ce-quota', 'quota pause')])
         self.assertEqual(set(pod_state['paused']), {'antigravity', 'agy-gemini'})
         self.assertEqual(list(pod_state['drained']), [])
         self.assertTrue(res_prov['actions'][0]['verified'])
@@ -1199,8 +1199,8 @@ class QuotaHandoffTests(unittest.TestCase):
         self.assertIn('agy-gemini', pod_state['paused'])
 
         # Conflicting dual holds in both maps -> uncertain, untouched.
-        pod_state['paused']['agy-gemini'] = {'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None}
-        pod_state['drained']['agy-gemini'] = {'owner': 'om-quota', 'reason': 'quota drain', 'until': None, 'ttl': None}
+        pod_state['paused']['agy-gemini'] = {'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None}
+        pod_state['drained']['agy-gemini'] = {'owner': 'ce-quota', 'reason': 'quota drain', 'until': None, 'ttl': None}
         res_conf = qh.reconcile_paused_agents(
             admin, rec_prov, healthy_gem, paused_now=[], now=now + 120,
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
@@ -1345,15 +1345,15 @@ class QuotaHandoffTests(unittest.TestCase):
         # 4) Failed escalation from verified legacy drain -> pause keeps verified legacy drain intact!
         pod_state['paused'].clear()
         pod_state['drained'] = {
-            'agy-gemini': {'owner': 'om-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
+            'agy-gemini': {'owner': 'ce-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
         }
         records['paused_providers']['agy-gemini'] = {
             'episode': f'agy-drain:agy-gemini:{int(now + 3600)}',
             'pool': 'agy-gemini', 'stage': 'drained', 'window': 'weekly',
-            'owner': 'om-quota', 'trigger': 'auto', 'reason': 'quota drain',
+            'owner': 'ce-quota', 'trigger': 'auto', 'reason': 'quota drain',
             'resets_at': now + 3600, 'source': 'agy-usage', 'at': now,
             'status': 'active', 'hold_verified': True,
-            'hold': {'agent': 'agy-gemini', 'owner': 'om-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
+            'hold': {'agent': 'agy-gemini', 'owner': 'ce-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
         }
         modes.append('fail')
         res4 = qh.reconcile_paused_agents(
@@ -1446,7 +1446,7 @@ class QuotaHandoffTests(unittest.TestCase):
                     'paused_agents': [],
                     'soft_drained_agents': ['agy-gemini'],
                     'soft_drained_meta': {
-                        'agy-gemini': {'agent': 'agy-gemini', 'owner': 'om-quota',
+                        'agy-gemini': {'agent': 'agy-gemini', 'owner': 'ce-quota',
                                        'reason': 'quota drain', 'until': None, 'ttl': None},
                     },
                 })
@@ -1457,12 +1457,12 @@ class QuotaHandoffTests(unittest.TestCase):
 
         with patch.object(hb.subprocess, 'run', side_effect=fake_subproc):
             raw_cfg = qh._default_agy_config_reader()
-            out = qh._default_agy_hold_runner('drain', 'agy-gemini', owner='om-quota', reason='quota drain')
+            out = qh._default_agy_hold_runner('drain', 'agy-gemini', owner='ce-quota', reason='quota drain')
 
         parsed = qh.parse_pod_config_holds(raw_cfg, now=now)
         self.assertTrue(parsed['ok'])
         self.assertEqual(parsed['soft_drained_agents'], ['agy-gemini'])
-        self.assertEqual(parsed['soft_drained_meta']['agy-gemini']['owner'], 'om-quota')
+        self.assertEqual(parsed['soft_drained_meta']['agy-gemini']['owner'], 'ce-quota')
         self.assertTrue(out['ok'])
         self.assertNotIn(fake_secret, out['stdout'])
         self.assertEqual(len(captured), 2)
@@ -1547,7 +1547,7 @@ class QuotaHandoffTests(unittest.TestCase):
             FakeAdmin(), records, None, agy_usage=snapshot, now=now[0],
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
         )
-        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 3600)])
+        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 3600)])
         self.assertEqual(list(pod_state['paused']), ['agy-gemini'])
         self.assertNotIn('agy-claude', pod_state['paused'])
         self.assertEqual(res1['assessments']['agy-gemini']['session_stage'], 'empty')
@@ -1583,11 +1583,11 @@ class QuotaHandoffTests(unittest.TestCase):
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
         )
         self.assertEqual(result['assessments']['agy-gemini']['session_stage'], 'unknown')
-        self.assertEqual(pod_calls[1:], [('pause', 'agy-claude', 'om-quota', 'agy 5-hour window empty', 3600)])
+        self.assertEqual(pod_calls[1:], [('pause', 'agy-claude', 'ce-quota', 'agy 5-hour window empty', 3600)])
         snapshot['pools']['agy-claude']['session']['used_percent'] = 99.0
         resumed = qh.upkeep(FakeAdmin(), records, None, agy_usage=snapshot, now=now[0],
                             pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'om-quota', None, None))
+        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None, None))
         self.assertTrue(resumed['actions'][-1]['verified'])
 
     def test_agy_5h_empty_unknown_reset_keeps_hold_until_positive(self):
@@ -1645,7 +1645,7 @@ class QuotaHandoffTests(unittest.TestCase):
         # 1) 0% remaining with unknown reset -> pauses agy-claude with NO ttl/expiry.
         qh.upkeep(None, records, None, agy_usage=make_snap(100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls, [('pause', 'agy-claude', 'om-quota', 'agy 5-hour window empty', None)])
+        self.assertEqual(pod_calls, [('pause', 'agy-claude', 'ce-quota', 'agy 5-hour window empty', None)])
         self.assertIsNone(pod_state['paused']['agy-claude']['until'])
         self.assertIsNone(pod_state['paused']['agy-claude']['ttl'])
         self.assertNotIn('agy-gemini', pod_state['paused'])
@@ -1670,7 +1670,7 @@ class QuotaHandoffTests(unittest.TestCase):
         now[0] += 300.0
         res4 = qh.upkeep(None, records, None, agy_usage=make_snap(99.999), now=now[0],
                          pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'om-quota', None, None))
+        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None, None))
         self.assertNotIn('agy-claude', pod_state['paused'])
         self.assertNotIn('agy-claude', records.get('paused_providers', {}))
         self.assertTrue(res4['actions'][-1]['verified'])
@@ -1741,7 +1741,7 @@ class QuotaHandoffTests(unittest.TestCase):
         records = {}
         qh.upkeep(None, records, None, agy_usage=snap(97.5, 100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 1800))
+        self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 1800))
         self.assertIn('agy-gemini', pod_state['paused'])
         self.assertNotIn('agy-gemini', pod_state['drained'])
 
@@ -1749,7 +1749,7 @@ class QuotaHandoffTests(unittest.TestCase):
         now[0] += 60.0
         qh.upkeep(None, records, None, agy_usage=snap(100.0, 100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'om-quota', 'quota pause', None))
+        self.assertEqual(pod_calls[-1], ('pause', 'agy-gemini', 'ce-quota', 'quota pause', None))
         self.assertIsNone(pod_state['paused']['agy-gemini']['until'])
         self.assertEqual(records['paused_providers']['agy-gemini']['window'], 'weekly')
 
@@ -1804,7 +1804,7 @@ class QuotaHandoffTests(unittest.TestCase):
         ttl_expected = int(s_reset - now[0])
         pod_state['paused'] = {
             'agy-gemini': {
-                'agent': 'agy-gemini', 'owner': 'om-quota', 'reason': 'agy 5-hour window empty',
+                'agent': 'agy-gemini', 'owner': 'ce-quota', 'reason': 'agy 5-hour window empty',
                 'until': until_iso, 'ttl': ttl_expected,
             },
         }
@@ -1813,7 +1813,7 @@ class QuotaHandoffTests(unittest.TestCase):
                 'agy-gemini': {
                     'episode': f'agy-5h-pause:agy-gemini:{int(s_reset)}',
                     'pool': 'agy-gemini', 'stage': 'paused', 'window': 'session',
-                    'owner': 'om-quota', 'trigger': 'auto', 'reason': 'agy 5-hour window empty',
+                    'owner': 'ce-quota', 'trigger': 'auto', 'reason': 'agy 5-hour window empty',
                     'resets_at': None, 'session_resets_at': s_reset, 'ttl': ttl_expected,
                     'has_expiry': True, 'source': 'agy-usage', 'at': now[0],
                     'status': 'pending', 'hold_verified': False,
@@ -2158,7 +2158,7 @@ class QuotaHandoffTests(unittest.TestCase):
             read_cfg, hold_runner, agy_calls, _, pod_state = self._make_fake_pod_env(path=cfg, clock=lambda: now)
             pod_state['paused'] = {
                 'claude': {'owner': None, 'reason': None, 'until': None, 'ttl': None},
-                'agy-claude': {'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
+                'agy-claude': {'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
             }
             read_count = 0
 
@@ -2173,10 +2173,10 @@ class QuotaHandoffTests(unittest.TestCase):
                 'claude': {'episode': 'pause:claude:1', 'stage': 'paused', 'paused_at': now - 600, 'resets_at': now + 3600},
                 'agy-claude': {
                     'episode': 'agy-pause:agy-claude:1', 'pool': 'agy-claude', 'stage': 'paused',
-                    'owner': 'om-quota', 'trigger': 'auto', 'reason': 'quota pause',
+                    'owner': 'ce-quota', 'trigger': 'auto', 'reason': 'quota pause',
                     'resets_at': now + 3600, 'source': 'agy-usage', 'at': now - 600,
                     'status': 'active', 'hold_verified': True,
-                    'hold': {'agent': 'agy-claude', 'owner': 'om-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
+                    'hold': {'agent': 'agy-claude', 'owner': 'ce-quota', 'reason': 'quota pause', 'until': None, 'ttl': None},
                 },
             }}
             claude_low = {'provider': 'claude', 'stage': 'hard_handoff', 'remaining_percent': 0.5,
@@ -2330,7 +2330,7 @@ class QuotaHandoffTests(unittest.TestCase):
             admin, records, make_assess(4.0, new_boundary), paused_now=[], now=boundary + 10.0,
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
         )
-        self.assertEqual(calls[-1], ('unpause', 'agy-gemini', 'om-quota', None))
+        self.assertEqual(calls[-1], ('unpause', 'agy-gemini', 'ce-quota', None))
         self.assertEqual(len(records['agy_resets']), 1)
         self.assertEqual(records['agy_resets'][0]['old_resets_at'], boundary)
         self.assertEqual(records['agy_resets'][0]['new_resets_at'], new_boundary)
@@ -2576,8 +2576,8 @@ class QuotaHandoffTests(unittest.TestCase):
         res_mig = qh.upkeep(admin, records, None, agy_usage=make_snap(gem_w=97.5, cld_w=97.0), now=now[0],
                             pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
         self.assertEqual(pod_calls, [
-            ('unpause', 'agy-gemini', 'om-quota', None, None),
-            ('unpause', 'agy-claude', 'om-quota', None, None),
+            ('unpause', 'agy-gemini', 'ce-quota', None, None),
+            ('unpause', 'agy-claude', 'ce-quota', None, None),
         ])
         self.assertEqual(pod_state['drained'], {})
         self.assertEqual(list(pod_state['paused']), ['antigravity'])
@@ -2589,7 +2589,7 @@ class QuotaHandoffTests(unittest.TestCase):
         seed_legacy_drain(records, 'agy-gemini')
         qh.upkeep(admin, records, None, agy_usage=make_snap(gem_w=100.0, cld_w=20.0, gem_5h=100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'om-quota', 'quota pause', None)])
+        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'ce-quota', 'quota pause', None)])
         self.assertNotIn('agy-gemini', pod_state['drained'])
         self.assertEqual(pod_state['paused']['agy-gemini']['reason'], 'quota pause')
         self.assertIsNone(pod_state['paused']['agy-gemini']['until'])
@@ -2602,7 +2602,7 @@ class QuotaHandoffTests(unittest.TestCase):
         seed_legacy_drain(records, 'agy-gemini')
         qh.upkeep(admin, records, None, agy_usage=make_snap(gem_w=97.5, cld_w=20.0, gem_5h=100.0), now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 1800)])
+        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 1800)])
         self.assertNotIn('agy-gemini', pod_state['drained'])
         self.assertEqual(pod_state['paused']['agy-gemini']['reason'], 'agy 5-hour window empty')
         self.assertIsNotNone(pod_state['paused']['agy-gemini']['until'])
@@ -2625,7 +2625,7 @@ class QuotaHandoffTests(unittest.TestCase):
 
         # Unrecorded om-quota drain (no record) and config-changed drain (reason edited) both stay untouched.
         pod_state['drained'] = {
-            'agy-gemini': {'agent': 'agy-gemini', 'owner': 'om-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
+            'agy-gemini': {'agent': 'agy-gemini', 'owner': 'ce-quota', 'reason': 'quota drain', 'until': None, 'ttl': None},
         }
         rec_changed: dict = {}
         seed_legacy_drain(rec_changed, 'agy-claude')
@@ -2683,14 +2683,14 @@ class QuotaHandoffTests(unittest.TestCase):
         pod_state['paused']['agy-claude']['owner'] = None
         qh.upkeep(admin, records, agy_usage=legacy_recovery, now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 1800)])
+        self.assertEqual(pod_calls, [('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 1800)])
         self.assertIsNone(pod_state['paused']['agy-claude']['owner'])
         self.assertTrue(records['paused_providers']['agy-gemini']['empty_only'])
 
         pod_state['paused']['agy-claude']['owner'] = qh.AGY_HOLD_OWNER
         qh.upkeep(admin, records, agy_usage=legacy_recovery, now=now[0],
                   pod_config_reader=read_cfg, agy_hold_runner=hold_runner)
-        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'om-quota', None, None))
+        self.assertEqual(pod_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None, None))
         self.assertNotIn('agy-claude', records['paused_providers'])
         self.assertIn('antigravity', pod_state['paused'])
 
@@ -3362,7 +3362,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
             pod_config_reader=read_cfg, agy_hold_runner=hold_runner,
             overlay_end_runner=overlay_runner,
         )
-        expected_source = f'om-quota-reset:agy-gemini:{int(boundary)}:{int(new_boundary)}'
+        expected_source = f'ce-quota-reset:agy-gemini:{int(boundary)}:{int(new_boundary)}'
         self.assertEqual(hook_calls, [('agy-gemini', t_obs, expected_source)])
         self.assertEqual(len(pod_calls), 1)
         self.assertEqual(
@@ -3670,7 +3670,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
         run.assert_not_called()
         sweep(boundary + 70, boundary + 10, new_boundary)
         run.assert_called_once_with('codex', observed_at=boundary + 10,
-                                    source=f'om-quota-reset:codex:{int(boundary)}:{int(new_boundary)}')
+                                    source=f'ce-quota-reset:codex:{int(boundary)}:{int(new_boundary)}')
 
     def test_claude_reset_rejects_implausible_weekly_horizon(self):
         boundary = 1_790_600_600.0
@@ -3690,7 +3690,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
     def test_overlay_reset_end_records_bounded_preserving_undelivered(self):
         records = {'overlay_reset_ends': [
             {
-                'source_id': 'om-quota-reset:codex:1:2',
+                'source_id': 'ce-quota-reset:codex:1:2',
                 'pool': 'codex',
                 'when': 'reset:codex',
                 'at': '2026-12-01T00:00:00Z',
@@ -3704,7 +3704,7 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
             },
             *[
                 {
-                    'source_id': f'om-quota-reset:agy-gemini:{100 + i}:{200 + i}',
+                    'source_id': f'ce-quota-reset:agy-gemini:{100 + i}:{200 + i}',
                     'pool': 'agy-gemini',
                     'when': 'reset:agy-gemini',
                     'at': '2026-12-02T00:00:00Z',
@@ -3725,8 +3725,8 @@ class TestQuotaResetOverlayExpiry(unittest.TestCase):
         entries = records['overlay_reset_ends']
         self.assertLessEqual(len(entries), qh.MAX_AGY_RESET_RECORDS)
         ids = {e['source_id'] for e in entries}
-        self.assertIn('om-quota-reset:codex:1:2', ids)
-        self.assertIn('om-quota-reset:agy-claude:500:600', ids)
+        self.assertIn('ce-quota-reset:codex:1:2', ids)
+        self.assertIn('ce-quota-reset:agy-claude:500:600', ids)
 
 
 class TimerHygieneTests(unittest.TestCase):

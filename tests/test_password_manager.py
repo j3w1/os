@@ -541,19 +541,19 @@ class Encoding(unittest.TestCase):
             for value in (char + 'x', 'x' + char, char):
                 with self.subTest(char=hex(ord(char)), value=repr(value)):
                     stored = pm.encode(value)
-                    self.assertTrue(stored.startswith('om-enc:b64:'))
+                    self.assertTrue(stored.startswith('ce-enc:b64:'))
                     self.assertEqual(pm.decode(stored), value)
                     self.assertEqual(server_transform(stored), stored)   # the vault keeps it exactly
-        for value in ('${REF}', 'a${b}c', 'om-enc:literal', 'om-enc:b64:aGk=', 'om-enc:'):
+        for value in ('${REF}', 'a${b}c', 'ce-enc:literal', 'ce-enc:b64:aGk=', 'ce-enc:'):
             with self.subTest(value=value):
-                self.assertTrue(pm.encode(value).startswith('om-enc:b64:'))
+                self.assertTrue(pm.encode(value).startswith('ce-enc:b64:'))
                 self.assertEqual(pm.decode(pm.encode(value)), value)
-        self.assertEqual(pm.encode(' a'), 'om-enc:b64:' + base64.b64encode(b' a').decode())
+        self.assertEqual(pm.encode(' a'), 'ce-enc:b64:' + base64.b64encode(b' a').decode())
 
     def test_malformed_encodings_are_refused_never_passed_through(self):
-        for stored in ('om-enc:', 'om-enc:b64:', 'om-enc:b64:!!!!', 'om-enc:b64:aGk', 'om-enc:b64:aGk=\n',
-                       'om-enc:hex:6869', 'om-enc:B64:aGk=', 'om-enc:b64:' + base64.b64encode(b'\xff\xfe').decode(),
-                       'om-enc:b64:' + base64.b64encode(b'a\x00b').decode(), 'om-enc:b64:aGk==', '', 'a\x00b'):
+        for stored in ('ce-enc:', 'ce-enc:b64:', 'ce-enc:b64:!!!!', 'ce-enc:b64:aGk', 'ce-enc:b64:aGk=\n',
+                       'ce-enc:hex:6869', 'ce-enc:B64:aGk=', 'ce-enc:b64:' + base64.b64encode(b'\xff\xfe').decode(),
+                       'ce-enc:b64:' + base64.b64encode(b'a\x00b').decode(), 'ce-enc:b64:aGk==', '', 'a\x00b'):
             with self.subTest(stored=stored), self.assertRaises(s.Coded) as caught:
                 pm.decode(stored)
             self.assertEqual(caught.exception.code, 'malformed')
@@ -738,7 +738,7 @@ class Discovery(Harness):
         record = self.server.account()
         self.server.account(('personal', 'copy', 'demo'), id=record['id'])                  # duplicate id
         self.server.put('prod', '/personal/broken/one', 'ACCOUNT', '{"schema_version": 1}')   # malformed
-        self.server.put('prod', '/personal/broken/two', 'ACCOUNT', 'om-enc:b64:!!')           # malformed encoding
+        self.server.put('prod', '/personal/broken/two', 'ACCOUNT', 'ce-enc:b64:!!')           # malformed encoding
         self.server.mkdir('prod', '/personal/empty/three')                                   # no ACCOUNT
         self.server.put('prod', '/personal/example/demo', 'OTHER_KEY', 'x')                  # foreign in an account
         self.server.put('prod', '/', 'ROOT_KEY', 'x')
@@ -839,15 +839,15 @@ class Values(Harness):
         self.server.account()
         values = [' leading space', 'trailing space ', '\ttab', 'newline\n', 'crlf\r\n', '\n', ' ', '\u00a0nbsp',
                   '\ufeffbom', 'ls\u2028', 'ps\u2029', 'ideographic\u3000', 'quotes "\' ', 'back\\slash',
-                  'multi\nline\ninterior', 'emoji \U0001F600 \U0001F9EA', '${REFERENCE}', 'a${b}c', 'om-enc:literal',
-                  'om-enc:b64:aGk=', 'plain', 'x' * 4096, '\u00e9' * 2048]
+                  'multi\nline\ninterior', 'emoji \U0001F600 \U0001F9EA', '${REFERENCE}', 'a${b}c', 'ce-enc:literal',
+                  'ce-enc:b64:aGk=', 'plain', 'x' * 4096, '\u00e9' * 2048]
         for value in values:
             with self.subTest(value=repr(value[:24])):
                 self.put_value('PASSWORD', value)
                 self.assertEqual(self.get('EXAMPLE_DEMO_PASSWORD'), value)
                 stored = self.server.stored('/personal/example/demo', 'PASSWORD')
-                needs = value != js_trim(value) or '${' in value or value.startswith('om-enc:') or value[0] in '\x1c\x85'
-                self.assertEqual(stored.startswith('om-enc:b64:'), needs)
+                needs = value != js_trim(value) or '${' in value or value.startswith('ce-enc:') or value[0] in '\x1c\x85'
+                self.assertEqual(stored.startswith('ce-enc:b64:'), needs)
 
     def test_values_cross_the_socket_as_base64(self):
         for bad in ('not base64!', 'eA', base64.b64encode(b'\xff').decode(), base64.b64encode(b'').decode(),
@@ -863,7 +863,7 @@ class Values(Harness):
         self.assertEqual(self.get('EXAMPLE_DEMO_USERNAME'), 'demo-user')
         self.assertEqual(self.get('PERSONAL_EXAMPLE_DEMO_TOTP_SEED'), 'JBSWY3DPEHPK3PXP')
         self.assertEqual(json.loads(self.get('EXAMPLE_DEMO_ACCOUNT')), record)
-        self.server.put('prod', '/personal/example/demo', 'PASSWORD', 'om-enc:b64:' + SENTINEL)
+        self.server.put('prod', '/personal/example/demo', 'PASSWORD', 'ce-enc:b64:' + SENTINEL)
         error = self.refused({'operation': 'pm.get', 'alias': 'password-manager', 'name': 'EXAMPLE_DEMO_PASSWORD'},
                              code='malformed')
         self.assertNotIn(SENTINEL, str(error))

@@ -194,7 +194,7 @@ class _Sync:
 
     def value(self, parts, key):
         """(exact text, {id, version}) of one key. A key that vanished since it was listed, or that holds a value CE
-        cannot read exactly (empty, NUL, a malformed om-enc: form), is a conflict: CE leaves it as it is."""
+        cannot read exactly (empty, NUL, a malformed ce-enc: form), is a conflict: CE leaves it as it is."""
         text = None
         try:
             read = self.vault.read(pm.folder(parts), key)

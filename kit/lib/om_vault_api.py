@@ -93,7 +93,7 @@ MAX_DEPTH = 20                              # folders below the root; Infisical 
 #: Keys that are, or look like, CE's or a vault's authentication material (the same names the catalog refuses for
 #: aliases and runtime variables, om_secrets.FORBIDDEN_ENV, plus the bootstrap's own field names). They are never
 #: listed (the tree counts them as `reserved_hidden`), targeted, written, deleted or recovered.
-RESERVED_KEY = re.compile(r'(?:INFISICAL|OM_SECRETS|VAULT)_', re.I)
+RESERVED_KEY = re.compile(r'(?:INFISICAL|CE_SECRETS|OM_SECRETS|VAULT)_', re.I)
 RESERVED_NAMES = frozenset({'clientid', 'clientsecret'})
 REF_PREFIX = 'ce1.'
 
@@ -199,7 +199,7 @@ def target_form(request) -> frozenset:
 
 def value_from_b64(text) -> str:
     """The exact UTF-8 text of canonical base64 (nonempty, no NUL, at most MAX_VALUE bytes); ValueError otherwise.
-    The broker stores it in Infisical through om_password_manager.encode (verbatim, or om-enc:b64: where the vault
+    The broker stores it in Infisical through om_password_manager.encode (verbatim, or ce-enc:b64: where the vault
     would trim or expand it) and every CE read decodes it exactly (om_password_manager.decode)."""
     return pm.from_b64(text, MAX_VALUE)
 
@@ -250,7 +250,7 @@ MESSAGES = {
     'absent': 'That key does not exist; nothing was written. To add it use omctl secrets create.',
     'ambiguous': 'Name the target one way only: DOMAIN:ENVIRONMENT:/PATH/KEY, --target REF, or ALIAS NAME.',
     'rate_limited': 'The vault rate-limited this request; nothing was changed. Try again in a minute.',
-    'malformed': 'The stored value is malformed (a broken om-enc: form); OS does not pass it on or replace it.',
+    'malformed': 'The stored value is malformed (a broken ce-enc: form); OS does not pass it on or replace it.',
     'unknown_outcome': ('The write may have been made, but its outcome is unknown. OS never repeats it automatically. '
                         'Check the key (omctl secrets tree), then write again with --acknowledge-unknown.'),
     'unresolved_unknown': ('An earlier write to this key has an unknown outcome. Check it (omctl secrets tree), '

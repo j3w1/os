@@ -9,7 +9,7 @@ import om_secrets as s
 
 #: R3's special-character passwords, synthetic.
 SPECIAL = ['"P@ss-1 #+>"":)"', 'P@ss-1 #+>":)', ' leading', 'trailing ', '${HOME}', 'back\\slash,comma:)',
-           'Ünïcödé', '😀 emoji', 'שלום עולם', 'om-enc:b64:QQ==', 'line\nbreak', 'tab\tinside']
+           'Ünïcödé', '😀 emoji', 'שלום עולם', 'ce-enc:b64:QQ==', 'line\nbreak', 'tab\tinside']
 
 
 class PrincipalTests(unittest.TestCase):

@@ -4557,7 +4557,7 @@ class PodDrainHoldAdmissionTests(unittest.TestCase):
             'schema': 'pod-models/v1',
             'status': {'preferences': {
                 'status': 'ok', 'paused_agents': ['codex'],
-                'paused_meta': {'codex': {'agent': 'codex', 'owner': 'om-drain', 'reason': 'busy', 'ttl': None, 'until': None}},
+                'paused_meta': {'codex': {'agent': 'codex', 'owner': 'ce-dev-drain', 'reason': 'busy', 'ttl': None, 'until': None}},
                 'soft_drained_agents': [], 'soft_drained_meta': {},
             }},
         })
@@ -5094,11 +5094,11 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             clock.now = 2000
             # All 3 providers held by foreign owners (no maint-pod-hold.json -> state='none').
             foreign_all = {
-                'codex': {'agent': 'codex', 'owner': 'om-quota', 'reason': 'q1', 'ttl': 5000,
+                'codex': {'agent': 'codex', 'owner': 'ce-quota', 'reason': 'q1', 'ttl': 5000,
                           'until': om_orca_window.utc(7000)},
-                'claude': {'agent': 'claude', 'owner': 'om-quota', 'reason': 'q2', 'ttl': 2500,
+                'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'q2', 'ttl': 2500,
                            'until': om_orca_window.utc(4500)},
-                'antigravity': {'agent': 'antigravity', 'owner': 'om-quota', 'reason': 'q3', 'ttl': 4000,
+                'antigravity': {'agent': 'antigravity', 'owner': 'ce-quota', 'reason': 'q3', 'ttl': 4000,
                                 'until': om_orca_window.utc(6000)},
             }
             pod_models, _, drained_map, _, _ = self._pod_editor(clock, drained=foreign_all)
@@ -5349,9 +5349,9 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             clock = Clock()
             clock.now = 2000
             foreign = {
-                'codex': {'agent': 'codex', 'owner': 'om-quota', 'reason': 'old quota', 'ttl': 60,
+                'codex': {'agent': 'codex', 'owner': 'ce-quota', 'reason': 'old quota', 'ttl': 60,
                           'until': om_orca_window.utc(1500)},
-                'claude': {'agent': 'claude', 'owner': 'om-quota', 'reason': 'short quota', 'ttl': 100,
+                'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'short quota', 'ttl': 100,
                            'until': om_orca_window.utc(2100)},
             }
             pod_models, _, drained_map, _, _ = self._pod_editor(clock, drained=foreign)
@@ -5360,7 +5360,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
                 self.assertEqual(res['state'], 'held')
                 self.assertEqual(set(res['agents']), {'codex', 'antigravity'})
                 self.assertEqual(drained_map['codex']['owner'], om.POD_MAINT_OWNER)
-                self.assertEqual(drained_map['claude']['owner'], 'om-quota')
+                self.assertEqual(drained_map['claude']['owner'], 'ce-quota')
                 with self.assertRaises(ex.StepError) as err:
                     om._acquire_maint_pod_hold(store, 'op-drain1', 3600, now=clock(), required_until=5600)
                 self.assertEqual(err.exception.code, 'hold')
@@ -6229,7 +6229,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
 
             # a5.2: Retry guard refuses if a preserved foreign hold was shortened below remaining wait deadline!
             om._maint_pod_hold_path(store).unlink(missing_ok=True)
-            foreign = {'claude': {'agent': 'claude', 'owner': 'om-quota', 'reason': 'q', 'ttl': 5000,
+            foreign = {'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'q', 'ttl': 5000,
                                   'until': om_orca_window.utc(6000)}}
             pod_models2, _, drained_map2, _, _ = self._pod_editor(clock, drained=foreign)
             op2 = store.create({
@@ -6403,7 +6403,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             clock = Clock()
             clock.now = 1000
             # Independent foreign hold on claude stays active while OS's holds on codex & antigravity expire.
-            foreign = {'claude': {'agent': 'claude', 'owner': 'om-quota', 'reason': 'quota',
+            foreign = {'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'quota',
                                   'ttl': 5000, 'until': om_orca_window.utc(6000)}}
             pod_models, _, _, _, _ = self._pod_editor(clock, drained=foreign)
             with patch.object(om, 'pod_models', side_effect=pod_models):
@@ -6479,7 +6479,7 @@ class Issue1170PodDrainHoldTests(unittest.TestCase):
             # -> live clock after readback sees Claude expired and does NOT claim Claude is still held!
             clock.now = 2000
             om._maint_pod_hold_path(store).unlink(missing_ok=True)
-            foreign = {'claude': {'agent': 'claude', 'owner': 'om-quota', 'reason': 'quota',
+            foreign = {'claude': {'agent': 'claude', 'owner': 'ce-quota', 'reason': 'quota',
                                   'ttl': 123, 'until': om_orca_window.utc(2123)}}
             pod_models2, _, _, _, _ = self._pod_editor(clock, drained=foreign)
             with patch.object(om, 'pod_models', side_effect=pod_models2):

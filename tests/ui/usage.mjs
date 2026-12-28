@@ -1015,8 +1015,8 @@ async function runCases() {
               fresh_until: new Date(holdNow + 3600e3).toISOString(),
               paused: true, soft_drained: false,
               holds: [
-                { state: 'bogus', scope: 'pool', target: 'agy-gemini', owner: 'om-quota', reason: 'ignored', until: holdFuture },
-                { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'om-quota', reason: holdHostile, until: holdFuture },
+                { state: 'bogus', scope: 'pool', target: 'agy-gemini', owner: 'ce-quota', reason: 'ignored', until: holdFuture },
+                { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'ce-quota', reason: holdHostile, until: holdFuture },
               ],
               weekly: { used_percent: 30, remaining_percent: 70, resets_at: futureReset, expired: false },
               session: { used_percent: 100, remaining_percent: 0, resets_at: holdFuture, expired: false },
@@ -1026,7 +1026,7 @@ async function runCases() {
               fresh_until: new Date(holdNow + 3600e3).toISOString(),
               paused: true, soft_drained: false,
               holds: [
-                { state: 'paused', scope: 'pool', target: 'agy-claude', owner: 'om-quota', reason: 'agy 5-hour window empty', until: null },
+                { state: 'paused', scope: 'pool', target: 'agy-claude', owner: 'ce-quota', reason: 'agy 5-hour window empty', until: null },
               ],
               weekly: { used_percent: 20, remaining_percent: 80, resets_at: null, expired: false },
               session: { used_percent: 100, remaining_percent: 0, resets_at: null, expired: false },
@@ -1057,7 +1057,7 @@ async function runCases() {
 
     // Expired hold on agy-gemini must drop paused status and hold row even when paused:true remains set.
     payload.providers[0].pools['agy-gemini'].holds = [
-      { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'om-quota', reason: 'agy 5-hour window empty', until: holdPast },
+      { state: 'paused', scope: 'pool', target: 'agy-gemini', owner: 'ce-quota', reason: 'agy 5-hour window empty', until: holdPast },
     ];
     payload.providers[0].pools['agy-gemini'].session = { used_percent: 10, remaining_percent: 90, resets_at: holdFuture, expired: false };
     await refresh();

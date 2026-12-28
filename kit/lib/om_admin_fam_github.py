@@ -53,7 +53,7 @@ SENDS = {
     'pr.merge': ('sha', 'merge_method'),
     'rerun': (),
 }
-MARKER = re.compile(r'<!--\s*om-op:')
+MARKER = re.compile(r'<!--\s*ce-op:')
 PAGE = 100
 CHECK_PAGES = 3
 #: Mergeability and a new run attempt are computed by GitHub after the request; read again this often.
@@ -138,7 +138,7 @@ def _wait():
 # ---------- the operation marker ----------
 
 def marker(op) -> str:
-    return '<!-- om-op:' + op + ' -->'
+    return '<!-- ce-op:' + op + ' -->'
 
 
 def _marked(body, op) -> str:

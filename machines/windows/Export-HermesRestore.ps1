@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 <# Export one preserved OM Hermes revision for `restore --import` on the server (#62 §0.7).
    Your recovery identity stays here: each encrypted component is decrypted with it in memory and
    re-encrypted at once to the transport recipient dev printed (restore --import-prepare). Nothing
@@ -109,7 +109,7 @@ try {
             bytes=(Get-Item -LiteralPath $Target).Length}
         Write-Host "  re-encrypted $Rel"
     }
-    $Export=[ordered]@{kind='om-hermes-restore-export';schema=1;repo=$Repository;revision=$Revision;
+    $Export=[ordered]@{kind='ce-hermes-restore-export';schema=1;repo=$Repository;revision=$Revision;
         recipient=$Recipient;manifest_sha256=$ManifestSha;files=$Files;
         exported_at=(Get-Date).ToUniversalTime().ToString('o')}
     $ExportPath=Join-Path $OutFull 'EXPORT.json'

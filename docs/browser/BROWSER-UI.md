@@ -378,7 +378,7 @@ The UI has two sockets, one for each way in. Both are made by systemd as root, m
    ce-edge over SSH, so without this an agent on a kit machine would be the owner. Through Serve, whois is asked
    only for a request that passed checks 1 to 4; through the terminator it is asked at check 3, once per address
    for 30 seconds. This holds for pages, API calls, downloads and WebSockets, an existing session included.
-6. **A session ties the page to its calls.** The page sets `__Host-om-browser`. The cookie is
+6. **A session ties the page to its calls.** The page sets `__Host-ce-browser`. The cookie is
    session bound to that login and to the request's origin, `Secure; HttpOnly; SameSite=Lax;
    Path=/`, no domain. The page carries the session's CSRF token in a `<meta>` tag. Every `/api/` call needs the
    cookie and the token in `X-OM-CSRF`. Every state-changing call and every WebSocket also needs `Origin` equal to

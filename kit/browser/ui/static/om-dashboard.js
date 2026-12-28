@@ -51,7 +51,7 @@ import { countWorkingAgents, extractBoardWorkState, formatAskedBy, openWorkInbox
 export { safeLocalHref, validateTypedParts, validateOwnerCards, validateRecentAnswers };
 
 const CARD_ROW_LIMIT = 5;
-export const LAST_LOOKED_COOKIE = 'om_workboard_last_looked';
+export const LAST_LOOKED_COOKIE = 'ce_workboard_last_looked';
 const MIN_VALID_EPOCH_MS = 946_684_800_000;
 const SINCE_EVENTS_LIMIT = 200;
 const WORK_OMISSION_RE = /^(Board(?: page)?): (\d+) work omitted to fit the reply$/;

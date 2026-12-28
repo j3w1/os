@@ -705,7 +705,7 @@ becomes a route. The result is what GitHub reads back, never a copy of the reque
 | `github.labels.delete` | Exact names, protected labels, and a verified archive | `DELETE …/labels/NAME` for each exact current match | Every requested name is absent and the retained label rows match the archive |
 | `github.actions.rerun_failed` | The run belongs to the repository, has finished and failed | `POST …/actions/runs/ID/rerun-failed-jobs` | The run's new attempt number |
 
-- **What OS creates carries the operation's marker**, an invisible `<!-- om-op:op-… -->` at the end.
+- **What OS creates carries the operation's marker**, an invisible `<!-- ce-op:op-… -->` at the end.
   Creating an issue or a pull request, or editing an issue's body, first looks for an item already
   carrying it (among your newest 100 issues) and returns that, so a retry never opens a duplicate.
   A marked item whose text differs from the plan is refused (`marker_conflict`), and so is text
@@ -2066,7 +2066,7 @@ Coordinator routes and selection belong to the [role contract](../agents/ROLES.m
 
 **Ready issue start list and lead-only guarded start.** The lead starts public repository work by hand. Leave the `ready` label absent. `omctl tasks start-ready --dry-run`
 is a read-only preview for the repository lead that lists open GitHub issues in `j3w1/os` labeled
-exactly `ready`. It excludes issues labeled `on-hold:owner` and reports when an open Pod objective,
+exactly `ready`. It excludes issues labeled `on-hold:j3w1` and reports when an open Pod objective,
 a live Orca coordinator with an issue-bound Run, or a registered task worktree already covers the issue.
 Worktree matches use Orca's GitHub issue links or OS's issue-number display names, including custom paths.
 The preview changes no state and fails closed when the GitHub, Pod or Orca inventory it needs is incomplete.
@@ -2074,7 +2074,7 @@ The preview changes no state and fails closed when the GitHub, Pod or Orca inven
 `omctl tasks start-ready --issue N` executes a guarded start for one explicit issue from the verified live
 `os` lead. Wait for code dependencies to merge before starting work. Use
 `pod status --all --json` for Pod waits. Execution is serialized under an exclusive lock, rechecks readiness,
-`on-hold:owner`, any open or unreadable GitHub blocked-by relation, and open Pod
+`on-hold:j3w1`, any open or unreadable GitHub blocked-by relation, and open Pod
 objective binding, and checks for live coordinators and registered task worktrees before reserving.
 It refuses duplicates, including in-flight reservations and retained unknown state before the
 new coordinator opens Pod. The number of working coordinators is not limited

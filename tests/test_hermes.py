@@ -176,7 +176,7 @@ class ManagedConfigTests(unittest.TestCase):
                                                             'env': {'OM_BROWSER_SCOPE': 'full'}})
         self.assertIn('browser', doc['agent']['disabled_toolsets'])
         self.assertNotIn('browser', doc['mcp_servers'])
-        self.assertEqual(doc['skills']['auto_load'], ['om-operator', 'om-operator-notes'])
+        self.assertEqual(doc['skills']['auto_load'], ['ce-operator', 'ce-operator-notes'])
         self.assertEqual(doc['display']['skin'], 'j3w1')
         broken = dict(doc, mcp_servers={'ce': doc['mcp_servers']['CE']})
         self.assertTrue(hp.managed_violations(broken), 'a renamed server fails the start guard')
@@ -2252,7 +2252,7 @@ class SeedTests(unittest.TestCase):
     def test_the_persona_is_seeded_once_and_the_guide_folder_is_a_mount_point(self):
         first = st.seed(self.templates, self.release)
         self.assertIn('SOUL.md', first['seeded'])
-        guide = self.home / 'skills/om-operator'
+        guide = self.home / 'skills/ce-operator'
         self.assertTrue(guide.is_dir())
         self.assertEqual(list(guide.iterdir()), [], 'CE\'s guide is mounted read-only there, never copied')
         (self.home / 'SOUL.md').write_text('mine\n')
@@ -2351,7 +2351,7 @@ class SeedTests(unittest.TestCase):
 class SkillHeaderTests(unittest.TestCase):
     """Hermes reads a skill's header as YAML and drops the skill when its platforms list does not parse (4.1.0
     live: an unquoted ': ' in the guide's author line made `platforms` the string '[linux]', and Hermes loaded
-    no CE guide at all: "skills.auto_load: … skipped: om-operator")."""
+    no CE guide at all: "skills.auto_load: … skipped: ce-operator")."""
 
     def test_every_skill_header_om_writes_is_yaml_hermes_accepts(self):
         import yaml
@@ -2391,7 +2391,7 @@ class GuideRefreshTests(unittest.TestCase):
 
     def test_concierge_guide_links_policy_homes(self):
         seed = ROOT / 'kit/templates/hermes-seed'
-        guide = (seed / 'skills/om-operator/SKILL.md').read_text()
+        guide = (seed / 'skills/ce-operator/SKILL.md').read_text()
         self.assertLessEqual(len(guide.splitlines()), 40)
         for phrase in ('docs/agents/ROLES.md', 'docs/run/ADMIN.md', 'docs/agents/HERMES.md',
                        'work.handover', 'work.how_decided'):
@@ -2400,8 +2400,8 @@ class GuideRefreshTests(unittest.TestCase):
         self.assertIn('lean OM Hermes', (seed / 'SOUL.md').read_text())
         self.assertFalse((seed / 'history').exists(), 'the one-time 4.1.0 guide migration and its history are gone')
         self.assertFalse(hasattr(st, 'migrate_guide'))
-        self.assertEqual(hp.GUIDE_TARGET, hp.HERMES_HOME / 'skills/om-operator')
-        self.assertIn('om-operator-notes', hp.REQUIRED_MANAGED[('skills', 'auto_load')])
+        self.assertEqual(hp.GUIDE_TARGET, hp.HERMES_HOME / 'skills/ce-operator')
+        self.assertIn('ce-operator-notes', hp.REQUIRED_MANAGED[('skills', 'auto_load')])
 
     class FakeDB:
         def __init__(self, prompts):
@@ -2457,7 +2457,7 @@ class GuideRefreshTests(unittest.TestCase):
     def test_the_guide_ends_with_its_own_version_so_a_stale_prompt_is_recognisable(self):
         # 4.1.6: the guide's own version, not VERSION. A pin release (pin data and VERSION only) failed this test
         # when it was tied to VERSION, so `host update pins` could never land (2026-10-06).
-        source = ROOT / 'kit/templates/hermes-seed/skills/om-operator'
+        source = ROOT / 'kit/templates/hermes-seed/skills/ce-operator'
         text = (source / 'SKILL.md').read_text()
         line = hp.guide_line(source)
         self.assertNotIn('unknown', line)
@@ -2476,17 +2476,17 @@ class GuideRefreshTests(unittest.TestCase):
     def test_changed_guide_text_needs_a_new_guide_version(self):
         import hashlib
         import yaml
-        text = (ROOT / 'kit/templates/hermes-seed/skills/om-operator/SKILL.md').read_bytes()
+        text = (ROOT / 'kit/templates/hermes-seed/skills/ce-operator/SKILL.md').read_bytes()
         version = str(yaml.safe_load(text.decode().split('---\n', 2)[1])['version'])
         if version in self.RELEASED_GUIDES:
             self.assertEqual(hashlib.sha256(text).hexdigest(), self.RELEASED_GUIDES[version],
                              'the guide text changed: set a new version: and the matching last line')
-        self.assertEqual(hp.guide_line(ROOT / 'kit/templates/hermes-seed/skills/om-operator'),
+        self.assertEqual(hp.guide_line(ROOT / 'kit/templates/hermes-seed/skills/ce-operator'),
                          'CE guide for omctl ' + version)
 
     def test_a_session_holding_the_base_guide_is_reset_and_keeps_its_history(self):
         """#183 F4: a chat started on the 4.6.69 guide rebuilds its prompt and tool notes, whatever the new number."""
-        source = ROOT / 'kit/templates/hermes-seed/skills/om-operator'
+        source = ROOT / 'kit/templates/hermes-seed/skills/ce-operator'
         line = hp.guide_line(source)
         base = 'CE guide for omctl 4.6.69'
         self.assertNotEqual(line, base)

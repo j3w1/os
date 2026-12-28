@@ -1035,7 +1035,7 @@ def propose_card(admin, cap, args, reason, client_ref, binding, sender, peer, *,
                     raise om_admin.Refusal("replace_plan", str(error)) from None
                 diff_bytes = plan_data["diff_bytes"]
                 diff_hex = plan_data["diff_sha256"][7:]
-                filename = om_delivery.filename("om-replace-" + diff_hex[:12] + ".diff")
+                filename = om_delivery.filename("ce-replace-" + diff_hex[:12] + ".diff")
                 settled = {k: plan_data[k] for k in ("diff_sha256", "entries", "live_effects", "installed_commit")}
                 settled["document"] = {"filename": filename, "sha256": diff_hex, "size": len(diff_bytes),
                                        "message_id": 10**16 - 1, "file_unique_id": "pending", "file_size": len(diff_bytes)}

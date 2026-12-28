@@ -64,8 +64,8 @@ UMask=0077
 BindPaths=/home/om-hermes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # CE's operating guide, read-only from the installed release: Hermes loads it as its own skill and
-# cannot edit it (its notes go to om-operator-notes).
-BindReadOnlyPaths=-/usr/local/lib/om/templates/hermes-seed/skills/om-operator:/home/om-hermes/.hermes/skills/om-operator
+# cannot edit it (its notes go to ce-operator-notes).
+BindReadOnlyPaths=-/usr/local/lib/om/templates/hermes-seed/skills/ce-operator:/home/om-hermes/.hermes/skills/ce-operator
 
 [Install]
 WantedBy=multi-user.target

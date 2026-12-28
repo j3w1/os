@@ -593,7 +593,7 @@ class InstallAdmissionTests(AdminCase, DevCase):
                                      'https://api.github.com/repos/j3w1/os'])
             self.assertEqual(request.get_method(), 'POST')
             self.assertEqual(request.full_url, 'https://api.github.com/repos/j3w1/os/issues/2/comments')
-            self.assertIn('<!-- om-op:' + ident + ' -->', json.loads(request.data)['body'])
+            self.assertIn('<!-- ce-op:' + ident + ' -->', json.loads(request.data)['body'])
             return FakeResponse(201, {'id': 77}, {})
 
         result = ex.run_step(step, lambda name: FAKE_GH.encode(), github)

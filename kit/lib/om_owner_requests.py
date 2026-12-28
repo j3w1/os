@@ -3777,8 +3777,8 @@ def _needs_you_candidate(r, afk_answered=frozenset()):
             and r['card']['status'] != 'preparing'
             and not (r['state'] == 'open' and r['id'] in afk_answered)    # it still takes a tap
             and not r.get('silent') and not r.get('followup_of') and not _delivered_recovery(r)
-            # A lead's answer, or a stored yolo application of Pod 0.21 (`om-derived`), never waited for j3w1.
-            and not (r['kind'] == 'decision' and r.get('decision_origin') in ('om-derived', 'om-lead')
+            # A lead's answer, or a stored yolo application of Pod 0.21 (`ce-derived`), never waited for j3w1.
+            and not (r['kind'] == 'decision' and r.get('decision_origin') in ('ce-derived', 'ce-lead')
                      and r['delivery'].get('final'))
             # A confirm card needs j3w1 only while it is open; after the tap only the asking agent's notice is owed.
             and not (((r['kind'] == 'decision' and (r.get('decision') or {}).get('type') == 'confirm')

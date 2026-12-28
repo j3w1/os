@@ -919,7 +919,7 @@ try {
     function Get-NetFirewallServiceFilter {param([Parameter(ValueFromPipeline)]$InputObject);process {return $InputObject.Service}}
     $DefaultSecurity=[pscustomobject]@{OverrideBlockRules=$false;Authentication='NotRequired';Encryption='NotRequired';CimInstanceProperties=@{LocalUsers=@{Value=$null};RemoteUsers=@{Value=$null};RemoteMachines=@{Value=$null}}}
     function Get-NetFirewallSecurityFilter {param([Parameter(ValueFromPipeline)]$InputObject);process {
-        if ($script:Fault -eq 'blockread' -and $InputObject.Name -eq 'OM-Workstation-SSH-Other-Sources') {throw 'injected blockread failure'}
+        if ($script:Fault -eq 'blockread' -and $InputObject.Name -eq 'CE-Workstation-SSH-Other-Sources') {throw 'injected blockread failure'}
         if ($InputObject.PSObject.Properties['Security']) {return $InputObject.Security};return $DefaultSecurity
     }}
     function Get-NetFirewallInterfaceFilter {param([Parameter(ValueFromPipeline)]$InputObject);process {
@@ -927,7 +927,7 @@ try {
     }}
     function Get-NetFirewallInterfaceTypeFilter {param([Parameter(ValueFromPipeline)]$InputObject);process {return @{InterfaceType='Any'}}}
     $Sshd=Join-Path $Temp 'System32/OpenSSH/sshd.exe'
-    $Rule=[pscustomobject]@{Name='OM-Workstation-SSH';DisplayName='managed';Enabled='True';Direction='Inbound';Action='Allow';Profile='Any';EdgeTraversalPolicy='Block';Port=@{Protocol='TCP';LocalPort=@('22');RemotePort='Any';DynamicTransport='Any'};Address=@{LocalAddress=@($ServerSpec.VerifiedTailnetIp);RemoteAddress=@($ServerSpec.VerifiedSourceTailnetIp)};App=@{Program=$Sshd};Service=@{Service='sshd'}}
+    $Rule=[pscustomobject]@{Name='CE-Workstation-SSH';DisplayName='managed';Enabled='True';Direction='Inbound';Action='Allow';Profile='Any';EdgeTraversalPolicy='Block';Port=@{Protocol='TCP';LocalPort=@('22');RemotePort='Any';DynamicTransport='Any'};Address=@{LocalAddress=@($ServerSpec.VerifiedTailnetIp);RemoteAddress=@($ServerSpec.VerifiedSourceTailnetIp)};App=@{Program=$Sshd};Service=@{Service='sshd'}}
     $script:Rules=@($Rule)
     Check ((Get-ServerFirewall $ServerSpec $Sshd).Managed.Count -eq 1) 'Valid firewall scope rejected'
     $Rule.Address.RemoteAddress='100.64.0.0/10'
@@ -943,7 +943,7 @@ try {
     $Rule.Security=@{}
     Refuses {Get-ServerFirewall $ServerSpec $Sshd} 'Unrelated inbound bypass'
     $Rule.Security=$DefaultSecurity
-    $Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$Sshd
+    $Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$Sshd
     # Supported Windows system-root forms must never hide a broader foreign allow.
     $WindowsSshd='C:\Windows\System32\OpenSSH\sshd.exe'
     foreach ($Program in @($WindowsSshd,'c:\WINDOWS\system32\openssh\SSHD.EXE','C:/Windows/System32/OpenSSH/sshd.exe','%SystemRoot%\System32\OpenSSH\sshd.exe','%windir%\System32\OpenSSH\sshd.exe','%sYsTeMrOoT%/system32/openssh/SSHD.exe')) {
@@ -954,7 +954,7 @@ try {
         Check ($Rule.Enabled -eq 'True') 'Classifier changed a foreign rule'
         $Rule.Name='OpenSSH-Server-In-TCP'
         Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Disable.Count -eq 1) 'Equivalent built-in program not classified'
-        $Rule.Name='OM-Workstation-SSH';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp
+        $Rule.Name='CE-Workstation-SSH';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp
     }
     $Rule.Name='Foreign ambiguous';$Rule.Address.RemoteAddress='Any'
     foreach ($Program in @('%UNKNOWN_ROOT%\System32\OpenSSH\sshd.exe','sshd.exe','C:\Windows\System32\OpenSSH\..\OpenSSH\sshd.exe','C:\WINDOWS\SYSTEM~1\OpenSSH\sshd.exe','C:\Windows\*\sshd.exe','"C:\Windows\System32\OpenSSH\sshd.exe"','\\?\C:\Windows\System32\OpenSSH\sshd.exe','C:\Windows\System32\OpenSSH\sshd.exe ')) {
@@ -992,7 +992,7 @@ try {
         $Rule.App.Package=$BadPackage
         Refuses {Get-ServerFirewall $ServerSpec $WindowsSshd} 'package selector'
     }
-    $Rule.App.Remove('Package');$Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Port.LocalPort='22';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp;$Rule.Service.Service='sshd'
+    $Rule.App.Remove('Package');$Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Port.LocalPort='22';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp;$Rule.Service.Service='sshd'
     Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Managed.Count -eq 1) 'Unpackaged managed sshd rule rejected'
     $Rule.App.Package=$PackageSid
     Refuses {Get-ServerFirewall $ServerSpec $WindowsSshd} 'exact'
@@ -1007,7 +1007,7 @@ try {
         $Rule.PackageFamilyName=$BadFamily
         Refuses {Get-ServerFirewall $ServerSpec $WindowsSshd} 'package family selector'
     }
-    $Rule.PackageFamilyName='Any';$Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Service.Service='sshd'
+    $Rule.PackageFamilyName='Any';$Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Service.Service='sshd'
     Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Managed.Count -eq 1) 'Unconstrained managed package family rejected'
     $Rule.PackageFamilyName='Microsoft.Win32WebViewHost_cw5n1h2txyewy'
     Refuses {Get-ServerFirewall $ServerSpec $WindowsSshd} 'exact'
@@ -1025,9 +1025,9 @@ try {
     Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Disable.Count -eq 0) 'Unrelated port was not excluded'
     $Rule.Port.LocalPort='22';$Rule.Service.Service='other-service'
     Check ((Get-ServerFirewall $ServerSpec $WindowsSshd).Disable.Count -eq 0) 'Unrelated service was not excluded'
-    $PeerBlock=[pscustomobject]@{Name='OM-Workstation-SSH-Other-Sources';Enabled='True';Direction='Inbound';Action='Block';Profile='Any';EdgeTraversalPolicy='Block';Port=@{Protocol='TCP';LocalPort=@('22');RemotePort='Any';DynamicTransport='Any'};Address=@{LocalAddress=$ServerSpec.VerifiedTailnetIp;RemoteAddress=@(Get-ServerOtherSources $ServerSpec.VerifiedSourceTailnetIp)};App=@{Program='Any'};Service=@{Service='Any'};Security=$DefaultSecurity;Interface=@{InterfaceAlias='Any'}}
+    $PeerBlock=[pscustomobject]@{Name='CE-Workstation-SSH-Other-Sources';Enabled='True';Direction='Inbound';Action='Block';Profile='Any';EdgeTraversalPolicy='Block';Port=@{Protocol='TCP';LocalPort=@('22');RemotePort='Any';DynamicTransport='Any'};Address=@{LocalAddress=$ServerSpec.VerifiedTailnetIp;RemoteAddress=@(Get-ServerOtherSources $ServerSpec.VerifiedSourceTailnetIp)};App=@{Program='Any'};Service=@{Service='Any'};Security=$DefaultSecurity;Interface=@{InterfaceAlias='Any'}}
     Assert-ServerPeerBlock $PeerBlock $ServerSpec
-    $Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Service.Service='sshd'
+    $Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$WindowsSshd;$Rule.Service.Service='sshd'
     foreach ($Transport in @('Any',0)) {
         $PeerBlock.Port.DynamicTransport=$Transport;$Rule.Port.DynamicTransport=$Transport
         Assert-ServerPeerBlock $PeerBlock $ServerSpec
@@ -1075,7 +1075,7 @@ try {
     $PeerBlock.Address.IsNegated=$false
     Assert-ServerPeerBlock $PeerBlock $ServerSpec
     $script:Rules=@($Rule)
-    $Rule.Name='OM-Workstation-SSH';$Rule.App.Program=$Sshd;$Rule.Service.Service='sshd';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp
+    $Rule.Name='CE-Workstation-SSH';$Rule.App.Program=$Sshd;$Rule.Service.Service='sshd';$Rule.Address.RemoteAddress=$ServerSpec.VerifiedSourceTailnetIp
     $script:Listeners=@(@{LocalAddress=$ServerSpec.VerifiedTailnetIp;OwningProcess=42})
     function Get-CimInstance {return @{State='Running';ProcessId=42}}
     function Get-NetTCPConnection {return $script:Listeners}
@@ -1145,7 +1145,7 @@ try {
         Check ([IO.File]::ReadAllText($ServerSpec.SshdConfigPath) -ceq $ServerOriginal) "Config not restored after $Fault"
         Check ([IO.File]::ReadAllText($ServerSpec.AuthorizedKeysPath) -ceq $OldKeys) "Keys not restored after $Fault"
         Check ($LegacyRule.Enabled -eq 'True') "Firewall not restored after $Fault"
-        Check (@($script:Rules | Where-Object Name -like 'OM-Workstation-SSH*').Count -eq 0) "New allow/block rule retained after rollback: $Fault"
+        Check (@($script:Rules | Where-Object Name -like 'CE-Workstation-SSH*').Count -eq 0) "New allow/block rule retained after rollback: $Fault"
         Check ((@($Provider4,$Provider6) | ConvertTo-Json -Depth 6 -Compress) -ceq $ProviderBefore) "Provider rules changed after $Fault"
         if ($Fault -eq 'blockread') {Check ($script:Restarts -eq $RestartsBefore) 'sshd started before successful block readback'}
         Check (($script:Dependencies -join '/') -eq 'ExistingDependency') "Dependencies not restored after $Fault"
@@ -1168,7 +1168,7 @@ try {
     Check ($LegacyRule.Enabled -eq 'False') 'Broad built-in firewall remained enabled'
     Check ((Get-ServerFirewall $ServerSpec $Sshd).PeerBlock.Count -eq 1) 'Required complement block not retained'
     Check ((@($Provider4,$Provider6) | ConvertTo-Json -Depth 6 -Compress) -ceq $ProviderBefore) 'Successful apply/reapply changed provider rules'
-    $ExistingBlock=@($script:Rules | Where-Object Name -eq 'OM-Workstation-SSH-Other-Sources')[0]
+    $ExistingBlock=@($script:Rules | Where-Object Name -eq 'CE-Workstation-SSH-Other-Sources')[0]
     $ExistingBlockBefore=$ExistingBlock | ConvertTo-Json -Depth 6 -Compress
     $script:Rules=@($LegacyRule,$Provider4,$Provider6,$ExistingBlock);$LegacyRule.Enabled='True';$script:Fault='allow'
     Refuses {Invoke-WorkstationSSHServer $ServerSpec $true} 'injected allow'

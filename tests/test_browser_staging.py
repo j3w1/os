@@ -37,8 +37,8 @@ class StagingPolicyTests(unittest.TestCase):
         template = (ROOT / 'kit/templates/chromium-policy-om-browser.json').read_text()
         with launcher.Layout() as lay, patch.object(instances, 'current', return_value=instances.MAIN):
             rendered = json.loads(instances.browser_policy(template, instances.MAIN))
-            rendered['URLAllowlist'] = ['file:///other/.om-uploads/session-']
-            self.assertTrue(rendered['URLAllowlist'][0].endswith('/.om-uploads/session-'))
+            rendered['URLAllowlist'] = ['file:///other/.ce-uploads/session-']
+            self.assertTrue(rendered['URLAllowlist'][0].endswith('/.ce-uploads/session-'))
             lay.paths['CHROMIUM_POLICY'].write_text(json.dumps(rendered))
             self.assertFalse(launch.policy_in_place())
 
@@ -56,7 +56,7 @@ class StagingPolicyTests(unittest.TestCase):
         for instance in (instances.MAIN,):
             with self.subTest(instance=instance.name), launcher.Layout() as lay:
                 rendered = json.loads(instances.browser_policy(template, instance))
-                parent = instance.downloads.as_uri() + '/.om-uploads/'
+                parent = instance.downloads.as_uri() + '/.ce-uploads/'
                 prefix, = rendered['URLAllowlist']
                 self.assertEqual(prefix, parent + 'session-')
                 for directory in (parent, instance.downloads.as_uri() + '/', 'file:///'):

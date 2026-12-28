@@ -558,11 +558,11 @@ class StartReadyFilterTests(unittest.TestCase):
             _gh_issue(882, 'Wrong case Ready label', ['Ready']),
             _gh_issue(883, 'Wrong prefix ready-ish label', ['ready-ish']),
             _gh_issue(884, 'Closed ready issue', ['ready'], state='CLOSED'),
-            _gh_issue(885, 'Held ready issue', ['ready', 'on-hold:owner']),
+            _gh_issue(885, 'Held ready issue', ['ready', 'on-hold:j3w1']),
             _gh_issue(886, 'Duplicate exact issue-886 objective', ['ready']),
             _gh_issue(887, 'Duplicate suffixed issue-887-slice objective', ['ready']),
             _gh_issue(888, 'Duplicate custom-named objective bound via source', ['ready']),
-            _gh_issue(889, 'Both held and duplicate', ['ready', 'on-hold:owner']),
+            _gh_issue(889, 'Both held and duplicate', ['ready', 'on-hold:j3w1']),
         ]
         pod_objs = [
             _pod_row('issue-886'),
@@ -593,11 +593,11 @@ class StartReadyFilterTests(unittest.TestCase):
         self.assertEqual(
             [(r['number'], r['reason']) for r in result['excluded']],
             [
-                (885, 'on-hold:owner'),
+                (885, 'on-hold:j3w1'),
                 (886, 'open Pod objective (issue-886)'),
                 (887, 'open Pod objective (issue-887-slice)'),
                 (888, 'open Pod objective (sample-888)'),
-                (889, 'on-hold:owner; open Pod objective (issue-889-a, issue-889-b)'),
+                (889, 'on-hold:j3w1; open Pod objective (issue-889-a, issue-889-b)'),
                 (890, 'on-hold:other'),
             ],
         )
@@ -619,11 +619,11 @@ class StartReadyFilterTests(unittest.TestCase):
                 '    - #880: Ready and eligible first [priority:later, position 1, waiting for slot]',
                 '    - #891: Ready and eligible second with newline [priority:later, position 2, waiting for slot]',
                 '  excluded: 6',
-                '    - #885: Held ready issue [priority:later, on-hold:owner]',
+                '    - #885: Held ready issue [priority:later, on-hold:j3w1]',
                 '    - #886: Duplicate exact issue-886 objective [priority:later, open Pod objective (issue-886)]',
                 '    - #887: Duplicate suffixed issue-887-slice objective [priority:later, open Pod objective (issue-887-slice)]',
                 '    - #888: Duplicate custom-named objective bound via source [priority:later, open Pod objective (sample-888)]',
-                '    - #889: Both held and duplicate [priority:later, on-hold:owner; open Pod objective (issue-889-a, issue-889-b)]',
+                '    - #889: Both held and duplicate [priority:later, on-hold:j3w1; open Pod objective (issue-889-a, issue-889-b)]',
                 '    - #890: Other held ready issue [priority:later, on-hold:other]',
             ]),
         )
@@ -666,7 +666,7 @@ class StartReadyFilterTests(unittest.TestCase):
             {'number': 1109, 'objective': 'issue-1109', 'status': 'held', 'priority': 'later',
              'position': None, 'reason': 'wait:date'},
             {'number': 1110, 'objective': 'issue-1110', 'status': 'held', 'priority': 'later',
-             'position': None, 'reason': 'on-hold:owner'},
+             'position': None, 'reason': 'on-hold:j3w1'},
         ]})
         self.assertEqual([row['work'] for row in waiting], ['#1101'])
         # Watch slot-filler blocker rejects every wait:* and on-hold:* issue even when labeled ready.
@@ -2223,7 +2223,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         for issues, failure in (
             ([], 'issue_not_open'),
             ([_gh_issue(896, 'Unready', [])], 'issue_not_ready'),
-            ([_gh_issue(896, 'Held', ['ready', 'on-hold:owner'])], 'issue_held'),
+            ([_gh_issue(896, 'Held', ['ready', 'on-hold:j3w1'])], 'issue_held'),
         ):
             with self.subTest(failure=failure), patch.object(start_ready, '_add_watch_worktree') as add:
                 env, calls, launcher = self._build_env(gh_issues=issues)
@@ -2321,8 +2321,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual(res['code'], 'issue_not_ready')
         launcher.assert_not_called()
 
-        # Held with on-hold:owner
-        env, _, launcher = self._build_env(gh_issues=[_gh_issue(896, 'Held', ['ready', 'on-hold:owner'])])
+        # Held with on-hold:j3w1
+        env, _, launcher = self._build_env(gh_issues=[_gh_issue(896, 'Held', ['ready', 'on-hold:j3w1'])])
         code, res = start_ready.run_start_issue(896, env=env)
         self.assertEqual(code, 3)
         self.assertEqual(res['code'], 'issue_held')
@@ -3142,7 +3142,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertEqual((counts.working, counts.resumable, counts.resumable_objectives), (1, 0, []))
 
     def test_watch_hold_closes_memory_refusal_even_when_priority_is_unknown(self):
-        env, _, _ = self._build_env(gh_issues=[_gh_issue(896, 'Held issue', ['ready', 'on-hold:owner', 'priority:now', 'priority:next'])])
+        env, _, _ = self._build_env(gh_issues=[_gh_issue(896, 'Held issue', ['ready', 'on-hold:j3w1', 'priority:now', 'priority:next'])])
         with self.assertRaises(start_ready.StartReadyRefused), start_ready._admission_attempt(env, 'watch_start', 896):
             raise start_ready.StartReadyRefused('host_memory_low', 'Fixture refusal')
         self.assertEqual(start_ready.prepare_watch_start(self.lead_run, env=env), (0, {'ok': True, 'state': 'none'}))
@@ -3823,7 +3823,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             gh_payload = json.dumps([
                 _gh_issue(879, 'Eligible issue', ['ready']),
                 _gh_issue(880, 'Tracked issue', ['ready']),
-                _gh_issue(881, 'Held issue', ['ready', 'on-hold:owner']),
+                _gh_issue(881, 'Held issue', ['ready', 'on-hold:j3w1']),
                 _gh_issue(882, 'Unlabeled issue', []),
             ])
             pod_payload = json.dumps({'schema': pod_reads.SCHEMA, 'objectives': [_pod_row('issue-880')]})

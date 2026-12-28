@@ -1108,7 +1108,7 @@ class RepairTests(MonitorCase):
         self.assertNotIn('source', req, 'routine repair is the monitor\'s standing authority, not an owner instruction')
         self.assertEqual((req['v'], req['capability'], req['args']), (3, 'dev.unit.start',
                                                                       {'unit': 'om-project-audit.service'}))
-        self.assertTrue(req['client_ref'].startswith('om-monitor:inc-'))
+        self.assertTrue(req['client_ref'].startswith('ce-monitor:inc-'))
         self.assertIn('Routine repair requested for failed unit om-project-audit.service', self.texts()[0])
         self.sweep(self.failed())                                   # in flight: nothing new
         self.assertEqual(len(self.admin.requests), 1)
@@ -1134,7 +1134,7 @@ class RepairTests(MonitorCase):
         # Each attempt is its own action: admission returns the earlier operation for a reused client_ref.
         inc = self.rec(self.KEY)['incident']
         self.assertEqual([r['client_ref'] for r, _ in self.admin.requests],
-                         ['om-monitor:' + inc + ':1', 'om-monitor:' + inc + ':2', 'om-monitor:' + inc + ':3'])
+                         ['ce-monitor:' + inc + ':1', 'ce-monitor:' + inc + ':2', 'ce-monitor:' + inc + ':3'])
 
     def test_a_repair_that_works_ends_the_incident_and_resets_the_count(self):
         self.world.covers = ['dev/failed-unit:']
@@ -1177,7 +1177,7 @@ class RepairTests(MonitorCase):
         self.assertEqual((repair['attempts'], repair['refused']), (0, 'not_implemented'))
         self.assertNotIn('escalated', repair)
         refs = {r['client_ref'] for r, _ in self.admin.requests}
-        self.assertEqual(refs, {'om-monitor:' + self.rec(self.KEY)['incident'] + ':1'}, 'a refusal keeps its name')
+        self.assertEqual(refs, {'ce-monitor:' + self.rec(self.KEY)['incident'] + ':1'}, 'a refusal keeps its name')
 
     def test_a_suppressed_or_coalesced_fault_is_not_repaired(self):
         self.held = {c.LOCKS['release']}
@@ -1348,7 +1348,7 @@ class ProjectionSweepTests(MonitorCase):
         pod_state = {
             'paused': {
                 'claude': None,
-                'agy-claude': {'agent': 'agy-claude', 'owner': 'om-quota',
+                'agy-claude': {'agent': 'agy-claude', 'owner': 'ce-quota',
                                'reason': 'quota pause', 'until': None, 'ttl': None},
             },
             'drained': {},
@@ -1434,7 +1434,7 @@ class ProjectionSweepTests(MonitorCase):
             'claude': {'episode': 'pause:claude:1', 'stage': 'paused', 'paused_at': now[0] - 600, 'resets_at': reset_at},
             'agy-claude': {
                 'episode': 'agy-pause:agy-claude:1', 'pool': 'agy-claude', 'stage': 'paused',
-                'owner': 'om-quota', 'trigger': 'auto', 'reason': 'quota pause',
+                'owner': 'ce-quota', 'trigger': 'auto', 'reason': 'quota pause',
                 'resets_at': None, 'source': 'agy-usage', 'at': now[0] - 600,
                 'status': 'active', 'hold_verified': True,
                 'hold': dict(pod_state['paused']['agy-claude']),
@@ -1778,7 +1778,7 @@ class ProjectionSweepTests(MonitorCase):
             gem_reset = now[0] + 2400.0
             current_snap[0] = make_snapshot(gem_5h=0.0, cld_5h=0.40, gem_5h_reset=iso_utc(gem_reset))
             m.sweep()
-            self.assertEqual(agy_calls, [('pause', 'agy-gemini', 'om-quota', 'agy 5-hour window empty', 2400)])
+            self.assertEqual(agy_calls, [('pause', 'agy-gemini', 'ce-quota', 'agy 5-hour window empty', 2400)])
             self.assertIn('agy-gemini', pod_state['paused'])
             self.assertNotIn('agy-claude', pod_state['paused'])
             self.assertEqual(pod_state['paused']['agy-gemini']['until'], iso_utc(gem_reset))
@@ -1792,7 +1792,7 @@ class ProjectionSweepTests(MonitorCase):
             # Exact zero with placeholder reset adds a hold with no expiry.
             current_snap[0] = make_snapshot(gem_5h=0.0, cld_5h=0.0, gem_5h_reset=iso_utc(gem_reset))
             m.sweep()
-            self.assertEqual(agy_calls[-1], ('pause', 'agy-claude', 'om-quota', 'agy 5-hour window empty', None))
+            self.assertEqual(agy_calls[-1], ('pause', 'agy-claude', 'ce-quota', 'agy 5-hour window empty', None))
             self.assertIsNone(pod_state['paused']['agy-claude']['until'])
             self.assertIsNone(pod_state['paused']['agy-claude']['ttl'])
 
@@ -1800,7 +1800,7 @@ class ProjectionSweepTests(MonitorCase):
             now[0] += 120.0
             current_snap[0] = make_snapshot(gem_5h=0.0, cld_5h=0.00001, gem_5h_reset=iso_utc(gem_reset))
             m.sweep()
-            self.assertEqual(agy_calls[-1], ('unpause', 'agy-claude', 'om-quota', None, None))
+            self.assertEqual(agy_calls[-1], ('unpause', 'agy-claude', 'ce-quota', None, None))
             self.assertNotIn('agy-claude', pod_state['paused'])
             self.assertIn('agy-gemini', pod_state['paused'])
 
@@ -3946,7 +3946,7 @@ class WatchStandstillTests(WatchCase):
 
     def notices(self, run='run_lead'):
         return [call.args[3] for call in self.outcome.call_args_list
-                if call.args[1] == 'run:' + run and call.args[2].startswith('Watch: Standstill')]
+                if call.args[1] == 'run:' + run and call.args[2].startswith('OS Watch: Standstill')]
 
     def passes(self):
         self.watch(0)
@@ -4520,7 +4520,7 @@ class WatchStandstillTests(WatchCase):
         self.item(21, age=0)
         self.item(22, labels=['priority:later'])
         self.item(23, labels=['wait:work'])
-        self.item(24, labels=['on-hold:owner'])
+        self.item(24, labels=['on-hold:j3w1'])
         self.watch(0)
         body, = self.notices()
         self.assertIn('#21', body)
@@ -5979,7 +5979,7 @@ class WatchLeadAskBackstopTests(WatchCase):
                     self.outcome.reset_mock()
                     self.watch(1200 if state == 'live' else 1)
                     sent = {call.args[2].split(' · ')[0] for call in self.outcome.call_args_list}
-                    self.assertEqual(sent, {'Watch: Lead ask past its reply deadline'} if state == 'live' else set())
+                    self.assertEqual(sent, {'OS Watch: Lead ask past its reply deadline'} if state == 'live' else set())
                     if state == 'live':
                         self.assertEqual(self.outcome.call_count, 1)
                         self.assertTrue(all(call.args[1] == 'run:run_director' for call in self.outcome.call_args_list))
@@ -6240,7 +6240,7 @@ class WatchOperationTests(WatchCase):
             else:
                 self.store.update(ident, lambda row: row.update(capability=capability))
             ref = f'{index:012x}'
-            subject = f'Watch: {ident} failed · {ref[:6]}'
+            subject = f'OS Watch: {ident} failed · {ref[:6]}'
             row = {'state': 'sending', 'to': 'run:run_lead', 'epoch': self.epoch, 'ref': ref,
                    'subject': subject, 'body': 'Old failure notice'}
             mon.watch_change(self.store, lambda watch: watch['rows'].update({'op:' + ident: row}))
@@ -6261,9 +6261,9 @@ class WatchOperationTests(WatchCase):
         bodies = {call.args[2].split(' · ')[0]: call.args[3] for call in self.outcome.call_args_list}
         label = 'settled as superseded by ' + proof
         self.assertIn(settled + ' (dev.roles.resume) ' + label + '.',
-                      bodies['Watch: ' + settled + ' ' + label])
+                      bodies['OS Watch: ' + settled + ' ' + label])
         self.assertIn(failed + ' (dev.roles.resume) ended failed.',
-                      bodies['Watch: ' + failed + ' failed'])
+                      bodies['OS Watch: ' + failed + ' failed'])
         self.assertEqual(self.store.read(settled)['state'], 'failed')
 
     def test_reconcile_settled_by_a_later_reconcile_is_mailed_as_settled_not_failed(self):
@@ -6273,7 +6273,7 @@ class WatchOperationTests(WatchCase):
         self.assertEqual(self.watch()['mailed'], 1)
         label = 'settled by a later reconcile ' + proof
         subject, body = self.outcome.call_args.args[2].split(' · ')[0], self.outcome.call_args.args[3]
-        self.assertEqual(subject, 'Watch: ' + settled + ' ' + label)
+        self.assertEqual(subject, 'OS Watch: ' + settled + ' ' + label)
         self.assertIn(settled + ' (dev.roles.reconcile) ' + label + '.', body)
         self.assertNotIn('ended failed', body)
         self.assertEqual(self.store.read(settled)['state'], 'failed')
@@ -6917,7 +6917,7 @@ class WatchWakeTests(WatchCase):
             self.operation(run)
         sent, journal = self.service_round(before=110, tabs=5)
         self.assertEqual(sent, [])
-        self.assertIn('om-monitor: Watch left 2 owed mail(s) for the next round, 35 s left', journal)
+        self.assertIn('ce-monitor: Watch left 2 owed mail(s) for the next round, 35 s left', journal)
         self.assertEqual([row.get('reads', 0) for row in self.record()['rows'].values()], [0, 0])     # no try spent
         sent, journal = self.service_round(before=5, tabs=5)
         self.assertEqual(len(sent), 2)
@@ -7035,7 +7035,7 @@ class WatchWakeTests(WatchCase):
                  'completed_at': now - 3000, 'observed_at': now - 60, 'delay_s': 2940.0, 'project': 'theme'}
         doc = {'since': now - 7200,
                'rows': {key: {'state': 'sending', 'to': 'run:run_theme_lead', 'epoch': self.epoch, 'ref': 'abcdef123456',
-                              'subject': 'Watch: late CI wake (theme) · abcdef', 'body': 'late', 'mark': key,
+                              'subject': 'OS Watch: late CI wake (theme) · abcdef', 'body': 'late', 'mark': key,
                               'project': 'theme'},
                         'wake:later': self.timed_row('run_seat_c', -20)},
                'seen': {'late-ci-wake:old:1': now - 60, 'late-ci-wake-dropped:old:2': now - 60, 'wake:done:1': now - 60},
@@ -7351,7 +7351,7 @@ class WatchWakeTests(WatchCase):
             'rows': {
                 'wake:rerun1': {
                     'state': 'sending', 'to': 'run:run_coord', 'epoch': self.epoch, 'ref': 'abcdef123456',
-                    'subject': 'Watch: your wake · abcdef', 'body': 'attempt 2',
+                    'subject': 'OS Watch: your wake · abcdef', 'body': 'attempt 2',
                     'mark': 'wake:rerun1:2', 'wake': True, 'ci_run': '7301',
                     'repository': 'j3w1/theme', 'project': 'theme', 'run': 'run_coord',
                     'attempt': 2, 'completed_at': now - 20 * 60,
@@ -7416,7 +7416,7 @@ class WatchWakeTests(WatchCase):
         wdoc = {'since': now - 300, 'rows': {
             'wake:rnf1': {
                 'state': 'sending', 'to': 'run:run_coord', 'epoch': self.epoch, 'ref': 'aabbccddeeff',
-                'subject': 'Watch: your wake · aabbcc', 'body': 'done',
+                'subject': 'OS Watch: your wake · aabbcc', 'body': 'done',
                 'mark': 'wake:rnf1:1', 'wake': True, 'reads': 0,
             },
         }, 'seen': {}}
@@ -7460,7 +7460,7 @@ class WatchWakeTests(WatchCase):
         wdoc = {'since': now - 300, 'rows': {
             'wake:defer1': {
                 'state': 'sending', 'to': 'run:run_coord', 'epoch': self.epoch, 'ref': '112233445566',
-                'subject': 'Watch: your wake · 112233', 'body': 'done',
+                'subject': 'OS Watch: your wake · 112233', 'body': 'done',
                 'mark': 'wake:defer1:1', 'wake': True, 'reads': 0,
             },
         }, 'seen': {}}
@@ -7498,7 +7498,7 @@ class WatchWakeTests(WatchCase):
         wdoc = {'since': now - 300, 'rows': {
             stale_key: {
                 'state': 'sending', 'to': 'run:run_coord', 'epoch': old_epoch, 'ref': '334455667788',
-                'subject': 'Watch: your wake · 334455', 'body': 'pre-stop wake',
+                'subject': 'OS Watch: your wake · 334455', 'body': 'pre-stop wake',
                 'mark': stale_key + ':1', 'wake': True, 'project': 'theme', 'reads': 0,
             },
         }, 'seen': {}}
@@ -8778,7 +8778,7 @@ class WatchWakeTests(WatchCase):
             self.assertEqual(len(sent), 1)
             self.assertEqual(sent[0]['to'], 'run:run_coord')
             self.assertEqual(sent[0]['from'], fam.SERVICE_SENDER)
-            self.assertTrue(sent[0]['subject'].startswith('Watch: your wake · '))
+            self.assertTrue(sent[0]['subject'].startswith('OS Watch: your wake · '))
             self.assertEqual(sent[0]['body'], 'CI run 123 in j3w1/fixture completed: failure. Failing jobs: unavailable.')
             self.assertTrue(sent[0]['retry_request'])
             fired = real_admin.internal({'v': 1, 'op': 'work.wake', 'ci_run': '123', 'sender': sender},
@@ -9941,12 +9941,12 @@ class WatchWakeTests(WatchCase):
             'to': 'run:run_coord',
             'epoch': epoch,
             'ref': 'abcdef',
-            'subject': 'Watch: your wake · abcdef',
+            'subject': 'OS Watch: your wake · abcdef',
             'body': 'CI run 123 in j3w1/fixture completed: failure.',
             'mark': key + ':1',
         }
         import uuid
-        retry_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + row['ref']))
+        retry_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + row['ref']))
         row['send'] = {
             'v': 2,
             'to': row['to'],
@@ -10315,7 +10315,7 @@ class WatchUnknownOperationTests(WatchCase):
 
         def expected(last):
             ref = hashlib.sha256(('unknown-wake:' + str(int(last)) + ':' + digest + ':run_director').encode())
-            return str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref.hexdigest()[:12]))
+            return str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref.hexdigest()[:12]))
         self.assertEqual(self.outcome.call_args.kwargs['retry_request'], expected(0))
         last = self.clock()
         self.watch(30 * 60)
@@ -10411,7 +10411,7 @@ class WatchUnknownOperationTests(WatchCase):
     def test_a_5_0_101_per_operation_row_is_replaced_by_one_grouped_wake(self):
         old, other = self.unknown(), self.unknown()
         legacy = {'state': 'sending', 'to': 'run:run_director', 'epoch': self.epoch, 'ref': 'a1b2c3d4e5f6',
-                  'subject': 'Watch: unknown operation ' + old + ' · a1b2c3', 'body': 'old',
+                  'subject': 'OS Watch: unknown operation ' + old + ' · a1b2c3', 'body': 'old',
                   'mark': 'unknown:' + old}
         mon.watch_change(self.store, lambda w: (w['rows'].update({'unknown:' + old + ':0': legacy}),
                                                 w['seen'].update({'unknown:' + other: self.clock()})))
@@ -12278,7 +12278,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
 
         def before_send(native, key, mail, *args, **kwargs):
             if 'Pod AFK late' in mail['subject']:
-                labels.append({'name': 'on-hold:owner'})
+                labels.append({'name': 'on-hold:j3w1'})
             return deliver(native, key, mail, *args, **kwargs)
 
         def read(argv, **kwargs):
@@ -12326,7 +12326,7 @@ class WatchOwnerWaitAnswerWakeTests(WatchCase):
             self.watch(600)
             self.assertTrue(timeouts)
             self.assertFalse(self.late_mail())
-            labels.append({'name': 'on-hold:owner'})
+            labels.append({'name': 'on-hold:j3w1'})
             self.watch(60)
             self.assertFalse(self.late_mail())
             labels.clear()
@@ -14733,10 +14733,10 @@ class WatchLegacyMigrationTests(WatchCase):
     _REAL_SEND_TO_RUN = staticmethod(fam.send_to_run)
 
     def _seed_legacy_row(self, key='op:op-1234567890ab', *, ref='a1b2c3d4e5f6',
-                         to='run:run_lead', subject='Watch: op-1234567890ab succeeded · a1b2c3',
+                         to='run:run_lead', subject='OS Watch: op-1234567890ab succeeded · a1b2c3',
                          body='op-1234567890ab (dev.roles.start) ended succeeded.'):
         import uuid
-        rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref))
+        rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref))
         row = {
             'state': 'sending',
             'to': to,
@@ -14946,7 +14946,7 @@ class WatchLegacyMigrationTests(WatchCase):
         proof = 'op-bab79d879d18'
         ident = self.operation(state='failed', watch=False, role_supersession={'operation': proof})
         ref = 'a1b2c3d4e5f6'
-        old_subject = f'Watch: {ident} failed · {ref[:6]}'
+        old_subject = f'OS Watch: {ident} failed · {ref[:6]}'
         old_body = f'{ident} (dev.roles.start) ended failed. Read the result with omctl tasks operation show {ident} --json.'
         key, rid, row = self._seed_legacy_row(key='op:' + ident, ref=ref, subject=old_subject, body=old_body)
         self.orca.requests = {
@@ -14989,10 +14989,10 @@ class WatchLegacyMigrationTests(WatchCase):
                 proof = 'op-bab79d879d18'
                 ident = self.operation(state='failed', watch=False, role_supersession={'operation': proof})
                 ref = 'b2c3d4e5f6a1'
-                old_subject = f'Watch: {ident} failed · {ref[:6]}'
+                old_subject = f'OS Watch: {ident} failed · {ref[:6]}'
                 old_body = (f'{ident} (dev.roles.start) ended failed. '
                             f'Read the result with omctl tasks operation show {ident} --json.')
-                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref))
+                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref))
                 row = {
                     'state': 'sending',
                     'to': 'run:run_lead',
@@ -15032,7 +15032,7 @@ class WatchLegacyMigrationTests(WatchCase):
 
     def test_v2_send_intent_mismatch_fails_closed_without_sending(self):
         import uuid
-        other_valid_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:other-ref'))
+        other_valid_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:other-ref'))
         cases = (
             ('row', 'to', 'run:run_director'),
             ('row', 'subject', 'Mutated subject'),
@@ -15047,9 +15047,9 @@ class WatchLegacyMigrationTests(WatchCase):
                 key = 'op:op-1234567890ab'
                 ref = 'c3d4e5f6a1b2'
                 orig_to = 'run:run_lead'
-                orig_subject = 'Watch: op-1234567890ab failed · c3d4e5'
+                orig_subject = 'OS Watch: op-1234567890ab failed · c3d4e5'
                 orig_body = 'op-1234567890ab (dev.roles.start) ended failed.'
-                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref))
+                rid = str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref))
                 row = {
                     'state': 'sending',
                     'to': orig_to,
@@ -15423,7 +15423,7 @@ class PublishMonitorFindingsR4Tests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), previous)
         self.assertEqual(list(root.glob('.monitor-findings.json.tmp.*')), [])
         self.assertEqual(stderr.getvalue(),
-                         f'om-monitor: findings publication failed (NotADirectoryError, errno {errno.ENOTDIR})\n')
+                         f'ce-monitor: findings publication failed (NotADirectoryError, errno {errno.ENOTDIR})\n')
 
     def test_root_publish_sets_root_j3w1_ownership_and_0640_mode(self):
         from types import SimpleNamespace
@@ -21021,7 +21021,7 @@ class WatchRefusalAndBlockedSeatTests(WatchCase):
 
     def test_real_agy_164_survey_wakes_lead_and_quoted_or_diff_near_misses_do_not_1378(self):
         """#1378: real agy 1.6.4 survey (bracketed controls + agy footer) wakes lead once; quoted/diff near misses stay silent."""
-        agy_footer = '? for shortcuts                                   auto · om-coordinator-552655283a798a09 (Gemini Neon · medium)  /agents'
+        agy_footer = '? for shortcuts                                   auto · ce-coordinator-552655283a798a09 (Gemini Neon · medium)  /agents'
         real_survey = (
             "How's the CLI experience so far? Help us improve:\n"
             "[1] Good [2] Fine [3] Bad [0] Skip\n"

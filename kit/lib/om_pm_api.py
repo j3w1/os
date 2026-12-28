@@ -315,7 +315,7 @@ PROPOSAL_EXPIRY_S = 900              # a Default proposal waits 15 minutes for t
 CERT_WINDOW_S = 60                   # the longest a certificate policy window stays open
 MAX_CERT_EXCEPTIONS = 64             # per account
 #: The one managed-policy file the broker writes, beside OM Browser's own policy, and the only key it may hold.
-CERT_WINDOW_FILE = '/etc/om/browser-policies/om-cert-window.json'
+CERT_WINDOW_FILE = '/etc/om/browser-policies/ce-cert-window.json'
 CERT_WINDOW_KEY = 'SSLErrorOverrideAllowedForOrigins'
 RECOVERY_DAYS = 30                   # removed accounts and entries stay restorable at least this long
 

@@ -803,7 +803,7 @@ account it belongs to; OM Browser lets nobody click through a certificate warnin
   private resolution and caller checks. A duplicate, consumed or replaced permit cannot reopen or affect a newer
   flow, regardless of broker queue delay. The bounded root-only permit record is atomically replaced and fsynced
   under the window lock in `/var/lib/om-secrets-broker/window-fence.json`; it is outside the Chromium policy folder.
-  OPEN writes `/etc/om/browser-policies/om-cert-window.json` as exactly
+  OPEN writes `/etc/om/browser-policies/ce-cert-window.json` as exactly
   `{"SSLErrorOverrideAllowedForOrigins": [host]}` (an IPv6 literal in brackets); CLOSED writes `[]`. One host at a
   time. A window older than 60 s is closed by the next broker request of any kind (one `stat` while none is open)
   and, with no request at all, by `om-browser-cert-window.service` within a second of its deadline (a root guard
@@ -1227,9 +1227,9 @@ adoption use one encoding:
 
 - A value is stored in Infisical verbatim unless it begins or ends with a character JavaScript's
   `String.prototype.trim` removes (Unicode whitespace including NBSP, the BOM, U+2028, U+2029 and line terminators;
-  OS also counts anything Python calls whitespace), contains `${`, or begins with `om-enc:`. Such a value is stored
-  as `om-enc:b64:` + base64 of its UTF-8 bytes, and the Infisical web interface shows that form.
-- Every OS read decodes exactly. A malformed `om-enc:` value (unknown scheme, noncanonical base64, invalid UTF-8,
+  OS also counts anything Python calls whitespace), contains `${`, or begins with `ce-enc:`. Such a value is stored
+  as `ce-enc:b64:` + base64 of its UTF-8 bytes, and the Infisical web interface shows that form.
+- Every OS read decodes exactly. A malformed `ce-enc:` value (unknown scheme, noncanonical base64, invalid UTF-8,
   NUL) is refused, never passed through.
 
 `--stdin` takes the exact bytes it reads, newline included: use
@@ -1282,8 +1282,8 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
   `lfs_cap_bytes`) as ✕ lines.
 - **What it does.** Under the broker's write lock it takes a snapshot of `store.json` and streams it from memory
   through `zstd` and `age`, encrypted to that recipient; nothing unencrypted reaches the disk. The payload goes to
-  the private repository configured in `state_repo`, branch `om-password-manager` (no history), as
-  `om-password-manager/payload/<UTC>.tar.zst.age` in Git LFS beside a numbers-only record, with Hermes's deploy
+  the private repository configured in `state_repo`, branch `ce-password-manager` (no history), as
+  `ce-password-manager/payload/<UTC>.tar.zst.age` in Git LFS beside a numbers-only record, with Hermes's deploy
   key, its pinned host key and the shared LFS cap. It counts only after a fresh clone reads it back; then
   the backup takes the broker's write lock again and updates `backup.json` only if the live store still
   matches the snapshot. A live restore holds the same lock until it updates the receipt. A backup skips publication only

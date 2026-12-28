@@ -50,7 +50,7 @@ native and owner-consent acceptance remain separate gates. Use synthetic values 
 2. RELAY UNCHANGED, EVERY HOP. j3w1 words first, verbatim. Add only mechanics that OS enforces or a written rule demands, labelled as yours, with its source, at the earliest point it allows (e.g. "next idle turn", never "end of job"). Any other limit, delay or exception, or a clash with a written rule: ask your lead (lead: a card to j3w1). Never choose silently.
 3. A RULE-END RELAY NAMES THE SEATS. When a rule ends, list each live seat it affects (from the process) and its target, and get an ack that repeats the list.
 4. READ BACK. At your next wake after any change to a seat, re-read the primary source and report any difference.
-5. LEADS: A STOP HOLDS WATCH. On any stop or finish-only order, put every ready issue with no seat on on-hold:owner in the same step (named exceptions excepted), and lift the holds when the stop ends.
+5. LEADS: A STOP HOLDS WATCH. On any stop or finish-only order, put every ready issue with no seat on on-hold:j3w1 in the same step (named exceptions excepted), and lift the holds when the stop ends.
 
 **Rule-end timing:** When a model or route rule ends, every affected running seat moves at its next idle turn using its role's route-switch procedure (the [lead-ordered coordinator route switch](#lead-ordered-coordinator-route-switch) for eligible coordinators, [Analyst route replacement](../run/ADMIN.md#start-an-analyst) for Analysts, or [lead/Director role switch](../run/ADMIN.md#switch-or-bring-back-roles) for leads and the Director). If an approval, a launcher gate (such as an unsettled Pod assignment), or the lack of a supported switch prevents moving at the next idle turn, follow rule 2 and escalate rather than delaying silently. Passed reviews keep their pass.
 
@@ -889,7 +889,7 @@ Reuse or refactor existing work that meets the goal. Plans name what they reuse,
 - `wait:date` — waits for a specific date (China time, named in the Wait comment).
 - `wait:upstream` — waits on Orca, Hermes or another outside tool (names the upstream issue or release).
 - `wait:event` — waits on the next reboot, the next host update, or real use (names the event and the check).
-- `on-hold:owner` — unchanged; only j3w1 lifts separate owner holds. For stop-created holds applied under [Standing rules](#standing-rules) rule 5, record the stop basis in the issue comment; when the stop ends, the lead verifies from the issue comments that no separate owner hold is active before removing the label (if one is active, keep `on-hold:owner`).
+- `on-hold:j3w1` — unchanged; only j3w1 lifts separate owner holds. For stop-created holds applied under [Standing rules](#standing-rules) rule 5, record the stop basis in the issue comment; when the stop ends, the lead verifies from the issue comments that no separate owner hold is active before removing the label (if one is active, keep `on-hold:j3w1`).
 
 Every `wait:*` issue carries a typed Wait comment with four fields — **Owner**, **Waits on**, **Check**, and **Recheck** (a date) — and each format maps to its one matching label (`wait:date`, `wait:upstream`, or `wait:event`). Queue selection (`omctl tasks start-ready`, slot fillers, and the Workboard) skips issues with a `wait:*` or `on-hold:*` label. Apply the label (`gh issue edit`) and the comment together, and when the wait ends remove the label in the same step as posting the result.
 

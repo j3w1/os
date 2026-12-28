@@ -585,7 +585,7 @@ class SkillProvenanceTests(SkillCase):
         self.assertEqual((skills / '.bundled_manifest').read_text(), 'github:1\nairtable:2\ngif-search:3\n')
         self.assertEqual((skills / 'mine/SKILL.md').read_text(), 'My own routine.\n')
         self.assertEqual(stat.S_IMODE((fresh / 'scripts/run.sh').stat().st_mode), 0o700, 'an executable keeps its bit')
-        self.assertEqual(result['rebuild'], {'exact': 3, 'newer': [], 'newer_skills': [], 'om_newer': 0, 'missing': []})
+        self.assertEqual(result['rebuild'], {'exact': 3, 'newer': [], 'newer_skills': [], 'ce_newer': 0, 'missing': []})
 
     def test_restore_names_what_the_installed_release_rebuilds_differently_or_no_longer_ships(self):
         self.ship('hermes', 'a/SKILL.md', 'v1\n')
@@ -597,14 +597,14 @@ class SkillProvenanceTests(SkillCase):
         fresh.mkdir()
         result = self.restore(self.payload(), fresh)
         self.assertEqual(result['rebuild'], {'exact': 0, 'newer': ['skills/a/SKILL.md'], 'newer_skills': ['skills/a'],
-                                             'om_newer': 0, 'missing': ['skills/b/SKILL.md']})
+                                             'ce_newer': 0, 'missing': ['skills/b/SKILL.md']})
         self.assertEqual((fresh / 'skills/a/SKILL.md').read_text(), 'v2\n')
         self.assertFalse((fresh / 'skills/b/SKILL.md').exists())
         lines = '\n'.join(pr.rebuild_lines(result['rebuild']))
         self.assertIn('skills reset', lines)
         self.assertIn('no longer shipped', lines)
         self.assertIn('skills/a', lines)
-        self.assertEqual(pr.rebuild_lines({'exact': 5, 'newer': [], 'newer_skills': [], 'om_newer': 2, 'missing': []}), [],
+        self.assertEqual(pr.rebuild_lines({'exact': 5, 'newer': [], 'newer_skills': [], 'ce_newer': 2, 'missing': []}), [],
                          'CE records its own newer seed; nothing to tell')
 
     def test_the_plan_counts_rebuilt_files_apart_from_readable_ones(self):
@@ -1719,15 +1719,15 @@ class LatestPreservationTests(unittest.TestCase):
 
 
 class GuideMountTests(unittest.TestCase):
-    """4.1.0: CE's guide is mounted read-only over skills/om-operator; preservation never takes it, a restore
+    """4.1.0: CE's guide is mounted read-only over skills/ce-operator; preservation never takes it, a restore
     never moves it, and helper units never get the mount (review B1: a restore failed half-way on EROFS)."""
 
     def test_the_guide_is_excluded_and_helper_units_run_without_its_mount(self):
         import om_hermes_state as state
         import om_hermes_paths as hp
         import om_hermes_update as upd
-        self.assertEqual(state.classify('skills/om-operator/SKILL.md')[0], 'excluded')
-        self.assertEqual(state.classify('skills/om-operator-notes/SKILL.md')[0], 'readable')
+        self.assertEqual(state.classify('skills/ce-operator/SKILL.md')[0], 'excluded')
+        self.assertEqual(state.classify('skills/ce-operator-notes/SKILL.md')[0], 'readable')
         seen = {}
         with patch.object(upd, 'unit_argv', side_effect=lambda kind, user, props, env, argv, **kw: (seen.update(props=props),
                                                                                                     ('u', ['true']))[1]), \

@@ -4208,8 +4208,8 @@ class Admin:
                 lines.append('Left running while a package transaction finishes: ' + esc(', '.join(left), 200) + '.')
             lines.append('From your SSH session, run ' + OWNER_HINT + ' resume apply.')
             return telegram_card('blocked', heading='Administration stopped', lines=lines)
-        if command == 'om_resume':
-            out = self.resume('telegram-owner', '/om_resume')
+        if command in ('om_resume', 'ce_resume', 'os_resume'):
+            out = self.resume('telegram-owner', '/' + command)
             return (telegram_card('done', heading='Administration resumed') if out.get('changed') else
                     telegram_card('done', heading='Administration running',
                                   lines=('OS administration was not stopped; nothing changed.',)))
@@ -4546,7 +4546,7 @@ class Admin:
         proposer = {
             'role': decisions.RECOVER_PROPOSER,
             'project': 'os',
-            'run': 'om-recover:' + rec_id,
+            'run': 'ce-recover:' + rec_id,
             'terminal': 'telegram-relay',
             'worktree': 'none',
         }
@@ -5071,23 +5071,23 @@ def hermes_runtime(home=None, *, runner=None, wall=None):
     work = doc.get('active_work')
     if busy and isinstance(work, list) and len(work) == doc['active_agents'] and len(work) <= 100:
         allowed = {'compression', 'compression recovery', 'tool execution', 'provider wait', 'provider streaming', 'turn active'}
-        phases = {row['om_phase'] for row in work if isinstance(row, dict)
-                  and isinstance(row.get('om_phase'), str) and row['om_phase'] in allowed}
-        if len(phases) == 1 and all(isinstance(row, dict) and isinstance(row.get('om_phase'), str)
-                                   and row['om_phase'] in allowed for row in work):
+        phases = {row['ce_phase'] for row in work if isinstance(row, dict)
+                  and isinstance(row.get('ce_phase'), str) and row['ce_phase'] in allowed}
+        if len(phases) == 1 and all(isinstance(row, dict) and isinstance(row.get('ce_phase'), str)
+                                   and row['ce_phase'] in allowed for row in work):
             phase = next(iter(phases))
         elapsed = [row.get('idle_s') for row in work if isinstance(row, dict)]
         if elapsed and len(elapsed) == len(work) \
                 and all(type(value) in (int, float) and 0 <= value <= 86400 for value in elapsed):
             no_activity = int(min(elapsed))
-        waits = [row.get('om_wait_s') for row in work if isinstance(row, dict)]
+        waits = [row.get('ce_wait_s') for row in work if isinstance(row, dict)]
         if phase == 'provider wait' and all(type(value) is int and 0 <= value <= 86400 for value in waits):
             provider_wait = min(waits)
         if len(work) == 1 and isinstance(work[0], dict) and work[0].get('kind') == 'chat':
-            mid, elapsed = work[0].get('om_request_message_id'), work[0].get('elapsed_s')
+            mid, elapsed = work[0].get('ce_request_message_id'), work[0].get('elapsed_s')
             if type(mid) is int and 0 < mid < 10**16:
                 request_message_id = mid
-                ids = work[0].get('om_context_steer_ids')
+                ids = work[0].get('ce_context_steer_ids')
                 if isinstance(ids, list) and len(ids) <= 32 and all(type(value) is int and 0 < value < 10**16 for value in ids):
                     steer_context_ids = list(dict.fromkeys(ids))
             if type(elapsed) in (int, float) and 0 <= elapsed <= 86400:
@@ -5097,7 +5097,7 @@ def hermes_runtime(home=None, *, runner=None, wall=None):
             'active_agents': doc['active_agents'], 'pristine_code': 'ce_delivery' not in doc,
             'code_sha': doc.get('code_sha') if isinstance(doc.get('code_sha'), str)
                 and re.fullmatch('[a-fA-F0-9]{40}', doc['code_sha']) else None,
-            'om_delivery_binds_record': isinstance(doc.get('ce_delivery'), dict)
+            'ce_delivery_binds_record': isinstance(doc.get('ce_delivery'), dict)
                 and type(doc['ce_delivery'].get('pid')) is int and doc['ce_delivery']['pid'] == doc['pid']
                 and type(doc['ce_delivery'].get('start_time')) is int and doc['ce_delivery']['start_time'] == ticks,
             'delivery_supported': bool(doc.get('start_time')) and doc.get('ce_delivery') == {

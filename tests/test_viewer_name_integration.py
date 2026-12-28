@@ -185,7 +185,7 @@ class NameEndToEndTests(Harness):
                                  local_addresses=lambda: [], whois=self.fake_whois)
         self.terminator.ui_socket = str(self.pki / 'main-ui')
         async with await asyncio.start_unix_server(main_app.connection, path=self.terminator.ui_socket):
-            host, address, cookie_name = name, self.address, '__Host-om-browser'
+            host, address, cookie_name = name, self.address, '__Host-ce-browser'
             status, headers, page = await asyncio.to_thread(self.device, name, self.get(host, '/browser'), address=address)
             self.assertEqual(status, 200)
             self.assertIn(b'<title>OM Browser', page)

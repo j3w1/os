@@ -98,7 +98,7 @@ REQUIRED_POLICY = {'NativeMessagingUserLevelHosts': False, 'SSLErrorOverrideAllo
 FORBIDDEN_POLICY = ('SSLErrorOverrideAllowedForOrigins',)
 #: The certificate policy window the secrets broker writes beside the policy (om_pm_api.CERT_WINDOW_FILE, bound with
 #: the folder), and the one key it may hold, for at most one host.
-CERT_WINDOW_NAME = 'om-cert-window.json'
+CERT_WINDOW_NAME = 'ce-cert-window.json'
 CERT_WINDOW_KEY = 'SSLErrorOverrideAllowedForOrigins'
 #: How long the broker keeps a window open (om_pm_api.CERT_WINDOW_S), and the grace past it that
 #: om-browser-cert-window.service has to close one: a window holding a host for longer stops the start (PR B review B6).
@@ -1034,7 +1034,7 @@ def policy_in_place(trusted_uid=0) -> bool:
     return (all(type(policy.get(k)) is type(v) and policy.get(k) == v for k, v in REQUIRED_POLICY.items())
             and not any(k in policy for k in FORBIDDEN_POLICY)
             and isinstance(blocked, list) and all(b in blocked for b in REQUIRED_BLOCKED)
-            and policy.get('URLAllowlist') == [instances.current().downloads.as_uri() + '/.om-uploads/session-']
+            and policy.get('URLAllowlist') == [instances.current().downloads.as_uri() + '/.ce-uploads/session-']
             and policy_folder_in_place(trusted_uid))
 
 

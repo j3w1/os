@@ -31,7 +31,7 @@ COMPONENTS = (
     dict(name='npm tools: pnpm, Codex, Vercel CLI, neonctl', kind='tool', role=DEV, need=REQUIRED,
          pins=('pnpm', 'npm_packages'), identity='exact versions; every transitive dependency in templates/npm-tools/package-lock.json',
          locked='npm lockfile with integrity hashes', source='npm registry',
-         path='~/.npm-global/om-tools/<lock> (owner, not worker-writable); launchers ~/.npm-global/bin',
+         path='~/.npm-global/ce-tools/<lock> (owner, not worker-writable); launchers ~/.npm-global/bin',
          install=FOUNDATION + ' and ' + MISSING + ': a clean install of the reviewed lock; ' + SYSTEM + ' (fresh lock, recorded for review)',
          verify='each launcher run by its path; versions against the lock', setup='codex login, vercel login, Neon API keys'),
     dict(name='Claude Code', kind='tool', role=DEV, need=REQUIRED, pins=('claude', 'claude_sha256'),
@@ -80,7 +80,7 @@ COMPONENTS = (
                   'Manager\'s TOTP codes, python-pyotp; noto-fonts-cjk and noto-fonts-emoji (CJK and emoji fonts) (in DEV_PACKAGES); '
                   'the automation engine by its npm lock in kit/browser/engine',
          locked='pacman; the engine: npm lockfile with integrity hashes', source='Arch official repositories; npm registry (engine)',
-         path='units om-browser* in /etc/systemd/system; profile ~/.local/share/om-browser; engine ~/.npm-global/om-browser-engine/<lock> (owner, not worker-writable)',
+         path='units om-browser* in /etc/systemd/system; profile ~/.local/share/om-browser; engine ~/.npm-global/ce-browser-engine/<lock> (owner, not worker-writable)',
          install='with the Arch packages; ' + MISSING + '; ' + RELEASE + ' stages the units inactive and installs the engine '
                  'when its lock changed; sudo omctl host browser setup apply enables ordinary units; viewer TLS is opt-in',
          verify='omctl host browser doctor; the launcher preflight',

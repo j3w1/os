@@ -158,7 +158,7 @@ class Layout:
 
     def npm_tool(self, tool, version, tree=None):
         import om_toolchain as tc
-        base = self.npm / 'om-tools' / tree / 'node_modules' if tree else self.npm / 'lib/node_modules'
+        base = self.npm / 'ce-tools' / tree / 'node_modules' if tree else self.npm / 'lib/node_modules'
         pkg = base / tc.NPM_PACKAGES[tool]
         (pkg / 'bin').mkdir(parents=True, exist_ok=True)
         (pkg / 'package.json').write_text(json.dumps({'name': tc.NPM_PACKAGES[tool], 'version': version}))

@@ -944,7 +944,7 @@ def _check_issue_overlap(project, task):
     if row is None or row.get('state') != 'OPEN':
         raise ValueError(f'Could not verify #{issue} is open. Use the surviving issue for folded work.')
     if ((project == 'os' and om_priority.hold_or_wait_labels(row.get('labels', ())))
-            or (set(om_priority.label_names(row)) & {'on-hold:owner', 'parked'})):
+            or (set(om_priority.label_names(row)) & {'on-hold:j3w1', 'parked'})):
         raise ValueError(f'Issue #{issue} is on hold.')
     if blocker := overlap.dependency_blocker(row):
         raise ValueError(f'Issue #{issue} is {blocker}.')

@@ -127,7 +127,7 @@ display:
 skills:
   # CE's operating guide (mounted read-only from the installed release) and Hermes's own notes beside it
   # are part of every session, not index lines the model may skip.
-  auto_load: [om-operator, om-operator-notes]
+  auto_load: [ce-operator, ce-operator-notes]
 mcp_servers:
   # The key is the label Hermes shows ("CE · observe host check"); it capitalises only the first letter.
   CE:

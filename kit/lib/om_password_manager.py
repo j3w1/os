@@ -61,8 +61,8 @@ TEXT_LIMITS = {'label': 120, 'service': 120, 'username': 320, 'note': 500}
 MAX_ORIGINS = 16
 #: A listed secret without a type is shared: a machine identity has no personal secrets, and none are requested.
 SHARED = ('shared', None)
-ENCODED = 'om-enc:'
-B64 = 'om-enc:b64:'
+ENCODED = 'ce-enc:'
+B64 = 'ce-enc:b64:'
 #: Beyond what Python calls whitespace: what JavaScript's trim also removes. Encoding more than needed is harmless.
 TRIM_EXTRA = frozenset('\ufeff\u180e')
 

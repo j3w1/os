@@ -10898,7 +10898,7 @@ class ProjectionTests(unittest.TestCase):
              'labels': [{'name': 'wait:event'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
             {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 1105,
              'title': 'Held issue', 'url': 'https://github.com/j3w1/os/issues/1105',
-             'labels': [{'name': 'on-hold:owner'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
+             'labels': [{'name': 'on-hold:j3w1'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
         ]
         projected = status.generate(readings(github=github, pod=[]), now=NOW)['board']
         ids = {row['id'] for row in projected['work']}
@@ -10913,7 +10913,7 @@ class ProjectionTests(unittest.TestCase):
         github = [
             {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 831,
              'title': 'Held objective issue', 'url': 'https://github.com/j3w1/os/issues/831',
-             'labels': [{'name': 'on-hold:owner'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
+             'labels': [{'name': 'on-hold:j3w1'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},
             {'repository': {'nameWithOwner': 'j3w1/os'}, 'number': 560,
              'title': 'Source-bound wait issue', 'url': 'https://github.com/j3w1/os/issues/560',
              'labels': [{'name': 'wait:event'}], 'createdAt': '2026-12-10T00:00:00Z', 'updatedAt': '2026-12-10T00:00:00Z'},

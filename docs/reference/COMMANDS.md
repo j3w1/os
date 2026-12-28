@@ -4038,11 +4038,11 @@ sudo omctl secrets backup [ACTION] [OPTIONS] [apply]
 
 - Needs an owner shell (sudo).
 
-> backup publishes to the om-password-manager branch of the state repository only on apply;
+> backup publishes to the ce-password-manager branch of the state repository only on apply;
 restore --target live apply replaces the store only after RESTORE-PASSWORD-MANAGER and keeps
 the previous one in /var/lib/om/password-manager/restore-rollback.
 
-> Root only, and only when you run it (OD10): nothing schedules it. The store is read under the broker's write lock and encrypted from memory to age_recipient in /etc/om/hermes.json; nothing unencrypted is written. It publishes to the om-password-manager branch of the private state repository (Git LFS, never main or om-browser) and counts as backed up only after a fresh clone reads it back; then pending_changes in secrets tree password-manager and secrets status starts again from its generation.
+> Root only, and only when you run it (OD10): nothing schedules it. The store is read under the broker's write lock and encrypted from memory to age_recipient in /etc/om/hermes.json; nothing unencrypted is written. It publishes to the ce-password-manager branch of the private state repository (Git LFS, never main or ce-browser) and counts as backed up only after a fresh clone reads it back; then pending_changes in secrets tree password-manager and secrets status starts again from its generation.
 
 > A store that is missing, corrupt, from a newer release or not adopted, and a broker journal with an open entry, are refused. A generation already backed up publishes nothing.
 

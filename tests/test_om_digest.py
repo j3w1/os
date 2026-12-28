@@ -246,7 +246,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         self.assertGreater(expected_parts, 1)
         receipt = {'since': slot.timestamp() + 2, 'layout': 2, 'uncertain': False, 'digest_html': text,
                    'fingerprint': Relay._notice_fingerprint(text, False, None), 'messages': list(range(1, expected_parts + 1))}
-        key = 'om-digest:2026-11-20T09:00'
+        key = 'ce-om-digest:2026-11-20T09:00'
         self.assertEqual(status._last_digest_sent({key: receipt}, now), '2026-11-20T09:00:02+08:00')
         for bad in (dict(receipt, uncertain=True), dict(receipt, messages=receipt['messages'][:-1]),
                     dict(receipt, fingerprint='different')):
@@ -302,7 +302,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                              {'ok': True, 'mode': 'local', 'state': 'sent', 'message_id': 37})
             frame = admin.relay.call_args.args[0]
             self.assertEqual(frame, {'v': 1, 'op': 'notice.send', 'text_html': 'fixed digest',
-                                     'dedupe_key': 'om-digest:2026-11-20T21:00'})
+                                     'dedupe_key': 'ce-om-digest:2026-11-20T21:00'})
             self.assertIsNotNone(OM_DIGEST_KEY.fullmatch(frame['dedupe_key']))
             self.assertEqual(read.call_count, 2)
             render.assert_called_once()

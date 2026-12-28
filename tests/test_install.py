@@ -981,7 +981,7 @@ class LauncherOwnershipTests(unittest.TestCase):
     def test_no_launcher_om_installs_runs_code_workers_can_write(self):
         import om_toolchain as tc
         homes = {'claude': self.home / '.local/share/claude/versions', 'junie': self.home / '.local/share/junie/versions',
-                 'npm tools': self.home / '.npm-global/om-tools', 'launchers': self.home / '.local/bin'}
+                 'npm tools': self.home / '.npm-global/ce-tools', 'launchers': self.home / '.local/bin'}
         for name, where in homes.items():
             with self.subTest(name):
                 self.assertFalse(self.writable(where, inst.PROFILES), name)

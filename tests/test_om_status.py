@@ -1182,7 +1182,7 @@ class StatusTests(unittest.TestCase):
         source.wakes['wake:fixture']['epoch'] = 2
         self.assertTrue(source.explained(item, holder, 100))
         source.wakes = {'wake:fixture': dict(epoch=2, to='run:' + item['run'], state='sending',
-                                             subject='Watch: your wake · abcdef')}
+                                             subject='OS Watch: your wake · abcdef')}
         self.assertTrue(source.explained(item, holder, 100))
         source.wakes = {}
         entry = dict(kind='coordinator', project='fixture', worktree=item['worktree'], handle=pane['handle'],

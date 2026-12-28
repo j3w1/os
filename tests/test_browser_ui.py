@@ -599,11 +599,11 @@ class InstanceUiTests(unittest.IsolatedAsyncioTestCase):
                 app = server.App(facade, None, local_addresses=lambda: [])
                 self.assertEqual(app.settings.path, instance.ui_settings)
                 self.assertEqual(app.downloads, instance.downloads)
-                self.assertEqual(app.cookie_name, '__Host-om-browser' + instance.cookie_suffix)
+                self.assertEqual(app.cookie_name, '__Host-ce-browser' + instance.cookie_suffix)
                 value, session = app.sessions.create(LOGIN, ORIGIN)
                 request = web.Request('GET', '/', {'cookie': app.cookie_name + '=' + value}, b'')
                 self.assertIs(app.sessions.find(request, LOGIN, ORIGIN), session)
-                request.headers['cookie'] = '__Host-om-browser-other=' + value
+                request.headers['cookie'] = '__Host-ce-browser-other=' + value
                 self.assertIsNone(app.sessions.find(request, LOGIN, ORIGIN))
                 self.assertEqual(web.set_cookie('fixture', name=app.cookie_name)[1], app.cookie_name
                     + '=fixture; Path=/; Max-Age=604800; Secure; HttpOnly; SameSite=Lax')
@@ -1141,7 +1141,7 @@ class SessionTests(Harness):
         status, headers, body = await self.call('GET', '/passwords')
         self.assertEqual(status, 200)
         cookie = headers['set-cookie'][0]
-        self.assertTrue(cookie.startswith('__Host-om-browser='))
+        self.assertTrue(cookie.startswith('__Host-ce-browser='))
         for part in ('Path=/', 'Secure', 'HttpOnly', 'SameSite=Lax'):
             self.assertIn(part, cookie)
         self.assertNotIn('Domain', cookie)
@@ -1162,7 +1162,7 @@ class SessionTests(Harness):
         self.assertEqual((await self.api('GET', '/api/status', cookie=None, csrf=csrf))[0], 403)
         self.assertEqual((await self.api('GET', '/api/status', cookie=cookie, csrf=None))[0], 403)
         self.assertEqual((await self.api('GET', '/api/status', cookie=cookie, csrf=csrf[:-2] + 'xx'))[0], 403)
-        self.assertEqual((await self.api('GET', '/api/status', cookie='__Host-om-browser=forged', csrf=csrf))[0], 403)
+        self.assertEqual((await self.api('GET', '/api/status', cookie='__Host-ce-browser=forged', csrf=csrf))[0], 403)
 
     async def test_state_changing_calls_need_the_exact_origin(self):
         cookie, csrf = await self.session()
@@ -1249,7 +1249,7 @@ class SessionTests(Harness):
     async def test_websockets_need_the_origin_and_the_session(self):
         cookie, _ = await self.session()
         self.assertEqual((await self.websocket('/ws/events', cookie=cookie, origin='https://evil.example'))[0], 403)
-        self.assertEqual((await self.websocket('/ws/events', cookie='__Host-om-browser=nope'))[0], 403)
+        self.assertEqual((await self.websocket('/ws/events', cookie='__Host-ce-browser=nope'))[0], 403)
         self.assertEqual((await self.websocket('/ws/vnc', cookie=cookie, login='intruder@example.com'))[0], 403)
         status, ws = await self.websocket('/ws/events', cookie=cookie)
         self.assertEqual(status, 101)

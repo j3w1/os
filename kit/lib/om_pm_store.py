@@ -47,7 +47,7 @@ import uuid
 import om_pm_api as api
 import om_secrets as s
 
-FORMAT = 'om-password-manager-store'
+FORMAT = 'ce-password-manager-store'
 SCHEMA = 1
 PARTITIONS = ('prod', 'dev')
 #: The reserved aliases and their partitions (password-manager -> prod, password-manager-dev -> dev).
@@ -55,7 +55,7 @@ PARTITION_OF = dict(s.PM_ALIASES)
 STATE = pathlib.Path('/var/lib/om-secrets-broker')
 FOLDER = 'pm'
 STORE, MARKER, BACKUP = 'store.json', 'initialized', 'backup.json'
-BACKUP_BRANCH = 'om-password-manager'
+BACKUP_BRANCH = 'ce-password-manager'
 BACKUP_WARNING = 'The last backup is not bound to the current destination. Make a fresh backup.'
 RESTORE_WARNING = 'Changes counted from restore. No verified backup at this destination.'
 AUDIT, AUDIT_OLD, AUDIT_FAILURES = 'audit.jsonl', 'audit.1.jsonl', 'audit.failures'

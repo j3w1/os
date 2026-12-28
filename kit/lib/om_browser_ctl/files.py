@@ -3,7 +3,7 @@
 Uploads: a path an agent names is resolved (realpath), must lie inside one of its principal's folders
 (policy.upload_roots) and must not be a key, credential or environment file. The file is then
 copied, through a descriptor opened without following links, into a staging folder the browser can
-read (~/Downloads/om-browser/.om-uploads/session-<random>), and the browser gets the copy: what it reads is
+read (~/Downloads/om-browser/.ce-uploads/session-<random>), and the browser gets the copy: what it reads is
 what was checked, whatever happens to the original afterwards. Staged copies go when their session
 ends and at every controller start.
 
@@ -121,7 +121,7 @@ def upload_visible(fd):
         attributes = os.listxattr(f'/proc/self/fd/{fd}')
     except OSError as error:
         return error.errno == errno.ENOTSUP
-    return not any(key.startswith('user.om_') and key.endswith('_upload') for key in attributes)
+    return not any(key.startswith('user.ce_') and key.endswith('_upload') for key in attributes)
 
 
 def _open_upload_source(real):

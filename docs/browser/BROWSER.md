@@ -267,7 +267,7 @@ open tabs; wait for ongoing browser work to finish before restarting.
 | `/run/om-browser-api/ui-tls.sock` | the private UI behind the TLS terminator, created by `om-browser-ui-tls.socket`; the terminator only | root, 0600 |
 | `~/.local/state/om-browser/{control,status,oscrypt,extensions,engine-tools}.json` | the epoch, the last status, the observed key store, dev-loaded extensions, the engine's tool list | j3w1, 0600 |
 | `~/.local/state/om-browser/journal.jsonl` | the operations journal (two files of at most 512 KiB, nothing secret) | j3w1, 0600 |
-| `~/Downloads/om-browser/.om-uploads` | checked copies of uploaded files, removed when their session ends | j3w1, 0700 |
+| `~/Downloads/om-browser/.ce-uploads` | checked copies of uploaded files, removed when their session ends | j3w1, 0700 |
 | `/etc/om/browser.json` | the launcher settings (`extension`, `native_host`); setup writes the Password Manager extension and its native-messaging host | root, 0644 |
 | `/etc/om/browser-ui.json` | the private UI's settings (owner login, origin, port, frame ancestors) | root, 0644 |
 | `~/.local/share/om-browser/rollback/<last version>-<UTC time>` | the upgrade rollback copy ([below](#upgrade-rollback-copy)); only the newest is kept | j3w1, 0700 |
@@ -325,7 +325,7 @@ OM Browser's `~/Downloads/om-browser` is backed by a fixed-size, preallocated ex
   Neither service ever falls back to uncapped `/home`.
 - **Aggregate staging limit.** The 2,000,000,000-byte size is aggregate staging, not 2 GB of usable
   file content: ext4 metadata, existing files in `~/Downloads/om-browser`, staged uploads
-  (`.om-uploads`) and extension staging copies all consume headroom.
+  (`.ce-uploads`) and extension staging copies all consume headroom.
 - **Quiet-point migration.** Ordinary releases stage managed source and unit definitions without
   migrating, enabling the `.mount` unit, or interrupting a running browser or controller. Migration
   happens only at a scheduled quiet point with `sudo omctl host browser setup` (read-only plan)
@@ -525,7 +525,7 @@ at a quiet point. The procedure includes a reconnect notice and records the stat
 device before and after activation. [Activate delivered viewer assets](BROWSER-UI.md#activate-delivered-viewer-assets).
 
 It is the only client of the launcher's CDP socket, through exactly one engine child:
-`node <release>/browser/engine/engine.js --modules ~/.npm-global/om-browser-engine/current/node_modules`,
+`node <release>/browser/engine/engine.js --modules ~/.npm-global/ce-browser-engine/current/node_modules`,
 started with an environment built from nothing (`NODE_OPTIONS` empty). The engine is restarted with
 backoff when it loses the browser (exit 3: the browser restarted) and when it crashes. When a
 JavaScript dialog was open as the engine attached, the attach is blocked (`connect_blocked`): only a
@@ -988,7 +988,7 @@ for its own private host only, and nobody clicks through a certificate warning a
   origins and the SHA-256 of the leaf certificate's DER that was accepted ([SECRETS.md](../secure/SECRETS.md#certificate-exceptions)).
   `pm.cert_check` answers whether any account of either partition holds exactly that host and leaf.
 - **The window.** Only while the controller applies an exception, the secrets broker writes the one file beside the
-  policy, `/etc/om/browser-policies/om-cert-window.json`, as `{"SSLErrorOverrideAllowedForOrigins": [host]}`
+  policy, `/etc/om/browser-policies/ce-cert-window.json`, as `{"SSLErrorOverrideAllowedForOrigins": [host]}`
   for that one host. The controller first obtains a host/leaf-bound permit with `pm.cert_window prepare`, then
   consumes it with `open`; both require the accepted ledger and private host. It retires that same permit with
   `close` and writes CLOSED (`[]`) right after. A window older than 60 s is closed by the next broker request of any kind, or, with none, by
@@ -1331,7 +1331,7 @@ into that connection's private staging tree. The upload key, credential, environ
 also apply, plus OS state, browser profiles/runtime, Infisical, existing upload and extension copies.
 The tool navigates to the checked copy's `file:` URL. Missing files, directories and device/proc/sys targets are
 refused (`file_url`, or `cdp_refused` for raw CDP). The original file is never opened by Chromium: its permanent
-`file://*` policy permits only the browser's `.om-uploads/session-` prefix, even with the engine disconnected.
+`file://*` policy permits only the browser's `.ce-uploads/session-` prefix, even with the engine disconnected.
 Each connection uses `session-` plus 32 random bytes; the staging parent and higher listings are blocked.
 The launcher requires that exact allowlist even without an extension or native host. Relative sibling originals
 are not copied; file links outside the staging prefix are blocked, while links inside it can load.
@@ -1397,7 +1397,7 @@ An upload names absolute paths. Owner, Orca and coding principals may upload fro
 so a link out of those folders is refused, and keys, credentials and environment files (`.env*`,
 `*.pem`, `*.key`, `id_*`, `.netrc`, keyrings, `.ssh`, ...) are refused inside them. The browser gets a
 copy, taken through a descriptor opened without following links, in
-`~/Downloads/om-browser/.om-uploads/session-<random>` (the engine's Playwright session has it as its only
+`~/Downloads/om-browser/.ce-uploads/session-<random>` (the engine's Playwright session has it as its only
 root); copies go when their session ends and at every controller start. Downloads are tracked by the
 engine; `browser_downloads verify` hashes only files inside `~/Downloads/om-browser`, and lists show a
 download's origin, never its URL (it can carry a token).
@@ -1727,7 +1727,7 @@ upgrade takes a local [upgrade rollback copy](#upgrade-rollback-copy) before Chr
 
 A release installs the automation engine's dependencies when its lock changed: a clean install of
 `kit/browser/engine/package-lock.json`, as the owner, without install scripts or development
-dependencies, into `~/.npm-global/om-browser-engine/<lock digest>` (outside every folder a worker can
+dependencies, into `~/.npm-global/ce-browser-engine/<lock digest>` (outside every folder a worker can
 write), with `current` pointing at it and the previous tree kept. The lock is checked first (every
 record a registry tarball with a sha512 integrity), and every top-level package must install at its
 locked version. A failure is a warning in the release report: the engine's code is the new release's, its
@@ -1737,7 +1737,7 @@ the journal names both versions) while they are not the versions its package.jso
 
 The engine's mocked suite (`node --test kit/browser/engine/test`, a fake browser behind the real engine) runs
 in the gate through `tests/test_browser_engine_suite.py` when the engine's dependencies are installed
-(`OM_BROWSER_ENGINE_MODULES`, or `~/.npm-global/om-browser-engine/current/node_modules` at the locked
+(`OM_BROWSER_ENGINE_MODULES`, or `~/.npm-global/ce-browser-engine/current/node_modules` at the locked
 versions) and is skipped with the reason otherwise. `OM_BROWSER_ENGINE_REQUIRED=1` turns that skip into a failure.
 
 ## Network calls Chromium makes on its own
@@ -1803,7 +1803,7 @@ OS sets no policy against them yet.
   (`extension_file_access`) a manifest with a `file:` pattern or `<all_urls>` in `host_permissions`,
   `optional_host_permissions`, `permissions`, `optional_permissions` or a content script's `matches`, or with the
   `downloads` or `debugger` permission (each reads a local file); `*://*/*` is http and https. The browser loads a
-  checked copy of the folder that only OS writes (`~/Downloads/om-browser/.om-extensions/`), without links, special
+  checked copy of the folder that only OS writes (`~/Downloads/om-browser/.ce-extensions/`), without links, special
   files and key, credential or environment files (the answer names them, `left_out`): load or reload the extension
   with `browser_extension` to take changes; its own reload reloads the copy. A keyless extension's id is that of its
   copy; the OS id is undone at once if a load still takes it.

@@ -39,7 +39,7 @@ SEED = 'SYNTHETICSEEDAAA'
 HISTORY = 'P@ss-5 history-only-Zq6'
 SECRETS = (DEFAULT, SECOND, EDITED, CONCURRENT, NOTE, SEED, HISTORY)
 SPECIAL = ['"P@ss-1 #+>"":)"', 'P@ss-1 #+>":)', ' leading', 'trailing ', '  both  ', '${HOME}', 'a${b}c',
-           'back\\slash,comma:)', 'Ünïcödé', '😀 emoji', 'שלום עולם', 'om-enc:b64:QQ==', 'om-enc:plain',
+           'back\\slash,comma:)', 'Ünïcödé', '😀 emoji', 'שלום עולם', 'ce-enc:b64:QQ==', 'ce-enc:plain',
            'line\nbreak', 'ends with newline\n', '\tTab', 'nbsp ', '﻿bom']
 WRITES = ('POST', 'PATCH', 'DELETE')
 #: The broker's Infisical allowlist for the Password Manager (docs/secure/SECRETS.md).
@@ -667,7 +667,7 @@ class Outcomes(Harness):
         self.assertEqual(self.server.faults, [])
 
     def test_a_value_om_cannot_read_exactly_is_left_as_a_conflict(self):
-        for stored in ('om-enc:b64:not base64!', 'om-enc:rot13:abc', ''):
+        for stored in ('ce-enc:b64:not base64!', 'ce-enc:rot13:abc', ''):
             with self.subTest(stored=stored):
                 self.fresh()
                 self.sync()
@@ -981,7 +981,7 @@ class Extras(Harness):
                     if made == 'replaced':
                         self.server.put('prod', FOLDER, 'TOTP_SEED', 'MFRGGZDF')
                     else:
-                        self.edit('TOTP_SEED', 'MFRGGZDF' if made == 'edit' else 'om-enc:b64:!!', encoded=made == 'edit')
+                        self.edit('TOTP_SEED', 'MFRGGZDF' if made == 'edit' else 'ce-enc:b64:!!', encoded=made == 'edit')
                     held = self.server.stored(FOLDER, 'TOTP_SEED')
                     self.seed_on(target == 'absent')
                     result = self.sync(target)
@@ -1286,7 +1286,7 @@ class Contract(Harness):
             self.sync()
             self.account['path'] = NEW
             self.sync()
-            self.server.envs['prod']['secrets'][(NEW_FOLDER, 'PASSWORD')].update(value='om-enc:b64:!!', version=9)
+            self.server.envs['prod']['secrets'][(NEW_FOLDER, 'PASSWORD')].update(value='ce-enc:b64:!!', version=9)
             self.sync()
             self.sync('absent')
         self.assertEqual((out.getvalue(), err.getvalue()), ('', ''))

@@ -1192,7 +1192,7 @@ class DetachedInstallTests(unittest.TestCase):
         import om_release
 
         job = self.launch()
-        hermes_diff = ['templates/hermes-seed/skills/om-operator/SKILL.md']
+        hermes_diff = ['templates/hermes-seed/skills/ce-operator/SKILL.md']
         with (patch.object(om_kit, 'INSTALLED', ROOT / 'kit'),
               patch.object(upd, 'stage', return_value={'state': 'current', 'pending': False,
                                                        'identity': 'v1.0.6+bfc3c81caa28',

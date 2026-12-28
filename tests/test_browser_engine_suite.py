@@ -4,7 +4,7 @@ engine's refusal of dependencies that are not the versions its package.json name
 The node suite (one process per test file: a fake browser behind the real engine; fill, submit,
 clear, refusals, redaction, the protocol) needs the engine's dependencies, which never live in the repository:
 OM_BROWSER_ENGINE_MODULES names them (the node_modules folder, or the folder npm ci ran in), else the tree a
-release installed, ~/.npm-global/om-browser-engine/current/node_modules. Without either, or when they are not
+release installed, ~/.npm-global/ce-browser-engine/current/node_modules. Without either, or when they are not
 the locked versions, it is skipped and says why.
 OM_BROWSER_ENGINE_REQUIRED=1 turns that skip into a failure.
 
@@ -102,7 +102,7 @@ def node_major() -> int:
 def engine_modules() -> tuple:
     """(node_modules folder, None) to run the suite with, or (None, why it cannot run)."""
     given = os.environ.get('OM_BROWSER_ENGINE_MODULES')
-    folder = pathlib.Path(given) if given else pathlib.Path.home() / '.npm-global/om-browser-engine/current/node_modules'
+    folder = pathlib.Path(given) if given else pathlib.Path.home() / '.npm-global/ce-browser-engine/current/node_modules'
     if given and folder.name != 'node_modules':
         folder = folder / 'node_modules'
     if not folder.is_dir():

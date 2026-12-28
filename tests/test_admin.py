@@ -2740,7 +2740,7 @@ db.close()
                 with self.subTest(extension=extension):
                     (self.home / adm.GATEWAY_STATE).write_text(json.dumps(dict(doc, ce_delivery=extension)))
                     runtime = adm.hermes_runtime(self.home, wall=lambda: 1791201600)
-                    self.assertIs(runtime['om_delivery_binds_record'], binds)
+                    self.assertIs(runtime['ce_delivery_binds_record'], binds)
                     self.assertFalse(runtime['pristine_code'])
 
     def test_runtime_unknown_reason_is_fixed_without_promoting_unverified_fields(self):
@@ -2767,7 +2767,7 @@ db.close()
                     runtime = adm.hermes_runtime(self.home, wall=lambda: 1791201600)
                     self.assertEqual(runtime['reason'], reason)
                     self.assertIsNone(runtime['busy'])
-                    for key in ('pid', 'start_time', 'pristine_code', 'code_sha', 'om_delivery_binds_record'):
+                    for key in ('pid', 'start_time', 'pristine_code', 'code_sha', 'ce_delivery_binds_record'):
                         self.assertNotIn(key, runtime)
 
 
@@ -3260,9 +3260,9 @@ class StopAndResumeTests(AdminCase):
                 (home / adm.GATEWAY_STATE).write_text(json.dumps(
                     {'gateway_state': 'running', 'active_agents': 1, 'pid': 400, 'start_time': 123,
                      'updated_at': '2026-10-05T12:00:00+00:00',
-                     'active_work': [{'om_phase': phase, 'idle_s': 600, 'om_wait_s': 1200, 'kind': 'chat',
-                                      'om_request_message_id': 50, 'elapsed_s': 1201.2,
-                                      'om_context_steer_ids': [51, 52, 51],
+                     'active_work': [{'ce_phase': phase, 'idle_s': 600, 'ce_wait_s': 1200, 'kind': 'chat',
+                                      'ce_request_message_id': 50, 'elapsed_s': 1201.2,
+                                      'ce_context_steer_ids': [51, 52, 51],
                                       'session': 'not-for-output'}]}))
                 with patch.object(adm, '_systemd', return_value=(0, props, '')), \
                         patch.object(pathlib.Path, 'read_text', return_value='400 (python) ' + '0 ' * 19 + '123'), \
@@ -3962,7 +3962,7 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(out['native']['comment_id'], 77)
         self.assertEqual(seen[1][:2], ('GET', 'https://api.github.com/repos/j3w1/os'))
         body = json.loads(seen[2][2])['body']
-        self.assertTrue(body.endswith('<!-- om-op:op-0123456789ab -->'))
+        self.assertTrue(body.endswith('<!-- ce-op:op-0123456789ab -->'))
         self.assertNotIn(FAKE_GH, json.dumps(out))
 
     def test_nothing_runs_from_writable_import_paths_or_without_its_credentials(self):
@@ -4111,7 +4111,7 @@ class ReadbackRemoteTests(AdminCase):
 
     def test_a_native_answer_settles_an_unknown_effect_and_no_answer_leaves_it_unknown(self):
         op = self.unknown_comment()
-        mine = {'id': 9, 'user': {'login': 'j3w1'}, 'body': 'Done.\n\n<!-- om-op:' + op['id'] + ' -->'}
+        mine = {'id': 9, 'user': {'login': 'j3w1'}, 'body': 'Done.\n\n<!-- ce-op:' + op['id'] + ' -->'}
         reply, ran = self.run_readback(op, [mine])
         self.assertEqual(reply['readback'], 'ran')
         self.assertEqual(ran[0]['kind'], 'readback')

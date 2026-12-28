@@ -5733,7 +5733,7 @@ def wake_waiting_mail(adapter, run_id, handle, runtime, *, always: bool = False,
         return ''
     if not always and process_older_than_orca(process, proc=proc, service=service):
         return ''
-    request = str(uuid.uuid5(uuid.NAMESPACE_URL, f'om-seat-back:{runtime}:{run_id}:{handle}'))
+    request = str(uuid.uuid5(uuid.NAMESPACE_URL, f'ce-seat-back:{runtime}:{run_id}:{handle}'))
     subject = 'Your seat is back: mail waits' if unread else 'Your seat is back'
     body = ('Mail arrived while this seat was down. Read all of it with `orca orchestration check`.'
             if unread else

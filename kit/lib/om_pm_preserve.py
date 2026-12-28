@@ -65,8 +65,8 @@ from omctl.style import echo
 
 #: Root-only: the lane's records, the transport key and the rollback copies of live imports.
 STATE = pathlib.Path('/var/lib/om/password-manager')
-KIND = 'om-password-manager-backup'
-RECORD_KIND = 'om-password-manager-backup-record'
+KIND = 'ce-password-manager-backup'
+RECORD_KIND = 'ce-password-manager-backup-record'
 MANIFEST = 'manifest.json'
 #: The one member beside the manifest: the store's document, exactly as om_pm_store wrote it.
 MEMBER = pms.STORE
@@ -452,7 +452,7 @@ def capture(st) -> dict:
     document = pms.decode(raw)
     facts = counts(document['body'])
     manifest = {'schema': 1, 'kind': KIND, 'created_at': utc(), 'host': socket.gethostname(),
-                'om_version': om_version(), 'store_id': document['store_id'], 'generation': document['generation'],
+                'ce_version': om_version(), 'store_id': document['store_id'], 'generation': document['generation'],
                 'store_schema': document['schema_version'], 'written_at': document['written_at'],
                 'accounts': facts['accounts'], 'entries': facts['entries'],
                 'members': [{'name': MEMBER, 'sha256': hashlib.sha256(raw).hexdigest(), 'size': len(raw)}]}
@@ -557,7 +557,7 @@ def read_small(path, limit=4096) -> bytes:
 
 def backup_record(manifest, enc) -> dict:
     """The record beside a payload, in the repository: numbers only, never a name, path, id or value."""
-    return {'schema': 1, 'kind': RECORD_KIND, 'created_at': manifest['created_at'], 'om_version': manifest['om_version'],
+    return {'schema': 1, 'kind': RECORD_KIND, 'created_at': manifest['created_at'], 'ce_version': manifest['ce_version'],
             'generation': manifest['generation'], 'store_schema': manifest['store_schema'],
             'accounts': dict(manifest['accounts']), 'entries': manifest['entries'],
             'members': len(manifest['members']), 'bytes': sum(m['size'] for m in manifest['members']),
@@ -1086,7 +1086,7 @@ def restore_import(path, target, do_apply) -> int:
              if target == 'scratch' else 'into the LIVE store'))
         echo('  Import SHA-256       ' + unpacked['sha256'] + ' (compare with what Export-BrowserRestore.ps1 printed)')
         echo('  Backup               taken ' + m['created_at'] + ' on ' + str(m.get('host')) + ' by OS '
-             + str(m.get('om_version')) + '; generation ' + str(m['generation']) + ', '
+             + str(m.get('ce_version')) + '; generation ' + str(m['generation']) + ', '
              + str(sum(m['accounts'].values()) if isinstance(m.get('accounts'), dict) else '?') + ' accounts')
         for level, check, detail in checks:
             echo('  ' + {'PASS': '✓', 'FAIL': '✕', 'WARN': '!', 'INFO': 'i'}[level] + ' ' + check.ljust(18) + ' '

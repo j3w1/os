@@ -56,7 +56,7 @@ class Fixture(unittest.TestCase):
                   patch.object(om_admin, 'PACMAN_LOCK', self.dir / 'db.lck'),     # this machine's, never read
                   patch.object(acli, '_store', side_effect=lambda: self.store),
                   patch.object(acli, '_admin', side_effect=self.admin),
-                  patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/om-operator'),
+                  patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/ce-operator'),
                   patch('os.geteuid', return_value=0)):
             p.start()
             self.addCleanup(p.stop)

@@ -79,7 +79,7 @@ let viewerActive = viewerRoot.isConnected !== false;
 let checkingControl = false;
 // Fit to screen by default on every device (#526, reversing #305). Choosing Actual size is kept in a host-only
 // preference cookie for the viewer's host, like the bar pin; Web Storage stays unused.
-const VIEW_COOKIE = '__Host-om-viewer-view';
+const VIEW_COOKIE = '__Host-ce-viewer-view';
 let fit = true;
 try { fit = !(document.cookie || '').split(';').some(item => item.trim() === VIEW_COOKIE + '=actual'); } catch (e) { fit = true; }
 // Pinch zoom changes only the local view. It never sends input or resizes the desktop.
@@ -117,7 +117,7 @@ let deferredRequest = null;
 const requestCards = new Map();
 let currentDrawer = null;
 const drawerBackground = new Map();
-const BAR_PIN_COOKIE = '__Host-om-viewer-bar-pin';
+const BAR_PIN_COOKIE = '__Host-ce-viewer-bar-pin';
 const touchBar = globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
 let pinnedBar = true;
 // Take control and Resume agents share one place (#526): the second tap of a double tap, within half a second of the

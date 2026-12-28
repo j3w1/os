@@ -497,7 +497,7 @@ class PreflightTests(unittest.TestCase):
             wrong['user-level hosts 0'] = dict(TEMPLATE_POLICY, NativeMessagingUserLevelHosts=0)
             wrong['blocklist a string'] = dict(TEMPLATE_POLICY, URLBlocklist='file://*')
             wrong['allowlist too broad'] = dict(TEMPLATE_POLICY, URLAllowlist=['file://*'])
-            wrong['other instance allowlist'] = dict(TEMPLATE_POLICY, URLAllowlist=['file:///home/j3w1/Downloads/other/.om-uploads/'])
+            wrong['other instance allowlist'] = dict(TEMPLATE_POLICY, URLAllowlist=['file:///home/j3w1/Downloads/other/.ce-uploads/'])
             for pattern in blocked:
                 wrong['without ' + pattern] = dict(TEMPLATE_POLICY, URLBlocklist=[b for b in blocked if b != pattern])
             with patch.object(L, '_root_owned', return_value=True):
@@ -540,7 +540,7 @@ class PreflightTests(unittest.TestCase):
             self.assertIs(type(TEMPLATE_POLICY[key]), type(value), key)
             self.assertEqual(TEMPLATE_POLICY[key], value, key)
         self.assertEqual([b for b in L.REQUIRED_BLOCKED if b not in TEMPLATE_POLICY['URLBlocklist']], [])
-        self.assertEqual(TEMPLATE_POLICY['URLAllowlist'], ['file:///home/j3w1/Downloads/om-browser/.om-uploads/session-'])
+        self.assertEqual(TEMPLATE_POLICY['URLAllowlist'], ['file:///home/j3w1/Downloads/om-browser/.ce-uploads/session-'])
 
     def test_the_certificate_window_beside_the_policy_is_one_key_for_at_most_one_host(self):
         """PES #149 R12 c: Chromium reads every file of its managed-policy folder. Beside OM Browser's policy the folder
@@ -2198,7 +2198,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             mp, img, state, common = self._env(pathlib.Path(d))
             (mp / 'report.pdf').write_bytes(b'owner-download-bytes')
             (mp / 'report.pdf').chmod(0o640)
-            uploads = mp / '.om-uploads/session-abc'
+            uploads = mp / '.ce-uploads/session-abc'
             uploads.mkdir(parents=True)
             (uploads / 'staged.txt').write_bytes(b'staged-upload-content')
             (uploads / 'staged.txt').chmod(0o600)
@@ -2210,7 +2210,7 @@ class DownloadCapMigrationTests(unittest.TestCase):
             # Live mounted files match byte-for-byte and mode-for-mode.
             self.assertEqual((mp / 'report.pdf').read_bytes(), b'owner-download-bytes')
             self.assertEqual(stat.S_IMODE((mp / 'report.pdf').stat().st_mode), 0o640)
-            self.assertEqual((mp / '.om-uploads/session-abc/staged.txt').read_bytes(), b'staged-upload-content')
+            self.assertEqual((mp / '.ce-uploads/session-abc/staged.txt').read_bytes(), b'staged-upload-content')
             # Originals preserved rather than deleted.
             preserved = pathlib.Path(res['preserved_originals'])
             self.assertTrue(preserved.is_dir())

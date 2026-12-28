@@ -1481,7 +1481,7 @@ class McpTests(unittest.TestCase):
             self.assertIn('source', tools[name]['inputSchema']['required'])
             self.assertIn('client_ref', tools[name]['inputSchema']['required'])
 
-    @patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/om-operator')
+    @patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/ce-operator')
     def test_a_call_forwards_one_fixed_request_and_a_refusal_is_an_error_result(self):
         with patch.object(mcp, 'send', return_value={'ok': False, 'error': 'scope', 'message': 'no'}) as send:
             result = mcp.answer({'id': 3, 'method': 'tools/call', 'params': {'name': 'work_overview', 'arguments': {}}})

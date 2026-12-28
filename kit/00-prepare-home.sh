@@ -47,10 +47,10 @@ lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS,MODEL
 printf '\nThis will format %s and move /home to it. Agents must not be running.\n' "$D"
 read -r -p "Type FORMAT $D 620GiB to continue: " answer
 [[ $answer == "FORMAT $D 620GiB" ]] || { echo "Confirmation did not match; nothing formatted. Required: FORMAT $D 620GiB"; exit 1; }
-parted -s "$D" mklabel gpt mkpart om-home ext4 1MiB 100%
+parted -s "$D" mklabel gpt mkpart ce-home ext4 1MiB 100%
 udevadm settle
 P=${D}1
-mkfs.ext4 -m 1 -L om-home "$P"
+mkfs.ext4 -m 1 -L ce-home "$P"
 install -d -m 0755 /mnt/om-home-new
 mount "$P" /mnt/om-home-new
 rsync -aHAX --numeric-ids /home/ /mnt/om-home-new/

@@ -1,7 +1,7 @@
 [Unit]
 Description=@I_TEMPLATE_TITLE@ certificate window guard: closes the certificate policy window at its 60 s deadline
 # PES #149 R12 c, PR B review B6: the secrets broker opens a one-host window
-# (@I_POLICIES@/om-cert-window.json) while the controller applies an accepted exception, and closes
+# (@I_POLICIES@/ce-cert-window.json) while the controller applies an accepted exception, and closes
 # it itself; this closes one left open (a controller that died, a close that never arrived) at its deadline, with no
 # broker request needed. Before the browser, so a stale window is closed before Chromium starts.
 Before=@I_PREFIX@.service

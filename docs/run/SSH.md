@@ -301,7 +301,7 @@ named user, requires `AuthenticationMethods publickey`, disables password/intera
 authentication and forwarding, and accepts exactly one listener at the verified IPv4 on TCP/22 owned
 by sshd. Every effective firewall profile must be enabled with inbound blocking. The managed allow
 must have the exact local/source addresses, port, program and service. A second owned rule,
-`OM-Workstation-SSH-Other-Sources`, blocks TCP/22 at that local IPv4 from every IPv4 source except
+`CE-Workstation-SSH-Other-Sources`, blocks TCP/22 at that local IPv4 from every IPv4 source except
 the supplied dev address. It applies to any program/service at this exclusive SSH port, with no
 interface, package or security-principal restriction. The exact complementary ranges and effective
 filters are verified before starting sshd and on reapply. This preserves Tailscale's broad provider

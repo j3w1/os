@@ -31,7 +31,7 @@ from om_policy import orca_dropins, RETIRED_ORCA_DROPINS
 
 DROPINS = c.ORCA_DROPINS
 AUTHORITY_FILES = (c.AUTHORITY,)
-FORBIDDEN_ROOTS = ('Dev', 'repos', 'Worktrees', '.om-systems')
+FORBIDDEN_ROOTS = ('Dev', 'repos', 'Worktrees', '.ce-systems', '.om-systems')
 DEEP_SKIP = {'node_modules', 'vendor', '.git', 'ms-playwright', 'npm', 'pnpm', 'pip', 'uv'}
 
 # Domains

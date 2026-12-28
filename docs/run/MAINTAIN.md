@@ -155,7 +155,9 @@ first. Keep every other update and configuration writer stopped until verificati
    mode 0700. Prepare the sibling `source.json` described above using the actual tree
    path and the verified `manifest_digest` of `SHA256SUMS`. Check root ownership and
    contents before executing anything. Confirm the installed release has a clean
-   integrity report and the independent backup has been read back.
+   integrity report, the independent backup has been read back, and there are no open
+   protected cards (`ce-devctl tasks needs-you`) and no open operations
+   (`ce-devctl host admin ops`) before starting.
 2. From the owner's original SSH session, run the first command below. Review the
    commit against the approval. The move records its plan, saves the original SSH
    configuration, stages the new access files and pauses for a fresh login. Check the
@@ -163,7 +165,10 @@ first. Keep every other update and configuration writer stopped until verificati
 3. From a second, newly authenticated SSH connection without multiplexing, run the
    second command. It proves the login and sudo before retiring either original
    policy. The service stops managed services and the downloads mount, verifies the
-   post-quiesce backup (measuring its duration separately; five exact heavy subtrees
+   post-quiesce backup (measuring its duration separately — including the full stopped
+   Hermes state in `/var/lib/os-move/before.tar`, which requires free space on `/var`
+   and stays untouched until the way back is closed and `/var/lib/os-move` is removed
+   after a clean readback; five exact heavy subtrees
    that come back by renaming — rollback snapshots, tool installers, Orca update
    staging, the phone image store, and old browser rollback versions — are listed
    with their sizes before the stop and left out of the tar copy), renames the
@@ -171,8 +176,10 @@ first. Keep every other update and configuration writer stopped until verificati
    (removed only together with `/usr/local/lib/.os-before-move` and
    `/opt/.os-before-hermes` after the rename is accepted; the phone loads its
    pinned-digest image on first start while keeping existing Android data and ADB
-   keys), installs the verified release and starts services. The command returning
-   only proves dispatch. Inspect `/var/lib/os-move/steps.log` and
+   keys), installs the verified release and starts services. Unit-derived Watch alert
+   keys (`dev/failed-unit:om-*` and `service:om-*`) follow the new unit names, so a
+   pre-move open unit alert can notify once under the new unit key after cutover. The
+   command returning only proves dispatch. Inspect `/var/lib/os-move/steps.log` and
    `journalctl -u os-layout-move`.
 4. **Hermes rebuild and readback (same window, while `--back` stays open).** The
    previous Hermes runtime folder is moved aside to `/opt/.os-before-hermes` while
@@ -315,7 +322,7 @@ restarts of `om-browser.service` and `om-browser-controller.service` (`omctl hos
 staging, while `omctl host browser status --json` reports `download_cap.ok: false` so share-link
 downloads stay refused. Migration happens only at a scheduled quiet point (verified from
 `omctl host browser status --json` above): stop the browser, controller and its activating
-sockets so neither holds the old `~/Downloads/om-browser` bind or stages `.om-uploads`, review the
+sockets so neither holds the old `~/Downloads/om-browser` bind or stages `.ce-uploads`, review the
 read-only setup plan, apply setup to migrate and commit activation, then start OM Browser
 again:
 

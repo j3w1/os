@@ -124,7 +124,7 @@ start, or `null` if it is unknown. The page target is unverified and `target_id`
 Uploads: when a file chooser is open, `browser_file_upload {"paths": [...]}` with absolute paths. You may
 upload from the browser's downloads (`~/Downloads/om-browser`), `~/dev`, `~/worktrees`, `~/evidence`, `~/archive` and
 `~/.cache/om/tasks` (OM Hermes: `~/Downloads/om-browser` only); never keys, credentials or
-`.env` files. The browser gets a checked copy (in `~/Downloads/om-browser/.om-uploads`), kept until your
+`.env` files. The browser gets a checked copy (in `~/Downloads/om-browser/.ce-uploads`), kept until your
 session ends.
 
 ## The desktop

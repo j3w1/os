@@ -394,7 +394,7 @@ def _field_doc(spec: Field) -> dict:
 
 def _github_checks(cap, args, ctx):
     # CE appends its own operation marker; text that already carries one could pass for another operation.
-    if any(isinstance(args.get(k), str) and re.search(r'<!--\s*om-op:', args[k]) for k in ('body', 'title')):
+    if any(isinstance(args.get(k), str) and re.search(r'<!--\s*ce-op:', args[k]) for k in ('body', 'title')):
         raise Invalid('marker', 'the text holds an OS operation marker; OS adds its own.')
     if cap.id == 'github.read':
         kind = args['kind']
@@ -712,7 +712,7 @@ CAPABILITIES = (
                implemented='M1'),
     Capability('github.issue.comment', 'G', 'Comment on an issue or pull request.', 'M', 'required',
                {'repo': _REPO, 'number': _NUMBER, 'body': _TEXT}, 'the owner\'s repositories', 'govx',
-               'POST /repos/{repo}/issues/{number}/comments with a <!-- om-op:ID --> marker',
+               'POST /repos/{repo}/issues/{number}/comments with a <!-- ce-op:ID --> marker',
                'comment id and html_url; reconciliation finds the marker', audience=('github-native',),
                dependencies=_GH_DEPS, locks=('repo:{repo}',), idempotency='marker',
                positive=({'repo': 'j3w1/os', 'number': 62, 'body': 'Status: done.'},),

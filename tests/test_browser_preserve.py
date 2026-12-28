@@ -532,7 +532,7 @@ class BackupTests(unittest.TestCase):
         for gone in ('Cache', 'LOCK', 'Singleton', 'Crash', 'Crashpad', '.org.chromium', 'session/cache', '.dmp'):
             self.assertFalse([n for n in names if gone in n], gone)
         m = json.loads(members['manifest.json'])
-        self.assertEqual((m['kind'], m['schema'], m['om_version'], m['chromium_last_version'], m['profile_name'],
+        self.assertEqual((m['kind'], m['schema'], m['ce_version'], m['chromium_last_version'], m['profile_name'],
                           m['keyrings'], m['keyring_secret']),
                          (P.KIND, 1, '4.4.0', '154.0.8037.97', 'j3w1', ['login.keyring'], True))
         files = [n for n, data in members.items() if data is not None and n.split('/')[0] in P.TOPS]
@@ -968,7 +968,7 @@ class CredentialCallTests(unittest.TestCase):
 
 HOOK = """#!/bin/sh
 while read old new ref; do
-  if [ "$ref" = refs/heads/om-browser ]; then
+  if [ "$ref" = refs/heads/ce-browser ]; then
     echo "error: GH006: Protected branch update failed for $ref." >&2
     exit 1
   fi
@@ -979,7 +979,7 @@ exit 0
 
 @unittest.skipUnless(AGE and shutil.which('git-lfs'), 'age, zstd and git-lfs are needed for the repository tests')
 class RepositoryTests(hermes_tests.ApplyCase):
-    """Backups published to the om-browser branch of a real bare repository with Git LFS over file://,
+    """Backups published to the ce-browser branch of a real bare repository with Git LFS over file://,
     beside a real OM Hermes preservation on main."""
 
     def setUp(self):
@@ -1000,13 +1000,13 @@ class RepositoryTests(hermes_tests.ApplyCase):
     def publish(self, *extra):
         return run_main('backup', *extra, 'apply')
 
-    def branch(self, ref='refs/heads/om-browser'):
+    def branch(self, ref='refs/heads/ce-browser'):
         return self.remote('rev-parse', '--verify', '-q', ref).strip() or None
 
-    def tree(self, ref='om-browser'):
+    def tree(self, ref='ce-browser'):
         return sorted(self.remote('ls-tree', '-r', '--name-only', ref).split())
 
-    def oid(self, rel, ref='om-browser'):
+    def oid(self, rel, ref='ce-browser'):
         return self.remote('show', ref + ':' + rel).split('sha256:')[1].split()[0]
 
     def obj(self, oid):
@@ -1025,7 +1025,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
 
     def test_deleted_branch_is_not_listed_from_the_checkout(self):
         self.assertEqual(self.publish()[0], 0)
-        self.remote('update-ref', '-d', 'refs/heads/om-browser')
+        self.remote('update-ref', '-d', 'refs/heads/ce-browser')
         with self.assertRaisesRegex(P.Refused, 'No OM Browser backup'):
             run_main('restore')
 
@@ -1042,7 +1042,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
     def test_the_plan_names_the_branch_and_the_cost_and_changes_nothing(self):
         code, out = run_main('backup')
         self.assertEqual(code, 0)
-        for words in ('to j3w1/private-state, branch om-browser', 'a new branch', '(private)',
+        for words in ('to j3w1/private-state, branch ce-browser', 'a new branch', '(private)',
                       'main, OM Hermes\'s branch, is never touched', 'GitHub meters LFS storage and bandwidth',
                       'unknown until the first backup apply', 'stopped gracefully for the copy'):
             self.assertIn(words, out)
@@ -1059,18 +1059,18 @@ class RepositoryTests(hermes_tests.ApplyCase):
         [payload] = [n for n in tree if n.endswith('.tar.zst.age')]
         stamp = pathlib.PurePosixPath(payload).name[:-len('.tar.zst.age')]
         self.assertRegex(stamp, r'^\d{8}T\d{6}Z$')
-        self.assertEqual(tree, ['om-browser/.gitattributes', 'om-browser/README.md', 'om-browser/payload/' + stamp + '.json',
+        self.assertEqual(tree, ['ce-browser/.gitattributes', 'ce-browser/README.md', 'ce-browser/payload/' + stamp + '.json',
                                 payload])
-        self.assertEqual(self.remote('rev-list', '--count', 'om-browser').strip(), '1', 'a branch with no Hermes history')
-        self.assertEqual(self.remote('show', 'om-browser:om-browser/.gitattributes'), P.LFS_ATTRIBUTES)
+        self.assertEqual(self.remote('rev-list', '--count', 'ce-browser').strip(), '1', 'a branch with no Hermes history')
+        self.assertEqual(self.remote('show', 'ce-browser:ce-browser/.gitattributes'), P.LFS_ATTRIBUTES)
         oid = self.oid(payload)
-        record = json.loads(self.remote('show', 'om-browser:om-browser/payload/' + stamp + '.json'))
+        record = json.loads(self.remote('show', 'ce-browser:ce-browser/payload/' + stamp + '.json'))
         self.assertEqual((record['sha256'], record['encrypted_bytes'], record['recipient']),
                          (oid, self.obj(oid).stat().st_size, self.m.recipient))
         self.assertTrue(self.obj(oid).read_bytes().startswith(b'age-encryption.org/v1'))
         members = tarfile.open(fileobj=io.BytesIO(decrypt(self.obj(oid), self.key))).getnames()
         self.assertEqual(members[:2], [P.MANIFEST, P.SECRET])
-        text = json.dumps(record) + self.remote('log', '-1', '--format=%B', 'om-browser')
+        text = json.dumps(record) + self.remote('log', '-1', '--format=%B', 'ce-browser')
         for secret in (SECRET.decode(), COOKIE):
             self.assertNotIn(secret, text + out)
         # The checkout, its .git and LFS objects, the bare repository and Hermes's own folders: no plaintext anywhere.
@@ -1092,7 +1092,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertFalse(list((folder / '.git/lfs/objects').rglob(oid)))
         first = self.branch()
         self.assertEqual(self.publish()[0], 0)
-        self.assertEqual(self.remote('rev-parse', 'om-browser~1').strip(), first)
+        self.assertEqual(self.remote('rev-parse', 'ce-browser~1').strip(), first)
         self.assertEqual(len([n for n in self.tree() if n.endswith('.tar.zst.age')]), 2)
 
     def test_hermes_keeps_priority_on_the_shared_cap(self):
@@ -1142,7 +1142,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         # ... and Hermes's next preservation leaves the browser branch alone and carries none of it.
         self.change()
         self.assertEqual(self.apply(), 0)
-        self.assertFalse([n for n in self.remote('ls-tree', '-r', '--name-only', 'main').split() if 'om-browser' in n])
+        self.assertFalse([n for n in self.remote('ls-tree', '-r', '--name-only', 'main').split() if 'ce-browser' in n])
         self.assertEqual(len([n for n in self.tree() if n.endswith('.age')]), 1)
 
     def test_a_rejected_push_says_why_and_the_commit_is_published_first_once_accepted(self):
@@ -1162,7 +1162,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         code, out = self.publish()
         self.assertEqual(code, 0)
         self.assertIn('Publishing the backup an earlier backup apply committed but did not publish (' + waiting[:12], out)
-        self.assertEqual(self.remote('rev-parse', 'om-browser~1').strip(), waiting)
+        self.assertEqual(self.remote('rev-parse', 'ce-browser~1').strip(), waiting)
         self.assertEqual(len([n for n in self.tree() if n.endswith('.tar.zst.age')]), 2)
         self.assertEqual([r.get('reconciled') for r in self.browser_records() if r['result'] == 'published'], [True, None])
 
@@ -1191,10 +1191,10 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.hook(False)
         other = self.base / 'elsewhere'
         env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_LFS_SKIP_SMUDGE='1')
-        subprocess.run(['git', 'init', '-q', '-b', 'om-browser', str(other)], check=True, env=env)
+        subprocess.run(['git', 'init', '-q', '-b', 'ce-browser', str(other)], check=True, env=env)
         (other / 'NOTE.md').write_text('someone else\n')
         for args in (['add', 'NOTE.md'], ['-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-qm', 'other'],
-                     ['push', '-q', str(self.bare), 'om-browser']):
+                     ['push', '-q', str(self.bare), 'ce-browser']):
             subprocess.run(['git', '-C', str(other), *args], check=True, env=env, capture_output=True)
         moved = self.branch()
         with self.assertRaisesRegex(P.Refused, 'diverged'):
@@ -1235,7 +1235,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertIn('-Payload ' + first, run_main('restore', '--payload', first)[1])
         with self.assertRaisesRegex(P.Refused, 'needs the owner-side re-encryption'):
             run_main('restore', 'apply')
-        with self.assertRaisesRegex(P.Refused, 'is not on om-browser'):
+        with self.assertRaisesRegex(P.Refused, 'is not on ce-browser'):
             run_main('restore', '--payload', '20000101T000000Z.tar.zst.age')
 
     def test_the_workstation_step_from_the_branch_imports(self):
@@ -1325,7 +1325,7 @@ class ExportScriptTests(unittest.TestCase):
         self.assertIn('if ($Fetched -cne $Oid) {throw', self.script)
         self.assertIn("$PayloadName='^\\d{8}T\\d{6}Z(-\\d+)?\\.tar\\.zst\\.age$'", self.script)
         self.assertEqual(P.PAYLOAD_NAME.pattern, r'(\d{8}T\d{6}Z)(?:-\d+)?\.tar\.zst\.age\Z')
-        self.assertIn('om-browser/payload/', self.script)
+        self.assertIn('ce-browser/payload/', self.script)
         self.assertIn("if ($LASTEXITCODE -ne 0) {throw \"git $($Arguments[0]) failed", self.script)
 
 

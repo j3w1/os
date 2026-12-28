@@ -4601,7 +4601,7 @@ class SecretSendTests(RelayCase):
 
     def test_the_value_is_plain_text_with_one_code_entity_counted_in_utf16_units(self):
         values = ['abc', '0007', '😀pass😀word𝄞', 'a‍b⁦c', '  spaced  ', '<b>&amp;</b>', 'line1\nline2',
-                  '`*_[]()~>#+-=|{}.!\\', '${HOME}', 'om-enc:b64:QQ==', 'é' * 50, ' edge ']
+                  '`*_[]()~>#+-=|{}.!\\', '${HOME}', 'ce-enc:b64:QQ==', 'é' * 50, ' edge ']
         for value in values:
             with self.subTest(value=value):
                 before = len(self.fake.called('sendMessage'))
@@ -7972,7 +7972,7 @@ class ConfirmMessageTests(ConfirmCase):
 
     def test_the_message_is_plain_unprotected_text_with_a_code_entity_over_each_value(self):
         pairs = [('abc', 'abd'), ('😀pass😀word𝄞', 'a\u200db\u2066c'), ('  spaced  ', ' edge '), ('<b>&amp;</b>', '${HOME}'),
-                 ('line1\nline2', 'om-enc:b64:QQ=='), ('`*_[]()~>#+-=|{}.!\\', 'é' * 50), (OLD_VALUE, NEW_VALUE)]
+                 ('line1\nline2', 'ce-enc:b64:QQ=='), ('`*_[]()~>#+-=|{}.!\\', 'é' * 50), (OLD_VALUE, NEW_VALUE)]
         for n, (old, new) in enumerate(pairs):
             with self.subTest(old=old, new=new):
                 request_id = self.pid(n)
@@ -11922,7 +11922,7 @@ class TelegramRenderingTests(RelayCase):
         send.assert_not_called()
 
     def test_digest_keeps_the_original_slot_text_and_never_replays_an_uncertain_send(self):
-        key = 'om-digest:2026-11-20T09:00'
+        key = 'ce-om-digest:2026-11-20T09:00'
         heading = '🗞 <b>OS digest · Fri 09:00</b>'
         text = heading + '\n\n<b>Working 1</b>\n\n' + 'Details. ' * 80
         request = {'v': 1, 'op': 'notice.send', 'text_html': text, 'dedupe_key': key}
@@ -11938,7 +11938,7 @@ class TelegramRenderingTests(RelayCase):
         self.assertEqual(notice.fields['text'], text)
         self.assertTrue(self.relay.control_request(updated)['deduped'])
 
-        evening = dict(request, dedupe_key='om-digest:2026-11-20T21:00',
+        evening = dict(request, dedupe_key='ce-om-digest:2026-11-20T21:00',
                        text_html=text.replace('09:00', '21:00'))
         with patch.object(self.relay, '_send_ce', side_effect=r.Unreachable('fixture reply lost')):
             unknown = self.relay.control_request(evening)
@@ -18355,14 +18355,14 @@ class ChatFeelTests(RelayCase):
             '<i>Checked Thu 12:36 · inc-337ff14c · sw-19cb3d20</i>'
         )
         self.logs.clear()
-        res_ok = self.relay._op_notice({'text_html': good_alert, 'dedupe_key': 'om-monitor:good1'})
+        res_ok = self.relay._op_notice({'text_html': good_alert, 'dedupe_key': 'ce-monitor:good1'})
         self.assertTrue(res_ok['ok'])
         self.assertEqual(self.fake.called('sendMessage')[-1].fields['text'], good_alert)
         self.assertFalse(any(line.startswith('Telegram style: ') for line in self.logs), self.logs)
 
         bad_alert = '<b>Network · Attention</b>\nHermes boundary probe failed.'
         self.logs.clear()
-        res_bad = self.relay._op_notice({'text_html': bad_alert, 'dedupe_key': 'om-monitor:bad1'})
+        res_bad = self.relay._op_notice({'text_html': bad_alert, 'dedupe_key': 'ce-monitor:bad1'})
         self.assertTrue(res_bad['ok'], 'network alert style warnings never refuse a send')
         self.assertTrue(any('docs/agents/HERMES.md#network-alert' in line and 'boundary' in line for line in self.logs),
                         self.logs)
@@ -21416,7 +21416,7 @@ class DefaultDirectorRoutingTests(RelayCase):
             self.fake.command(OWNER, '/new')
             self.fake.message(OWNER, '/goal ship feature')
             self.fake.message(OWNER, '/help')
-            self.fake.message(OWNER, 'explanation', om_explanation=True)
+            self.fake.message(OWNER, 'explanation', ce_explanation=True)
             # #950 / #954: fresh photos, album photos, and owner-reply photos/text now route to Director;
             # album text and oversized text stay excluded from default-Director admission.
             self.fake.message(OWNER, 'album text', media_group_id='alb-9')

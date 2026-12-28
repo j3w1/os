@@ -22,7 +22,7 @@ from omctl import model
 
 
 def setUpModule():
-    p = patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/om-operator')
+    p = patch.object(hp, 'GUIDE_SOURCE', ROOT / 'kit/templates/hermes-seed/skills/ce-operator')
     p.start()
     unittest.addModuleCleanup(p.stop)
 
@@ -194,7 +194,7 @@ class ContractTests(unittest.TestCase):
         """A long chat keeps its first tool notes; the results it gets are always fresh."""
         from unittest.mock import patch
         root = pathlib.Path(mcp.__file__).resolve().parents[2]
-        source = root / 'kit/templates/hermes-seed/skills/om-operator'      # this tree's guide, never the machine's
+        source = root / 'kit/templates/hermes-seed/skills/ce-operator'      # this tree's guide, never the machine's
         for reply in ({'ok': True, 'op': {}}, {'ok': False, 'error': 'stopped'}):
             with self.subTest(reply=reply), patch.object(mcp, 'send', return_value=dict(reply)), \
                     patch.object(mcp.hp, 'GUIDE_SOURCE', source):

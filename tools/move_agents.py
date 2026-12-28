@@ -18,8 +18,13 @@ import om_manage as managed
 OLD = '/usr/local/lib/ce-dev/bin/ce-browser-mcp'
 NEW = browser.ADAPTER
 CLAUDE = '.local/state/claude/settings.json'
+CODEX_RUNTIME_CONFIG = '.config/orca/codex-runtime-home/home/config.toml'
+POD_CONFIG = '.config/pod/config.yaml'
+POD_VERIFIER_OLD = b'/usr/local/lib/ce-dev/bin/ce-pod-verifier'
+POD_VERIFIER_NEW = b'/usr/local/lib/om/bin/om-pod-verifier'
+NEON_WRAPPERS = ('.local/bin/neon', '.local/bin/neon-account', '.local/bin/neon-org')
 FILES = (CLAUDE, '.local/state/claude/.claude.json', '.local/state/codex/config.toml',
-         '.gemini/config/mcp_config.json')
+         CODEX_RUNTIME_CONFIG, '.gemini/config/mcp_config.json')
 PLUGIN = '.gemini/config/plugins/ce-dev'
 POLICY_LINES = {
     'AGENTS.md': ((install.AGENT_POLICY_REFERENCE.replace('/etc/om/', '/etc/ce-dev/'), install.AGENT_POLICY_REFERENCE),),
@@ -31,7 +36,7 @@ POLICY_LINES = {
 }
 CODEX_POLICY = '.local/state/codex/AGENTS.md'
 POLICY_FILES = (*POLICY_LINES, CODEX_POLICY)
-PROJECT_FILES = ('.local/state/claude/.claude.json', '.local/state/codex/config.toml')
+PROJECT_FILES = ('.local/state/claude/.claude.json', '.local/state/codex/config.toml', CODEX_RUNTIME_CONFIG)
 ETC = Path('/etc/ce-dev')
 TEMPLATES = Path(__file__).resolve().parents[1] / 'kit/templates'
 OLD_PATH = re.compile(r'/(?:usr/local/lib|etc|var/(?:cache|lib)|\.cache)/ce-dev(?:box)?/')
@@ -52,14 +57,15 @@ def stat_key(info):
 
 
 def write(path, before, raw, text):
-    if text.encode() == raw:
+    data = text if isinstance(text, bytes) else text.encode()
+    if data == raw:
         return
     parent = managed._open_parent_nofollow(path)
     temp = '.layout-' + secrets.token_hex(12)
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
         with os.fdopen(fd, 'wb') as stream:
-            stream.write(text.encode())
+            stream.write(data)
             stream.flush()
             os.fchown(fd, before.st_uid, before.st_gid)
             os.fchmod(fd, stat.S_IMODE(before.st_mode))
@@ -116,13 +122,36 @@ def claude(doc, home, fields, back, warn):
                     groups.insert(index, previous[kind])
             elif not all(previous[kind] in groups for _, kind in fields['hooks']):
                 warn('PreToolUse')
-        return
-    matches = [[index, previous.index(item)] for index, item in enumerate(groups) if item in previous]
-    if matches:
-        if any(item in groups for item in current):
-            raise ValueError('new hooks already present')
-        fields['hooks'] = matches
-        groups[:] = [row for row in groups if row not in previous] + current
+    else:
+        matches = [[index, previous.index(item)] for index, item in enumerate(groups) if item in previous]
+        if matches:
+            if any(item in groups for item in current):
+                raise ValueError('new hooks already present')
+            fields['hooks'] = matches
+            groups[:] = [row for row in groups if row not in previous] + current
+    perms = doc.get('permissions')
+    if isinstance(perms, dict):
+        src_p, dst_p = ('mcp__om-browser__', 'mcp__ce-browser__') if back else ('mcp__ce-browser__', 'mcp__om-browser__')
+        if back:
+            for bucket, indices in fields.get('mcp_perms', {}).items():
+                items = perms.get(bucket)
+                if isinstance(items, list):
+                    for idx in indices:
+                        if idx < len(items) and isinstance(items[idx], str) and items[idx].startswith(src_p):
+                            items[idx] = dst_p + items[idx][len(src_p):]
+        else:
+            changed = {}
+            for bucket in ('allow', 'deny', 'ask'):
+                items = perms.get(bucket)
+                if not isinstance(items, list):
+                    continue
+                idxs = [i for i, v in enumerate(items) if isinstance(v, str) and v.startswith(src_p)]
+                if idxs:
+                    changed[bucket] = idxs
+                    for i in idxs:
+                        items[i] = dst_p + items[i][len(src_p):]
+            if changed:
+                fields['mcp_perms'] = changed
 
 
 def servers(doc, text, toml, fields, back, warn):
@@ -290,6 +319,8 @@ def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside):
             fields['absent'] = True
             return
         _, raw = read(path, uid)
+        if b'\r' in raw or (raw and not raw.endswith(b'\n')):
+            raise ValueError('policy file must use LF and end with a newline')
         lines = raw.decode('utf-8').splitlines(keepends=True)
         if any(ln.rstrip('\r\n') == new_l for _, new_l in pairs for ln in lines):
             raise ValueError('new policy reference already present')
@@ -306,6 +337,8 @@ def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside):
         if mode == 'back' and fields.get('had'):
             warn(rel)
         return
+    if mode == 'forward' and b'\r' in raw:
+        raise ValueError('policy file contains CR')
     lines = raw.decode('utf-8').splitlines(keepends=True)
     had = set(fields.get('had', ()))
     if mode == 'forward':
@@ -350,9 +383,11 @@ def codex_policy(home, uid, fields, mode, state, warn, on_aside):
             fields['absent'] = True
             return
         _, raw = read(path, uid)
+        if b'\r' in raw or (raw and not raw.endswith(b'\n')):
+            raise ValueError('codex policy file must use LF and end with a newline')
         _, body, _ = split_codex_fence(raw.decode('utf-8'))
         if body is None:
-            fields.update(had_fence=False, ended_nl=raw.endswith((b'\n', b'\r')))
+            fields.update(had_fence=False)
         else:
             if body != old_etc_policy():
                 raise ValueError('unrecognized codex policy fence')
@@ -390,8 +425,6 @@ def codex_policy(home, uid, fields, mode, state, warn, on_aside):
             raise ValueError('restored etc policy mismatch')
         write(path, info, raw, before + install.CODEX_POLICY_BEGIN + '\n' + old_policy + install.CODEX_POLICY_END + '\n' + after)
         return
-    if not fields.get('ended_nl') and before.endswith('\n') and not after:
-        before = before[:-1]
     write(path, info, raw, before + after)
 
 
@@ -410,7 +443,22 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None):
     path = new if mode == 'back' else old
     if not os.path.lexists(path):
         return
-    if path.resolve() != path or sorted(p.name for p in path.iterdir()) != ['plugin.json', 'rules']:
+    if path.resolve() != path:
+        raise ValueError('unknown plugin')
+    if mode == 'back':
+        for folder, pat in (
+            (path, re.compile(r'^(?:\.plugin\.json\.[A-Za-z0-9_-]{8}|\.layout-[0-9a-f]{24})\Z')),
+            (path / 'rules', re.compile(r'^(?:\.AGENTS\.md\.[A-Za-z0-9_-]{8}|\.layout-[0-9a-f]{24})\Z')),
+        ):
+            if folder.is_dir() and not folder.is_symlink():
+                for item in list(folder.iterdir()):
+                    if not pat.fullmatch(item.name):
+                        continue
+                    st = item.lstat()
+                    if (stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+                            and st.st_nlink == 1 and st.st_uid in (0, uid)):
+                        item.unlink()
+    if sorted(p.name for p in path.iterdir()) != ['plugin.json', 'rules']:
         raise ValueError('unknown plugin')
     if sorted(p.name for p in (path / 'rules').iterdir()) != ['AGENTS.md']:
         raise ValueError('unexpected plugin rules')
@@ -439,11 +487,74 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None):
             os.close(fd)
 
 
+def pod_config(home, uid, fields, mode, warn):
+    path = home / POD_CONFIG
+    info, raw = read(path, uid)
+    if raw is None:
+        if mode == 'plan' and path.parent.is_dir():
+            raise ValueError('missing pod/config.yaml')
+        return
+    if stat.S_IMODE(info.st_mode) != 0o600:
+        raise ValueError('pod/config.yaml mode must be 0600')
+    old_n, new_n = raw.count(POD_VERIFIER_OLD), raw.count(POD_VERIFIER_NEW)
+    if mode == 'plan':
+        if old_n != 1 or new_n != 0:
+            raise ValueError('pod/config.yaml verifier mismatch')
+        fields['pod_sha'] = hashlib.sha256(raw).hexdigest()
+        return
+    if mode == 'forward':
+        if old_n != 1 or new_n != 0 or hashlib.sha256(raw).hexdigest() != fields.get('pod_sha'):
+            raise ValueError('pod/config.yaml changed')
+        write(path, info, raw, raw.replace(POD_VERIFIER_OLD, POD_VERIFIER_NEW, 1))
+        return
+    if mode == 'back':
+        if new_n == 1 and old_n == 0:
+            restored = raw.replace(POD_VERIFIER_NEW, POD_VERIFIER_OLD, 1)
+            if hashlib.sha256(restored).hexdigest() != fields.get('pod_sha'):
+                warn('pod_config')
+            write(path, info, raw, restored)
+        elif not (old_n == 1 and new_n == 0):
+            warn('pod_config')
+
+
+def neon_wrapper(home, rel, uid, fields, mode, warn):
+    path = home / rel
+    info, raw = read(path, uid)
+    if raw is None:
+        return
+    text = raw.decode('utf-8')
+    if mode == 'plan':
+        if len(raw) > 512 or not any(m in text for m in ('# Managed by ce-devbox', '# Managed by ce-devctl')):
+            return
+        if 'from ce_auth import neon_exec' not in text:
+            raise ValueError('unrecognized neon wrapper')
+        fields['neon_sha'] = hashlib.sha256(raw).hexdigest()
+        fields['neon_orig'] = text
+        return
+    if mode == 'forward':
+        if hashlib.sha256(raw).hexdigest() != fields.get('neon_sha'):
+            raise ValueError('neon wrapper changed')
+        updated = (text
+                   .replace('# Managed by ce-devbox.', '# Managed by omctl.')
+                   .replace('# Managed by ce-devctl.', '# Managed by omctl.')
+                   .replace("'/usr/local/lib/ce-devbox/lib'", "'/usr/local/lib/om/lib'")
+                   .replace("'/usr/local/lib/ce-dev/lib'", "'/usr/local/lib/om/lib'")
+                   .replace('from ce_auth import neon_exec', 'from om_auth import neon_exec'))
+        if '/ce-dev' in updated or 'ce_auth' in updated:
+            raise ValueError('neon wrapper rewrite incomplete')
+        write(path, info, raw, updated)
+        return
+    if mode == 'back':
+        orig = fields.get('neon_orig')
+        if orig is not None and raw != orig.encode('utf-8'):
+            write(path, info, raw, orig)
+
+
 def main(state, mode, on_aside=None):
     home, uid = Path(state['home']), state['uid']
     plan = state.setdefault('agent_fields', {})
     issues = []
-    for rel in (*FILES, *POLICY_LINES, CODEX_POLICY, PLUGIN):
+    for rel in (*FILES, *POLICY_LINES, CODEX_POLICY, PLUGIN, POD_CONFIG, *NEON_WRAPPERS):
         if mode != 'plan' and rel not in plan:
             continue
         fields = {} if mode == 'plan' else (plan.get(rel, {}) if (mode in ('back', 'installed') or rel not in FILES) else {})
@@ -456,6 +567,12 @@ def main(state, mode, on_aside=None):
                             plan[rel][name] = hashlib.sha256(read(home / install.AGY_PLUGIN_DIR / name, uid)[1]).hexdigest()
                     continue
                 plugin(home, uid, fields, mode, state, on_aside)
+            elif rel == POD_CONFIG:
+                if mode != 'installed':
+                    pod_config(home, uid, fields, mode, warn)
+            elif rel in NEON_WRAPPERS:
+                if mode != 'installed':
+                    neon_wrapper(home, rel, uid, fields, mode, warn)
             elif rel in POLICY_LINES:
                 policy_lines(home, rel, uid, fields, mode, state, warn, on_aside)
             elif rel == CODEX_POLICY:
@@ -463,10 +580,15 @@ def main(state, mode, on_aside=None):
             elif mode != 'installed':
                 info, raw = read(home / rel, uid)
                 if raw is None and mode == 'plan':
+                    if rel == '.local/state/claude/settings.json':
+                        raise ValueError('missing required .local/state/claude/settings.json')
                     continue
                 text = transform(home / rel, home, raw, fields, mode == 'back', warn)
+                if mode == 'plan' and rel == '.local/state/claude/settings.json':
+                    if not (fields.get('temp') and fields.get('hooks')):
+                        raise ValueError('claude settings.json missing managed CLAUDE_CODE_TMPDIR or hooks')
                 if mode != 'plan':
-                    if mode == 'forward' and fields and fields != plan[rel]:
+                    if mode == 'forward' and fields != plan[rel]:
                         raise ValueError('agent field changed')
                     write(home / rel, info, raw, text)
             if mode == 'plan' and fields:

@@ -213,7 +213,7 @@ async def chunks_of(*parts, gate=None, fail=None):
 
 def listing(folder):
     """The downloads folder's names, without the controller's own staging folder."""
-    return sorted(n for n in os.listdir(folder) if n != '.om-uploads')
+    return sorted(n for n in os.listdir(folder) if n != '.ce-uploads')
 
 
 def listener(path):
@@ -462,7 +462,7 @@ class UploadVisibilityTests(Base):
     async def test_moved_unfinished_upload_is_hidden_and_replacement_is_preserved(self):
         d = self.h.config.downloads
         (d / 'contested.pdf').write_bytes(b'ours')
-        os.setxattr(d / 'contested.pdf', 'user.om_fixture_upload', b'1')
+        os.setxattr(d / 'contested.pdf', 'user.ce_fixture_upload', b'1')
         (d / 'contested.pdf').rename(d / 'moved.pdf')
         (d / 'contested.pdf').write_bytes(b'replacement')
         restarted = F.UiFacade(self.ctl)
@@ -475,7 +475,7 @@ class UploadVisibilityTests(Base):
 
         d = self.h.config.downloads
         (d / 'recover.pdf').write_bytes(b'ours')
-        os.setxattr(d / 'recover.pdf', 'user.om_fixture_upload', b'1')
+        os.setxattr(d / 'recover.pdf', 'user.ce_fixture_upload', b'1')
         self.assertEqual(await self.f.downloads(), [])
         with self.assertRaises(Refused) as check:
             files.verify_download(self.h.config, str(d / 'recover.pdf'))
@@ -492,12 +492,12 @@ class UploadVisibilityTests(Base):
             with self.assertRaises(Refused):
                 admit()
 
-        os.removexattr(path, 'user.om_fixture_upload')
+        os.removexattr(path, 'user.ce_fixture_upload')
         restarted = F.UiFacade(self.ctl)
         self.assertEqual(files.verify_download(self.h.config, str(d / 'recover.pdf'))['size'], 4)
         for admit in admissions:
             admit()
-        os.setxattr(path, 'user.om_fixture_upload', b'1')
+        os.setxattr(path, 'user.ce_fixture_upload', b'1')
         path.rename(d / 'replaced.pdf')
         (d / 'recover.pdf').write_bytes(b'foreign')
         self.assertIsNone(await restarted.download_path('replaced.pdf'))
@@ -518,7 +518,7 @@ class FileTests(Base):
         outside.write_text('outside')
         (d / 'link.txt').symlink_to(outside)
         os.mkfifo(d / 'pipe')
-        (d / '.om-uploads').mkdir(exist_ok=True)
+        (d / '.ce-uploads').mkdir(exist_ok=True)
         (d / 'big.iso.part').write_bytes(b'left by an upload the controller did not finish')
         rows = await self.f.downloads()
         self.assertEqual({r['name']: r['state'] for r in rows}, {'report.pdf': 'complete',
@@ -530,7 +530,7 @@ class FileTests(Base):
         self.assertEqual(await self.f.download_path('report.pdf'), str(d / 'report.pdf'))
         for name in ('link.txt', 'pipe', 'sub', 'sub/inner.txt', '../report.pdf', '.org.chromium.Chromium.Ab12',
                      'Unconfirmed 81.crdownload', 'big.iso.part', 'absent', '', '.', '..', 'a\x00b', 'x\ny',
-                     '.om-uploads', None, 7):
+                     '.ce-uploads', None, 7):
             with self.subTest(name=name):
                 self.assertIsNone(await self.f.download_path(name))
         self.assertEqual(self.ops('ui.download'), [('ui.download', 'owner_ui', 'ok')])

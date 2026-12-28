@@ -896,13 +896,13 @@ def watch_quiet(store, *, data=None, roles=None, epoch=None):
 
 
 def watch_subject(subject, ref):
-    return 'Watch: ' + subject + ' · ' + ref[:6]
+    return 'OS Watch: ' + subject + ' · ' + ref[:6]
 
 
 def watch_request(ref):
     """Orca's request number of one Watch mail: sent again under it, the mail arrives once."""
     import uuid
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'om-watch:' + ref))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'ce-watch:' + ref))
 
 
 def operation_body(op, outcome):
@@ -3747,7 +3747,7 @@ def collect_secrets(run=run_json, facts=infisical_facts) -> dict:
 def observation(capability) -> dict:
     """One governed observation. Its client_ref is new each time: a reused one makes the request a
     duplicate of the first sweep's, which returns that old record and no result."""
-    return {'v': 3, 'capability': capability, 'args': {}, 'client_ref': 'om-monitor:' + secrets.token_hex(8)}
+    return {'v': 3, 'capability': capability, 'args': {}, 'client_ref': 'ce-monitor:' + secrets.token_hex(8)}
 
 
 #: Edge failures that are the edge's own condition, not the monitor's blind spot.
@@ -8591,7 +8591,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             _, dropped = _sweep_mail_marks(key, key)
             ref = st.digest([key, lead_run])[7:19]
             mail = {'state': 'sending', 'to': 'run:' + lead_run, 'epoch': epoch, 'ref': ref, 'mark': key, 'wake': True,
-                    'subject': f'Watch: {subject} · {ref[:6]}', 'body': body}
+                    'subject': f'OS Watch: {subject} · {ref[:6]}', 'body': body}
 
             def add(watch, key=key, dropped=dropped, mail=mail):
                 if key not in watch['rows'] and key not in watch['seen'] and dropped not in watch['seen']:
@@ -10737,7 +10737,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                           f'<code>{html.escape(str(self.state_path))}</code> again.\n\n'
                           'Check the service with <code>systemctl status om-monitor.service</code>.\n'
                           '<i>The monitor will retry on the next sweep.</i>',
-                          'om-monitor:state-unreadable')
+                          'ce-monitor:state-unreadable')
             raise
 
     def sweep(self) -> dict:
@@ -11443,7 +11443,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         def letter(run, subject, body, ref=None):
             ref = ref or secrets.token_hex(6)
             return {'state': 'sending', 'to': 'run:' + run, 'epoch': epoch, 'ref': ref,
-                    'subject': 'Watch: ' + subject + ' · ' + ref[:6], 'body': body}
+                    'subject': 'OS Watch: ' + subject + ' · ' + ref[:6], 'body': body}
 
         from om_admin_fam_pod import Native
         native = Native('os', store=self.store)
@@ -11710,7 +11710,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 # One name per attempt: the next attempt is a new action, never the last one's record. A
                 # refusal is no attempt, so it keeps the name; so does a sweep that crashed after asking.
                 reply = admin.request({'v': 3, 'capability': cap, 'args': args,
-                                       'client_ref': 'om-monitor:' + str(rec.get('incident')) + ':'
+                                       'client_ref': 'ce-monitor:' + str(rec.get('incident')) + ':'
                                        + str(r['attempts'] + 1)}, self.who())
             except Exception as e:
                 code = getattr(e, 'code', None)
@@ -11737,7 +11737,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         rendered = text_html if text_html is not None else rp.render_html(report)
         if text_html is not None:
             _warn_network_alert(rendered)
-        entry = {'id': 'n-' + ident, 'dedupe_key': dedupe_key or 'om-monitor:' + ident, 'kind': report['kind'],
+        entry = {'id': 'n-' + ident, 'dedupe_key': dedupe_key or 'ce-monitor:' + ident, 'kind': report['kind'],
                  'text_html': rendered, 'created': self.clock(), 'created_at': iso(self.clock()),
                  'state': 'pending', 'attempts': 0, 'resend': False, 'silent': bool(silent)}
         if events:

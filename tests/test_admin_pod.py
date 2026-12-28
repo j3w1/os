@@ -1408,7 +1408,7 @@ class BoundedObservationTests(unittest.TestCase):
                     'path': str(live_cfg),
                     'status': 'ok',
                     'paused_agents': ['agy-claude'],
-                    'paused_meta': {'agy-claude': {'agent': 'agy-claude', 'owner': 'om-quota',
+                    'paused_meta': {'agy-claude': {'agent': 'agy-claude', 'owner': 'ce-quota',
                                                    'reason': 'quota pause', 'until': None, 'ttl': None}},
                     'soft_drained_agents': [],
                 })
@@ -1430,24 +1430,24 @@ class BoundedObservationTests(unittest.TestCase):
         with (patch.dict(os.environ, secret_env, clear=False),
               patch.object(hb.subprocess, 'run', side_effect=fake_subprocess_run)):
             cfg_doc = native.eligible_routes(timeout=15.0, bounded_read=True)
-            drained = native.pod_pool_hold('drain', 'agy-gemini', owner='om-quota', reason='quota drain')
-            paused = native.pod_pool_hold('pause', 'agy-claude', owner='om-quota', reason='quota pause')
-            timed = native.pod_pool_hold('pause', 'agy-gemini', owner='om-quota', reason='agy 5-hour window empty', ttl=1800)
-            unpaused = native.pod_pool_hold('unpause', 'agy-gemini', owner='om-quota')
+            drained = native.pod_pool_hold('drain', 'agy-gemini', owner='ce-quota', reason='quota drain')
+            paused = native.pod_pool_hold('pause', 'agy-claude', owner='ce-quota', reason='quota pause')
+            timed = native.pod_pool_hold('pause', 'agy-gemini', owner='ce-quota', reason='agy 5-hour window empty', ttl=1800)
+            unpaused = native.pod_pool_hold('unpause', 'agy-gemini', owner='ce-quota')
 
         self.assertIsInstance(cfg_doc, dict)
         self.assertEqual(cfg_doc['path'], str(live_cfg))
         self.assertEqual(cfg_doc['paused_agents'], ['agy-claude'])
-        self.assertEqual(cfg_doc['paused_meta']['agy-claude']['owner'], 'om-quota')
+        self.assertEqual(cfg_doc['paused_meta']['agy-claude']['owner'], 'ce-quota')
         self.assertTrue(drained['ok'])
         self.assertTrue(paused['ok'])
         self.assertTrue(timed['ok'])
         self.assertTrue(unpaused['ok'])
         self.assertEqual(drained['path'], str(live_cfg))
-        self.assertEqual(drained['argv'], ['pod', 'models', '--drain', 'agy-gemini', '--owner', 'om-quota', '--reason', 'quota drain'])
-        self.assertEqual(paused['argv'], ['pod', 'models', '--pause', 'agy-claude', '--owner', 'om-quota', '--reason', 'quota pause'])
-        self.assertEqual(timed['argv'], ['pod', 'models', '--pause', 'agy-gemini', '--owner', 'om-quota', '--reason', 'agy 5-hour window empty', '--ttl', '1800'])
-        self.assertEqual(unpaused['argv'], ['pod', 'models', '--unpause', 'agy-gemini', '--owner', 'om-quota'])
+        self.assertEqual(drained['argv'], ['pod', 'models', '--drain', 'agy-gemini', '--owner', 'ce-quota', '--reason', 'quota drain'])
+        self.assertEqual(paused['argv'], ['pod', 'models', '--pause', 'agy-claude', '--owner', 'ce-quota', '--reason', 'quota pause'])
+        self.assertEqual(timed['argv'], ['pod', 'models', '--pause', 'agy-gemini', '--owner', 'ce-quota', '--reason', 'agy 5-hour window empty', '--ttl', '1800'])
+        self.assertEqual(unpaused['argv'], ['pod', 'models', '--unpause', 'agy-gemini', '--owner', 'ce-quota'])
         self.assertNotIn(FAKE_KEY, drained['stdout'])
         self.assertNotIn(FAKE_KEY, drained['stderr'])
         self.assertEqual(len(captured), 5)
@@ -1467,10 +1467,10 @@ class BoundedObservationTests(unittest.TestCase):
         for cmd, expected_tail in zip(
             captured[1:],
             (
-                ['models', '--drain', 'agy-gemini', '--owner', 'om-quota', '--reason', 'quota drain'],
-                ['models', '--pause', 'agy-claude', '--owner', 'om-quota', '--reason', 'quota pause'],
-                ['models', '--pause', 'agy-gemini', '--owner', 'om-quota', '--reason', 'agy 5-hour window empty', '--ttl', '1800'],
-                ['models', '--unpause', 'agy-gemini', '--owner', 'om-quota'],
+                ['models', '--drain', 'agy-gemini', '--owner', 'ce-quota', '--reason', 'quota drain'],
+                ['models', '--pause', 'agy-claude', '--owner', 'ce-quota', '--reason', 'quota pause'],
+                ['models', '--pause', 'agy-gemini', '--owner', 'ce-quota', '--reason', 'agy 5-hour window empty', '--ttl', '1800'],
+                ['models', '--unpause', 'agy-gemini', '--owner', 'ce-quota'],
             ),
         ):
             self.assertEqual(cmd[0], 'systemd-run')
@@ -1498,24 +1498,24 @@ class BoundedObservationTests(unittest.TestCase):
             self.assertEqual(inner[5:], expected_tail)
 
         for bad in (
-            lambda: native.pod_pool_hold('enable', 'agy-gemini', owner='om-quota'),
-            lambda: native.pod_pool_hold('overlay', 'agy-gemini', owner='om-quota'),
-            lambda: native.pod_pool_hold('pause', 'all', owner='om-quota'),
-            lambda: native.pod_pool_hold('pause', 'claude', owner='om-quota'),
-            lambda: native.pod_pool_hold('pause', 'codex', owner='om-quota'),
-            lambda: native.pod_pool_hold('pause', 'antigravity', owner='om-quota'),
+            lambda: native.pod_pool_hold('enable', 'agy-gemini', owner='ce-quota'),
+            lambda: native.pod_pool_hold('overlay', 'agy-gemini', owner='ce-quota'),
+            lambda: native.pod_pool_hold('pause', 'all', owner='ce-quota'),
+            lambda: native.pod_pool_hold('pause', 'claude', owner='ce-quota'),
+            lambda: native.pod_pool_hold('pause', 'codex', owner='ce-quota'),
+            lambda: native.pod_pool_hold('pause', 'antigravity', owner='ce-quota'),
             lambda: native.pod_pool_hold('pause', 'agy-gemini', owner=''),
             lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='BAD OWNER'),
-            lambda: native.pod_pool_hold('unpause', 'agy-gemini', owner='om-quota', reason='quota pause'),
-            lambda: native.pod_pool_hold('unpause', 'agy-gemini', owner='om-quota', ttl=60),
-            lambda: native.pod_pool_hold('drain', 'agy-gemini', owner='om-quota', ttl=60),
-            lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='om-quota', ttl=0),
-            lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='om-quota', ttl=-10),
-            lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='om-quota', ttl=True),
-            lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='om-quota', ttl=86400 * 30),
-            lambda: native.pod_pool_hold('drain', 'agy-gemini', owner='om-quota', reason='owner=evil quota drain'),
-            lambda: native.pod_pool_hold('drain', 'agy-gemini', owner='om-quota', timeout=0),
-            lambda: native.pod_pool_hold('drain', 'agy-gemini', owner='om-quota', timeout=120),
+            lambda: native.pod_pool_hold('unpause', 'agy-gemini', owner='ce-quota', reason='quota pause'),
+            lambda: native.pod_pool_hold('unpause', 'agy-gemini', owner='ce-quota', ttl=60),
+            lambda: native.pod_pool_hold('drain', 'agy-gemini', owner='ce-quota', ttl=60),
+            lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='ce-quota', ttl=0),
+            lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='ce-quota', ttl=-10),
+            lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='ce-quota', ttl=True),
+            lambda: native.pod_pool_hold('pause', 'agy-gemini', owner='ce-quota', ttl=86400 * 30),
+            lambda: native.pod_pool_hold('drain', 'agy-gemini', owner='ce-quota', reason='owner=evil quota drain'),
+            lambda: native.pod_pool_hold('drain', 'agy-gemini', owner='ce-quota', timeout=0),
+            lambda: native.pod_pool_hold('drain', 'agy-gemini', owner='ce-quota', timeout=120),
             lambda: native.eligible_routes(timeout=0, bounded_read=True),
         ):
             with self.assertRaises(ValueError):

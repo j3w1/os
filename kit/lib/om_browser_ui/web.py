@@ -36,7 +36,7 @@ VIEWER_PROBE_NONCE = re.compile(r'[0-9a-f]{32}\Z')
 #: Headers whose repetition makes a request ambiguous: refused, never merged.
 SINGLE = ('host', 'content-length', 'transfer-encoding', 'origin', 'tailscale-user-login', 'x-forwarded-host',
           'x-forwarded-for', 'x-om-csrf', 'sec-fetch-site', 'range', VIEWER_PROBE_HEADER)
-COOKIE = '__Host-om-browser'
+COOKIE = '__Host-ce-browser'
 CSRF_HEADER = 'x-om-csrf'
 REASONS = {200: 'OK', 204: 'No Content', 206: 'Partial Content', 303: 'See Other', 400: 'Bad Request', 403: 'Forbidden',
            404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 411: 'Length Required',

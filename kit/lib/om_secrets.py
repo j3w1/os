@@ -36,7 +36,7 @@ BROKER = '/run/om-secrets/broker.sock'
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 ALIAS = re.compile(r'[a-z0-9][a-z0-9-]*\Z')
 UUID = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z')
-FORBIDDEN_ENV = re.compile(r'(?:INFISICAL|OM_SECRETS|VAULT)_', re.I)
+FORBIDDEN_ENV = re.compile(r'(?:INFISICAL|CE_SECRETS|OM_SECRETS|VAULT)_', re.I)
 UNSAFE_ENV = {'LD_PRELOAD', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'PYTHONHOME', 'BASH_ENV', 'ENV', 'NODE_OPTIONS'}
 SERVABLE = {'VAULTABLE_STATIC', 'SYNTHETIC_FIXTURE'}
 

@@ -26,7 +26,7 @@ WorkingDirectory=/
 Environment=LANG=C.UTF-8 PATH=/usr/bin HOME=/home/j3w1 DISPLAY=@I_DISPLAY@ XAUTHORITY=@I_RUNTIME@/xauth NODE_OPTIONS=
 # The controller serves @I_API@/control.sock (from @I_PREFIX@-controller.socket) and runs one engine
 # child: /usr/bin/node /usr/local/lib/om/browser/engine/engine.js --modules
-# /home/j3w1/.npm-global/om-browser-engine/current/node_modules, with an environment built from nothing.
+# /home/j3w1/.npm-global/ce-browser-engine/current/node_modules, with an environment built from nothing.
 # It also serves the owner's private UI on @I_API@/ui.sock (@I_PREFIX@-ui.socket).
 # ui-tls.sock (@I_PREFIX@-ui-tls.socket) takes PROXY v2 from the root TLS terminator. Sockets= names all
 # sockets whose descriptors it receives (told apart by FileDescriptorName=) and pulls them in with Wants= and After=
@@ -76,7 +76,7 @@ BindPaths=@I_RUNTIME@/X11:/tmp/.X11-unix
 # go there, where the browser can read them); the projects, worktrees and the engine's dependencies are readable,
 # and so are the evidence, archive and task scratch folders agents may upload from. ~/.ssh is not there.
 BindPaths=-@I_STATE@ @I_DOWNLOADS_BIND@
-BindReadOnlyPaths=-/home/j3w1/dev -/home/j3w1/worktrees -/home/j3w1/.npm-global/om-browser-engine
+BindReadOnlyPaths=-/home/j3w1/dev -/home/j3w1/worktrees -/home/j3w1/.npm-global/ce-browser-engine
 BindReadOnlyPaths=-/home/j3w1/evidence -/home/j3w1/archive -/home/j3w1/.cache/om/tasks
 BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports
 InaccessiblePaths=-/run/dbus -/run/user

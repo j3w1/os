@@ -215,11 +215,11 @@ class OneRunOneSeatTests(CoordinatorDesk):
 
     def test_a_hold_that_can_pass_is_named_before_one_that_cannot(self):
         def asked(_guard, row, *_rest):
-            raise cl._hold_seat({'job-one': 'on-hold:owner', 'job-two': 'github_unavailable', 'job-three': 'wait:parked:x'}[row], 'held')
+            raise cl._hold_seat({'job-one': 'on-hold:j3w1', 'job-two': 'github_unavailable', 'job-three': 'wait:parked:x'}[row], 'held')
 
         with patch.object(cl, '_require_resumable_objective', asked):
             for jobs, code in ((('job-one', 'job-two', 'job-three'), 'github_unavailable'),
-                               (('job-one', 'job-three'), 'on-hold:owner')):
+                               (('job-one', 'job-three'), 'on-hold:j3w1')):
                 with self.subTest(jobs=jobs), self.assertRaises(Exception) as held:
                     cl._require_resumable_seat(None, jobs, 'os', {})
                 self.assertEqual(held.exception.code, code)

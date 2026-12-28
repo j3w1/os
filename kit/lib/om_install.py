@@ -1479,7 +1479,7 @@ HERMES_AFFECTING={'templates/om-hermes.service','templates/hermes-managed.yaml',
                   'bin/om-hermes-mcp','lib/om_hermes_paths.py','lib/om_hermes.py','lib/om_hermes_update.py',
                   # The CE guide and skin are seeded into the Hermes home by a start or restart.
                   'lib/om_hermes_state.py','templates/hermes-inert/jobs.json',
-                  'templates/hermes-seed/skills/om-operator/SKILL.md',
+                  'templates/hermes-seed/skills/ce-operator/SKILL.md',
                   'templates/hermes-seed/skins/j3w1.yaml',
                   # OM Browser's MCP adapter: Hermes starts it at gateway start (the managed om-browser server).
                   'bin/om-browser-mcp'}
@@ -1804,7 +1804,7 @@ BROWSER_POLICY=BROWSER_POLICIES/'om-browser.json'
 #: broker writes for at most CERT_WINDOW_S while the controller applies an accepted exception. Every release writes it
 #: closed, so no window outlives an install; it is not a reviewed generated file (the plan does not list it), so a
 #: window the broker had open is replaced without REPLACE.
-CERT_WINDOW=BROWSER_POLICIES/'om-cert-window.json'
+CERT_WINDOW=BROWSER_POLICIES/'ce-cert-window.json'
 CERT_WINDOW_CLOSED='{"SSLErrorOverrideAllowedForOrigins":[]}\n'
 CHROMIUM_POLICIES=pathlib.Path('/etc/chromium/policies/managed')
 

@@ -86,7 +86,7 @@ what the owner runs next.
   under `~/.local/share/pnpm`, which workers can write, are not on it: a global `pnpm add -g`
   writes there, but its commands are not found by name. Project dependencies (`pnpm install`,
   `pnpm exec`) work normally.
-- The npm tools install from the reviewed lock into `~/.npm-global/om-tools/<lock>`, outside the
+- The npm tools install from the reviewed lock into `~/.npm-global/ce-tools/<lock>`, outside the
   write list.
 - Claude, Junie and Antigravity (`agy`) keep their program versions in `~/.local/share/claude`,
   `~/.local/share/junie` and `~/.local/share/agy`, off the write list, with self-updates off (`DISABLE_AUTOUPDATER`,
@@ -410,12 +410,12 @@ So:
   still holds. Jobs in `cron/jobs.json` from before 4.1.0, when OS kept an empty store over it, were
   moved to `cron/restored-inert/` once and never fire.
 - A learned skill never gains authority beyond the tool it calls.
-- **OS's OM Hermes guide is read-only.** Every Hermes unit binds the installed release's `om-operator` folder
-  read-only over `~/.hermes/skills/om-operator`, so the guide in force is the reviewed one and
-  Hermes cannot rewrite it; what it learns goes to its own `om-operator-notes`, which grants
+- **OS's OM Hermes guide is read-only.** Every Hermes unit binds the installed release's `ce-operator` folder
+  read-only over `~/.hermes/skills/ce-operator`, so the guide in force is the reviewed one and
+  Hermes cannot rewrite it; what it learns goes to its own `ce-operator-notes`, which grants
   nothing. An activation that changes the guide clears the stored prompt and tool list of
   conversations holding the older one, through Hermes's own session store, history kept.
-  Preservation leaves `skills/om-operator/` out, and OS's helper units (inventory, capture,
+  Preservation leaves `skills/ce-operator/` out, and OS's helper units (inventory, capture,
   restore, probes) run without the mount.
 - The linked role, operation and runtime homes are release-bound installed copies
   under `/usr/local/lib/om/docs/`, readable outside the hidden owner home.
@@ -1559,7 +1559,7 @@ coding agents. Its controller coordinates them; it does not isolate them from co
   remain excluded. File pages are allowed after normalization and symlink resolution, subject to the upload
   secret-name/folder exclusions plus OS state, browser profile/runtime and Infisical folders. The controller
   stages checked regular-file copies through the upload copy port. Native file://* blocking plus an exact
-  browser `.om-uploads/session-` prefix holds even while detached; random session names cannot be discovered
+  browser `.ce-uploads/session-` prefix holds even while detached; random session names cannot be discovered
   through parent listings. Sibling originals are not copied; links outside the staging prefix stay blocked,
   while disclosed links inside it can load. File-policy validation is unconditional. Staging is capped at
   512 MiB and 256 files per session, and refused preparation removes its copies. Exports are removed on session
@@ -1681,7 +1681,7 @@ coding agents. Its controller coordinates them; it does not isolate them from co
     controller (for the agent whose tab shows it) accept and revoke them; it is no Default change, so nobody is
     asked, and the audit names who did it.
   - **The window.** Chromium's only per-host switch is the policy `SSLErrorOverrideAllowedForOrigins`. While the
-    controller applies an exception, the secrets broker writes `/etc/om/browser-policies/om-cert-window.json`,
+    controller applies an exception, the secrets broker writes `/etc/om/browser-policies/ce-cert-window.json`,
     beside OM Browser's policy in the folder `om-browser.service` binds read-only onto Chromium's managed-policy
     folder, as exactly that one key for that one host, only when the ledger holds that host and leaf, and closes it
     again (`[]`) right after; a window older than 60 s is closed by the next broker request, or, with none, by
@@ -2014,7 +2014,7 @@ identity holds Infisical's built-in Member role there, which on that project cou
 change settings and manage identities, so the broker's call allowlist is the real policy: adoption and sync
 read and write account folders and their keys, and make no other call. Sync reads and compares before it
 writes and verifies by a private readback; a lost answer is reconciled by the next sync, never replayed.
-Values with edges Infisical would trim, `${` or the `om-enc:` prefix are stored base64-encoded and decoded
+Values with edges Infisical would trim, `${` or the `ce-enc:` prefix are stored base64-encoded and decoded
 exactly on every read. [SECRETS.md](SECRETS.md#password-manager) has the contract.
 
 **Ordinary domain writes (PES #148).** The owner, CE ADMIN AGENT units, Hermes typed rows, Orca
@@ -2083,7 +2083,7 @@ systemd starts that unit, the pinned peer), never from what a request says
 - Plain http on the LAN and its limits are under [OM Browser](#om-browser).
 - The store has the bootstrap's protection: whoever has root on dev reads it. Its backups, made only when the
   owner runs `sudo omctl secrets backup apply`, are age-encrypted to the owner's recovery recipient and
-  published to the `om-password-manager` branch of the configured state repository; whoever holds the recovery identity
+  published to the `ce-password-manager` branch of the configured state repository; whoever holds the recovery identity
   reads every value in them, and the restore decrypts on dev only with a one-use transport key
   ([SECRETS.md](SECRETS.md#backups)).
 - Every value read, fill, write, proposal, confirmation and refusal is in the broker's audit, without values;

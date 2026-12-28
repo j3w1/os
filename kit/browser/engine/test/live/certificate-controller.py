@@ -52,7 +52,7 @@ async def main():
     import om_secrets as secrets
     state = root / 'broker-state'
     state.mkdir(mode=0o700)
-    pm.STATE, pm.CERT_WINDOW = state, root / 'policy/om-cert-window.json'
+    pm.STATE, pm.CERT_WINDOW = state, root / 'policy/ce-cert-window.json'
     account = pms.new_account(account_id=str(uuid.uuid4()), path='/lan/nas/fixture/', label='Synthetic device',
                               service='nas', now=time.time(), origins=['https://nas.lan'])
     pms.cert_accept(account, 'nas.lan', leaf, None, by={'principal': 'owner'}, now=time.time())
@@ -100,7 +100,7 @@ async def main():
             if request['state'] == 'prepare':
                 return {'state': 'prepare', 'permit': 'a' * 32}
             windows.append({'state': request['state'], 'typing_running': typing is not None and not typing.done()})
-            path = root / 'policy/om-cert-window.json'
+            path = root / 'policy/ce-cert-window.json'
             temporary = path.with_suffix('.tmp')
             temporary.write_text(json.dumps({'SSLErrorOverrideAllowedForOrigins': ['nas.lan'] if request['state'] == 'open' else []}))
             temporary.chmod(0o644)
@@ -111,7 +111,7 @@ async def main():
                   cdp_endpoint=spec['endpoint'], engine_modules=pathlib.Path(spec['modules']),
                   engine=LIB.parent / 'browser/engine/engine.js', display=spec['display'], xauthority=root / 'no-xauth')
     if 'cert_window_reader' in {f.name for f in dataclasses.fields(Config)}:
-        kwargs['cert_window_reader'] = (lambda: certs.read_window(root / 'policy/om-cert-window.json')) if spec['mode'] in ('r2', 'f1', 'q2') \
+        kwargs['cert_window_reader'] = (lambda: certs.read_window(root / 'policy/ce-cert-window.json')) if spec['mode'] in ('r2', 'f1', 'q2') \
             else lambda: ([], 0.0)  # fake old closed state for r1/r3, never the host policy file
     config = Config(**kwargs)
     class LocalDesktop(Desktop):
@@ -181,7 +181,7 @@ async def main():
             await until(lambda: target in ctl.certs.tabs)
             current = await ctl.certs.look(target)
             print(json.dumps({'scenario': spec['mode'], 'old_request_refused': late_codes == ['refused'],
-                              'policy_closed': not json.loads((root / 'policy/om-cert-window.json').read_text())[
+                              'policy_closed': not json.loads((root / 'policy/ce-cert-window.json').read_text())[
                                   'SSLErrorOverrideAllowedForOrigins'], 'before_late_blocked': before_late,
                               'changed_leaf_overridable': current.get('overridable'),
                               'characters_during_margin': sum(sizes), 'new_controller': spec['mode'] == 'q2'}), flush=True)
@@ -206,7 +206,7 @@ async def main():
             await until(lambda: ctl.engine.state == 'connected' and not ctl.certs.scanning, 45)
             await refused_input()
             print(json.dumps({'restart_open_window': 'held', 'root_policy_validation': True}), flush=True)
-            policy = root / 'policy/om-cert-window.json'
+            policy = root / 'policy/ce-cert-window.json'
             temporary = policy.with_suffix('.tmp')
             temporary.write_text(json.dumps({'SSLErrorOverrideAllowedForOrigins': []}))
             temporary.chmod(0o644)

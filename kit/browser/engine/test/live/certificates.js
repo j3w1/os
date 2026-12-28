@@ -51,7 +51,7 @@ async function run() {
     // unshare creates a disconnected network namespace: enable only its loopback device.
     command('ip', ['link', 'set', 'lo', 'up']);
     for (const name of ['policy', 'profile', 'downloads', 'home', 'tmp', 'out', 'cache']) fs.mkdirSync(path.join(dir, name));
-    const windowFile = path.join(dir, 'policy', 'om-cert-window.json');
+    const windowFile = path.join(dir, 'policy', 'ce-cert-window.json');
     const window = hosts => {
       fs.writeFileSync(windowFile + '.tmp', JSON.stringify({ SSLErrorOverrideAllowedForOrigins: hosts }));
       fs.chmodSync(windowFile + '.tmp', 0o644);

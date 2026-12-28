@@ -921,7 +921,7 @@ REQUIRED_MANAGED = {
     ('agent', 'environment_probe'): False, ('platforms', 'api_server', 'enabled'): False,
     ('platforms', 'webhook', 'enabled'): False, ('updates', 'check'): False,
     ('security', 'allow_lazy_installs'): False,
-    ('skills', 'auto_load'): ['om-operator', 'om-operator-notes'], ('display', 'skin'): 'j3w1',
+    ('skills', 'auto_load'): ['ce-operator', 'ce-operator-notes'], ('display', 'skin'): 'j3w1',
     ('mcp_servers', 'CE', 'command'): '/usr/bin/python3',
     ('mcp_servers', 'CE', 'args'): ['-I', str(INSTALLED / 'bin/om-hermes-mcp')],
     ('mcp_servers', 'om-browser', 'command'): '/usr/bin/python3',
@@ -1044,8 +1044,8 @@ def protection_props(admin) -> list[str]:
 
 
 #: OM Hermes guide and legacy mount/key compatibility; historical operator text is migration data only.
-GUIDE_SOURCE = INSTALLED / 'templates/hermes-seed/skills/om-operator'
-GUIDE_TARGET = HERMES_HOME / 'skills/om-operator'
+GUIDE_SOURCE = INSTALLED / 'templates/hermes-seed/skills/ce-operator'
+GUIDE_TARGET = HERMES_HOME / 'skills/ce-operator'
 
 
 def guide_line(source=None) -> str:

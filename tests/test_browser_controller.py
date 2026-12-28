@@ -3644,7 +3644,7 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                 with self.assertRaises(Refused) as r:
                     files.stage_extension(config, source)
             self.assertIn('changed while it was copied', str(r.exception))
-            self.assertEqual([p.name for p in (root / 'dl/.om-extensions').iterdir()], [], 'nothing half made stays')
+            self.assertEqual([p.name for p in (root / 'dl/.ce-extensions').iterdir()], [], 'nothing half made stays')
             copy, skipped = files.stage_extension(config, source)
             self.assertEqual(((copy / 'big.bin').read_bytes(), skipped), (b'x' * 64, []))
 
@@ -3850,7 +3850,7 @@ class ProgramTests(unittest.TestCase):
         self.assertIn('/run/om-browser/X11:/tmp/.X11-unix', u['BindPaths'])
         binds = ' '.join(u['BindPaths'] + u['BindReadOnlyPaths'])
         for path in ('/home/j3w1/.local/state/om-browser', '/home/j3w1/Downloads/om-browser', '/home/j3w1/dev',
-                     '/home/j3w1/worktrees', '/home/j3w1/.npm-global/om-browser-engine'):
+                     '/home/j3w1/worktrees', '/home/j3w1/.npm-global/ce-browser-engine'):
             self.assertIn(path, binds)
         self.assertNotIn('.ssh', binds)
         self.assertNotIn('.local/share/om-browser', binds, 'the controller never touches the profile')
@@ -3859,7 +3859,7 @@ class ProgramTests(unittest.TestCase):
             self.assertIn(item, env)
         cfg = Config()
         self.assertEqual((cfg.display, str(cfg.xauthority), str(cfg.engine_modules)),
-                         (':47', '/run/om-browser/xauth', '/home/j3w1/.npm-global/om-browser-engine/current/node_modules'))
+                         (':47', '/run/om-browser/xauth', '/home/j3w1/.npm-global/ce-browser-engine/current/node_modules'))
         self.assertEqual(cfg.engine, ROOT / 'kit/browser/engine/engine.js')
         self.assertTrue(cfg.guide.is_file())
 

@@ -372,7 +372,7 @@ def _live_owner_card(row, epoch, now, afk_answered=frozenset()):
     thread, decision = _dict(row.get('thread')), _dict(row.get('decision'))
     if (row.get('silent') or row.get('followup_of') or row.get('answer_in_tab') or thread.get('route') == 'pod'
             or decision.get('type') in RETIRED_DECISIONS or consulting(row) or row['id'] in afk_answered
-            or row.get('decision_origin') in ('om-derived', 'om-lead')):
+            or row.get('decision_origin') in ('ce-derived', 'ce-lead')):
         return None
     if type(row.get('epoch')) is not int or 'answer' not in row or 'answer_source' not in row:
         raise ValueError('Owner card settlement unavailable')
@@ -1802,7 +1802,7 @@ class Sources:
                 if row.get('state') == 'waiting' and (_dated(row.get('due')) or
                         isinstance(row.get('ci_run'), str) and _dated(row.get('expires')) and row['expires'] > now):
                     return True
-                if row.get('state') == 'sending' and str(row.get('subject', '')).startswith('Watch: your wake · '):
+                if row.get('state') == 'sending' and str(row.get('subject', '')).startswith('OS Watch: your wake · '):
                     return True
                 return None
         for manifest in self.recovery_records:
@@ -2183,7 +2183,7 @@ def _last_digest_sent(receipts, now):
                 or not all(type(mid) is int and mid > 0 for mid in messages) or len(set(messages)) != len(messages)):
             continue
         try:
-            slot = dt.datetime.fromisoformat(key.removeprefix('om-digest:')).replace(tzinfo=CHINA)
+            slot = dt.datetime.fromisoformat(key.removeprefix('ce-om-digest:')).replace(tzinfo=CHINA)
             weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[slot.weekday()]
             heading = f'🗞 <b>OS digest · {weekday} {slot:%H:%M}</b>'
             if (not 0 <= stamp - slot.timestamp() < 600 or text.partition('\n')[0] != heading

@@ -1054,7 +1054,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
                     'number': 9, 'state': 'OPEN', 'labels': []}}))),
                 ('issue_evidence_unavailable:9', lambda: rows(wait('issue', '#9'))),
                 ('unknown_waits', lambda: rows(None)),
-                ('on-hold:owner', lambda: labels('ready', 'on-hold:owner')),
+                ('on-hold:j3w1', lambda: labels('ready', 'on-hold:j3w1')),
                 ('github_unavailable', lambda: self.desk.issues.clear()),
                 ('pod_log_unreadable', lambda: log().unlink())):
             for absent in (False, True):
@@ -1064,7 +1064,7 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
                     if absent:
                         self.desk.end(PANE, 'gone')
                     change()
-                    if absent or code in ('on-hold:owner', 'github_unavailable', 'pod_log_unreadable'):
+                    if absent or code in ('on-hold:j3w1', 'github_unavailable', 'pod_log_unreadable'):
                         self.assertUntouched(self.recover()[1], code)
                     else:
                         self.assertBack(self.recover()[1], 'fenced_in_place')

@@ -570,7 +570,7 @@ class ProxyOriginTests(ProxyHarness):
             self.assertIn('connect-src \'self\' wss://' + host, csp)
             self.assertIn("frame-ancestors 'none'", csp)
             cookie = headers['set-cookie'][0]
-            for part in ('__Host-om-browser=', '; Secure', '; HttpOnly', '; SameSite=Lax', '; Path=/'):
+            for part in ('__Host-ce-browser=', '; Secure', '; HttpOnly', '; SameSite=Lax', '; Path=/'):
                 self.assertIn(part, cookie)
             self.assertNotIn('Domain=', cookie)
 

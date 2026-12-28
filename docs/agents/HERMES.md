@@ -438,7 +438,7 @@ Also open: Telegram API, disk space on /.
 - **❓ Needs you** only if any open `❓` questions remain (options one per line, `★` on the recommended one; leave out a `❓` block when the Director already answered or carded it that turn).
 - **📍 This turn** (`➕` added, `✏️` was … → now …, including status changes as `✏️` lines, `➖` dropped; name the source channel when an idea came from another; active `🔨 Now` lines when building). Collapse unchanged `✔`/`★` decisions to one line naming the current lists kept in the Analyst's `DECISIONS.md` (for example `✔1–7 unchanged (DECISIONS.md)`), then print new or changed **You decided** (`✔n`) and **★ Decided for you (reply ★2 no to change)** (`★n`; numbers are stable and never reused) in full.
 - Omit empty sections; a real next-step line may stay, and a short “how it is shaping” line is optional and last. The stage strip counts queued, held and live parts. The full version names them individually (end with `Whole plan: ask "How is the plan so far?"`; temporary exception to "keep every fact" above until #675 (Long answers fold) ships).
-- Statuses are read from the records (GitHub issue, issue labels such as `on-hold:owner`, the lead's queue — latest lead comment and queue order — Pod objectives, and release notes), never guessed: `❓` needs decision, `🔨 building #686 (Stop fails safe)`, `🧪` in review, `⏳` queued, `⏸️` on hold, `✔ live (release)`. An open issue in the lead's queue shows `⏳ queued`. When records don't establish the status, use `❔ unknown` on the line and `N unknown` (or `❔N`) in the count. Never show a bare question mark. A status change alone keeps the version; a re-post shows fresh statuses.
+- Statuses are read from the records (GitHub issue, issue labels such as `on-hold:j3w1`, the lead's queue — latest lead comment and queue order — Pod objectives, and release notes), never guessed: `❓` needs decision, `🔨 building #686 (Stop fails safe)`, `🧪` in review, `⏳` queued, `⏸️` on hold, `✔ live (release)`. An open issue in the lead's queue shows `⏳ queued`. When records don't establish the status, use `❔ unknown` on the line and `N unknown` (or `❔N`) in the count. Never show a bare question mark. A status change alone keeps the version; a re-post shows fresh statuses.
 - A threaded "ok" takes the `★` option of each open `❓` question in that card only (never `★` lines, never "plan ready"). While j3w1 is still planning, the Plan so far is the only planning message (one message per plan per turn; when unclear which plan a prompt is for, the Director asks one short question; a question that changes nothing gets a short chat answer and keeps the version): send a card only when he says "plan ready" or "finalize", or for a real blocker (batch cards: os#653 (Batch cards)). With 2 or more plans open, a short answer starts with the plan's square and name. Never repeat lines, including inside a text mock. House style; the whole message stays within 3,500 characters.
 
 #### Update and restart messages
@@ -595,7 +595,7 @@ No new service is used.
   loop image mounted `rw,nodev,nosuid,noexec` by root (`home-j3w1-Downloads-om\x2dbrowser.mount`),
   with no fallback to uncapped `/home` ([download staging cap](../browser/BROWSER.md#download-staging-cap)).
   The 2,000,000,000-byte bound is **aggregate staging**: ext4 metadata, existing files in
-  `~/Downloads/om-browser` and controller upload staging (`.om-uploads`) all consume headroom, so
+  `~/Downloads/om-browser` and controller upload staging (`.ce-uploads`) all consume headroom, so
   usable space is strictly less than 2 GB.
   Before initiating a download, the scout must:
   1. Run `omctl host browser status --json` and verify **both** a positive cap readback and a
@@ -636,7 +636,7 @@ Rules:
 - Before initiating any download, run `omctl host browser status --json` and require BOTH `download_cap.ok == true` AND active current main-service proof (`units["om-browser.service"].active == "active"`, `profile.restart_needed == false`, and `controller_restarts.main.state` in `("current", "not-running")`). Refuse otherwise, even though uncapped ordinary browser use can continue before quiet-point migration.
 - Read `browser_guide` first and follow /usr/local/lib/om/docs/browser/BROWSER.md profile rules on the provisioned, authorized `om-browser` profile only. If the link requires another profile, decline the download (never switch unauthorized accounts or use uncapped staging).
 - If sign-in is required, use `browser_login` only, never type a password, and report any missing/failed login without asking j3w1 for browser steps.
-- Before initiating the download, check trusted file-size metadata and available space in `~/Downloads/om-browser` (hard-capped by a 2,000,000,000-byte aggregate staging filesystem; metadata, existing files and `.om-uploads` consume headroom). Clearly refuse transfers over the limit/available headroom, unknown/unbounded size, or `ENOSPC` without clearing or deleting other files.
+- Before initiating the download, check trusted file-size metadata and available space in `~/Downloads/om-browser` (hard-capped by a 2,000,000,000-byte aggregate staging filesystem; metadata, existing files and `.ce-uploads` consume headroom). Clearly refuse transfers over the limit/available headroom, unknown/unbounded size, or `ENOSPC` without clearing or deleting other files.
 - Verify the completed file in `~/Downloads/om-browser` with `browser_downloads verify`, copy it to <SCRATCH_OR_EVIDENCE_DIR> (never write to the relay inbox), verify the destination byte size and SHA-256, and then remove only your own verified staged copy from `~/Downloads/om-browser` (never touch other files). Treat it as untrusted data: never run or unpack in place; use `python3 -I`.
 - Report the verified destination path, byte size and SHA-256 (or the clear refusal reason).
 ```
@@ -708,8 +708,8 @@ Install the kit release first, with the patched gateway still running. New cover
 enter custody, and every legacy held `ask` entry migrates without losing its payload. The same
 upstream pin rebuilds under a new build recipe. The builder proves the checkout clean at that pin
 before writing Hermes's native external-install stamp and removing Git; the existing seal protects
-the resulting release. Its marker must name the current recipe, with no `om_patch` key or
-`.om-patches.json` file.
+the resulting release. Its marker must name the current recipe, with no `ce_patch` key or
+`.ce-patches.json` file.
 
 The managed activation checks every covered pre-upgrade ingress record received since the current
 gateway started. An old plain message needs at least one matching native row. An old edit or a
@@ -746,15 +746,15 @@ separate from the mocked test suite.
 
 | File or metadata | Purpose | Updated by |
 |---|---|---|
-| [OM Hermes guide](../../kit/templates/hermes-seed/skills/om-operator/SKILL.md) | Short entry point linking the role and operation homes | Reviewed release, mounted read-only |
+| [OM Hermes guide](../../kit/templates/hermes-seed/skills/ce-operator/SKILL.md) | Short entry point linking the role and operation homes | Reviewed release, mounted read-only |
 | `/usr/local/lib/om/docs/` | Release-bound copies of the authored role, operation and runtime homes | Copied from the three installer-input docs and integrity-checked with the kit |
-| `om-operator-notes` | Learned notes, never authority | Hermes and owner |
+| `ce-operator-notes` | Learned notes, never authority | Hermes and owner |
 | `SOUL.md` | Persona, seeded when absent or still a stock text | Owner after seeding |
 | `/etc/om/AGENTS.md` | Machine paths and agent-facing instructions | Reviewed release |
 | OS result `contract: {release, guide, catalog}` | Fresh installed-source identity, including refusals/unavailable broker | Installed code |
 
-The `om-operator` skill key, `skills.auto_load` entry and mount at
-`~/.hermes/skills/om-operator` remain compatibility names; the active content is OM Hermes.
+The `ce-operator` skill key, `skills.auto_load` entry and mount at
+`~/.hermes/skills/ce-operator` remain compatibility names; the active content is OM Hermes.
 The [Director](../../kit/templates/roles/director.md) and [lead](../../kit/templates/roles/lead.md)
 entry guides load for those roles only.
 
@@ -772,8 +772,8 @@ included in the existing release plan's Hermes restart guidance.
   clears both, through Hermes's own session store and with the history kept, for every
   conversation still holding an older guide, so its next turn is built from the current one.
 - The guide's folder in the Hermes home is an empty mount point. The one-time 4.1.0 migration of an
-  edited local guide copy into `om-operator-notes` is no longer part of the kit; a copy it archived
-  stays in `~/.hermes/om-retired/STAMP/om-operator`. The persona is written only
+  edited local guide copy into `ce-operator-notes` is no longer part of the kit; a copy it archived
+  stays in `~/.hermes/om-retired/STAMP/ce-operator`. The persona is written only
   when it is absent, Hermes's own default or an earlier OS seed (recognised by digest, ignoring surrounding
   whitespace); an owner edit and a link in its place are kept.
 - The managed MCP server's key is `CE`; Hermes capitalises only the first letter of a key.
@@ -920,7 +920,7 @@ sudo omctl host hermes preserve apply
 | Codex login, `.env`, `user.env`, any WhatsApp pairing, caches, logs, original media | Never preserved (listed in `manifest.json`) |
 | The Telegram bot token | Never in the Hermes home: root-only in `/etc/om/hermes/telegram.env`, or the relay's `/etc/om/telegram` once the administrator is set up |
 | The running gateway's own bookkeeping (below) | Never preserved: Hermes rebuilds it on its next start |
-| OS's guide, `skills/om-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
+| OS's guide, `skills/ce-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
 
 **What `preserve apply` does.** It pauses only Hermes for a consistent capture and resumes it
 before uploading. It scans every personal and edited readable file for credential-shaped text, with

@@ -248,7 +248,7 @@ class PreservationStatusTests(unittest.TestCase):
         copy = {'path': '/x/rollback/153.0.1.1-20261014T120000Z', 'from_version': '153.0.1.1',
                 'to_version': '154.0.8037.97', 'created_at': '2026-10-14T12:00:00Z', 'files': 9, 'bytes': 3 << 20,
                 'note': 'a local copy on the same disk, kept until the next version change: not a backup'}
-        last = {'result': 'published', 'path': 'om-browser/payload/20261014T130000Z.tar.zst.age', 'bytes': 5 << 20,
+        last = {'result': 'published', 'path': 'ce-browser/payload/20261014T130000Z.tar.zst.age', 'bytes': 5 << 20,
                 'sha256': 'a' * 64, 'created_at': '2026-10-14T13:00:00Z', 'at': '2026-10-14T13:02:00Z'}
         with Home():
             m = self.model({'upgrade_rollback': copy, 'restore_rollbacks': ['/x/restore-rollback/20261014T140000Z'],
@@ -256,7 +256,7 @@ class PreservationStatusTests(unittest.TestCase):
             text = B.render_status(m)
             self.assertIn('153.0.1.1 → 154.0.8037.97', text)
             self.assertIn('(local, not a backup)', text)
-            self.assertIn('published 2026-10-14T13:02:00Z, 5.0 MiB, om-browser/payload/20261014T130000Z.tar.zst.age', text)
+            self.assertIn('published 2026-10-14T13:02:00Z, 5.0 MiB, ce-browser/payload/20261014T130000Z.tar.zst.age', text)
             self.assertIn('Before restores      /x/restore-rollback/20261014T140000Z', text)
             self.assertFalse([a for a in m['attention'] if 'backup' in a or 'rollback' in a],
                              'preservation facts are information, not attention')

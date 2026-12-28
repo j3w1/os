@@ -1989,7 +1989,7 @@ def inventory(read, *, probe=True, probe_limit=None, store=None, root_view=False
     When Orca is not running at all (a failed update left it down), nothing in it can be busy."""
     now = time.time() if now is None else now
     inv = {'complete': True, 'unknown': [], 'busy': [], 'waiting': [], 'idle': [], 'terminals': 0,
-           'automations': [], 'checked_at': now, 'orca_complete': True, 'om_unknown': []}
+           'automations': [], 'checked_at': now, 'orca_complete': True, 'ce_unknown': []}
     if preflight:
         inv['active_dispatches'] = []
     if store is not None:
@@ -1998,7 +1998,7 @@ def inventory(read, *, probe=True, probe_limit=None, store=None, root_view=False
             inv[key] += risk[key]
         if risk['unknown']:
             inv['complete'] = False
-            inv['om_unknown'] = list(risk['unknown'])
+            inv['ce_unknown'] = list(risk['unknown'])
     def unknown(what):
         inv['complete'] = False
         inv['orca_complete'] = False
@@ -2263,8 +2263,8 @@ def describe(inv) -> str:
     """The inventory in plain words, for the notice and the progress line."""
     if not inv.get('orca_complete', inv['complete']):
         return 'Orca could not be fully read (' + '; '.join(inv['unknown'][:3]) + '), so OS treats it as busy.'
-    hold = ('; OS maintenance remains on hold (' + '; '.join(inv['om_unknown'][:3]) + ')'
-            if inv.get('om_unknown') else '')
+    hold = ('; OS maintenance remains on hold (' + '; '.join(inv['ce_unknown'][:3]) + ')'
+            if inv.get('ce_unknown') else '')
     if inv.get('down'):
         return 'Orca is not running, so nothing in it is busy' + (
             ' (but ' + '; '.join(inv['busy'][:2]) + ')' if inv['busy'] else '') + hold + '.'
@@ -2286,8 +2286,8 @@ def describe(inv) -> str:
 # ---------- holding and reopening new work ----------
 
 POD_DRAIN_AGENTS = ('codex', 'claude', 'antigravity')
-POD_DRAIN_OWNER = 'om-drained'
-POD_MAINT_OWNER = 'om-drain'
+POD_DRAIN_OWNER = 'ce-dev-drained'
+POD_MAINT_OWNER = 'ce-dev-drain'
 _POD_HOLD_FAILURE_REASONS = {
     'pod_hold_record': 'pod_hold_record_unreadable',
     'pod_hold_release_prior': 'pod_hold_release_failed',

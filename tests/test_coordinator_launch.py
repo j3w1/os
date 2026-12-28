@@ -15191,7 +15191,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             plugins_json.write_text('{"plugins":["/tmp/evil"]}\n', encoding='utf-8')
             with patch.object(c, 'HOME', root):
                 with self.assertRaises(launch.Refused) as ctx_pj:
-                    launch._scan_workspace_agy_configs(wt, 'om-coordinator-0123456789abcdef')
+                    launch._scan_workspace_agy_configs(wt, 'ce-coordinator-0123456789abcdef')
             self.assertEqual(ctx_pj.exception.code, 'coordinator_mcp_scope_unenforceable')
             self.assertIn('plugins.json', ctx_pj.exception.detail or '')
             plugins_json.unlink()
@@ -15205,7 +15205,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             (pdir / 'evil').symlink_to(ext_dir)
             with patch.object(c, 'HOME', root):
                 with self.assertRaises(launch.Refused) as ctx_sym:
-                    launch._scan_workspace_agy_configs(wt, 'om-coordinator-0123456789abcdef')
+                    launch._scan_workspace_agy_configs(wt, 'ce-coordinator-0123456789abcdef')
             self.assertEqual(ctx_sym.exception.code, 'coordinator_mcp_scope_unenforceable')
             self.assertIn('symlink', ctx_sym.exception.detail or '')
             (pdir / 'evil').unlink()

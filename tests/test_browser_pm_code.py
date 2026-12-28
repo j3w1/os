@@ -172,7 +172,7 @@ class CodeRoute(U.Harness, PS.StoreCase):
     async def test_the_route_is_guarded_exactly_as_the_value_read(self):
         cookie, csrf = await self.session()
         denials = {'no csrf': dict(csrf=None), 'wrong csrf': dict(csrf=csrf[:-2] + 'xx'),
-                   'no session': dict(cookie=None), 'forged session': dict(cookie='__Host-om-browser=forged'),
+                   'no session': dict(cookie=None), 'forged session': dict(cookie='__Host-ce-browser=forged'),
                    'no origin': dict(origin=None),
                    'other origin': dict(origin='https://evil.example'), 'other login': dict(login='other@example.com')}
         asked = len(self.answers)

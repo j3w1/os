@@ -399,7 +399,7 @@ class RefusalTests(unittest.TestCase):
         destroy.assert_not_called()
 
 
-HOOK = browser_tests.HOOK.replace('refs/heads/om-browser', 'refs/heads/om-password-manager')
+HOOK = browser_tests.HOOK.replace('refs/heads/ce-browser', 'refs/heads/ce-password-manager')
 
 
 @unittest.skipUnless(AGE and LFS, 'age, zstd and git-lfs are needed for the repository tests')
@@ -463,7 +463,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         with writes() as seen:
             code, out = run_main()
         self.assertEqual(code, 0)
-        for words in ('to j3w1/private-state, branch om-password-manager', 'at generation 1: 3 accounts (prod 2, dev 1), '
+        for words in ('to j3w1/private-state, branch ce-password-manager', 'at generation 1: 3 accounts (prod 2, dev 1), '
                       '3 passwords', 'never (no verified backup of this store)', 'a new branch', '(private)',
                       'main (OM Hermes) and om-browser are never touched', 'GitHub meters LFS storage',
                       'Run sudo omctl secrets backup apply'):
@@ -486,13 +486,13 @@ class RepositoryTests(hermes_tests.ApplyCase):
         [payload] = self.payloads()
         stamp = pathlib.PurePosixPath(payload).name[:-len('.tar.zst.age')]
         self.assertRegex(stamp, r'^\d{8}T\d{6}Z$')
-        self.assertEqual(self.tree(), ['om-password-manager/.gitattributes', 'om-password-manager/README.md',
-                                       'om-password-manager/payload/' + stamp + '.json', payload])
+        self.assertEqual(self.tree(), ['ce-password-manager/.gitattributes', 'ce-password-manager/README.md',
+                                       'ce-password-manager/payload/' + stamp + '.json', payload])
         self.assertEqual(self.remote('rev-list', '--count', X.BRANCH).strip(), '1', 'a branch with no other history')
-        self.assertEqual(self.remote('show', X.BRANCH + ':om-password-manager/.gitattributes'), P.LFS_ATTRIBUTES)
+        self.assertEqual(self.remote('show', X.BRANCH + ':ce-password-manager/.gitattributes'), P.LFS_ATTRIBUTES)
         oid = self.oid(payload)
-        sidecar = json.loads(self.remote('show', X.BRANCH + ':om-password-manager/payload/' + stamp + '.json'))
-        self.assertEqual(set(sidecar), {'schema', 'kind', 'created_at', 'om_version', 'generation', 'store_schema',
+        sidecar = json.loads(self.remote('show', X.BRANCH + ':ce-password-manager/payload/' + stamp + '.json'))
+        self.assertEqual(set(sidecar), {'schema', 'kind', 'created_at', 'ce_version', 'generation', 'store_schema',
                                         'accounts', 'entries', 'members', 'bytes', 'encrypted_bytes', 'sha256'},
                          'numbers only: no id, path, name or recipient')
         self.assertEqual((sidecar['sha256'], sidecar['encrypted_bytes'], sidecar['generation'], sidecar['accounts']),
@@ -506,7 +506,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         # backup.json, written only after the read-back: the store counts no change.
         backed = self.m.backed()
         self.assertEqual(backed, {'schema_version': 1, 'store_id': self.m.store().load()['store_id'], 'generation': 1,
-                                  'repo': 'j3w1/private-state', 'branch': 'om-password-manager',
+                                  'repo': 'j3w1/private-state', 'branch': 'ce-password-manager',
                                   'at': backed['at'], 'commit': self.ref(X.BRANCH), 'sha256': oid})
         self.assertEqual(stat.S_IMODE((self.m.broker / 'pm/backup.json').stat().st_mode), 0o600)
         self.assertEqual(self.m.store().backup_state(1, self.m.store().load()['store_id'])['pending_changes'], 0)
@@ -877,7 +877,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertIn('-Payload ' + first, run_main('restore', '--payload', first)[1])
         with self.assertRaisesRegex(X.Refused, 'needs the owner-side re-encryption'):
             run_main('restore', 'apply')
-        with self.assertRaisesRegex(X.Refused, 'is not on om-password-manager'):
+        with self.assertRaisesRegex(X.Refused, 'is not on ce-password-manager'):
             run_main('restore', '--payload', '20000101T000000Z.tar.zst.age')
 
     def test_the_workstation_round_trip_from_the_branch_prints_the_same_digest_and_restores_a_fresh_copy_exactly(self):
@@ -1261,15 +1261,15 @@ class CommandTests(unittest.TestCase):
 
     def test_the_lane_is_its_own(self):
         lane = X.lane()
-        self.assertEqual((lane.branch, lane.folder, lane.payloads), ('om-password-manager', 'om-password-manager',
-                                                                     'om-password-manager/payload'))
+        self.assertEqual((lane.branch, lane.folder, lane.payloads), ('ce-password-manager', 'ce-password-manager',
+                                                                     'ce-password-manager/payload'))
         with tempfile.TemporaryDirectory() as d, patch.object(hp, 'PRESERVE', pathlib.Path(d)):
             self.assertEqual((lane.checkout(), lane.marker()), (pathlib.Path(d) / 'pm-repo',
                                                                 pathlib.Path(d) / 'pm-publishing.json'))
             self.assertNotEqual(lane.checkout(), P.repo_dir())
             self.assertNotEqual(lane.marker(), P.pending_path())
         self.assertIsNone(P.BROWSER.verified)
-        self.assertTrue(pr.lfs_payload('om-password-manager/payload/20261016T000000Z.tar.zst.age'),
+        self.assertTrue(pr.lfs_payload('ce-password-manager/payload/20261016T000000Z.tar.zst.age'),
                         'Hermes meters this lane with the others')
         self.assertEqual(X.MEMBERS, (pms.STORE,))
 
@@ -1299,7 +1299,7 @@ class ExportScriptTests(unittest.TestCase):
     def test_the_branch_lookup_follows_the_store(self):
         self.assertIn("'ls-tree','--name-only',$Commit,$Payloads)", self.script)
         self.assertIn('$Rel="$Payloads$Payload"', self.script)
-        self.assertNotIn("'om-browser/payload/')", self.script)
+        self.assertNotIn("'ce-browser/payload/')", self.script)
         self.assertIn("if ($Record['sha256'] -cne $Oid) {throw", self.script)
         self.assertIn('if ($Fetched -cne $Oid) {throw', self.script)
         self.assertIn('IMPORT SHA-256: $Digest', self.script)

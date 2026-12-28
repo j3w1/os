@@ -288,7 +288,7 @@ def waiting_rows(selection, classified):
     for row, resumable in rows:
         if row.get('position') is not None:
             position += 1
-        reason = row['reason'].replace('on-hold:owner', 'on hold')[:68]
+        reason = row['reason'].replace('on-hold:j3w1', 'on hold')[:68]
         title = row.get('title') if row.get('number') else None
         title = _clean_title(title) if isinstance(title, str) else ''
         result.append({

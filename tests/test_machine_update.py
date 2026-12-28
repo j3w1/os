@@ -69,7 +69,7 @@ class MachineUpdateTests(unittest.TestCase):
                     (home / 'cli.js').write_text('')
         root = pathlib.Path(d) / '.npm-global'
         return calls, [patch.object(update, 'run', side_effect=run), patch.object(update, 'as_owner', side_effect=lambda a: a),
-                       patch.object(update, 'NPM_ROOT', root), patch.object(update, 'NPM_TREES', root / 'om-tools'),
+                       patch.object(update, 'NPM_ROOT', root), patch.object(update, 'NPM_TREES', root / 'ce-tools'),
                        patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid()))]
 
     def owned(self, target, prepare=None, owner=(1000, 1000)):
@@ -216,7 +216,7 @@ class MachineUpdateTests(unittest.TestCase):
                     update.install_npm_locked(update.npm_manifest({'pnpm': '12.4.5'}), '{"a": 2}')
                 self.assertEqual((update.NPM_ROOT / 'bin/pnpm').resolve(), good / 'node_modules/pnpm/cli.js')
                 # An interrupted stage is replaced on the next run, never promoted.
-                self.assertFalse([p for p in update.NPM_TREES.iterdir() if p.name.startswith('.stage') and (p / '.om-complete').exists()])
+                self.assertFalse([p for p in update.NPM_TREES.iterdir() if p.name.startswith('.stage') and (p / '.ce-complete').exists()])
 
     def test_the_reviewed_npm_lock_describes_the_pinned_tools(self):
         kit = pathlib.Path(__file__).resolve().parents[1] / 'kit'
@@ -1517,14 +1517,14 @@ class ScopePlanTests(unittest.TestCase):
                'neonctl': '8.3.4'}
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            tree, other = root / 'om-tools/tree-1', root / 'lib/node_modules'
-            (root / 'om-tools').mkdir()
-            (root / 'om-tools/current').symlink_to(tree)
+            tree, other = root / 'ce-tools/tree-1', root / 'lib/node_modules'
+            (root / 'ce-tools').mkdir()
+            (root / 'ce-tools/current').symlink_to(tree)
             tree.mkdir()
             (tree / 'package.json').write_text(update.npm_manifest(npm))
             (tree / 'package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': {
                 '': {'dependencies': npm}, **{'node_modules/' + p: {'version': v} for p, v in npm.items()}}}))
-            (tree / '.om-complete').write_text('tree-1\n')
+            (tree / '.ce-complete').write_text('tree-1\n')
             (root / 'bin').mkdir()
             launchers = {}
             for name, package in update.NPM_NAMES.items():
@@ -1534,7 +1534,7 @@ class ScopePlanTests(unittest.TestCase):
                 target.write_text('')
                 (root / 'bin' / name).symlink_to(target)
                 launchers[name] = root / 'bin' / name
-            with patch.object(update, 'NPM_TREES', root / 'om-tools'), patch.dict(tc.LAUNCHERS, launchers), \
+            with patch.object(update, 'NPM_TREES', root / 'ce-tools'), patch.dict(tc.LAUNCHERS, launchers), \
                     patch.object(update, 'latest_npm', return_value={'pnpm': '12.11.2'}), \
                     patch.object(update, 'running_npm', return_value=dict(npm)), \
                     patch.object(update, 'installed_npm', return_value=dict(npm)):
@@ -1557,14 +1557,14 @@ class ScopePlanTests(unittest.TestCase):
                'neonctl': '8.3.4'}
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            tree, other = root / 'om-tools/tree-1', root / 'lib/node_modules'
-            (root / 'om-tools').mkdir()
-            (root / 'om-tools/current').symlink_to(tree)
+            tree, other = root / 'ce-tools/tree-1', root / 'lib/node_modules'
+            (root / 'ce-tools').mkdir()
+            (root / 'ce-tools/current').symlink_to(tree)
             tree.mkdir()
             (tree / 'package.json').write_text(update.npm_manifest(npm))
             (tree / 'package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': {
                 '': {'dependencies': npm}, **{'node_modules/' + p: {'version': v} for p, v in npm.items()}}}))
-            (tree / '.om-complete').write_text('tree-1\n')
+            (tree / '.ce-complete').write_text('tree-1\n')
             (root / 'bin').mkdir()
             launchers = {}
             for name, package in update.NPM_NAMES.items():
@@ -1578,7 +1578,7 @@ class ScopePlanTests(unittest.TestCase):
             def planned(newest):
                 with patch.object(update, 'latest_npm', return_value={'vercel': newest}):
                     return update.plan(KIT, 'dev', strict=True, scope={update.SYSTEM}, only={'vercel'})
-            with patch.object(update, 'NPM_TREES', root / 'om-tools'), patch.dict(tc.LAUNCHERS, launchers), \
+            with patch.object(update, 'NPM_TREES', root / 'ce-tools'), patch.dict(tc.LAUNCHERS, launchers), \
                     patch.object(update, 'running_npm', return_value=dict(npm)), \
                     patch.object(update, 'installed_npm', return_value=dict(npm)), \
                     patch.object(update, '_installed_tools', return_value={'vercel': '63.1.2'}):
@@ -1858,7 +1858,7 @@ class LeanOnlyTests(unittest.TestCase):
                'neonctl': '8.3.4'}
         with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
             root = pathlib.Path(d)
-            tree = root / 'om-tools/old'
+            tree = root / 'ce-tools/old'
             tree.mkdir(parents=True)
             (tree.parent / 'current').symlink_to('old')
             (tree / 'package.json').write_text(update.npm_manifest(npm))
@@ -1898,7 +1898,7 @@ class LeanOnlyTests(unittest.TestCase):
             (fresh / 'package.json').write_text(update.npm_manifest(npm))
             (fresh / 'package-lock.json').write_text(json.dumps({'lockfileVersion': 3, 'packages': {
                 '': {'dependencies': npm}, **{'node_modules/' + p: {'version': v} for p, v in npm.items()}}}))
-            (fresh / '.om-complete').write_text('new\n')
+            (fresh / '.ce-complete').write_text('new\n')
             (tree.parent / 'current').unlink()
             (tree.parent / 'current').symlink_to('new')
             self.assertIsNone(update.npm_tree_problem())
@@ -2775,7 +2775,7 @@ class BrowserEngineTests(unittest.TestCase):
                     (home / 'package.json').write_text(json.dumps({'version': (installed or {}).get(package, version)}))
             npm = root / 'home/.npm-global'
             with patch.object(update, 'run', side_effect=run), patch.object(update, 'as_owner', side_effect=lambda a: a), \
-                    patch.object(update, 'NPM_ROOT', npm), patch.object(update, 'ENGINE_TREES', npm / 'om-browser-engine'), \
+                    patch.object(update, 'NPM_ROOT', npm), patch.object(update, 'ENGINE_TREES', npm / 'ce-browser-engine'), \
                     patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid())):
                 yield kit, calls
 
@@ -2799,7 +2799,7 @@ class BrowserEngineTests(unittest.TestCase):
             tree = update.ENGINE_TREES / result['ident']
             self.assertEqual(os.readlink(update.ENGINE_TREES / 'current'), result['ident'])
             self.assertEqual((tree / 'package-lock.json').read_text(), lock)
-            self.assertTrue((tree / '.om-complete').is_file())
+            self.assertTrue((tree / '.ce-complete').is_file())
             self.assertFalse([p for p in update.ENGINE_TREES.iterdir() if p.name.startswith('.stage')])
             # The same lock again: nothing runs, nothing moves.
             calls.clear()
@@ -2859,7 +2859,7 @@ class BrowserEngineTests(unittest.TestCase):
         newer = self.inputs({'@playwright/mcp': '0.0.84', 'playwright-core': '1.64.0-alpha-1790635538000'})
         with self.fixture(*newer, installed={'@playwright/mcp': '0.0.99'}) as (kit, calls):
             (update.ENGINE_TREES / first).mkdir(parents=True)
-            (update.ENGINE_TREES / first / '.om-complete').write_text(first)
+            (update.ENGINE_TREES / first / '.ce-complete').write_text(first)
             os.symlink(first, update.ENGINE_TREES / 'current')
             with self.assertRaisesRegex(ValueError, 'installed @playwright/mcp 0.0.99, not the locked 0.0.84') as e:
                 update.install_browser_engine(kit)
