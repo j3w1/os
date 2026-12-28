@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 import support  # noqa: F401
-from support import ROOT
+from support import ROOT, c
 import om_hermes_paths as hp
 import om_hermes_preserve as pr
 import om_hermes_state as st
@@ -323,7 +323,7 @@ class RecoveryRepoCase(PreserveRepoCase):
             clone = self.base / ('fetched-' + os.urandom(4).hex())
             # Faults injected into restore's copyfile must reach restore, after a valid candidate exists.
             return pathlib.Path(shutil.copytree(self._published / 'fetched', clone, copy_function=REAL_COPYFILE))
-        return pr.fetch_revision('j3w1/private-state', revision)
+        return pr.fetch_revision(c.owner_repo('private-state'), revision)
 
     def encrypt(self, plain, recipient=None):
         z = subprocess.run(['zstd', '-q', '-c'], input=plain, capture_output=True, check=True).stdout
@@ -354,7 +354,7 @@ class PlainTests(RecoveryRepoCase):
     def apply_with_fixture_capture(self):
         import om_hermes_update as upd
         branch = self.settings['branch']
-        head = pr.remote_head('j3w1/private-state', branch)
+        head = pr.remote_head(c.owner_repo('private-state'), branch)
         with patch.object(upd, 'management', side_effect=contextlib.nullcontext), \
              patch.object(upd, 'chats', return_value=[]), \
              patch.object(pr, 'capture', side_effect=st.capture):
@@ -385,12 +385,12 @@ class PlainTests(RecoveryRepoCase):
         with patch.object(pr, 'reset_checkout'), patch.object(pr, 'atomic', side_effect=interrupt_before_manifest):
             with self.assertRaises(KeyboardInterrupt):
                 self.apply_with_fixture_capture()
-        self.assertIsNone(pr.remote_head('j3w1/private-state', 'first-backup'))
+        self.assertIsNone(pr.remote_head(c.owner_repo('private-state'), 'first-backup'))
         self.settings = dict(self.settings, age_recipient=original_recipient)
         (self.home / 'sessions/saved/a.json').write_text('{"title": "after interruption"}')
         self.assertEqual(self.apply_with_fixture_capture(), 0)
-        revision = pr.remote_head('j3w1/private-state', 'first-backup')
-        clone = pr.fetch_revision('j3w1/private-state', revision)
+        revision = pr.remote_head(c.owner_repo('private-state'), 'first-backup')
+        clone = pr.fetch_revision(c.owner_repo('private-state'), revision)
         manifest = json.loads((clone / 'manifest.json').read_text())
         self.assertEqual(st.restore_check(clone, self.owner)['decrypted'], sorted(manifest['components']))
 
@@ -418,7 +418,7 @@ class PlainTests(RecoveryRepoCase):
         (self.home / 'sessions/saved/a.json').write_text('{"title": "updated"}')
         self.assertEqual(self.preserve(), 0)
         revision = self.remote('rev-parse', 'main').strip()
-        after = pr.fetch_revision('j3w1/private-state', revision)
+        after = pr.fetch_revision(c.owner_repo('private-state'), revision)
         manifest = json.loads((after / 'manifest.json').read_text())
         self.assertNotEqual(manifest['components']['sessions']['digest'], previous['components']['sessions']['digest'])
         self.assertEqual(manifest['components']['db-state.db']['digest'], previous['components']['db-state.db']['digest'])
@@ -441,7 +441,7 @@ class PlainTests(RecoveryRepoCase):
             self.assertEqual(self.preserve(), 0)
         revision = self.remote('rev-parse', 'main').strip()
         self.assertNotEqual(revision, self.published())
-        refreshed = pr.fetch_revision('j3w1/private-state', revision)
+        refreshed = pr.fetch_revision(c.owner_repo('private-state'), revision)
         for entry in legacy['components'].values():
             self.assertNotEqual((refreshed / entry['file']).read_bytes(), (before / entry['file']).read_bytes())
         self.assertEqual(self.preserve(), 0)
@@ -450,15 +450,15 @@ class PlainTests(RecoveryRepoCase):
 
     def test_publish_refuses_a_reuse_claim_without_published_recipient_proof(self):
         self.assertEqual(self.preserve(), 0)
-        previous = pr.previous_manifest('j3w1/private-state', self.published())
+        previous = pr.previous_manifest(c.owner_repo('private-state'), self.published())
         staging = pr.STAGING / 'reuse-claim'
         result = st.capture(staging, self.settings['age_recipient'],
-                            pr.capture_previous('j3w1/private-state', self.published()))
+                            pr.capture_previous(c.owner_repo('private-state'), self.published()))
         self.assertTrue(any(entry.get('reused') for entry in result['components'].values()))
         previous.pop('recipient_sha256')
         with patch.object(pr, 'previous_manifest', return_value=previous):
             with self.assertRaisesRegex(pr.Refused, 'without proof of its recovery recipient'):
-                pr.publish('j3w1/private-state', 'main', self.published(), staging, result, self.settings)
+                pr.publish(c.owner_repo('private-state'), 'main', self.published(), staging, result, self.settings)
         self.assertEqual(self.remote('rev-parse', 'main').strip(), self.published())
 
     def test_a_recipient_change_over_budget_keeps_the_previous_snapshot(self):
@@ -491,7 +491,7 @@ class PlainTests(RecoveryRepoCase):
                 pr.apply(self.settings, {'remote_head': self.published()})
         self.assertEqual(self.remote('rev-parse', 'main').strip(), self.published())
         self.assertEqual(pr.pending_path().read_bytes(), marker)
-        self.assertEqual(pr.git('j3w1/private-state', pr.REPO_DIR, 'rev-parse', 'main').stdout.strip(),
+        self.assertEqual(pr.git(c.owner_repo('private-state'), pr.REPO_DIR, 'rev-parse', 'main').stdout.strip(),
                          json.loads(marker)['commit'])
 
     def test_a_real_preservation_decrypts_validates_and_answers_the_probe(self):
@@ -706,7 +706,7 @@ class TransportTests(unittest.TestCase):
         self.state.mkdir(mode=0o700)
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(patch.object(hp, 'STATE', self.state))
-        self.stack.enter_context(patch.object(hp, 'read_settings', return_value={'state_repo': 'j3w1/test-state'}))
+        self.stack.enter_context(patch.object(hp, 'read_settings', return_value={'state_repo': c.owner_repo('test-state')}))
 
     def tearDown(self):
         self.stack.close()
@@ -763,7 +763,7 @@ class TransportTests(unittest.TestCase):
 
 
 def export_doc(files, recipient='age1' + 'q' * 58, revision='a' * 40, manifest_sha256='b' * 64):
-    return {'kind': pr.EXPORT_KIND, 'schema': 1, 'repo': 'j3w1/private-state', 'revision': revision,
+    return {'kind': pr.EXPORT_KIND, 'schema': 1, 'repo': c.owner_repo('private-state'), 'revision': revision,
             'recipient': recipient, 'manifest_sha256': manifest_sha256, 'files': files,
             'exported_at': '2026-10-03T10:00:00.0000000Z'}
 
@@ -1055,8 +1055,8 @@ class ParserTests(unittest.TestCase):
 
     def test_each_form_reaches_its_step(self):
         self.assertEqual(self.dispatch('restore', '--import-prepare'), ['prepare'])
-        self.assertEqual(self.dispatch('restore', '--import', '/home/j3w1/hermes-export', '--target', 'scratch', 'apply'),
-                         [('import', '/home/j3w1/hermes-export', 'scratch', True, None)])
+        self.assertEqual(self.dispatch('restore', '--import', f'{c.HOME}/hermes-export', '--target', 'scratch', 'apply'),
+                         [('import', f'{c.HOME}/hermes-export', 'scratch', True, None)])
         self.assertEqual(self.dispatch('restore', 'a' * 40, '--import', '/x', '--target', 'live'),
                          [('import', '/x', 'live', False, 'a' * 40)])
         self.assertEqual(self.dispatch('restore', 'a' * 40), [('main', 'a' * 40, False)])
@@ -1080,8 +1080,8 @@ class ExportScriptTests(unittest.TestCase):
     script = (ROOT / 'machines/windows/Export-HermesRestore.ps1').read_text()
 
     def test_printed_export_command_names_the_configured_repository(self):
-        command = next(line for line in pr.import_steps('a' * 40, repo='j3w1/restore-fixture').splitlines() if 'pwsh -NoProfile' in line)
-        self.assertIn('-Repository j3w1/restore-fixture', command)
+        command = next(line for line in pr.import_steps('a' * 40, repo=c.owner_repo('restore-fixture')).splitlines() if 'pwsh -NoProfile' in line)
+        self.assertIn(f'-Repository {c.GITHUB_USER}/restore-fixture', command)
         for option in ('-Recipient ', '-Identity ', '-Out ', '-Apply'):
             self.assertIn(option, command)
         self.assertIn("-Revision " + "a" * 40, command)
@@ -1093,8 +1093,8 @@ class ExportScriptTests(unittest.TestCase):
                 self.assertIn('-Repository "<your state repository>"', hp.restore_repository_option())
         with patch.object(hp, 'read_settings', side_effect=OSError):
             self.assertIn('state_repo from /etc/om/hermes.json', hp.restore_repository_option())
-        with patch.object(hp, 'read_settings', lambda: {'state_repo': 'j3w1/restore-fixture'}):
-            self.assertIn('-Repository j3w1/restore-fixture', hp.restore_repository_option())
+        with patch.object(hp, 'read_settings', lambda: {'state_repo': c.owner_repo('restore-fixture')}):
+            self.assertIn(f'-Repository {c.GITHUB_USER}/restore-fixture', hp.restore_repository_option())
 
     def test_it_writes_what_dev_reads(self):
         for field in ("kind='" + pr.EXPORT_KIND + "'", 'schema=1', 'repo=$Repository', 'revision=$Revision',

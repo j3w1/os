@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import support
+import om_settings
 from support import ROOT, RETIRED_COMMANDS, tool
 from om_delivery_policy import read_policy
 from omctl import cli, live, registry
@@ -1810,7 +1811,11 @@ class StandingOrdersTests(unittest.TestCase):
                 patch.object(om_install, 'admin_documents', return_value={}), \
                 patch.object(om_install, 'browser_documents', return_value={}):
             generated = om_release.generated_documents('dev')[str(om_release.ETC / 'AGENTS.md')]
-        self.assertEqual(generated.encode(), (ROOT / self.CORE).read_bytes())
+        source = (ROOT / self.CORE).read_bytes()
+        owner = om_settings.core_snapshot()['owner_name'].encode()
+        expected = str(om_core.HOME).encode().join(part.replace(b'j3w1', owner)
+                                                   for part in source.split(b'/home/j3w1'))
+        self.assertEqual(generated.encode(), expected)
 
     def test_remaining_november_candidates(self):
         core = (ROOT / self.CORE).read_text()
@@ -2652,7 +2657,7 @@ class AnalystStandardDocTests(unittest.TestCase):
                          if label == 'Designer brief' else 'j3w1 Theme')
                 self.assertIn(theme + ' by default for every artifact or page about os or OS', guidance)
                 self.assertIn('The j3w1 theme is dark only and has no light mode.', guidance)
-                another_theme = ('Use another theme only when j3w1 names it.'
+                another_theme = (f"Use another theme only when {om_settings.core_snapshot()['owner_name']} names it."
                                  if label == 'Designer brief'
                                  else 'Use another theme only when the owner names it.')
                 self.assertIn(another_theme, guidance)

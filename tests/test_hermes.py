@@ -15,6 +15,7 @@ from unittest.mock import Mock, call, patch
 
 import support  # noqa: F401  (kit/lib on the path; owner and om-hermes guards)
 from support import ROOT
+import om_core as c
 from celive import requires_live
 import om_hermes_paths as hp
 import om_hermes
@@ -397,7 +398,7 @@ class UnitTemplateTests(unittest.TestCase):
         self.assertEqual(env['PYTHONNOUSERSITE'], '1')
         self.assertEqual(st.REFUSED, om_hermes.GUARD_REFUSED)
         self.assertIn('RestartPreventExitStatus=3 78', lines)
-        self.assertFalse([l for l in lines if l.startswith(('CPUQuota', 'User=j3w1', 'SupplementaryGroups'))])
+        self.assertFalse([l for l in lines if l.startswith(('CPUQuota', f'User={c.OWNER}', 'SupplementaryGroups'))])
 
     def test_stop_sweep_does_not_inherit_the_writable_home_or_service_environment(self):
         import shlex
@@ -454,7 +455,7 @@ class UnitTemplateTests(unittest.TestCase):
         # Phase 8: systemd-run --wait --pipe needs the system bus; with /run/dbus hidden from the
         # broker, every owner-side unit failed to start and each observation came back empty.
         hidden = [l for l in unit_lines('om-hermes-broker@.service') if l.startswith('InaccessiblePaths=')]
-        self.assertEqual(hidden, ['InaccessiblePaths=-/run/user -/root -/home/j3w1/.ssh'])
+        self.assertEqual(hidden, [f'InaccessiblePaths=-/run/user -/root -{c.HOME}/.ssh'])
         self.assertIn('InaccessiblePaths=-/run/user -/run/dbus -/root', unit_lines('om-hermes.service'))
         self.assertIn('system_bus_hidden', om_hermes.EXPECTED_PROBES['service'])
         self.assertIn('system_bus_hidden', om_hermes.EXPECTED_PROBES['task'])
@@ -468,8 +469,7 @@ class UnitTemplateTests(unittest.TestCase):
 
 
 class TaskPropsTests(unittest.TestCase):
-    canon, wt, scratch = pathlib.Path('/home/j3w1/dev/p'), pathlib.Path('/home/j3w1/worktrees/p/t'), \
-        pathlib.Path('/home/j3w1/.cache/om/tasks/p/t')
+    canon, wt, scratch = c.HOME / 'dev/p', c.HOME / 'worktrees/p/t', c.HOME / '.cache/om/tasks/p/t'
 
     def test_one_worktree_writable_metadata_readonly_and_no_network_by_default(self):
         props = hp.task_props(self.canon, self.wt, self.scratch)
@@ -480,7 +480,7 @@ class TaskPropsTests(unittest.TestCase):
         self.assertNotIn('PrivateNetwork=yes', hp.task_props(self.canon, self.wt, self.scratch, network=True))
         joined = ' '.join(props)
         for secret in ('.ssh', '.codex', '.config/gh', '.local/state/claude', '.gitconfig'):
-            self.assertNotIn('/home/j3w1/' + secret, joined.replace('-/home/j3w1/.ssh', ''))
+            self.assertNotIn(f'{c.HOME}/' + secret, joined.replace(f'-{c.HOME}/.ssh', ''))
 
     def test_every_tool_path_points_into_the_task_cache(self):
         env = hp.task_env(self.scratch)
@@ -499,7 +499,7 @@ class TaskPropsTests(unittest.TestCase):
 
         self.assertEqual(environment, dict(default_environment, USER='alex', LOGNAME='alex',
                                           PATH='/home/alex-work/.npm-global/bin:/usr/local/bin:/usr/bin'))
-        old = 'BindReadOnlyPaths=-/home/j3w1/.npm-global -/home/j3w1/.local/share/pnpm'
+        old = f'BindReadOnlyPaths=-{c.HOME}/.npm-global -{c.HOME}/.local/share/pnpm'
         new = 'BindReadOnlyPaths=-/home/alex-work/.npm-global -/home/alex-work/.local/share/pnpm'
         self.assertIn(old, default_properties)
         self.assertIn(new, properties)

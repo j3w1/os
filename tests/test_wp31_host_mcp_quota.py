@@ -34,6 +34,7 @@ from om_work import status as om_status
 import om_pod_reads as pod_reads
 import om_quota_handoff as qh
 import om_roles_thin as roles
+import om_settings
 
 ADAPTER_PATH = ROOT / 'kit/bin/om-browser-mcp'
 
@@ -249,7 +250,9 @@ class BrowserGuideTopicTests(unittest.TestCase):
 
     def test_topic_returns_only_requested_section_and_all_returns_full_guide(self):
         full = policy.render_guide(self.text, 'all')
-        self.assertEqual(full, self.text)
+        owner = om_settings.core_snapshot()['owner_name']
+        expected = str(support.c.HOME).join(part.replace('j3w1', owner) for part in self.text.split('/home/j3w1'))
+        self.assertEqual(full, expected)
         logins = policy.render_guide(self.text, 'logins')
         self.assertIn('## Logins, 2FA and masking', logins)
         self.assertNotIn('## Phones and Android apps', logins)
@@ -1101,7 +1104,7 @@ class QuotaHandoffTests(unittest.TestCase):
         reconcile({pool: quota}, now)
         self.assertTrue(records['paused_providers'][pool]['hold_verified'])
         # The person clears the automatic hold and pauses the same pool for maintenance.
-        for owner in ('j3w1', None):
+        for owner in (support.c.OWNER, None):
             with self.subTest(owner=owner):
                 hold = {'owner': owner, 'reason': 'maintenance', 'until': None, 'ttl': None}
                 pod_state['paused'][pool] = hold.copy()
@@ -1787,7 +1790,7 @@ class QuotaHandoffTests(unittest.TestCase):
         pod_state['paused'] = {
             'antigravity': {'agent': 'antigravity', 'owner': None, 'reason': 'owner hold', 'until': None, 'ttl': None},
             'agy-gemini': {'agent': 'agy-gemini', 'owner': 'other-seat', 'reason': 'manual', 'until': None, 'ttl': None},
-            'agy-claude': {'agent': 'agy-claude', 'owner': None, 'reason': 'j3w1 pause', 'until': None, 'ttl': None},
+            'agy-claude': {'agent': 'agy-claude', 'owner': None, 'reason': f"{om_settings.core_snapshot()['owner_name']} pause", 'until': None, 'ttl': None},
         }
         pod_state['drained'] = {}
         records = {}
@@ -2899,10 +2902,11 @@ class DirectorStateCardTests(unittest.TestCase):
         self.assertNotIn('msg_seat', context)
 
     def test_state_card_cap_permissions_and_hooks(self):
+        authorization = f"WP-3.1 approved by {om_settings.core_snapshot()['owner_name']}"
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'director-state-card.md'
             card = director_card.render_card(
-                authorizations=['WP-3.1 approved by j3w1'],
+                authorizations=[authorization],
                 decisions=['Keep pod/v2 flat profiles'],
                 open_asks=['None'],
                 pending_rules=['quota-handoff'],
@@ -2921,14 +2925,14 @@ class DirectorStateCardTests(unittest.TestCase):
             env = {director_card.CARD_ENV: str(path)}
             out_pre = io.StringIO()
             sources = {
-                'authorizations': director_card.bounded_items(['WP-3.1 approved by j3w1']),
+                'authorizations': director_card.bounded_items([authorization]),
                 'decisions': director_card.bounded_items(['Keep pod/v2 flat profiles']),
             }
             with patch.object(director_card, '_read_sources', return_value=sources):
                 self.assertEqual(director_card.hook_main(['pre-compact'], stdin=io.StringIO('{}'),
                                                          stdout=out_pre, environ=env), 0)
             self.assertTrue(out_pre.getvalue().startswith('Preserve this Director state card verbatim across compaction:'))
-            self.assertIn('WP-3.1 approved by j3w1', out_pre.getvalue())
+            self.assertIn(authorization, out_pre.getvalue())
 
             out_start = io.StringIO()
             self.assertEqual(director_card.hook_main(['session-start'], stdin=io.StringIO('{"source":"compact"}'),
@@ -3089,7 +3093,7 @@ class CoordinatorQuotaUnprivilegedTests(unittest.TestCase):
         return {
             'ok': ok,
             'code': code,
-            'path': '/home/j3w1/.config/pod/config.yaml',
+            'path': str(support.c.HOME / '.config/pod/config.yaml'),
             'paused_agents': list(paused),
             'soft_drained_agents': list(drained),
             'paused_meta': {},
