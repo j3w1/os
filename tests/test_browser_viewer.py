@@ -16,7 +16,6 @@ status shows the mode, both origins, the certificates, the units and the name's 
 fixed argv in its own confinement, only the request on stdin, and bounded output and time.
 """
 import contextlib
-import importlib
 import json
 import os
 import pathlib
@@ -196,24 +195,37 @@ UNKNOWN = 'Signing outcome unknown. The daily renewal tries again. Check the gat
 
 
 def setUpModule():
-    # Both modules capture the gateway peer list on import. Patch those attributes
-    # reversibly instead of reloading ui_settings, so shared class identities like
-    # ui_settings.Source stay intact for other test modules in the same process.
+    # Both modules capture gateway peer lists on import. Compute those values by executing
+    # isolated copies of the production modules under the gateway fixture, then patch the
+    # live module attributes reversibly so shared class identities like ui_settings.Source
+    # stay intact for other test modules in the same process without hardcoding peer lists.
+    import importlib.util
+
     gateway = dict(om_core._DEPLOY['gateway'], enabled=True, host=EDGE, lan=om_core.EDGE_LAN or '192.0.2.21')
     deploy = dict(om_core._DEPLOY, gateway=gateway)
     hosts = dict(om_core.HOSTS, edge=EDGE)
-    kit_machines = tuple(host for role, host in hosts.items() if host)
     unittest.enterModuleContext(patch.object(om_core, '_DEPLOY', deploy))
     unittest.enterModuleContext(patch.object(om_core, 'EDGE_HOST', EDGE))
     unittest.enterModuleContext(patch.object(om_core, 'EDGE_LAN', gateway['lan']))
     unittest.enterModuleContext(patch.object(om_core, 'HOSTS', hosts))
-    unittest.enterModuleContext(patch.object(ui_settings, '_DEPLOY', deploy))
-    unittest.enterModuleContext(patch.object(ui_settings, 'GATEWAY_ENABLED', True))
-    unittest.enterModuleContext(patch.object(ui_settings, 'EDGE_HOST', EDGE))
-    unittest.enterModuleContext(patch.object(ui_settings, 'HOSTS', hosts))
-    unittest.enterModuleContext(patch.object(ui_settings, 'KIT_PEERS', (EDGE,)))
-    unittest.enterModuleContext(patch.object(ui_settings, 'KIT_MACHINES', kit_machines))
-    unittest.enterModuleContext(patch.object(V, 'PEERS', (EDGE,)))
+
+    settings_spec = importlib.util.spec_from_file_location('_om_browser_ui_settings_isolated', ui_settings.__file__)
+    iso_settings = importlib.util.module_from_spec(settings_spec)
+    settings_spec.loader.exec_module(iso_settings)
+
+    viewer_spec = importlib.util.spec_from_file_location('_om_browser_viewer_isolated', V.__file__)
+    iso_viewer = importlib.util.module_from_spec(viewer_spec)
+    with patch.dict(sys.modules, {'om_browser_ui.settings': iso_settings}), \
+            patch.object(sys.modules['om_browser_ui'], 'settings', iso_settings):
+        viewer_spec.loader.exec_module(iso_viewer)
+
+    unittest.enterModuleContext(patch.object(ui_settings, '_DEPLOY', iso_settings._DEPLOY))
+    unittest.enterModuleContext(patch.object(ui_settings, 'GATEWAY_ENABLED', iso_settings.GATEWAY_ENABLED))
+    unittest.enterModuleContext(patch.object(ui_settings, 'EDGE_HOST', iso_settings.EDGE_HOST))
+    unittest.enterModuleContext(patch.object(ui_settings, 'HOSTS', iso_settings.HOSTS))
+    unittest.enterModuleContext(patch.object(ui_settings, 'KIT_PEERS', iso_settings.KIT_PEERS))
+    unittest.enterModuleContext(patch.object(ui_settings, 'KIT_MACHINES', iso_settings.KIT_MACHINES))
+    unittest.enterModuleContext(patch.object(V, 'PEERS', iso_viewer.PEERS))
 
 
 def signing_request(csr):
