@@ -27,6 +27,12 @@ def _strip_code_spans(text: str) -> str:
     return re.sub(r'`[^`\n]*`', ' ', text)
 
 
+def _strip_upstream_repo_refs(text: str) -> str:
+    """Remove upstream OS/Pod/ce-edge repository references so remaining text must never name j3w1."""
+    text = re.sub(r'(?:https://)?github\.com/j3w1/(?:os|pod|ce-edge)\b', ' ', text)
+    return re.sub(r'\bj3w1/(?:os|pod|ce-edge)#\d+\b', ' ', text)
+
+
 def _synthetic_settings(profile: str) -> dict:
     data = copy.deepcopy(om_settings.fallback_values())
     if profile == 'alpha':
@@ -160,10 +166,28 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
                             self.assertIn("the owner's verified drain card", out_a)
                             self.assertNotIn("alex's verified drain card", out_a)
                             self.assertNotIn("j3w1's verified drain card", out_a)
+                            self.assertIn("the owner's Ship it card", out_a)
+                            self.assertIn("the owner's verified REPLACE confirmation card", out_a)
+                            self.assertIn('a transient unit as the owner under the worker invariant', out_a)
+                        if tool_name == 'render-command-reference.py':
+                            self.assertIn('Runs as the owner, never as root.', out_a)
+                            self.assertIn('omctl secrets import password-manager ~/passwords.csv', out_a)
+                            self.assertIn('omctl preview apply ~/dev/ce-preview-smoke/.om/deploy.yaml', out_a)
+                            self.assertIn('sudo omctl projects orca-default /home/alex/worktrees', out_a)
+                            self.assertIn('sudo omctl host hermes restore --import /home/alex/hermes-export', out_a)
+                            self.assertIn("under the owner's GitHub account", out_a)
+                            self.assertIn("The owner's exact AFK start words", out_a)
+                            self.assertNotIn('the the owner', out_a)
+                            self.assertNotIn('earlier the owner answers', out_a)
                         prose = _strip_code_spans(out_a)
                         self.assertIsNone(
                             re.search(r'(?<!\w)alex(?!\w)', prose, re.IGNORECASE),
                             f'example name leaked into generated prose sentence in {tool_name}',
+                        )
+                        non_upstream = _strip_upstream_repo_refs(out_a)
+                        self.assertIsNone(
+                            re.search(r'(?<!\w)j3w1(?!\w)', non_upstream, re.IGNORECASE),
+                            f'j3w1 leaked outside upstream repo address in {tool_name}',
                         )
                         for token in forbidden:
                             self.assertIsNone(
