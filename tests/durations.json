@@ -206,6 +206,7 @@
  "test_settings_nonrisk_names": 1.0,
  "test_settings_owner_words": 1.0,
  "test_settings_step2a": 1.0,
+ "test_settings_windows_export": 5.0,
  "test_ship_install": 9.2,
  "test_site_routes": 25.2,
  "test_start_ready": 0.3,
