@@ -7686,7 +7686,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             self.assertEqual(held.exception.conflict, 'pid=222 field=argv cause=unreadable')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
-    def test_standing_census_root_retries_once_for_ended_and_skips_provably_foreign_process(self):
+    def test_standing_census_retries_ended_and_refuses_unreadable_seat_or_spoofed_processes(self):
         self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
         expected = {'pid': 222, 'start_ticks': '550'}
         owner_uid = os.getuid()
@@ -7716,24 +7716,43 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(sleeps.call_count, 1)
 
         # 2. Unreadable processes that could belong to the seat still refuse (even with provider_process=None):
-        #    (a) non-dumpable owner process, (b) sudo started by seat (real UID == owner),
-        #    (c) root child of the seat (descendant of owner seat 222), (d) unreadable/missing ancestor chain,
-        #    (e) malformed Uid line, (f) non-UTF-8 comm bytes in status.
+        #    owner non-dumpable, seat sudo, seat sudo child, unreadable ancestor, malformed/non-UTF-8/CR-spoofed status,
+        #    and reparented root helpers adopted by PID 1 inside seat/owner cgroups or with unreadable cgroups.
         (self.proc / '222' / 'status').write_text(
             f'Name:\tclaude\nUid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n'
         )
+        foreign_cg = '0::/system.slice/foreign.service\n'
         cases = (
-            ('owner_nondumpable', 273, 1, f'Name:\town\nUid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n'.encode()),
-            ('seat_sudo', 274, 222, f'Name:\tsudo\nUid:\t{owner_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
-            ('seat_sudo_child', 275, 222, f'Name:\tchild\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
-            ('unreadable_ancestor', 279, 281, f'Name:\torphan\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
-            ('malformed_status', 282, 1, f'Name:\tbad\nUid:junk\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
-            ('non_utf8_status', 283, 1, b'Name:\t\xff\xfe\n' + f'Uid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n'.encode()),
+            ('owner_nondumpable', 273, 1, foreign_cg,
+             f'Name:\town\nUid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n'.encode()),
+            ('seat_sudo', 274, 222, foreign_cg,
+             f'Name:\tsudo\nUid:\t{owner_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
+            ('seat_sudo_child', 275, 222, foreign_cg,
+             f'Name:\tchild\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
+            ('unreadable_ancestor', 279, 281, foreign_cg,
+             f'Name:\torphan\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
+            ('malformed_status', 282, 1, foreign_cg,
+             f'Name:\tbad\nUid:junk\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
+            ('non_utf8_status', 283, 1, foreign_cg,
+             b'Name:\t\xff\xfe\n' + f'Uid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n'.encode()),
+            ('cr_uid_spoof', 284, 1, foreign_cg,
+             f'Name:\t\rUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
+             f'Uid:\t{owner_uid}\t{owner_uid}\t{owner_uid}\t{owner_uid}\n'.encode()),
+            ('reparented_in_seat_cgroup', 285, 1, '0::/ce.slice/ce-workloads.slice/orca-serve.service\n',
+             f'Name:\thelper\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
+            ('reparented_in_owner_slice', 286, 1, f'0::/user.slice/user-{owner_uid}.slice/session-1.scope\n',
+             f'Name:\thelper\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
+            ('unreadable_cgroup', 287, 1, None,
+             f'Name:\thelper\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'.encode()),
         )
-        for label, pid, parent, status_bytes in cases:
+        for label, pid, parent, cgroup_text, status_bytes in cases:
             with self.subTest(case=label):
                 held_proc = self.add_proc(pid, parent, exe=self.shell_bin, cmdline=[label],
                                           environ=[], cwd=self.root, tty=0)
+                if cgroup_text is None:
+                    (held_proc / 'cgroup').unlink(missing_ok=True)
+                else:
+                    (held_proc / 'cgroup').write_text(cgroup_text)
                 (held_proc / 'status').write_bytes(status_bytes)
                 try:
                     def deny_held_cwd(path, *args, **kwargs):
@@ -7785,14 +7804,16 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         foreign_uid = 0 if owner_uid != 0 else 65534
         readlink = os.readlink
 
-        # 1. Provably foreign process (2-hop lineage 1 -> 280 -> 272, all 4 UIDs != owner at every hop).
+        # 1. Provably foreign process (2-hop lineage 1 -> 280 -> 272, all 4 UIDs != owner, foreign cgroup).
         foreign_parent = self.add_proc(280, 1, exe=self.shell_bin, cmdline=['foreign-daemon'],
                                        environ=[], cwd=self.root, tty=0)
+        (foreign_parent / 'cgroup').write_text('0::/system.slice/foreign.service\n')
         (foreign_parent / 'status').write_text(
             f'Name:\tdaemon\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
         )
         foreign = self.add_proc(272, 280, exe=self.shell_bin, cmdline=['foreign-helper'],
                                 environ=[], cwd=self.root, tty=0)
+        (foreign / 'cgroup').write_text('0::/system.slice/foreign.service\n')
         (foreign / 'status').write_text(
             f'Name:\tforeign\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
         )
@@ -7817,6 +7838,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         # 2. Reused PID: start_ticks mutates INSIDE _provably_foreign_process (during status read, after still_owned).
         reused = self.add_proc(278, 1, exe=self.shell_bin, cmdline=['reused'],
                                environ=[], cwd=self.root, tty=0, start_ticks='550')
+        (reused / 'cgroup').write_text('0::/system.slice/foreign.service\n')
         (reused / 'status').write_text(
             f'Name:\treused\nUid:\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\t{foreign_uid}\n'
         )
@@ -7843,7 +7865,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                       self.assertRaises(rt.RoleProblem) as held):
                     rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertIn('pid=278', held.exception.conflict)
+            self.assertEqual(held.exception.conflict, 'pid=278 field=cwd cause=identity_changed')
         finally:
             shutil.rmtree(reused, ignore_errors=True)
 
