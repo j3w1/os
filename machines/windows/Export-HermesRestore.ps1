@@ -24,10 +24,18 @@ $OlderForm='The newest backup is in the older form, which this check does not re
 
 function Stop-Step([string]$Reason) {$script:Why=$Reason;throw $Reason}
 
+function Remove-AnswerQuotes([string]$Value) {
+    $Value=$Value.Trim()
+    if ($Value.Length -ge 2 -and $Value[0] -in @('"',"'") -and $Value[-1] -eq $Value[0]) {
+        return $Value.Substring(1,$Value.Length-2).Trim()
+    }
+    return $Value
+}
+
 function Invoke-Server([string]$Command) {
     # Plain words only, nothing on ssh's input: no text encoding of this PC reaches the server.
     # What the server or ssh complains about may name files of the backup: it is never shown.
-    $Lines=@(& $Ssh -T $Server $Command 2>$null)
+    $Lines=@(& $Ssh @KeepAlive -T $Server $Command 2>$null)
     if ($LASTEXITCODE -eq 255) {Stop-Step 'ssh could not reach the server or log in.'}
     if ($LASTEXITCODE -ne 0) {Stop-Step 'The server refused this step. Run it on the server to see why.'}
     return $Lines
@@ -70,10 +78,18 @@ function Invoke-ReadBack {
     $script:Below="rmdir $Folder/payload; "
     Push-Location -LiteralPath $Local
     try {
+        $Index=0
         foreach ($Name in $Names) {
+            $Index++
+            $Size=(Get-Item -LiteralPath $Name).Length
+            Write-Host "Copying $Index of $($Names.Count) ($Size bytes)"
+            # Track the destination before the first attempt so cleanup includes a partial file.
             $script:Copied+="$Folder/$Name"
-            & $Scp -q $Name "${Server}:$Folder/$Name" 2>$null
-            if ($LASTEXITCODE -ne 0) {Stop-Step 'A file could not be copied to the server.'}
+            for ($Attempt=1; $Attempt -le 3; $Attempt++) {
+                & $Scp @KeepAlive -q $Name "${Server}:$Folder/$Name" 2>$null
+                if ($LASTEXITCODE -eq 0) {break}
+                if ($Attempt -eq 3) {Stop-Step "File $Index could not be copied to the server after 3 attempts."}
+            }
         }
     }
     finally {Pop-Location}
@@ -89,6 +105,10 @@ function Invoke-ReadBack {
 }
 
 if ($ReadBack) {
+    $Identity=Remove-AnswerQuotes $Identity
+    $Repository=Remove-AnswerQuotes $Repository
+    $Server=Remove-AnswerQuotes $Server
+    $KeepAlive=@('-o','ServerAliveInterval=15','-o','ServerAliveCountMax=4')
     $Step='';$Why='';$Folder='';$Below='';$Copied=@();$Files=[long]0;$Ssh='';$Ended=$false
     $Local=Join-Path ([IO.Path]::GetTempPath()) ('ce-hermes-read-back-'+[guid]::NewGuid().ToString('N'))
     try {Invoke-ReadBack;$Ended=$true}
@@ -101,7 +121,7 @@ if ($ReadBack) {
         if ($Folder) {
             $Gone=$false
             # Only what this run copied, by name; a folder that holds anything else stays.
-            try {& $Ssh -T $Server "rm -f $($Copied -join ' '); ${Below}rmdir $Folder" 2>$null | Out-Null;$Gone=$LASTEXITCODE -eq 0} catch {$Gone=$false}
+            try {& $Ssh @KeepAlive -T $Server "rm -f $($Copied -join ' '); ${Below}rmdir $Folder" 2>$null | Out-Null;$Gone=$LASTEXITCODE -eq 0} catch {$Gone=$false}
             if (-not $Gone) {[Console]::WriteLine("Left on the server, encrypted: $Folder. Please look at it before you remove it.")}
         }
         try {if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}}
