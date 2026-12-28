@@ -3279,6 +3279,71 @@ class AtomicSwapTests(unittest.TestCase):
             exch.assert_called_once()
             self.assertEqual((dest / 'VERSION').read_text().strip(), '2.0.0')
 
+    def test_cross_fs_retention_skips_pycache_special_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+            cache_dir = dest / 'lib/__pycache__'
+            cache_dir.mkdir(exist_ok=True)
+            os.mkfifo(cache_dir / 'stall.fifo')
+
+            real_lstat = pathlib.Path.lstat
+
+            def diff_rollback_dev(self_p):
+                st = real_lstat(self_p)
+                if self_p == rollback:
+                    vals = list(st)
+                    vals[stat.ST_DEV] = st.st_dev + 77
+                    return os.stat_result(vals)
+                return st
+
+            with patch.object(pathlib.Path, 'lstat', diff_rollback_dev):
+                self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+            kits = list(rollback.glob('kit-*'))
+            self.assertEqual(len(kits), 1)
+            self.assertFalse((kits[0] / 'lib/__pycache__').exists())
+
+    def test_retry_retention_flushes_earlier_failed_nested_ancestor(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, bindir = base / 'installed', base / 'bin'
+            rollback = base / 'new_var' / 'sub' / 'rollback'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+            # Simulate retry where directories already exist from an earlier interrupted mkdir
+            rollback.mkdir(parents=True)
+            flushed = []
+            real_dir = inst.fsync_directory
+
+            def rec_dir(p):
+                flushed.append(pathlib.Path(p))
+                return real_dir(p)
+
+            with patch.object(inst, 'fsync_directory', side_effect=rec_dir):
+                self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+            self.assertIn(base, flushed)
+            self.assertIn(base / 'new_var', flushed)
+            self.assertIn(base / 'new_var' / 'sub', flushed)
+            self.assertIn(rollback, flushed)
+
+    def test_non_symlink_aliases_checks_candidate_kit_when_dest_target_absent(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, kit, bindir = base / 'installed', base / 'kit', base / 'bin'
+            dest.mkdir()
+            (kit / 'bin').mkdir(parents=True)
+            (kit / 'bin/omctl').write_text('#!/bin/sh\necho ok\n')
+            bindir.mkdir()
+            (bindir / 'omctl').write_text('regular file\n')
+            with patch.object(inst, 'DEST', dest), patch.object(inst, 'BINDIR', bindir):
+                self.assertEqual(inst.non_symlink_aliases(kit=kit), [str(bindir / 'omctl')])
+
 
 if __name__ == '__main__':
     unittest.main()
