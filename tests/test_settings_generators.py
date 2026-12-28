@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 import pathlib
@@ -139,32 +140,41 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
             folder = pathlib.Path(tmp)
             path_a = _write_toml(folder, 'settings-a.toml', _synthetic_settings('alpha'))
             path_b = _write_toml(folder, 'settings-b.toml', _synthetic_settings('beta'))
-            for tool_name, expr in cases:
-                with self.subTest(tool=tool_name):
-                    rc_a, chk_a, out_a = _run_generator_in_child(path_a, tool_name, expr)
-                    rc_b, chk_b, out_b = _run_generator_in_child(path_b, tool_name, expr)
-                    self.assertEqual(rc_a, 0, f'{tool_name} --check failed on alpha:\n{chk_a}')
-                    self.assertEqual(rc_b, 0, f'{tool_name} --check failed on beta:\n{chk_b}')
-                    self.assertEqual(out_a.encode('utf-8'), out_b.encode('utf-8'))
-                    if tool_name == 'render-capabilities.py':
-                        self.assertIn("alex's verified drain card", out_a)
-                        self.assertNotIn("j3w1's verified drain card", out_a)
-                    for token in forbidden:
-                        self.assertIsNone(
-                            re.search(rf'(?<!\w){re.escape(token)}(?!\w)', out_a),
-                            f'{token!r} leaked into {tool_name}',
-                        )
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for tool_name, expr in cases:
+                    with self.subTest(tool=tool_name):
+                        fut_a = pool.submit(_run_generator_in_child, path_a, tool_name, expr)
+                        fut_b = pool.submit(_run_generator_in_child, path_b, tool_name, expr)
+                        rc_a, chk_a, out_a = fut_a.result()
+                        rc_b, chk_b, out_b = fut_b.result()
+                        self.assertEqual(rc_a, 0, f'{tool_name} --check failed on alpha:\n{chk_a}')
+                        self.assertEqual(rc_b, 0, f'{tool_name} --check failed on beta:\n{chk_b}')
+                        self.assertEqual(out_a.encode('utf-8'), out_b.encode('utf-8'))
+                        if tool_name == 'render-capabilities.py':
+                            self.assertIn("alex's verified drain card", out_a)
+                            self.assertNotIn("j3w1's verified drain card", out_a)
+                        for token in forbidden:
+                            self.assertIsNone(
+                                re.search(rf'(?<!\w){re.escape(token)}(?!\w)', out_a),
+                                f'{token!r} leaked into {tool_name}',
+                            )
 
     def test_command_reference_runs_as_uses_owner_and_model_strategy_says_the_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
             path_a = _write_toml(pathlib.Path(tmp), 'settings-a.toml', _synthetic_settings('alpha'))
-            _, _, cmd_ref = _run_generator_in_child(path_a, 'render-command-reference.py', 'mod.render()')
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_cmd = pool.submit(_run_generator_in_child, path_a, 'render-command-reference.py', 'mod.render()')
+                fut_strat = pool.submit(
+                    _run_generator_in_child, path_a, 'render-model-strategy.py',
+                    'mod.render(mod.load_seeded_profiles())',
+                )
+                _, _, cmd_ref = fut_cmd.result()
+                _, _, strategy = fut_strat.result()
             self.assertIn('| owner |', cmd_ref)
             self.assertNotIn('| j3w1 |', cmd_ref)
             commands_head = (ROOT / 'docs/reference/COMMANDS.md').read_text(encoding='utf-8').splitlines()[:25]
             self.assertIn('(runs as `owner`)', '\n'.join(commands_head))
 
-            _, _, strategy = _run_generator_in_child(path_a, 'render-model-strategy.py', 'mod.render(mod.load_seeded_profiles())')
             self.assertIn('the specific work the owner named', strategy)
             self.assertNotIn('the specific work j3w1 named', strategy)
 
