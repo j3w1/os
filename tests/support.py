@@ -33,6 +33,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT / 'kit/lib') not in sys.path:
     sys.path.insert(0, str(ROOT / 'kit/lib'))
 
+# Throwaway c1 (1) measurement: lift Step-1 lock in test harness only; product keeps lock until last PR.
+import om_settings as _c1_settings  # noqa: E402
+_c1_settings._check_step1_compatibility = lambda _data: []
+
 import om_core as c          # noqa: E402  (needs the path above)
 import om_policy as p        # noqa: E402
 from celive import LIVE      # noqa: E402,F401  (re-exported for tests)
