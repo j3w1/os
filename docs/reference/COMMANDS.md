@@ -13,7 +13,7 @@ generated from the command registry, the same source as `omctl help` and shell c
   `host update apply` and `preview apply` act by themselves.
 - **Confirmation words** such as `DRAINED` and `REPLACE` are still asked after `apply`
   ([MAINTAIN.md](../run/MAINTAIN.md#the-confirmation-words)).
-- **Runs as** says whether a command needs `sudo`, refuses it (runs as `j3w1`), or accepts either.
+- **Runs as** says whether a command needs `sudo`, refuses it (runs as `owner`), or accepts either.
 - **JSON** exists only where help lists `--json`; agents read `omctl help ... --json`.
 - **Errors** start with `error:` (exit 2) or `refused:` (exit 3) and say what to do next.
   Unexpected trailing arguments are errors before any generic plan, including text after `apply`.
@@ -72,11 +72,11 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
 | `omctl agents list` | Running workers and live ADMIN agents. | — | either |
-| `omctl agents run` | Start a restricted coding agent: NNP=1, one project, no sudo. | — | j3w1 |
+| `omctl agents run` | Start a restricted coding agent: NNP=1, one project, no sudo. | — | owner |
 | `omctl agents sessions` | ADMIN agent session audit records. | — | either |
 | `omctl agents status` | What this execution context is and what it may do. | `--json`, `--pid <number>`, `--check-sudo` | either |
-| `omctl agents stop` | Stop one worker or ADMIN agent. (plan then `apply`) | — | j3w1 |
-| `omctl agents test` | Bounded runtime boundary test for a worker. | — | j3w1 |
+| `omctl agents stop` | Stop one worker or ADMIN agent. (plan then `apply`) | — | owner |
+| `omctl agents test` | Bounded runtime boundary test for a worker. | — | owner |
 
 **Common tasks**
 
@@ -93,10 +93,10 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
-| `omctl auth check` | Provider authentication and identity from native status. Never values. | `--json` | j3w1 |
-| `omctl auth heal` | Repair failed provider logins one at a time, headlessly. (plan then `apply`) | `--json` | j3w1 |
-| `omctl auth login` | Authenticate one provider account. | `--org-id <id>`, `--replace` | j3w1 |
-| `omctl auth status` | Credential file placement and permissions. Never values. | — | j3w1 |
+| `omctl auth check` | Provider authentication and identity from native status. Never values. | `--json` | owner |
+| `omctl auth heal` | Repair failed provider logins one at a time, headlessly. (plan then `apply`) | `--json` | owner |
+| `omctl auth login` | Authenticate one provider account. | `--org-id <id>`, `--replace` | owner |
+| `omctl auth status` | Credential file placement and permissions. Never values. | — | owner |
 
 **Common tasks**
 
@@ -111,8 +111,8 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
-| `omctl evidence list` | List recorded evidence and OS reports, read only. | `--json`, `--limit <n>` | j3w1 |
-| `omctl evidence view` | Read a redacted evidence file. | — | j3w1 |
+| `omctl evidence list` | List recorded evidence and OS reports, read only. | `--json`, `--limit <n>` | owner |
+| `omctl evidence view` | Read a redacted evidence file. | — | owner |
 
 **Common tasks**
 
@@ -139,7 +139,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl host update accept plan` | Inspect dev kit acceptance and the next recovery step. | `--json` | sudo |
 | `omctl host update apply` | Install and reconcile the reviewed OS release. (mutating verb) | `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--yes`, `--activate`, `--pull`, `--no-pull`, `--commit <sha>`, `--tag <v0.6.N>`, `--check-only`, `--detach`, `--resume-job <job>` | sudo |
 | `omctl host update integrity` | Verify installed source and generated configuration. | — | either |
-| `omctl host update pins` | Publish reviewed tool versions. (mutating verb) | — | j3w1 |
+| `omctl host update pins` | Publish reviewed tool versions. (mutating verb) | — | owner |
 | `omctl host update plan` | Show release changes without modifying the machine. | `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--json`, `--no-pull`, `--commit <sha>` | either |
 | `omctl host update status` | Installed release, configuration, policy and maintenance state. | `--json` | either |
 
@@ -174,7 +174,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl link access` | Two-phase SSH/nftables change with bounded rollback. | `--nonce <value>` | sudo |
 | `omctl link dns` | Resolver health, ACME challenge probe, resolver repair. (plan then `apply`) | `--json`, `--quick`, `--resolver <address>`, `--device <name>`, `--servers <addresses...>` | either |
 | `omctl link preflight` | Role-aware admission checks before an install stage. | `--json`, `--offline` | either |
-| `omctl link status` | Tailscale peer paths and optional direct-path probe. | `--json`, `--probe` | j3w1 |
+| `omctl link status` | Tailscale peer paths and optional direct-path probe. | `--json`, `--probe` | owner |
 
 **Common tasks**
 
@@ -189,7 +189,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
-| `omctl net status` | Network status from the command line. | `--json`, `--deep` | j3w1 |
+| `omctl net status` | Network status from the command line. | `--json`, `--deep` | owner |
 
 **Common tasks**
 
@@ -201,11 +201,11 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
-| `omctl preview apply` | Publish a public expiring preview. (mutating verb) | — | j3w1 |
-| `omctl preview down` | Stop a preview. Source and application data are kept. | — | j3w1 |
-| `omctl preview list` | Local and edge preview registries. | — | j3w1 |
+| `omctl preview apply` | Publish a public expiring preview. (mutating verb) | — | owner |
+| `omctl preview down` | Stop a preview. Source and application data are kept. | — | owner |
+| `omctl preview list` | Local and edge preview registries. | — | owner |
 | `omctl preview local` | Local preview registry (plumbing for units). (internal) | — | sudo |
-| `omctl preview plan` | Validate a deployment manifest. Changes nothing. | — | j3w1 |
+| `omctl preview plan` | Validate a deployment manifest. Changes nothing. | — | owner |
 
 **Common tasks**
 
@@ -222,8 +222,8 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 |---|---|---|---|
 | `omctl projects add` | Register a repository name. (plan then `apply`) | `--allow-similar` | sudo |
 | `omctl projects check` | Project placement and policy audit. | `--json`, `--deep` | either |
-| `omctl projects clone` | Register if needed and clone a GitHub project, or every registered one. (plan then `apply`) | `--all`, `--json` | j3w1 |
-| `omctl projects create` | Create a GitHub repository and its canonical project checkout. (plan then `apply`) | `--private`, `--public`, `--empty`, `--readme`, `--json` | j3w1 |
+| `omctl projects clone` | Register if needed and clone a GitHub project, or every registered one. (plan then `apply`) | `--all`, `--json` | owner |
+| `omctl projects create` | Create a GitHub repository and its canonical project checkout. (plan then `apply`) | `--private`, `--public`, `--empty`, `--readme`, `--json` | owner |
 | `omctl projects list` | Registered repositories and their on-disk state. | `--json` | either |
 | `omctl projects migrate` | Migrate an occupied registration to a new name. (plan then `apply`) | — | sudo |
 | `omctl projects orca-default` | Check Orca's own default worktree folder. | `--profile <id>` | sudo |
@@ -248,36 +248,36 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
-| `omctl secrets account` | Add, edit, move or remove a Password Manager account record. (plan then `apply`) | `--label <text>`, `--service <name>`, `--username <login>`, `--site <text>`, `--origin <origin>`, `--login-url <url>`, `--auth-method <kind>`, `--idp-account <id>`, `--totp-auto <yes\|no>`, `--clear <field>`, `--to <path>`, `--with-password`, `--stdin`, `--expect-version <n>`, `--acknowledge-unknown` | j3w1 |
+| `omctl secrets account` | Add, edit, move or remove a Password Manager account record. (plan then `apply`) | `--label <text>`, `--service <name>`, `--username <login>`, `--site <text>`, `--origin <origin>`, `--login-url <url>`, `--auth-method <kind>`, `--idp-account <id>`, `--totp-auto <yes\|no>`, `--clear <field>`, `--to <path>`, `--with-password`, `--stdin`, `--expect-version <n>`, `--acknowledge-unknown` | owner |
 | `omctl secrets adopt` | Adopt the bound Password Manager project into the local store. (plan then `apply`) | — | sudo |
-| `omctl secrets audit` | The Password Manager's audit trail, newest first; never values. | `--limit <n>`, `--json` | j3w1 |
+| `omctl secrets audit` | The Password Manager's audit trail, newest first; never values. | `--limit <n>`, `--json` | owner |
 | `omctl secrets backup` | Encrypted backup of the Password Manager store, and its restore. (plan then `apply`) | `--payload <name>`, `--import-prepare`, `--import <file>`, `--target <where>` | sudo |
-| `omctl secrets cert` | Private-host certificate exceptions: list, accept a LAN device's, revoke. (plan then `apply`) | `--sha256 <hex>`, `--json` | j3w1 |
+| `omctl secrets cert` | Private-host certificate exceptions: list, accept a LAN device's, revoke. (plan then `apply`) | `--sha256 <hex>`, `--json` | owner |
 | `omctl secrets configure` | Plan or apply a protected root-only vault setup bundle; never print values. (plan then `apply`) | — | sudo |
-| `omctl secrets create` | Create one ordinary key from exact stdin or a hidden prompt. (plan then `apply`) | `--target <ref>`, `--create-folders`, `--expect-version <n>`, `--acknowledge-unknown`, `--stdin`, `--label <text>` | j3w1 |
-| `omctl secrets default` | Make a history entry the Default; an agent needs the owner's confirmation. (plan then `apply`) | `--expect-version <n>`, `--wait <seconds>`, `--json` | j3w1 |
-| `omctl secrets delete` | Delete exactly one ordinary key, keeping a private recovery copy for 30 days. (plan then `apply`) | `--target <ref>`, `--expect-version <n>`, `--acknowledge-unknown`, `--label <text>` | j3w1 |
+| `omctl secrets create` | Create one ordinary key from exact stdin or a hidden prompt. (plan then `apply`) | `--target <ref>`, `--create-folders`, `--expect-version <n>`, `--acknowledge-unknown`, `--stdin`, `--label <text>` | owner |
+| `omctl secrets default` | Make a history entry the Default; an agent needs the owner's confirmation. (plan then `apply`) | `--expect-version <n>`, `--wait <seconds>`, `--json` | owner |
+| `omctl secrets delete` | Delete exactly one ordinary key, keeping a private recovery copy for 30 days. (plan then `apply`) | `--target <ref>`, `--expect-version <n>`, `--acknowledge-unknown`, `--label <text>` | owner |
 | `omctl secrets domain` | Record the owner-observed grant and environments for an ordinary domain. (plan then `apply`) | `--environments <slugs>`, `--writable <yes\|no>`, `--reference <text>` | sudo |
-| `omctl secrets get` | Private ordinary values, notes and tags, or a Password Manager field. | `--target <ref>`, `--entry <id>`, `--field <field>` | j3w1 |
-| `omctl secrets import` | Import an Edge- or Chrome-style password CSV: preview, then exactly that file. (plan then `apply`) | `--sha256 <hex>`, `--json` | j3w1 |
-| `omctl secrets info` | Show nonsecret binding and recovery metadata. | — | j3w1 |
-| `omctl secrets list` | List approved alias names and readiness without values. | — | j3w1 |
-| `omctl secrets note` | Set or clear an account's note from a hidden prompt or exact stdin. (plan then `apply`) | `--stdin`, `--clear-note`, `--expect-version <n>` | j3w1 |
-| `omctl secrets password` | Add a password to an account's history, or remove a history entry. (plan then `apply`) | `--stdin`, `--default`, `--successor <entry>`, `--expect-version <n>`, `--wait <seconds>`, `--json` | j3w1 |
+| `omctl secrets get` | Private ordinary values, notes and tags, or a Password Manager field. | `--target <ref>`, `--entry <id>`, `--field <field>` | owner |
+| `omctl secrets import` | Import an Edge- or Chrome-style password CSV: preview, then exactly that file. (plan then `apply`) | `--sha256 <hex>`, `--json` | owner |
+| `omctl secrets info` | Show nonsecret binding and recovery metadata. | — | owner |
+| `omctl secrets list` | List approved alias names and readiness without values. | — | owner |
+| `omctl secrets note` | Set or clear an account's note from a hidden prompt or exact stdin. (plan then `apply`) | `--stdin`, `--clear-note`, `--expect-version <n>` | owner |
+| `omctl secrets password` | Add a password to an account's history, or remove a history entry. (plan then `apply`) | `--stdin`, `--default`, `--successor <entry>`, `--expect-version <n>`, `--wait <seconds>`, `--json` | owner |
 | `omctl secrets password-manager` | Bind the Password Manager project in the catalog; bootstrap unchanged. (plan then `apply`) | `--with-dev` | sudo |
-| `omctl secrets proposal` | Show a Default proposal, or wait for the owner's answer; never values. | `--wait <seconds>`, `--json` | j3w1 |
-| `omctl secrets purge` | Any Password Manager writer may purge named removed items now. (plan then `apply`) | `--all`, `--digest <hex>` | j3w1 |
-| `omctl secrets recover` | List ordinary recovery metadata, restore an ITEM, or purge named ITEMs. (plan then `apply`) | `--json`, `--expect-version <n>`, `--acknowledge-unknown`, `--label <text>` | j3w1 |
-| `omctl secrets remove` | Remove one field of a Password Manager account. (plan then `apply`) | `--successor <entry>`, `--expect-version <n>`, `--acknowledge-unknown`, `--wait <seconds>`, `--json` | j3w1 |
-| `omctl secrets removed` | Removed accounts and history entries that can still be restored. | `--json` | j3w1 |
-| `omctl secrets restore` | Restore a removed account or history entry. (plan then `apply`) | — | j3w1 |
-| `omctl secrets run` | Inject only the reviewed alias runtime allowlist and exec a command. (mutating verb) | `--` | j3w1 |
-| `omctl secrets search` | Find Password Manager accounts by site, label, username, path or note text. | `--json` | j3w1 |
-| `omctl secrets set` | Set an existing ordinary key or a Password Manager field from protected input. (plan then `apply`) | `--target <ref>`, `--label <text>`, `--stdin`, `--expect-version <n>`, `--acknowledge-unknown`, `--wait <seconds>`, `--json` | j3w1 |
-| `omctl secrets show` | One Password Manager account: entries, Default, sync and last use; no values. | `--json` | j3w1 |
-| `omctl secrets status` | Metadata-only vault configuration status; no authentication. | — | j3w1 |
-| `omctl secrets sync` | Mark, unmark or sync named accounts to Infisical, one result per account. (plan then `apply`) | `--all`, `--json` | j3w1 |
-| `omctl secrets tree` | Live ordinary-domain tree; use a Password Manager alias for its accounts. | `--json`, `--label <text>` | j3w1 |
+| `omctl secrets proposal` | Show a Default proposal, or wait for the owner's answer; never values. | `--wait <seconds>`, `--json` | owner |
+| `omctl secrets purge` | Any Password Manager writer may purge named removed items now. (plan then `apply`) | `--all`, `--digest <hex>` | owner |
+| `omctl secrets recover` | List ordinary recovery metadata, restore an ITEM, or purge named ITEMs. (plan then `apply`) | `--json`, `--expect-version <n>`, `--acknowledge-unknown`, `--label <text>` | owner |
+| `omctl secrets remove` | Remove one field of a Password Manager account. (plan then `apply`) | `--successor <entry>`, `--expect-version <n>`, `--acknowledge-unknown`, `--wait <seconds>`, `--json` | owner |
+| `omctl secrets removed` | Removed accounts and history entries that can still be restored. | `--json` | owner |
+| `omctl secrets restore` | Restore a removed account or history entry. (plan then `apply`) | — | owner |
+| `omctl secrets run` | Inject only the reviewed alias runtime allowlist and exec a command. (mutating verb) | `--` | owner |
+| `omctl secrets search` | Find Password Manager accounts by site, label, username, path or note text. | `--json` | owner |
+| `omctl secrets set` | Set an existing ordinary key or a Password Manager field from protected input. (plan then `apply`) | `--target <ref>`, `--label <text>`, `--stdin`, `--expect-version <n>`, `--acknowledge-unknown`, `--wait <seconds>`, `--json` | owner |
+| `omctl secrets show` | One Password Manager account: entries, Default, sync and last use; no values. | `--json` | owner |
+| `omctl secrets status` | Metadata-only vault configuration status; no authentication. | — | owner |
+| `omctl secrets sync` | Mark, unmark or sync named accounts to Infisical, one result per account. (plan then `apply`) | `--all`, `--json` | owner |
+| `omctl secrets tree` | Live ordinary-domain tree; use a Password Manager alias for its accounts. | `--json`, `--label <text>` | owner |
 
 **Common tasks**
 
@@ -318,35 +318,35 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
-| `omctl tasks acknowledge-request` | Acknowledge reading your exact owner-answer delivery. (mutating verb) | `--json` | j3w1 |
-| `omctl tasks add` | Create a task worktree and a new Git branch. (plan then `apply`) | `--branch <branch>`, `--branch-prefix <prefix>`, `--parent <selector>`, `--no-parent`, `--display-name <name>` | j3w1 |
-| `omctl tasks afk` | Read or toggle AFK mode; stays on until j3w1 ends it. (mutating verb) | `--words <text>`, `--card <id>`, `--revision <reference>`, `--window <id>`, `--json` | j3w1 |
-| `omctl tasks ask` | Record an ordinary owner question from this verified Orca agent. (mutating verb) | `--check`, `--option <text>`, `--recommend <N>`, `--kind <kind>`, `--option-types <types>`, `--afk-exclusions <flags>`, `--plain-summary <text>`, `--known-limit <text>`, `--second-cap`, `--no-split`, `--revision <reference>`, `--append-options <tap-update>`, `--expires-in <seconds>`, `--decision-option <label> <text>`, `--exact-first`, `--html`, `--instruction <text>`, `--command <where\|text>`, `--prompt <to\|text>`, `--readback`, `--new-question`, `--json`, `--help`, `--` | j3w1 |
-| `omctl tasks board build` | Write local diagnostic Workboard datasets; the live board at / refuses agents. | `--details`, `--json` | j3w1 |
+| `omctl tasks acknowledge-request` | Acknowledge reading your exact owner-answer delivery. (mutating verb) | `--json` | owner |
+| `omctl tasks add` | Create a task worktree and a new Git branch. (plan then `apply`) | `--branch <branch>`, `--branch-prefix <prefix>`, `--parent <selector>`, `--no-parent`, `--display-name <name>` | owner |
+| `omctl tasks afk` | Read or toggle AFK mode; stays on until j3w1 ends it. (mutating verb) | `--words <text>`, `--card <id>`, `--revision <reference>`, `--window <id>`, `--json` | owner |
+| `omctl tasks ask` | Record an ordinary owner question from this verified Orca agent. (mutating verb) | `--check`, `--option <text>`, `--recommend <N>`, `--kind <kind>`, `--option-types <types>`, `--afk-exclusions <flags>`, `--plain-summary <text>`, `--known-limit <text>`, `--second-cap`, `--no-split`, `--revision <reference>`, `--append-options <tap-update>`, `--expires-in <seconds>`, `--decision-option <label> <text>`, `--exact-first`, `--html`, `--instruction <text>`, `--command <where\|text>`, `--prompt <to\|text>`, `--readback`, `--new-question`, `--json`, `--help`, `--` | owner |
+| `omctl tasks board build` | Write local diagnostic Workboard datasets; the live board at / refuses agents. | `--details`, `--json` | owner |
 | `omctl tasks board step add` | Put one step with typed parts for j3w1 on the board (at most 40 open). (mutating verb) | `--id <id>`, `--title <text>`, `--why <text>`, `--instruction <text>`, `--command <where\|text>`, `--prompt <to\|text>`, `--expect <text>`, `--from <role>`, `--release <commit>`, `--json` | either |
 | `omctl tasks board step done` | Mark one of j3w1's board steps done. (mutating verb) | `--note <text>`, `--json` | either |
 | `omctl tasks board step drop` | Take one of j3w1's board steps off the board. (mutating verb) | `--note <text>`, `--json` | either |
-| `omctl tasks board step list` | List j3w1's board steps, open ones first. | `--json` | j3w1 |
-| `omctl tasks coordinators resume-all` | Resume every open coordinator that does not sleep in Orca. (mutating verb) | `--dry-run`, `--json` | j3w1 |
-| `omctl tasks list` | Task worktrees for a project. | — | j3w1 |
-| `omctl tasks needs-you` | Open questions, results owed, unknown deliveries and Workboard steps. | `--json` | j3w1 |
-| `omctl tasks operation capabilities` | List typed operations available to this verified native caller. | `--json` | j3w1 |
-| `omctl tasks operation request` | Request a typed operation as this verified native caller. (mutating verb) | `--json` | j3w1 |
-| `omctl tasks operation show` | Read the exact existing operation of this native caller. | `--json` | j3w1 |
-| `omctl tasks remove` | Remove a clean task worktree. Dirty ones are refused. (plan then `apply`) | — | j3w1 |
-| `omctl tasks reply` | Queue a Telegram reply to an owner follow-up sent to this Orca agent. (mutating verb) | `--html`, `--json` | j3w1 |
-| `omctl tasks resolve-request` | Retire a resolved question, or take over or retire an orphaned answer. (mutating verb) | `--takeover`, `--reason <text>`, `--json` | j3w1 |
-| `omctl tasks result` | Record a nonsecret result for 30s Telegram pickup, or check a draft locally. (mutating verb) | `--check`, `--reply-to <message-id>`, `--ack-message <message-id>`, `--dedupe-key <key>`, `--chat`, `--html`, `--interim`, `--follow-up-owed`, `--post-kind <kind>`, `--post-analyst <name>`, `--post-tldr <text>`, `--post-evidence <relpath>`, `--json`, `--help` | j3w1 |
-| `omctl tasks resume-stopped` | Preview stopped coordinators (--dry-run) or resume one (--objective ID). (mutating verb) | `--dry-run`, `--objective <id>` | j3w1 |
+| `omctl tasks board step list` | List j3w1's board steps, open ones first. | `--json` | owner |
+| `omctl tasks coordinators resume-all` | Resume every open coordinator that does not sleep in Orca. (mutating verb) | `--dry-run`, `--json` | owner |
+| `omctl tasks list` | Task worktrees for a project. | — | owner |
+| `omctl tasks needs-you` | Open questions, results owed, unknown deliveries and Workboard steps. | `--json` | owner |
+| `omctl tasks operation capabilities` | List typed operations available to this verified native caller. | `--json` | owner |
+| `omctl tasks operation request` | Request a typed operation as this verified native caller. (mutating verb) | `--json` | owner |
+| `omctl tasks operation show` | Read the exact existing operation of this native caller. | `--json` | owner |
+| `omctl tasks remove` | Remove a clean task worktree. Dirty ones are refused. (plan then `apply`) | — | owner |
+| `omctl tasks reply` | Queue a Telegram reply to an owner follow-up sent to this Orca agent. (mutating verb) | `--html`, `--json` | owner |
+| `omctl tasks resolve-request` | Retire a resolved question, or take over or retire an orphaned answer. (mutating verb) | `--takeover`, `--reason <text>`, `--json` | owner |
+| `omctl tasks result` | Record a nonsecret result for 30s Telegram pickup, or check a draft locally. (mutating verb) | `--check`, `--reply-to <message-id>`, `--ack-message <message-id>`, `--dedupe-key <key>`, `--chat`, `--html`, `--interim`, `--follow-up-owed`, `--post-kind <kind>`, `--post-analyst <name>`, `--post-tldr <text>`, `--post-evidence <relpath>`, `--json`, `--help` | owner |
+| `omctl tasks resume-stopped` | Preview stopped coordinators (--dry-run) or resume one (--objective ID). (mutating verb) | `--dry-run`, `--objective <id>` | owner |
 | `omctl tasks retire-request` | Retire a historical question or bulk OS notices from the owner SSH session. (mutating verb) | `--notices`, `--expect <json-or-digest>`, `--json` | sudo |
 | `omctl tasks roles director` | Start, inspect or recover the Director. (plan then `apply`) | `--json`, `--client-ref <ref>`, `--model <model>`, `--effort <level>`, `--handoff <file>` | sudo |
 | `omctl tasks roles lead` | Start, inspect or recover one repository lead. (plan then `apply`) | `--json`, `--client-ref <ref>`, `--model <model>`, `--effort <level>` | sudo |
 | `omctl tasks roles report` | Read-only seat recovery report for roles, coordinators and Lab Analysts. | `--json` | sudo |
 | `omctl tasks roles temporary` | View active seat-route exceptions and Pod temporary rules, or record one. (mutating verb) | `--json`, `--record`, `--role <role>`, `--seat <id>`, `--route <agent/model/effort>`, `--issue <owner/repo#N>`, `--reason <text>` | sudo |
-| `omctl tasks show-request` | Read an answered ordinary request as its verified sender or current role seat. | `--json` | j3w1 |
-| `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
-| `omctl tasks status` | The generated OS status status view, read from its cache. | `--json` | j3w1 |
-| `omctl tasks wake` | Mail this agent’s own Run once, at a time or when a CI run ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--json` | j3w1 |
+| `omctl tasks show-request` | Read an answered ordinary request as its verified sender or current role seat. | `--json` | owner |
+| `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | owner |
+| `omctl tasks status` | The generated OS status status view, read from its cache. | `--json` | owner |
+| `omctl tasks wake` | Mail this agent’s own Run once, at a time or when a CI run ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--json` | owner |
 
 **Common tasks**
 
@@ -4305,8 +4305,8 @@ _Derived from `kit/lib/om_coordinator_launch.py` for internal callers._
 
 | Helper | Purpose | Usage | Runs as |
 |---|---|---|---|
-| `om-coordinator-launch designer` | Start a retained Designer seat in a verified Analyst folder workspace using a configured Pod `implement` profile (default `ui-design`). Pod must resolve an allowed default Designer route (`codex/gpt-6.3-astra/high`, direct Claude, or `antigravity/claude-*`) unless the caller supplies `--route` with `--reason`. | `/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer --title TITLE (--spec TEXT \| --spec-file PATH) [--profile NAME] [--route AGENT/MODEL/EFFORT --reason TEXT] [--name NAME] [--objective ID] [--startup-shell HANDLE]` | j3w1 |
-| `om-coordinator-launch resume` | Resume an idle, restored, or refused coordinator on the same Pod objective and Run, or (for the verified live repository lead) switch an idle coordinator to a Pod-enabled `--route` with `--owner-card oq-...` or `--words` evidence for out-of-chain routes; `--whole-seat` moves a job-seat holder with every objective on its Run. | `/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch resume --worktree WT [--objective ID] [--route AGENT/MODEL/EFFORT [--whole-seat] (--owner-card oq-... \| --words TEXT)] [--refused-reason TEXT] [--refused-agent AGENT] [--wait-ms MS] [--no-prompt]` | j3w1 |
+| `om-coordinator-launch designer` | Start a retained Designer seat in a verified Analyst folder workspace using a configured Pod `implement` profile (default `ui-design`). Pod must resolve an allowed default Designer route (`codex/gpt-6.3-astra/high`, direct Claude, or `antigravity/claude-*`) unless the caller supplies `--route` with `--reason`. | `/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch designer --title TITLE (--spec TEXT \| --spec-file PATH) [--profile NAME] [--route AGENT/MODEL/EFFORT --reason TEXT] [--name NAME] [--objective ID] [--startup-shell HANDLE]` | owner |
+| `om-coordinator-launch resume` | Resume an idle, restored, or refused coordinator on the same Pod objective and Run, or (for the verified live repository lead) switch an idle coordinator to a Pod-enabled `--route` with `--owner-card oq-...` or `--words` evidence for out-of-chain routes; `--whole-seat` moves a job-seat holder with every objective on its Run. | `/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch resume --worktree WT [--objective ID] [--route AGENT/MODEL/EFFORT [--whole-seat] (--owner-card oq-... \| --words TEXT)] [--refused-reason TEXT] [--refused-agent AGENT] [--wait-ms MS] [--no-prompt]` | owner |
 
 
 <!-- END GENERATED COMMAND REFERENCE -->

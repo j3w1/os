@@ -1594,6 +1594,12 @@ On the profile's own disk it protects against deletion and a bad update, not a l
 
 ### Restore: re-encrypt on your workstation, import here
 
+Set your GitHub account once in advance on each Windows workstation so the export script only accepts repositories under your account (and only `github.com` URLs for that repository):
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\om" | Out-Null; [IO.File]::WriteAllText("$env:USERPROFILE\.config\om\settings.toml", 'github_user = "YOUR_GITHUB_USER"')
+```
+
 The recovery identity never comes to this machine. In this example, supply your configured repository
 and replace `YOUR_MACHINE_NAME` with the development host name:
 

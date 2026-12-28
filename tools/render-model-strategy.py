@@ -7,7 +7,6 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit/lib'))
-import om_roles_thin as roles
 
 SOURCE = ROOT / 'kit/templates/pod-profiles.json'
 DOCUMENT = ROOT / 'docs/agents/MODEL-STRATEGY.md'
@@ -19,7 +18,6 @@ END = '<!-- END GENERATED MODEL ROUTES -->'
 SCOUT_BEGIN = '<!-- BEGIN GENERATED SCOUT RECIPES -->'
 SCOUT_END = '<!-- END GENERATED SCOUT RECIPES -->'
 
-OPUS_LEADS = ', '.join(sorted(roles.OPUS_LEAD_REPOS))
 PROFILE_GUIDANCE = """`kit/templates/pod-profiles.json` is the committed source of worker routes. The toolchain drift report in
 `omctl host update status` compares the installed profile seed with `pod config --json` (#590 item 18).
 OS reports differences without applying the seed to live Pod. To change a route, edit the JSON,
@@ -37,7 +35,7 @@ Claude-family routes stay last by their position in the chain: because `review_a
 `--words`. `review_independence` may remain as a recorded tag only.
 After a settled provider refusal, Pod follows the existing `on-refusal` routing during the pending hop.
 A manual `Pin` or explicit `--route` selecting Claude-family review still requires `--words` covering
-the specific work j3w1 named. Chain-order review routing takes effect with the companion Pod release for
+the specific work the owner named. Chain-order review routing takes effect with the companion Pod release for
 `j3w1/pod#452`; on Pod `0.23.61` and earlier, Pod's review resolver still prefers a different family first."""
 
 SCOUT_RECIPES = """1. **Tier 0 (Zero-token CLI):** `git`, `gh`, `pod status --all --json`, `orca worktree ps` (never GitHub MCP).
@@ -61,6 +59,7 @@ def route_markdown(route):
 
 
 def render(data):
+    import om_roles_thin as roles
     from om_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
 
     lines = [BEGIN, '', '_Generated from committed role defaults and Pod profile seed; do not edit this block._',
@@ -101,8 +100,10 @@ def render(data):
 
 
 def render_card(data):
+    import om_roles_thin as roles
     from om_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
     from om_orca_names import DEFAULT_ROUTES, route_label, short_effort, short_model
+    opus_leads = ', '.join(sorted(roles.OPUS_LEAD_REPOS))
 
     def standing(route):
         return route_label(route['model'], route['effort'])
@@ -115,7 +116,7 @@ def render_card(data):
 
     seats = [
         ('Director', standing(roles.ROUTES['director']), 'director'),
-        ('Leads', standing(roles.ROUTES['lead']) + f' ({OPUS_LEADS}) / '
+        ('Leads', standing(roles.ROUTES['lead']) + f' ({opus_leads}) / '
          + standing(roles.SMALL_REPO_LEAD_ROUTE), 'lead'),
         ('Coordinator', 'Standard ' + '>'.join(short_model(route['model']) for route in roles.COORDINATOR_DEFAULT_ROUTES)
          + f" {short_effort(roles.COORDINATOR_DEFAULT_ROUTES[0]['effort'])} / Complex "
@@ -186,8 +187,10 @@ def updated(text, block):
 
 
 def updated_roles(text, data):
+    import om_roles_thin as roles
     from om_hermes_paths import FALLBACK_ROUTES, SETTINGS_DEFAULT
     from om_orca_names import DEFAULT_ROUTES, route_label
+    opus_leads = ', '.join(sorted(roles.OPUS_LEAD_REPOS))
 
     def role_label(route):
         return route_label(route['model'], route['effort'])
@@ -209,7 +212,7 @@ def updated_roles(text, data):
     cells = {
         'OM Hermes': f"Hermes {hermes_roles}" + (' (when signed in)' if FALLBACK_ROUTES else ''),
         'Director': f"`{role_label(roles.ROUTES['director'])}`",
-        'Repository lead': f"`{role_label(roles.ROUTES['lead'])}` ({OPUS_LEADS}), "
+        'Repository lead': f"`{role_label(roles.ROUTES['lead'])}` ({opus_leads}), "
                            f'`{role_label(roles.SMALL_REPO_LEAD_ROUTE)}` (other repositories)',
         'Coordinator': '; '.join(
             f'{tier.title()} ' + ' → '.join(f'`{role_label(route)}`' for route in routes)
@@ -258,4 +261,6 @@ def main():
 
 
 if __name__ == '__main__':
+    import om_settings
+    om_settings.pin_public_defaults()
     raise SystemExit(main())

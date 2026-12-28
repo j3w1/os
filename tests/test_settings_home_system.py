@@ -40,6 +40,7 @@ class SystemRollbackHomeTests(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 om_system._rollback_authorized_keys()
         self.assertIn('Configured home /srv/alex is not under /home', str(ctx.exception))
+        self.assertIn('/root/home-before-data-disk stays because the finalizer only retires backups from a /home data-disk move.', str(ctx.exception))
 
     def test_rollback_authorized_keys_refuses_missing_home_in_settings(self):
         for bad_snap in (

@@ -6,19 +6,19 @@ worktrees and agents. What these boundaries protect against is in [SECURITY.md](
 ## Where things live
 
 ```text
-/home/j3w1/dev/REPO                              the one checkout of each registered repository
-/home/j3w1/worktrees/REPO/TASK                   task worktrees; branch om/TASK by default
-/home/j3w1/evidence/REPO/TASK                    what agents recorded about a task; agent-writable
-/home/j3w1/archive/REPO/                         inactive material and session exports; agent-writable
-/home/j3w1/.cache/om/tasks/REPO/TASK      disposable scratch for one task
-/home/j3w1/reference/                            read-only reference material
-/home/j3w1/.local/state/om/               the kit's own state; never task output
+<home>/dev/REPO                           the one checkout of each registered repository
+<home>/worktrees/REPO/TASK                task worktrees; branch om/TASK by default
+<home>/evidence/REPO/TASK                 what agents recorded about a task; agent-writable
+<home>/archive/REPO/                      inactive material and session exports; agent-writable
+<home>/.cache/om/tasks/REPO/TASK          disposable scratch for one task
+<home>/reference/                         read-only reference material
+<home>/.local/state/om/                   the kit's own state; never task output
 /etc/om/config.json                       the repository registry (root-owned)
 /etc/om/AGENTS.md                         the machine rules every agent reads (root-owned)
 ```
 
 - `~/dev` and `~/worktrees` belong to root, so no agent can invent a top-level project; each
-  repository's folders inside them belong to `j3w1`.
+  repository's folders inside them belong to the configured owner user.
 - Never create a second checkout root (`~/Dev`, `~/repos`, `~/.om-systems`), and never move a
   project or worktree to make a check pass.
 - `~/evidence` and `~/archive` are writable by every agent. Evidence is what an agent said, not
@@ -30,7 +30,7 @@ worktrees and agents. What these boundaries protect against is in [SECURITY.md](
 `/etc/om/AGENTS.md` is generated from `kit/templates/AGENTS.md`. A repository's own
 `AGENTS.md` still decides how that project works; machine rules never override it.
 
-Who may delete from `~/evidence` and `~/archive`, and what j3w1 keeps, is in
+Who may delete from `~/evidence` and `~/archive`, and what the owner keeps, is in
 [Owner defaults](../agents/ROLES.md#owner-defaults), item 2.
 
 ## Working modes
@@ -39,12 +39,12 @@ Check with `omctl host context` (or `omctl agents status`) rather than guessing 
 
 | | Owner shell | Orca terminal or agent | `omctl agents run apply` | OS `owner.exec` |
 |---|---|---|---|---|
-| How you get there | SSH from your workstation as `j3w1` | Started inside Orca | From an owner shell or trusted Orca | Through OS on the owner's instruction |
+| How you get there | SSH from your workstation as the configured owner user | Started inside Orca | From an owner shell or trusted Orca | Through OS on the owner's instruction |
 | `sudo` | Yes | **Yes, the owner's full `sudo`** | No | **Yes, the owner's full `sudo`** |
 | Can write | Anything the owner can | Anything the owner can | **One** project and the approved tool folders | Anything the owner can |
 | SSH private keys | Readable | Readable | Hidden | Readable |
 | Machine rule files | Writable with `sudo` | Writable with `sudo` | Read-only | Writable with `sudo` |
-| Runs as | Your login | `orca-serve.service` as `j3w1` | `om-agent-HEX.service` | `om-admin-HEX.service` |
+| Runs as | Your login | `orca-serve.service` as the configured owner user | `om-agent-HEX.service` | `om-admin-HEX.service` |
 | Record | Shell history | Service journal | Service journal | Administrator operation and journal |
 
 - **Orca is trusted-owner execution.** Coordinators, workers and reviewers launched in Orca have the
@@ -83,7 +83,7 @@ omctl projects create demo-radio --public --empty apply
    `sudo`.
 3. A completed `create` or `clone` adds the checkout to Orca itself, with the same code as
    `omctl host orca repos apply`. When Orca is stopped or the call fails, the project is still
-   registered and one line says that `omctl host orca repos apply` is owed; run it as j3w1 with Orca
+   registered and one line says that `omctl host orca repos apply` is owed; run it as the configured owner user with Orca
    running. `clone --all` (a fresh machine) adds nothing; run `host orca repos apply` after it.
    Registration needs no restart. A lead or Director start refuses before creating anything while Orca
    does not list the project's checkout, naming the same command.
@@ -104,7 +104,7 @@ The console's **Projects → New project** does the same.
 
 ```bash
 omctl projects clone demo-radio            # plan
-omctl projects clone demo-radio apply      # register if new, then clone j3w1/demo-radio
+omctl projects clone demo-radio apply      # register if new, then clone alex/demo-radio
 omctl projects clone --all apply         # every registered project whose folder is empty
 ```
 
@@ -113,7 +113,7 @@ with content. The console offers it as **Clone existing**.
 
 ## Advanced registration
 
-Names are exact local slugs such as `demo-intake`, never `j3w1/demo-intake`. Each command prints a
+Names are exact local slugs such as `demo-intake`, never `alex/demo-intake`. Each command prints a
 plan; end it with `apply` to act.
 
 ```bash
@@ -137,12 +137,12 @@ sudo omctl projects rename wrong-name correct-name apply     # rename an empty r
   succeeds and several matches refuse. With both project folders absent or empty and no listed
   Orca terminal or worktree for the project, it can remove saved Orca workspace details.
   If Orca is stopped, unreadable or the deletion fails, the registration is still removed and the
-  command prints the remaining Orca cleanup for j3w1.
+  command prints the remaining Orca cleanup for the owner.
 
 If Orca cleanup is still owed, recheck before retrying. A deletion that timed out may have
 removed the setup.
 
-1. As j3w1, run `orca project setups --host local --environment local --json`. Use a complete
+1. As the configured owner user, run `orca project setups --host local --environment local --json`. Use a complete
    listing and look for the exact local checkout path `~/dev/PROJECT`. If there is no match,
    setup cleanup is complete. If there is exactly one match, use its current setup ID.
    Stop if the listing is incomplete or several setups match.
@@ -188,7 +188,7 @@ omctl tasks add example.com task-slug main --branch feature/topic apply
 omctl tasks remove example.com task-slug apply
 ```
 
-- The worktree is always `/home/j3w1/worktrees/PROJECT/TASK`; `TASK` is a flat folder name.
+- The worktree is always `<home>/worktrees/PROJECT/TASK`; `TASK` is a flat folder name.
 - The default branch is `om/TASK`. `--branch-prefix PREFIX` makes it `PREFIX/TASK`; `--branch` names it
   outright. The two are exclusive, and Git refuses bad names and shorthand such as `@{-1}`.
   Automatic starts use the short issue title without the number under `om/`. Empty titles use `om/task`.

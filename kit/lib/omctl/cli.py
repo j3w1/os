@@ -343,8 +343,11 @@ def help_data(path, spec, role, *, example_domain=None, public_defaults=False):
     rt = lambda text: registry.render_help_text(text, example_domain=example_domain, public_defaults=public_defaults)
     base = {'schema_version': 1, 'host_role': role}
     if not path:
-        base.update(kind='catalog', commands=[dict(_descriptor(s, role), summary=rt(s.summary)) for s in registry.REGISTRY
-                                               if len(s.path) == 1], groups={})
+        base.update(kind='catalog',
+                    commands=[dict(_descriptor(s, role),
+                                   summary=s.rendered('summary', example_domain=example_domain, public_defaults=public_defaults))
+                              for s in registry.REGISTRY if len(s.path) == 1],
+                    groups={})
         if role == registry.DEV:
             base['global_options'] = [{'name': registry.FOR_REQUEST_USAGE, 'description': rt(registry.FOR_REQUEST_HELP)}]
         for group in _all_children(()):
@@ -354,14 +357,17 @@ def help_data(path, spec, role, *, example_domain=None, public_defaults=False):
                 'summary': rt(_group_summary(group)),
                 'workflows': registry.workflows_for(group, role, example_domain=example_domain,
                                                     public_defaults=public_defaults),
-                'commands': [dict(_descriptor(s, role), summary=rt(s.summary)) for s in registry.REGISTRY
-                             if s.path[0] == group]}
+                'commands': [dict(_descriptor(s, role),
+                                  summary=s.rendered('summary', example_domain=example_domain, public_defaults=public_defaults))
+                             for s in registry.REGISTRY if s.path[0] == group]}
         return base
     if spec is None:
         base.update(kind='group', path=list(path), summary=rt(_group_summary(path[0])),
                     workflows=registry.workflows_for(path[0], role, example_domain=example_domain,
                                                      public_defaults=public_defaults),
-                    commands=[dict(_descriptor(s, role), summary=rt(s.summary)) for s in registry.REGISTRY
+                    commands=[dict(_descriptor(s, role),
+                                   summary=s.rendered('summary', example_domain=example_domain, public_defaults=public_defaults))
+                              for s in registry.REGISTRY
                               if len(s.path) == len(path) + 1 and s.path[:len(path)] == path])
         return base
     args = [{'name': a.label, 'description': rt(a.help), 'required': a.required,
@@ -417,7 +423,7 @@ def help_data(path, spec, role, *, example_domain=None, public_defaults=False):
             cases = (({'ACTION': 'status or omitted'}, []), ({'ACTION': 'on'}, ['on']),
                      ({'ACTION': 'off'}, ['off']), ({'ACTION': 'select'}, ['select']))
         for when, tokens in cases:
-            op = registry.operation(spec, tokens)
+            op = registry.operation(spec, tokens, example_domain=example_domain, public_defaults=public_defaults)
             options = op['options']
             if when.get('--check-only') == 'omitted':
                 options = [o for o in options if o.split()[0] != '--check-only']

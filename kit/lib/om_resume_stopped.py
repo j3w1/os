@@ -575,12 +575,18 @@ def _read_pod_role_hold(env: ResumeStoppedEnv) -> str | None:
 _READ_POD_HOLD = object()
 
 
+def _linux_user() -> str:
+    import om_settings
+
+    return str(om_settings.core_snapshot()['linux_user']).strip()
+
+
 def classify_objectives(*, env: ResumeStoppedEnv | None = None, repair_issue=None,
                         observed_hold=_READ_POD_HOLD, pod_snapshot=None, require_open_issue=False) -> dict[str, Any]:
     """Classify every open `os` Pod objective for restartability (strictly read-only)."""
     env = env or ResumeStoppedEnv()
     if env.effective_uid() == 0:
-        raise ResumeStoppedRefused('root_forbidden', 'omctl tasks resume-stopped runs as j3w1, never as root.')
+        raise ResumeStoppedRefused('root_forbidden', f'omctl tasks resume-stopped runs as {_linux_user()}, never as root.')
     repo_rows, refusals = _read_pod_snapshot(env) if pod_snapshot is None else pod_snapshot
     pod_hold = _read_pod_role_hold(env) if observed_hold is _READ_POD_HOLD else observed_hold
     restartable, actionable, stale, excluded = [], [], [], []
@@ -748,7 +754,7 @@ def run_resume_objective(objective_id: str, *, env: ResumeStoppedEnv | None = No
     env = env or ResumeStoppedEnv()
     try:
         if env.effective_uid() == 0:
-            raise ResumeStoppedRefused('root_forbidden', 'omctl tasks resume-stopped runs as j3w1, never as root.')
+            raise ResumeStoppedRefused('root_forbidden', f'omctl tasks resume-stopped runs as {_linux_user()}, never as root.')
         try:
             lead_run = sr._verify_dev_os_lead(env)  # type: ignore[arg-type]
         except sr.StartReadyRefused as exc:
@@ -1616,7 +1622,7 @@ def _prepare_watch_restart_once(
         )
     try:
         if env.effective_uid() == 0 or sr_env.effective_uid() == 0:
-            raise ResumeStoppedRefused('root_forbidden', 'Watch restart runs as j3w1, never as root.')
+            raise ResumeStoppedRefused('root_forbidden', f'Watch restart runs as {_linux_user()}, never as root.')
         if env.effective_uid() != env.expected_owner_uid():
             raise ResumeStoppedRefused('owner_required', 'Watch must restart coordinators as the repository owner.')
         if not isinstance(lead_run, str) or not pod_reads.RUN.fullmatch(lead_run):
@@ -2303,7 +2309,7 @@ def run_resume_all(*, dry_run: bool = False, env: ResumeStoppedEnv | None = None
     env = env or ResumeStoppedEnv()
     try:
         if env.effective_uid() == 0:
-            raise ResumeStoppedRefused('root_forbidden', 'omctl tasks coordinators resume-all runs as j3w1, never as root.')
+            raise ResumeStoppedRefused('root_forbidden', f'omctl tasks coordinators resume-all runs as {_linux_user()}, never as root.')
         lead_run: str | None = None
         if not dry_run:
             try:
