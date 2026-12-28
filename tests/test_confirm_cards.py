@@ -4347,8 +4347,8 @@ class DrainCardTests(CardCase):
         import om_telegram_relay as telegram
 
         cases = [
-            (23, '23-rows', [f'Claude in worktree-tab-{i:03d} (issue-{1150 + i} complete-list drain row with long path {adm.c.HOME}/worktrees/os/t{i:03d})' for i in range(1, 24)]),
-            (85, '85-rows', [f'Claude in worktree-tab-{i:03d} (issue-{2000 + i} drain row {adm.c.HOME}/worktrees/os/task-{i:03d})' for i in range(1, 86)]),
+            (23, '23-rows', [f'Claude in worktree-tab-{i:03d} (issue-{1150 + i} complete-list drain row with long path /srv/worktrees/os/t{i:03d})' for i in range(1, 24)]),
+            (85, '85-rows', [f'Claude in worktree-tab-{i:03d} (issue-{2000 + i} drain row /srv/worktrees/os/task-{i:03d})' for i in range(1, 86)]),
         ]
         for count, tag, names in cases:
             with self.subTest(count=count):

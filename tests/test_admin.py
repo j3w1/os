@@ -3786,7 +3786,8 @@ class CredentialTests(AdminCase):
     def test_placements_are_read_without_following_links_and_only_when_private(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            home = root / adm.c.HOME.relative_to('/') / '.config/gh'
+            owner_home = pathlib.Path('/home') / adm.c.OWNER
+            home = root / 'home' / adm.c.OWNER / '.config/gh'
             home.mkdir(parents=True)
             target = home / 'hosts.yml'
             target.write_bytes(HOSTS)
@@ -3800,21 +3801,21 @@ class CredentialTests(AdminCase):
                 return real_open(path, flags, *a, dir_fd=dir_fd, **k)
             uid = os.getuid()
             with patch('os.open', side_effect=rooted):
-                self.assertEqual(cred.open_owned(adm.c.HOME / '.config/gh/hosts.yml', uid), HOSTS)
+                self.assertEqual(cred.open_owned(owner_home / '.config/gh/hosts.yml', uid), HOSTS)
                 os.chmod(target, 0o640)
                 with self.assertRaises(cred.Refused):
-                    cred.open_owned(adm.c.HOME / '.config/gh/hosts.yml', uid)
+                    cred.open_owned(owner_home / '.config/gh/hosts.yml', uid)
                 os.chmod(target, 0o600)
                 with self.assertRaises(cred.Refused):
-                    cred.open_owned(adm.c.HOME / '.config/gh/hosts.yml', uid + 1)
+                    cred.open_owned(owner_home / '.config/gh/hosts.yml', uid + 1)
                 (home / 'link.yml').symlink_to(target)
                 with self.assertRaises(OSError):
-                    cred.open_owned(adm.c.HOME / '.config/gh/link.yml', uid)
+                    cred.open_owned(owner_home / '.config/gh/link.yml', uid)
                 os.rename(home, home.with_name('real'))
                 home.symlink_to(home.with_name('real'))
                 with self.assertRaises(OSError):
-                    cred.open_owned(adm.c.HOME / '.config/gh/hosts.yml', uid)
-            for outside in ('/etc/passwd', ('/home/other/x' if adm.c.OWNER != 'other' else '/home/another/x'), f'{adm.c.HOME}/../../etc/shadow'):
+                    cred.open_owned(owner_home / '.config/gh/hosts.yml', uid)
+            for outside in ('/etc/passwd', ('/home/other/x' if adm.c.OWNER != 'other' else '/home/another/x'), f'{owner_home}/../../etc/shadow'):
                 with self.assertRaises(cred.Refused):
                     cred.open_owned(pathlib.Path(outside), uid)
 

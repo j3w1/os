@@ -34,14 +34,15 @@ OTHER_KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20'
 CLIENT_KEY = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(2, 34))).decode()
 ADDRESS = '198.51.100.50'
 OWNER = {'login': c.OWNER, 'github_id': 4242}
+GATEWAY_USER = 'gateway_client' if c.OWNER != 'gateway_client' else 'gateway_edge'
 FAKE_GH = 'gho_' + 'S' * 36
 ITEMS = ('owner', 'edge', 'github-native', 'gateway-key')
-CONFIG = """Host laptop-1
+CONFIG = f"""Host laptop-1
     HostName 192.0.2.58
 
 Host dev gateway
     HostName=198.51.100.50
-    User gateway_client
+    User {GATEWAY_USER}
     IdentityFile ~/.ssh/id_ed25519_example_gateway
     HostName 10.0.0.9
 
@@ -56,7 +57,7 @@ def fingerprint(key):
 
 class ParsingTests(unittest.TestCase):
     def test_the_gateway_block_first_value_wins_and_match_ends_it(self):
-        self.assertEqual(setup.ssh_host(CONFIG), {'hostname': ADDRESS, 'user': 'gateway_client',
+        self.assertEqual(setup.ssh_host(CONFIG), {'hostname': ADDRESS, 'user': GATEWAY_USER,
                                                   'identityfile': '~/.ssh/id_ed25519_example_gateway'})
         with self.assertRaises(setup.Skip) as e:
             setup.ssh_host('Host laptop-1\n    HostName 192.0.2.58\n')
@@ -247,7 +248,7 @@ class PlanApplyTests(Home):
         self.assertIn('Then the bring-up', self.output())
         self.assertEqual(setup.run(True, self.registered, by='owner-ssh session 7'), 0)
         self.assertEqual(json.loads(self.policy.read_text()), {
-            'schema_version': 1, 'owner': OWNER, 'edge': {'address': ADDRESS, 'host_key': KEY, 'user': 'gateway_client'}})
+            'schema_version': 1, 'owner': OWNER, 'edge': {'address': ADDRESS, 'host_key': KEY, 'user': GATEWAY_USER}})
         self.assertEqual(oct(self.policy.stat().st_mode & 0o777), '0o644')
         (data,) = self.written
         self.assertEqual(data['bootstrap'], {'clientId': 'synthetic', 'clientSecret': 'synthetic'})
@@ -424,8 +425,8 @@ class PlanApplyTests(Home):
         self.assertEqual(len(self.brought_up), 1)
 
     def test_gateway_requires_a_dedicated_account_and_an_identity_in_the_ssh_directory(self):
-        for config in (CONFIG.replace('User gateway_client', 'User root'),
-                       CONFIG.replace('User gateway_client', 'User ' + c.OWNER),
+        for config in (CONFIG.replace(f'User {GATEWAY_USER}', 'User root'),
+                       CONFIG.replace(f'User {GATEWAY_USER}', 'User ' + c.OWNER),
                        CONFIG.replace('~/.ssh/', '~/')):
             with self.subTest(config=config):
                 setup.SSH_CONFIG.write_text(config)
