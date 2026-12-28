@@ -1037,6 +1037,8 @@ def install(proof):
     require(protected.verify_manifest_tree(source)[1] == proof['manifest_digest'], 'Staged copy changed.')
     om_kit._save(parent, dict(proof, path=str(source), origin='manual'))
     log_path = BASE / f'install-{time.time_ns()}.log'
+    import om_release
+    require(om_release._in_layout_move(), 'Installer did not recognize active layout move.')
     run_logged(log_path, '/usr/bin/python3', '-IB', source / 'kit/bin/omctl', 'host', 'update', 'apply', '--no-pull', '--yes')
     run_logged(log_path, BIN, 'host', 'update', 'integrity')
     require(om_kit.installed_release().get('source_commit') == proof['commit'], 'Wrong installed release.')
@@ -1086,7 +1088,7 @@ def reconcile_hermes():
 
 
 def forward(state, proof):
-    if 'access' not in state['done']:
+    if 'access' not in state['done'] and state.get('home'):
         fmt_errs = check_stored_formats(state['home'])
         require(not fmt_errs, 'Stored format precheck failed:\n' + '\n'.join(fmt_errs))
         set_errs = check_settings_paths(state['home'])
@@ -1133,9 +1135,6 @@ def forward(state, proof):
     if 'download_mount' in state:
         once(state, 'mount', lambda: control('start', [u for u in dict(state['units']).values() if u.endswith('.mount')]))
         require(os.path.ismount(state['download_mount'][1]), 'New Downloads mount missing.')
-    if 'install' not in state['done']:
-        import om_release
-        require(om_release._in_layout_move(), 'Installer did not recognize active layout move.')
     once(state, 'install', lambda: install(proof))
     if exists(Path('/etc/hermes/config.yaml')) and account('user', 'om-hermes') is not None:
         once(state, 'hermes-config', reconcile_hermes)
