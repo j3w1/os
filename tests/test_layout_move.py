@@ -3550,6 +3550,101 @@ class MoveTests(unittest.TestCase):
         self.assertIn(('start', ['ce-hermes.service']), calls)
         self.assertNotIn('stop', state['done'])
 
+    def test_settings_allow_file_unreadable_settings_and_partial_backup_restart(self):
+        import io
+        import os
+        m = self.move
+        sub = self.root / 'settings_local_allow'
+        home = sub / 'home/demo'
+        etc = sub / 'etc'
+        base = sub / 'os-move'
+        etc.mkdir(parents=True)
+        base.mkdir(parents=True)
+        custom = home / '.config/local-host-app/custom.json'
+        custom.parent.mkdir(parents=True)
+        secret_tok = 'LOCAL_ALLOW_SECRET_NEVER_PRINT'
+        custom.write_text(f'{{"secret": "{secret_tok}", "helper": "/usr/local/lib/ce-dev/bin/ce-pod-verifier"}}\n')
+        # 1a) Missing settings-allow.txt -> custom file is refused.
+        errs = m.check_settings_paths(str(home), etc=etc, base=base)
+        self.assertTrue(any('local-host-app/custom.json' in e for e in errs), errs)
+        # 1b) Present root:root 0600 settings-allow.txt -> custom file allowed and printed when used (no secret).
+        allow_file = base / 'settings-allow.txt'
+        allow_file.write_text('# host-local exception\n.config/local-host-app/custom.json\n')
+        allow_file.chmod(0o600)
+        real_lstat = pathlib.Path.lstat
+        def fake_root_lstat(p, *, mode=0o100600, uid=0, gid=0):
+            if p == allow_file:
+                st = real_lstat(p)
+                return os.stat_result((mode, st.st_ino, st.st_dev, 1, uid, gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+            return real_lstat(p)
+        buf = io.StringIO()
+        with patch.object(pathlib.Path, 'lstat', side_effect=fake_root_lstat, autospec=True), \
+                patch('sys.stdout', buf):
+            errs = m.check_settings_paths(str(home), etc=etc, base=base)
+        self.assertEqual(errs, [])
+        self.assertIn('.config/local-host-app/custom.json', buf.getvalue())
+        self.assertNotIn(secret_tok, buf.getvalue())
+        # 1c) Wrong mode (0644) or wrong owner (uid=1000) -> refused.
+        for label, kw in (('bad_mode', dict(mode=0o100644)), ('bad_uid', dict(uid=1000))):
+            with self.subTest(case=label):
+                with patch.object(pathlib.Path, 'lstat', side_effect=lambda p, _kw=kw: fake_root_lstat(p, **_kw), autospec=True):
+                    errs = m.check_settings_paths(str(home), etc=etc, base=base)
+                self.assertTrue(any('settings-allow.txt' in e for e in errs), errs)
+        # 1d) Absolute path or traversal in settings-allow.txt -> refused.
+        allow_file.write_text('../outside.conf\n')
+        with patch.object(pathlib.Path, 'lstat', side_effect=fake_root_lstat, autospec=True):
+            errs = m.check_settings_paths(str(home), etc=etc, base=base)
+        self.assertTrue(any('settings-allow.txt' in e for e in errs), errs)
+        allow_file.unlink()
+        # 2) Unreadable settings file (PermissionError) refuses naming the file; FileNotFoundError passes over.
+        custom.unlink()
+        unreadable = home / '.config/blocked-app/config.toml'
+        unreadable.parent.mkdir(parents=True)
+        unreadable.write_text('placeholder = 1\n')
+        real_read_bytes = pathlib.Path.read_bytes
+        def fake_perm_error(p):
+            if p == unreadable:
+                raise PermissionError(13, 'Permission denied', str(p))
+            return real_read_bytes(p)
+        with patch.object(pathlib.Path, 'read_bytes', side_effect=fake_perm_error, autospec=True):
+            errs = m.check_settings_paths(str(home), etc=etc, base=base)
+        self.assertTrue(any('blocked-app/config.toml' in e for e in errs), errs)
+        def fake_vanished(p):
+            if p == unreadable:
+                raise FileNotFoundError(2, 'No such file', str(p))
+            return real_read_bytes(p)
+        with patch.object(pathlib.Path, 'read_bytes', side_effect=fake_vanished, autospec=True):
+            errs = m.check_settings_paths(str(home), etc=etc, base=base)
+        self.assertEqual(errs, [])
+        # 3) forward() backup failure where one active service fails to restart:
+        # keeps original error, prints failed service to stderr, and leaves 'stop' in state['done'].
+        started_attempts = []
+        def partial_control(action, units):
+            if action == 'start':
+                for u in units:
+                    started_attempts.append(u)
+                    if u == 'ce-hermes.service':
+                        raise RuntimeError('unit start failed')
+        state = dict(
+            commit='a' * 40, home=str(home), owner='demo',
+            done=['access', 'login'], attempted=['access', 'login'],
+            original_login=[os.getpid(), (pathlib.Path('/proc') / str(os.getpid()) / 'stat').read_text().rsplit(')', 1)[1].split()[19]],
+            enabled=['ce-hermes.service', 'ce-monitor.service'],
+            active=['ce-hermes.service', 'ce-monitor.service'],
+            moves=[], accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+        )
+        err_buf = io.StringIO()
+        with patch.object(m, 'quiesce'), \
+                patch.object(m, 'backup', side_effect=ValueError('Hermes backup read-back mismatch')), \
+                patch.object(m, 'control', side_effect=partial_control), \
+                patch.object(m, 'save'), \
+                patch('sys.stderr', err_buf):
+            with self.assertRaisesRegex(ValueError, r'read-back mismatch'):
+                m.forward(state, {'commit': 'a' * 40})
+        self.assertIn('ce-hermes.service', err_buf.getvalue())
+        self.assertIn('ce-monitor.service', started_attempts)
+        self.assertIn('stop', state['done'])
+
 
 if __name__ == '__main__':
     unittest.main()
