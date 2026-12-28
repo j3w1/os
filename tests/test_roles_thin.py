@@ -9176,6 +9176,126 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                               effect_check=effect_check)
                 self.assertEqual((result['code'], names(native)), ('already_running', []), result)
 
+    def test_bring_back_waits_for_agent_identity_within_budget_and_fails_if_unproved_or_changed(self):
+        """#109 point 1: wait up to 15s for Orca to name agentIdentity on the freshly created pane; fail if never proved or changed."""
+        import shlex
+
+        def run_case(on_list):
+            self.setUp()
+            self.record = self.records.change('director', None, lambda row: row.update(
+                state='retired', boot_id='bbbbbbbb-1111-4111-8111-111111111111', orca_runtime='previous-runtime'))
+            native, argv = RunWriterNative(self.record), []
+            created = [False]
+            list_after_create = [0]
+            now = [100.0]
+            sleeps = []
+
+            def fake_sleep(dt):
+                sleeps.append(dt)
+                now[0] += dt
+
+            def create(words):
+                command = shlex.split(words[words.index('--command') + 1])
+                argv.extend(command[command.index(str(self.claude)):])
+                native.new['agentIdentity'] = None
+                native.panes[native.new['handle']] = native.new
+                created[0] = True
+                return native.reply(terminal=native.new)
+
+            def term_list(words):
+                if created[0]:
+                    list_after_create[0] += 1
+                    on_list(native, list_after_create[0])
+                terminals = list(native.panes.values())
+                layouts = [{'worktreePath': row['worktreePath'],
+                            'root': {'type': 'group', 'tabs': [{'tabId': row['tabId']}]}}
+                           for row in terminals]
+                return native.reply(terminals=terminals, totalCount=len(terminals),
+                                    truncated=False, hostScope={'hostIds': ['local'], 'omittedHostIds': []},
+                                    **({'visualLayouts': layouts} if '--include-visual-layouts' in words else {}))
+
+            native.overrides[('terminal', 'create')] = create
+            native.overrides[('terminal', 'list')] = term_list
+            with (patch.object(rt, '_bring_back_session', return_value=self.SESSION),
+                  patch.object(rt, '_reopened_provider', return_value=({'pid': 201, 'start_ticks': '550'}, argv)),
+                  patch.object(rt, '_rebind_claude_status', return_value={'session_id': self.SESSION}),
+                  patch.object(rt.time, 'monotonic', side_effect=lambda: now[0]),
+                  patch.object(rt.time, 'sleep', side_effect=fake_sleep)):
+                result = self.run_action('bring-back', native, card_check=lambda: None,
+                                         card_target=rt.switch_card_binding(self.record, action='bring-back'))
+            return result, native, sleeps
+
+        with self.subTest('identity appears on third read'):
+            def appear_third(native, n):
+                if n >= 3:
+                    native.new['agentIdentity'] = 'claude'
+
+            res, native, sleeps = run_case(appear_third)
+            self.assertTrue(res['ok'], res)
+            self.assertEqual(len(sleeps), 2)
+            self.assertEqual(native.mutations(), [('terminal', 'create'), ('orchestration', 'run-use')])
+            self.assertIsNone(self.records.get('director')['pending'])
+
+        with self.subTest('identity never appears'):
+            res, native, sleeps = run_case(lambda _n, _k: None)
+            self.assertEqual((res['outcome'], res['code']), ('held', 'rebind_pane_unverified'), res)
+            self.assertEqual(native.mutations(), [('terminal', 'create')])
+            self.assertGreaterEqual(sum(sleeps), rt.BRING_BACK_SETTLE_S)
+
+        with self.subTest('wrong non-empty agentIdentity ends immediately'):
+            def wrong_agent(native, _n):
+                native.new['agentIdentity'] = 'codex'
+
+            res, native, sleeps = run_case(wrong_agent)
+            self.assertEqual((res['outcome'], res['code']), ('held', 'rebind_pane_unverified'), res)
+            self.assertEqual(sleeps, [])
+            self.assertEqual(native.mutations(), [('terminal', 'create')])
+
+    def test_bring_back_session_names_exact_observation_mismatch_and_change_clears_stale_observation(self):
+        """#109 point 2: refuse outdated session_observation with exact mismatch + next step; clear stale obs on session change."""
+        place = rt.placement('lead', 'os')
+        route = rt.default_route('lead', 'os')
+        other_session = '22222222-2222-4222-8222-222222222222'
+        base = {
+            'state': 'parked', 'host': 'local', 'worktree': place['worktree'], 'branch': place['branch'],
+            'terminal': 'term_lead-1', 'incarnation': 'inc-1', 'orca_runtime': 'rt-1',
+            'requested_route': route, 'effective_route': route,
+            'provider_session': self.SESSION, 'requested_provider_session': self.SESSION,
+        }
+        with self.subTest('mismatched session id'):
+            rec = dict(base, session_observation={'id': other_session, 'source': 'provider_process',
+                                                  'terminal': 'term_lead-1', 'incarnation': 'inc-1'})
+            with self.assertRaises(rt.RoleProblem) as ctx:
+                rt._bring_back_session(rec, place, route)
+            self.assertEqual(ctx.exception.code, 'retained_binding_unproved')
+            self.assertIn(other_session, ctx.exception.message)
+            self.assertIn('omctl tasks roles lead os reconcile apply', ctx.exception.message)
+
+        with self.subTest('mismatched terminal/incarnation'):
+            rec = dict(base, session_observation={'id': self.SESSION, 'source': 'provider_process',
+                                                  'terminal': 'term_old-gone', 'incarnation': 'inc-old'})
+            with self.assertRaises(rt.RoleProblem) as ctx:
+                rt._bring_back_session(rec, place, route)
+            self.assertEqual(ctx.exception.code, 'retained_binding_unproved')
+            self.assertIn('term_old-gone', ctx.exception.message)
+            self.assertIn('omctl tasks roles lead os reconcile apply', ctx.exception.message)
+
+        with self.subTest('change_locked clears stale session_observation when provider_session changes'):
+            self.records.change('director', None, lambda row: row.update(
+                provider_session=self.SESSION,
+                session_observation={'id': self.SESSION, 'source': 'provider_process',
+                                     'terminal': row['terminal'], 'incarnation': row['incarnation']},
+            ))
+            updated = self.records.change('director', None, lambda row: row.update(provider_session=other_session))
+            self.assertNotIn('session_observation', updated)
+            # Updating provider_session alongside a matching session_observation preserves it.
+            with_obs = self.records.change('director', None, lambda row: row.update(
+                provider_session=self.SESSION,
+                session_observation={'id': self.SESSION, 'source': 'provider_process',
+                                     'terminal': row['terminal'], 'incarnation': row['incarnation']},
+            ))
+            self.assertEqual(with_obs['session_observation']['id'], self.SESSION)
+
     def test_owner_reconcile_pending_director_reestablish_accepts_only_writer_argvs(self):
         foreign_flags = [
             '--strict-mcp-config', '--mcp-config', '{"mcpServers":{"foreign":{}}}',
