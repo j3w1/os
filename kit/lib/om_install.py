@@ -187,7 +187,7 @@ def require_docker_free_kit(kit, role, *, required=False):
             raise ValueError('Update, repair or restore requires a Docker-free development kit.')
 
 
-def sync_source(role, orca_recovery=False, *, identity_only=False):
+def sync_source(role, orca_recovery=False, *, identity_only=False, before_exchange=None):
     """orca_recovery: the release apply already found an incomplete Orca update and that this release leaves
     Orca's runtime policy as it is (om_release.apply), so the fixed code may install before the recovery."""
     if role != 'dev':
@@ -196,10 +196,10 @@ def sync_source(role, orca_recovery=False, *, identity_only=False):
     with management():
         if not orca_recovery:
             lifecycle_guard()
-        return _sync_source(role, identity_only=identity_only)
+        return _sync_source(role, identity_only=identity_only, before_exchange=before_exchange)
 
 
-def sync_release_identity(role, orca_recovery=False):
+def sync_release_identity(role, orca_recovery=False, *, before_exchange=None):
     """Advance an unchanged kit's identity through the same atomic promotion as source.
 
     Compare every recorded field, including full commit/tree and the release manifest:
@@ -210,7 +210,7 @@ def sync_release_identity(role, orca_recovery=False):
     installed=om_kit.installed_release(DEST)
     if installed['state']=='ok' and all(installed.get(k)==v for k,v in document.items()):
         return False
-    sync_source(role,orca_recovery=orca_recovery,identity_only=True)
+    sync_source(role,orca_recovery=orca_recovery,identity_only=True,before_exchange=before_exchange)
     return True
 
 
@@ -403,7 +403,7 @@ def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path |
     return backup
 
 
-def _sync_source(role, *, identity_only=False):
+def _sync_source(role, *, identity_only=False, before_exchange=None):
     require_docker_free_kit(KIT, role, required=True)
     if KIT==DEST:
         raise ValueError('Install from a verified repository checkout, not from the installed source directory.')
@@ -470,6 +470,8 @@ def _sync_source(role, *, identity_only=False):
         atomic(stage/MANIFEST_FILE,json.dumps(manifest,indent=2)+'\n')
         _precompile_stage(stage, DEST, identity_only=identity_only)
         fsync_tree(stage)
+        if before_exchange is not None:
+            before_exchange(stage)
         if DEST.exists():
             exchange_dirs(stage, DEST)
             exchanged = True

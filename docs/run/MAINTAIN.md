@@ -1178,6 +1178,20 @@ stored as a count and do not consume either identity bound; the host report itse
 to 2,048 rows. Earlier settled records are retained under `rollback/release-lane-<transaction-id>.json`.
 Rollback retention preserves the journals and the kits they reference.
 
+Before the exchange, `/var/lib/om/release-lane.json` records `schema`, `transaction_id`, `status`,
+`prior` and `candidate` identities (`version`, `commit`, `manifest_sha256`), `highest_attempted_version`
+(carried forward across archives so a failed version is not retried automatically), `interrupted`,
+`snapshot`, `reason`, and `updated_at` as plain JSON readable without the new program. An unreadable
+or unknown-status record, an interrupted `PREPARE`/`FORWARD`/`ACCEPT` record, or a leftover `.om-old-*`
+folder beside the installed tree holds automatic updates and calls for help. For a settled readable
+`HOLD` record, the operator (`root` / `j3w1`) verifies the host or recovers from `rollback/kit-*`,
+removes any verified `.om-old-*` leftover, and runs `sudo omctl host update apply` (which archives the
+`HOLD` record; no new command is needed). For an unreadable `/var/lib/om/release-lane.json`, inspect it
+with `sudo stat --format='%F %U:%G %a %s' /var/lib/om/release-lane.json` and fix `root:root 0600`
+permissions or move it aside with `sudo mv --no-clobber /var/lib/om/release-lane.json
+/var/lib/om/rollback/release-lane-unreadable-$(date -u +%Y%m%dT%H%M%SZ).json` (manual journal
+procedure below) before running `sudo omctl host update apply`.
+
 An interrupted restore records intent before each step. The plan reports `restore_intent_recorded`
 before the exchange and `restored_unaccepted` after it, using the recorded directory identities
 if the exchange outpaced its journal update. Text and JSON plans print the recorded command:
