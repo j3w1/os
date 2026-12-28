@@ -148,7 +148,9 @@ Whether OS may install releases by itself is stored in the administrator store (
 beside `monitoring`) and stays **off** by default. Only the owner in an SSH session while
 administration is running (`normal`) may switch it on (`sudo omctl host admin installs on apply`).
 Any root shell (including the VM console, even while stopped) may switch it off
-(`sudo omctl host admin installs off apply`). Stopping administration (`/os_stop` or
+(`sudo omctl host admin installs off apply`). Switching off prevents the next automatic install;
+one that is already running finishes. To halt a running one before its exchange, use Stop.
+Stopping administration (`/os_stop` or
 `sudo omctl host admin stop apply`) pauses automatic installs without erasing the setting
 (`omctl host admin status` shows `on, paused by Stop`), and resuming restores it; repairing a
 missing or corrupt control store (`sudo omctl host admin setup apply`) resets it to `off` and says

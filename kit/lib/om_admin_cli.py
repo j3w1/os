@@ -385,6 +385,8 @@ def installs(target, do_apply) -> int:
         by = 'root'
     store.set_installs(target, by=by, reason=HINT + ' installs ' + target)
     echo(f'✓ Automatic installs {target}.')
+    if target == 'off':
+        echo('Next automatic install will not start; one already running finishes (use Stop to halt it).')
     return 0
 
 
