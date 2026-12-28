@@ -10,6 +10,7 @@ celive.requires_live and run only with OM_LIVE_TESTS=1, which lifts the guard.
 import atexit
 import contextlib
 from contextlib import closing
+import datetime as dt
 from hashlib import sha256
 import importlib.util
 import io
@@ -24,10 +25,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import typing
 import types
 import unittest
 from unittest.mock import patch
 import zipfile
+from zoneinfo import ZoneInfo
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT / 'kit/lib') not in sys.path:
@@ -817,3 +820,60 @@ def run_node_driver(script: str, label: str, *args: str, timeout: int = 90) -> N
         raise AssertionError(
             f'{label} driver {" ".join(args)} failed (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}'
         )
+
+
+_TIME_MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+
+
+class ZoneTime(typing.NamedTuple):
+    short: str
+    iso: str
+    offset: str
+    hhmm: str
+    day_hhmm: str
+    month_day: str
+    date: str
+    zone: str
+    suffix: str
+
+
+def configured_time(instant: dt.datetime, *, now: dt.datetime | None = None,
+                    zone: str | None = None) -> ZoneTime:
+    """Format an aware instant in the configured display time zone using zoneinfo only."""
+    if not isinstance(instant, dt.datetime) or instant.tzinfo is None or instant.utcoffset() is None:
+        raise ValueError('instant must be a timezone-aware datetime')
+    if zone is None:
+        import om_settings
+        zone = om_settings.core_snapshot()['time_zone']
+    tz = ZoneInfo(zone)
+    local = instant.astimezone(tz)
+    hhmm = local.strftime('%H:%M')
+    day_hhmm = local.strftime('%a %H:%M')
+    month_day = f'{_TIME_MONTHS[local.month - 1]} {local.day}'
+    if now is None:
+        short = day_hhmm
+    else:
+        if not isinstance(now, dt.datetime) or now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError('now must be a timezone-aware datetime')
+        ref = now.astimezone(tz)
+        days = (ref.date() - local.date()).days
+        if days == 0:
+            short = hhmm
+        elif -7 < days < 7:
+            short = day_hhmm
+        else:
+            short = month_day
+    raw_offset = local.strftime('%z')
+    offset = f'{raw_offset[:3]}:{raw_offset[3:]}' if len(raw_offset) == 5 else raw_offset
+    suffix = ' China time' if zone == 'Asia/Shanghai' else ''
+    return ZoneTime(
+        short=short,
+        iso=local.isoformat(),
+        offset=offset,
+        hhmm=hhmm,
+        day_hhmm=day_hhmm,
+        month_day=month_day,
+        date=local.date().isoformat(),
+        zone=zone,
+        suffix=suffix,
+    )

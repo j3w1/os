@@ -650,5 +650,47 @@ class ConfiguredHomeTests(unittest.TestCase):
                 self.assertEqual(start_ready.default_start_ready_state_dir(), claude_dir / '.start-ready')
 
 
+class SupportConfiguredTimeTests(unittest.TestCase):
+    def test_configured_time_literal_zones_seasons_and_day_split(self):
+        winter = dt.datetime(2026, 1, 15, 11, 2, tzinfo=dt.timezone.utc)
+        summer = dt.datetime(2026, 7, 15, 11, 2, tzinfo=dt.timezone.utc)
+        split = dt.datetime(2026, 11, 28, 17, 14, tzinfo=dt.timezone.utc)
+
+        # Asia/Shanghai in winter and summer (constant +08:00).
+        with configured('Asia/Shanghai'):
+            cn_w = support.configured_time(winter, now=winter)
+            self.assertEqual((cn_w.short, cn_w.day_hhmm, cn_w.month_day, cn_w.iso, cn_w.offset, cn_w.date, cn_w.suffix),
+                             ('19:02', 'Thu 19:02', 'Jan 15', '2026-01-15T19:02:00+08:00', '+08:00', '2026-01-15', ' China time'))
+            cn_s = support.configured_time(summer, now=summer + dt.timedelta(days=1))
+            self.assertEqual((cn_s.short, cn_s.hhmm, cn_s.month_day, cn_s.iso, cn_s.offset, cn_s.date, cn_s.suffix),
+                             ('Wed 19:02', '19:02', 'Jul 15', '2026-07-15T19:02:00+08:00', '+08:00', '2026-07-15', ' China time'))
+            cn_old = support.configured_time(winter, now=winter + dt.timedelta(days=10))
+            self.assertEqual(cn_old.short, 'Jan 15')
+            cn_split = support.configured_time(split)
+            self.assertEqual((cn_split.short, cn_split.date, cn_split.iso, cn_split.offset),
+                             ('Sun 01:14', '2026-11-29', '2026-11-29T01:14:00+08:00', '+08:00'))
+
+        # Europe/Berlin in winter (+01:00) and summer (+02:00).
+        with configured('Europe/Berlin'):
+            de_w = support.configured_time(winter, now=winter)
+            self.assertEqual((de_w.short, de_w.day_hhmm, de_w.month_day, de_w.iso, de_w.offset, de_w.date, de_w.suffix),
+                             ('12:02', 'Thu 12:02', 'Jan 15', '2026-01-15T12:02:00+01:00', '+01:00', '2026-01-15', ''))
+            de_s = support.configured_time(summer, now=summer + dt.timedelta(days=1))
+            self.assertEqual((de_s.short, de_s.hhmm, de_s.month_day, de_s.iso, de_s.offset, de_s.date, de_s.suffix),
+                             ('Wed 13:02', '13:02', 'Jul 15', '2026-07-15T13:02:00+02:00', '+02:00', '2026-07-15', ''))
+            de_split = support.configured_time(split)
+            self.assertEqual((de_split.short, de_split.date, de_split.iso, de_split.offset),
+                             ('Sat 18:14', '2026-11-28', '2026-11-28T18:14:00+01:00', '+01:00'))
+
+        # The two zones disagree on the calendar day for split.
+        self.assertNotEqual(cn_split.date, de_split.date)
+
+        # Naive instants are refused.
+        with self.assertRaises(ValueError):
+            support.configured_time(dt.datetime(2026, 1, 15, 11, 2))
+        with self.assertRaises(ValueError):
+            support.configured_time(winter, now=dt.datetime(2026, 1, 15, 11, 2))
+
+
 if __name__ == '__main__':
     unittest.main()

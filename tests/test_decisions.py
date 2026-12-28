@@ -490,11 +490,31 @@ class ConfirmListTests(unittest.TestCase):
         self.assertIn('line one\\nline \\"two\\" \\u202e', settle[2])
 
     def test_expiry_is_written_short_in_china_time(self):
+        import datetime as dt
+        import om_settings
+
         made = 1794564120                                    # 2026-11-13 18:02 in China (10:02 UTC)
-        self.assertEqual(q.expiry_words({'created_at': made, 'expires_at': made + 3600}), 'Expires 19:02.')
-        self.assertEqual(q.expiry_words({'created_at': made, 'expires_at': made + 86400}), 'Expires Sat 18:02.')
-        late = made + 5 * 3600 + 1800                        # 23:32: an hour later is the next China day
-        self.assertEqual(q.expiry_words({'created_at': late, 'expires_at': late + 3600}), 'Expires Sat 00:32.')
+        made_dt = dt.datetime.fromtimestamp(made, dt.timezone.utc)
+        late = made + 5 * 3600 + 1800                        # 23:32 in China (15:32 UTC)
+        late_dt = dt.datetime.fromtimestamp(late, dt.timezone.utc)
+        self.assertEqual(
+            q.expiry_words({'created_at': made, 'expires_at': made + 3600}),
+            f'Expires {support.configured_time(dt.datetime.fromtimestamp(made + 3600, dt.timezone.utc), now=made_dt).short}.',
+        )
+        self.assertEqual(
+            q.expiry_words({'created_at': made, 'expires_at': made + 86400}),
+            f'Expires {support.configured_time(dt.datetime.fromtimestamp(made + 86400, dt.timezone.utc), now=made_dt).short}.',
+        )
+        self.assertEqual(
+            q.expiry_words({'created_at': late, 'expires_at': late + 3600}),
+            f'Expires {support.configured_time(dt.datetime.fromtimestamp(late + 3600, dt.timezone.utc), now=late_dt).short}.',
+        )
+        # Keep literal China-time assertions for the card area with Asia/Shanghai set openly.
+        with patch.object(om_settings, 'core_snapshot',
+                          return_value=dict(om_settings.fallback_values(), time_zone='Asia/Shanghai')):
+            self.assertEqual(q.expiry_words({'created_at': made, 'expires_at': made + 3600}), 'Expires 19:02.')
+            self.assertEqual(q.expiry_words({'created_at': made, 'expires_at': made + 86400}), 'Expires Sat 18:02.')
+            self.assertEqual(q.expiry_words({'created_at': late, 'expires_at': late + 3600}), 'Expires Sat 00:32.')
 
 
 class RecoverConfirmTests(unittest.TestCase):

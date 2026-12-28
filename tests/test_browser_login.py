@@ -2663,10 +2663,12 @@ class AutomaticLoginTests(Case):
         self.world(body, tabs={'T1': 'login', 'T2': 'login', 'T3': 'blank', 'T4': 'elsewhere'})
 
     def test_failed_entry_is_refused_before_password_fill_with_china_time_and_exact_fix(self):
-        from datetime import datetime
+        from datetime import datetime, timezone
 
         failed_at = '2026-11-28T11:02:00Z'
-        now_wall = datetime.fromisoformat(failed_at).timestamp() + 7200
+        failed_dt = datetime.fromisoformat(failed_at)
+        now_wall = failed_dt.timestamp() + 7200
+        now_dt = datetime.fromtimestamp(now_wall, timezone.utc)
 
         async def body(w):
             w.ctl.logins.wall = lambda: now_wall
@@ -2675,13 +2677,13 @@ class AutomaticLoginTests(Case):
             default, second = w.vault.entries('/web/example/demo/')
             held['entries'][0]['last_login'] = {'at': failed_at, 'outcome': 'failure', 'principal': 'orca_agent'}
 
-            # Refused before password reaches the browser; exact signal, entry ID, short China time, exact fix text.
+            # Refused before password reaches the browser; exact signal, entry ID, short configured time, exact fix text.
             r = await w.login(w.session('orca_agent'), account=w.acct['id'], tab='T1', task_label='t')
             self.assertEqual((r['outcome'], r['signal'], r['entry']), ('refused', 'login_failed_before', None))
             self.assertEqual((r['failed_entry'], r['failed_at']), (default, failed_at))
             self.assertIn(default, r['message'])
-            self.assertIn('19:02', r['message'])
-            self.assertNotIn(failed_at, r['message'], 'human message uses short China time, never UTC/ISO')
+            self.assertIn(support.configured_time(failed_dt, now=now_dt).short, r['message'])
+            self.assertNotIn(failed_at, r['message'], 'human message uses short configured time, never UTC/ISO')
             self.assertIn("the owner adds a new entry or names another; "
                           "the outcome, signal and message are in the first worker's report.", r['message'])
             self.assertFalse([f for f in w.site.fills if f[3] == 'password'], 'no password sent to browser')

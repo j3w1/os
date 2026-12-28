@@ -2031,7 +2031,7 @@ class WorkboardTokenTests(Case):
         cost = worktree['task_cost']
         self.assertEqual((worktree['tokens'], cost['tokens']), (2800, 2240))
         self.assertEqual(cost['work_id'], 'alpha#3')
-        self.assertEqual(cost['window_start'], at(5).isoformat())
+        self.assertEqual(cost['window_start'], support.configured_time(at(5)).iso)
         self.assertEqual({k: v['tokens'] for k, v in cost['attribution'].items()},
                          dict(build=560, ambiguous=560, review=560, unmatched=560))
         self.assertEqual(cost['rounds'][0]['tokens'], 560)

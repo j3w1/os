@@ -2238,7 +2238,7 @@ class ReadersTests(CardCase):
         sent = self.relay.notices()[-1]
         self.assertEqual(sent['reply_to'], row['card']['message_id'])
         self.assertEqual(sent['text_html'], '✅ <b>Delivered</b>\n<b>What</b> Retire the Director or one repository lead\n'
-                         '<b>Result</b> Completed.\n\n<i>OS · Changed Sun 01:14</i>')
+                         f'<b>Result</b> Completed.\n\n<i>OS · Changed {support.configured_time(changed_at).day_hhmm}</i>')
         self.assertNotIn(op['id'], sent['text_html'])
 
     def test_the_owner_card_principal_is_made_in_one_place(self):
