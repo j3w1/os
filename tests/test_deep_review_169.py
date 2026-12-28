@@ -149,7 +149,9 @@ class ListTests(unittest.TestCase):
             'kit/bin/omctl', 'kit/lib/ce_machine_update.py', 'kit/lib/ce_dev/cli.py', 'kit/lib/ce_dev/handlers.py',
             'kit/lib/ce_dev/registry.py', 'tools/make-manifest.py', 'tools/verify-release.py',
             '.pod/config.yaml', '.pod/deep-review-paths.txt', 'kit/lib/ce_review_risk.py'},
-        'Cut workflow': {'.github/workflows/ship-release.yml', 'tools/build-release.py', 'tools/ci-groups.py'},
+        'Cut workflow': {
+            '.github/workflows/main.yml', '.github/workflows/pr.yml', '.github/workflows/ship-release.yml',
+            'tools/build-release.py', 'tools/ci-groups.py'},
     }
     # Not on the list, each with its reason. A new file here needs a look, not a new line by habit.
     READERS = {

@@ -114,5 +114,8 @@ tools/verify-release.py
 # The workflow builds and publishes with this tool, so it is as powerful as the workflow itself.
 .github/workflows/cut-release.yml
 .github/workflows/ship-release.yml
+# These two run the checks that every merge and every release rest on.
+.github/workflows/main.yml
+.github/workflows/pr.yml
 tools/build-release.py
 tools/ci-groups.py
