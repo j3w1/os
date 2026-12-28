@@ -2905,11 +2905,14 @@ class RecordAndHoldA3Tests(unittest.TestCase):
     def _make_kit(self, root: pathlib.Path, version: str, commit_char: str) -> pathlib.Path:
         import hashlib
         (root / 'lib').mkdir(parents=True, exist_ok=True)
+        (root / 'bin').mkdir(parents=True, exist_ok=True)
         (root / 'VERSION').write_text(version + '\n')
+        (root / 'bin/omctl').write_text('#!/bin/sh\necho ok\n')
+        (root / 'lib/om_install.py').write_text('DOCKER_FREE_DEV_KIT = True\n')
         (root / 'lib/om_core.py').write_text('# kit ' + version + '\n')
         manifest = {
-            'VERSION': hashlib.sha256((root / 'VERSION').read_bytes()).hexdigest(),
-            'lib/om_core.py': hashlib.sha256((root / 'lib/om_core.py').read_bytes()).hexdigest(),
+            rel: hashlib.sha256((root / rel).read_bytes()).hexdigest()
+            for rel in ('VERSION', 'bin/omctl', 'lib/om_install.py', 'lib/om_core.py')
         }
         (root / lane.MANIFEST_FILE).write_text(json.dumps(manifest, sort_keys=True) + '\n')
         md = hashlib.sha256((root / lane.MANIFEST_FILE).read_bytes()).hexdigest()
@@ -2919,6 +2922,7 @@ class RecordAndHoldA3Tests(unittest.TestCase):
         return root
 
     def test_frozen_worker_verdict_hold_and_mail_with_unusable_installed_folder(self):
+        import subprocess
         import om_release_jobs as jobs
         with tempfile.TemporaryDirectory() as d:
             base = pathlib.Path(d)
@@ -3066,7 +3070,7 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
 
     def test_stop_mode_and_epoch_change_inside_lock_stops_before_exchange(self):
-        import om_admin_store
+        import om_admin_setup, om_admin_store
         with tempfile.TemporaryDirectory() as d:
             store = om_admin_store.Store(pathlib.Path(d) / 'admin')
             # Epoch bumps between start of apply() and lock before exchange -> clean stop, no sync_source
@@ -3079,7 +3083,7 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                 return {'mode': 'normal', 'epoch': 1}
 
             with Harness(a_plan([SOURCE_CHANGE])) as h, contextlib.redirect_stdout(io.StringIO()):
-                with patch.object(om_admin_store, 'Store', return_value=store), \
+                with patch.object(om_admin_setup, 'store', return_value=store), \
                         patch.object(store, 'state', side_effect=bump_on_second_read):
                     with self.assertRaises(om_release.ControlStopError):
                         om_release.apply('dev')

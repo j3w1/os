@@ -561,8 +561,8 @@ class ControlStopError(ValueError):
 
 def _read_control_stop(*, required: bool = False):
     try:
-        import om_admin_store
-        st = om_admin_store.Store().state()
+        import om_admin_setup
+        st = om_admin_setup.store().state()
     except FileNotFoundError:
         return None
     except Exception as error:
