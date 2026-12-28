@@ -4718,7 +4718,9 @@ class LeadParentTests(unittest.TestCase):
                     row = (test.dir_row if selector == rt.lead_parent()
                            else test.lead_row if selector in ('path:' + test.lead, 'id:' + test.lead_row['id'])
                            else None)
-                    return {'ok': row is not None, 'result': {'worktree': dict(row)} if row else {}}
+                    if row is not None:
+                        return {'ok': True, 'result': {'worktree': dict(row)}}
+                    return {'ok': False, 'error': {'code': 'selector_not_found'}, 'result': {}}
                 if words[:2] == ('worktree', 'set') and '--parent-worktree' in words:
                     self.calls.append((words, write))
                     if accept:
@@ -12183,6 +12185,9 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             shutil.rmtree(self.acme_dir)
             rows[str(self.acme_dir)] = None
             outage_native = self._native('acme', rows, absent_error='unavailable')
+            outage_native.live = True
+            outage_native.pane = native.pane
+            outage_native.runs = native.runs
             with patch('sys.stderr', new_callable=io.StringIO) as err_outage:
                 rec_outage = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=outage_native)
             self.assertNotIn('sidebar_parent', rec_outage)
