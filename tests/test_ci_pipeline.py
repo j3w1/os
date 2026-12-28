@@ -803,6 +803,103 @@ class SuiteRunnerTests(unittest.TestCase):
             code, out = self.main()
         self.assertIn(f'on {3 * RT.OVERSUBSCRIBE} processes', out)
 
+    def test_repro_139_git_tree_truncates_checkout_helpers_and_provokes_empty_import(self):
+        """Temporary hosted CI reproducer for os#139: proves SuiteRunnerTests.git_tree() rewrites
+        ROOT/tests/*.py through symlinks and provokes the exact empty-module AttributeError."""
+        import shutil
+        import subprocess
+        import sys
+        import threading
+        import time
+
+        helpers = ('support.py', 'native_guard.py', 'celive.py', 'idle_clock.py', 'landlock.py')
+        before = {
+            name: (st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+            for name in helpers
+            for st in ((ROOT / 'tests' / name).stat(),)
+        }
+        time.sleep(0.02)
+        self.passing('test_repro')
+        self.git_tree()
+        after = {
+            name: (st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+            for name in helpers
+            for st in ((ROOT / 'tests' / name).stat(),)
+        }
+        mutated = [name for name in helpers if before[name] != after[name]]
+
+        # Provoke the exact os#139 AttributeError using the exact SuiteRunnerTests symlink + support.git_repo pattern.
+        provoked = None
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            fake_checkout_tests = base / 'checkout' / 'tests'
+            fake_checkout_tests.mkdir(parents=True)
+            for name in helpers:
+                shutil.copy2(ROOT / 'tests' / name, fake_checkout_tests / name)
+            fake_unit = base / 'unit'
+            fake_unit_tests = fake_unit / 'tests'
+            fake_unit_tests.mkdir(parents=True)
+            for name in helpers:
+                (fake_unit_tests / name).symlink_to(fake_checkout_tests / name)
+            (fake_unit_tests / 'test_a.py').write_text('import unittest\n')
+
+            stop = threading.Event()
+            writer_errors = []
+
+            def writer():
+                # Exact call from SuiteRunnerTests.git_tree(): support.git_repo writes through symlinks.
+                files = {p.relative_to(fake_unit).as_posix(): p.read_text() for p in fake_unit_tests.glob('*.py')}
+                while not stop.is_set():
+                    try:
+                        shutil.rmtree(fake_unit / '.git', ignore_errors=True)
+                        support.git_repo(fake_unit, files)
+                    except Exception as exc:
+                        writer_errors.append(repr(exc))
+                        break
+
+            thread = threading.Thread(target=writer, daemon=True)
+            thread.start()
+            child_code = (
+                'import importlib, sys, time, traceback\n'
+                'sys.path.insert(0, sys.argv[1])\n'
+                'deadline = time.monotonic() + 12.0\n'
+                'attempts = 0\n'
+                'while time.monotonic() < deadline:\n'
+                '    attempts += 1\n'
+                '    importlib.invalidate_caches()\n'
+                '    for mod in ("native_guard", "landlock"):\n'
+                '        sys.modules.pop(mod, None)\n'
+                '    try:\n'
+                '        import landlock, native_guard\n'
+                '        _ = landlock.HIDDEN_ENV\n'
+                '        _ = native_guard.install\n'
+                '    except AttributeError:\n'
+                '        print(f"PROVOKED after {attempts} attempts:")\n'
+                '        traceback.print_exc()\n'
+                '        sys.exit(42)\n'
+                '    except SyntaxError:\n'
+                '        print(f"PROVOKED SyntaxError (partial write) after {attempts} attempts:")\n'
+                '        traceback.print_exc()\n'
+                '        sys.exit(42)\n'
+                'print(f"NOT_PROVOKED after {attempts} attempts")\n'
+                'sys.exit(0)\n'
+            )
+            try:
+                proc = subprocess.run(
+                    [sys.executable, '-I', '-c', child_code, str(fake_checkout_tests)],
+                    capture_output=True, text=True, timeout=20, cwd=str(fake_checkout_tests),
+                )
+            finally:
+                stop.set()
+                thread.join(timeout=5)
+            provoked = (proc.returncode, (proc.stdout + proc.stderr).strip(), writer_errors)
+
+        self.assertEqual(
+            (mutated, provoked[0]),
+            ([], 0),
+            f'os#139 reproducer hit:\nmutated ROOT/tests files={mutated}\n'
+            f'child rc={provoked[0]} writer_errors={provoked[2]}\n{provoked[1]}',
+        )
 
 
 if __name__ == '__main__':
