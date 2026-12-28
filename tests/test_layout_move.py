@@ -528,6 +528,14 @@ class MoveTests(unittest.TestCase):
         (old_dir / 'rules/AGENTS.md').write_text(old_rules)
         for p in (old_dir / 'plugin.json', old_dir / 'rules/AGENTS.md'):
             p.chmod(0o600)
+        import json as _json
+        cs = self.root / a.CLAUDE
+        cs.parent.mkdir(parents=True, exist_ok=True)
+        cs.write_text(_json.dumps({
+            'env': {'CLAUDE_CODE_TMPDIR': str(self.root / '.cache/ce-dev/claude')},
+            'hooks': {'PreToolUse': list(a.old_hooks()[:2])},
+        }) + '\n')
+        cs.chmod(0o600)
         state = dict(home=str(self.root), uid=os.getuid())
         with patch.object(a, 'ETC', etc):
             a.main(state, 'plan')
@@ -930,6 +938,14 @@ class MoveTests(unittest.TestCase):
         (old_dir / 'rules/AGENTS.md').write_text(old_rules)
         for p in (old_dir / 'plugin.json', old_dir / 'rules/AGENTS.md'):
             p.chmod(0o600)
+        import json as _json2
+        cs2 = self.root / a.CLAUDE
+        cs2.parent.mkdir(parents=True, exist_ok=True)
+        cs2.write_text(_json2.dumps({
+            'env': {'CLAUDE_CODE_TMPDIR': str(self.root / '.cache/ce-dev/claude')},
+            'hooks': {'PreToolUse': list(a.old_hooks()[:2])},
+        }) + '\n')
+        cs2.chmod(0o600)
         pstate = dict(home=str(self.root), uid=os.getuid())
         with patch.object(a, 'ETC', etc):
             a.main(pstate, 'plan')
@@ -2013,14 +2029,15 @@ class MoveTests(unittest.TestCase):
         first_backup = state2['sshd_backup']
         self.assertEqual(first_backup['sha256'], hashlib.sha256(orig_text.encode()).hexdigest())
         self.assertNotEqual(first_backup['name'], 'original-sshd')
-        # Corrupt backup on disk and overwrite sshd with a marker to verify --back does not write corrupt bytes.
+        # Corrupt backup on disk and overwrite sshd with an unmutated marker to verify --back does not write corrupt bytes.
         (self.root / first_backup['name']).write_text('CORRUPTED')
-        sshd.write_text('CURRENT_INTACT\n')
+        unmutated_marker = 'CURRENT_INTACT\nInclude /etc/ssh/sshd_config.d/*.conf\n'
+        sshd.write_text(unmutated_marker)
         with patch.object(m, 'SSH', sshd), patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m, 'check_access'), patch.object(m, 'run', return_value=''), \
                 patch('sys.stderr', new_callable=io.StringIO) as err2:
             m.back(json.loads(m.JOURNAL.read_bytes()))
-        self.assertEqual(sshd.read_text(), 'CURRENT_INTACT\n')
+        self.assertEqual(sshd.read_text(), unmutated_marker)
         self.assertIn('sshd_config', err2.getvalue())
         # 3) Second attempt after completed return with updated sshd_config uses a fresh backup, never the older one.
         updated_text = 'Port 2222\nInclude /etc/ssh/sshd_config.d/*.conf\n'
@@ -2965,6 +2982,7 @@ class MoveTests(unittest.TestCase):
         etc_old = self.root / 'a5_10_etc_old'
         etc_old.mkdir()
         (etc_old / 'AGENTS.md').write_text('old policy\n')
+        (etc_old / 'PROFILES.md').write_text('old profiles\n')
         old_p = home / ma.PLUGIN
         new_p = home / ma.install.AGY_PLUGIN_DIR
         (new_p / 'rules').mkdir(parents=True)
