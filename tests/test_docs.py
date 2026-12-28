@@ -634,14 +634,15 @@ class PolicyHomeTests(unittest.TestCase):
         for rule in (
             "Keep Pod's one-time cut to the smallest change",
             'The first time the cap would otherwise need his decision',
-            'a narrow fix with no send, money, data or security risk',
+            'a fix of any size with no send, money, data or security risk',
+            'If Pod refuses the automatic round, send the card.',
             "`review_auto_round` preference to be `true` (default `false`)",
             '`review_rounds.auto_round_left` as `1`',
             '`pod record --auto-round --why TEXT` once per objective',
             'label the round **Delegated**',
             '“Auto first round” (standing authorization)',
             'The lead lists the Delegated round in one line of the release notice.',
-            'the second cap decision for the same issue, or at the cap when the scope grows or any risk class applies',
+            'the second cap decision for the same issue, or at the cap when any risk class applies',
             'the review rounds so far, the findings trend, and the options **Ship with a known limit**, '
             '**Split**, **One more round**, and **Park**',
             'Advisory findings never trigger a card.',
@@ -1119,7 +1120,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertEqual(len(rules), 6)
         for rule in ('[Pod profiles and Claude seat rules]', 'Coordinator fallback: auto, no cards [r].',
                      '[Normal review][r]: profile chain order (fresh session; Claude last in chain).',
-                     'Cap: 1 Delegated round if narrow, no send/money/data/security risk. Repeat/growth/risk → card.'):
+                     'Cap: 1 Delegated round, any size, no send/money/data/security risk. Repeat/risk/Pod refusal → card.'):
             self.assertTrue(any(rule in line for line in rules), rule)
         self.assertNotIn('Different family → same family', card)
         self.assertIn('- Coordinator: Standard neon>sol>opus med / Complex neon/high>astra/high>opus/high', card)

@@ -1034,6 +1034,45 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(build_release.pr_recovery_required({'README.md', path}))
 
+    def test_pr_runs_and_requires_the_orca_stop_trial_only_for_files_that_stop_orca_212(self):
+        import runpy
+        trial = runpy.run_path(str(ROOT / 'tools/try-orca-stop.py'))
+        jobs = self._load_workflow('pr.yml')['jobs']
+        self.assertEqual(jobs['plan']['outputs']['orca_stop'], '${{ steps.select.outputs.orca_stop }}')
+        self.assertIn("needs.plan.outputs.orca_stop == 'true'", jobs['orca_stop']['if'])
+        self.assertLess(jobs['orca_stop']['timeout-minutes'], 5)
+        self.assertNotIn('permissions', jobs['orca_stop'])
+        self.assertIn('orca_stop', jobs['verify']['needs'])
+        self.assertFalse(trial['needed']({'README.md', 'kit/lib/ce_core.py'}))
+        for paths in (None, set(), {'README.md', 'kit/lib/ce_orca_update.py'}, {'kit/templates/orca-serve.service'}):
+            self.assertTrue(trial['needed'](paths), paths)
+        for path in trial['PATHS']:
+            self.assertTrue((ROOT / path).is_file(), path)
+        gate = jobs['verify']['steps'][0]
+        self.assertEqual(gate['env']['STOP_REQUIRED'], '${{ needs.plan.outputs.orca_stop }}')
+        self.assertEqual(gate['env']['STOP_TRIAL'], '${{ needs.orca_stop.result }}')
+        for required in ('true', 'false', ''):
+            for result in ('success', 'failure', 'cancelled', 'skipped', ''):
+                with self.subTest(required=required, result=result):
+                    env = dict(PLAN='success', CHECKS='success', REQUIRED='false', TRIAL='skipped',
+                               STOP_REQUIRED=required, STOP_TRIAL=result)
+                    done = subprocess.run(['bash', '-c', gate['run']], env=env, capture_output=True)
+                    self.assertEqual(done.returncode == 0, (required, result) in {('true', 'success'), ('false', 'skipped')})
+
+    def test_the_orca_stop_trial_uses_the_real_stop_settings_and_never_a_real_orca_212(self):
+        import runpy
+        trial = runpy.run_path(str(ROOT / 'tools/try-orca-stop.py'))
+        template = (ROOT / 'kit/templates/orca-serve.service').read_text()
+        unit = trial['unit_text'](template, 'hangs', pathlib.Path('/fixture'))
+        self.assertIn('KillMode=process\n', unit)
+        self.assertNotIn('orca-serve-start', unit)
+        with self.assertRaises(SystemExit):
+            trial['unit_text'](template.replace('KillMode=process', ''), 'hangs', pathlib.Path('/fixture'))
+        with patch.dict(os.environ), patch.object(subprocess, 'run', side_effect=AssertionError('ran a command')):
+            os.environ.pop('GITHUB_ACTIONS', None)
+            with self.assertRaises(SystemExit):
+                trial['main']()
+
     def test_pr_gate_requires_the_selected_trial_and_existing_checks(self):
         jobs = self._load_workflow('pr.yml')['jobs']
         self.assertIn('recovery', jobs['verify']['needs'])

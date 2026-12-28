@@ -71,8 +71,15 @@ def out(msg):
         sys.stdout.flush()
 
 def note(method, params):
-    with lock, open(LOG, 'a') as f:
-        f.write(json.dumps({'method': method, 'params': params, 'pid': os.getpid()}) + '\n')
+    data = (json.dumps({'method': method, 'params': params, 'pid': os.getpid()}) + '\n').encode()
+    with lock:
+        fd = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+        finally:
+            os.close(fd)
 
 def mcp(params):
     m = params['message']
@@ -371,10 +378,13 @@ class Harness:
 
     def calls(self, method=None):
         try:
-            lines = (self.d / 'eng/calls.jsonl').read_text().splitlines()
+            raw = (self.d / 'eng/calls.jsonl').read_text()
         except FileNotFoundError:
             return []
-        out = [json.loads(line) for line in lines]
+        complete, _, _ = raw.rpartition('\n')
+        if not complete:
+            return []
+        out = [json.loads(line) for line in complete.split('\n') if line]
         return [c for c in out if method is None or c['method'] == method]
 
     def tool_calls(self):
@@ -3195,6 +3205,16 @@ class ExtensionAndDownloadTests(unittest.TestCase):
                 self.assertEqual(h.calls('ext.load')[-1]['params'], {'path': str(staged(h, ext))})
                 await h.stop()
         run(go())
+
+    def test_harness_calls_ignores_incomplete_trailing_line_and_surfaces_malformed_complete_record(self):
+        h = Harness()
+        self.addCleanup(h.t.cleanup)
+        log = h.d / 'eng/calls.jsonl'
+        log.write_text('{"method": "ext.load", "params": {"path": "/a"}}\n{"method": "ext.load", "params": {"path": "/b')
+        self.assertEqual(h.calls('ext.load'), [{'method': 'ext.load', 'params': {'path': '/a'}}])
+        log.write_text('{"method": "ext.load", "params": {"path": "/b\n')
+        with self.assertRaises(json.JSONDecodeError):
+            h.calls('ext.load')
 
     def test_the_extension_id_is_chromiums_from_the_manifest_key(self):
         key = CE_MANIFEST['key']

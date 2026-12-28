@@ -2711,6 +2711,51 @@ class RestrictedNetworkTests(unittest.TestCase):
         self.assertIn('not tested', acceptance)
         self.assertNotIn('FAILED', acceptance)
 
+    def test_gateway_checks_under_sudo_report_not_tested_and_name_unprivileged_command(self):
+        import ce_doctor as doctor
+        from ce_dev import net_probes as probes
+
+        with patch('ce_core.os.geteuid', return_value=0), \
+                patch.object(probes, 'edge_call', side_effect=AssertionError('must not probe gateway as root')):
+            p = probes.edge_checks()
+        self.assertEqual(p.level, probes.NA)
+        self.assertIn('omctl net status', p.summary)
+        self.assertIn('without sudo', p.summary)
+
+        def no_edge(*a, **kw):
+            raise AssertionError('must not probe gateway as root')
+
+        mocked_doctor = dict(
+            capture=lambda *a, **kw: (1, ''),
+            privileged=list,
+            deferred_rows=lambda: [],
+            standalone_acceptance=lambda: ('INFO', 'mocked'),
+            tool_rows=lambda *a: [],
+            install_row=lambda *a: ('INFO', 'install', 'mocked'),
+            records=lambda *a: [],
+            oom_row=lambda *a, **kw: ('INFO', 'oom', 'mocked'),
+            node_row=lambda *a, **kw: ('INFO', 'node', 'mocked'),
+            edge_call=no_edge,
+        )
+        with patch('ce_core.os.geteuid', return_value=0), \
+                patch.multiple(doctor, **mocked_doctor), \
+                patch('ce_network.query', return_value={'healthy': True}), \
+                patch('ce_toolchain.observe', return_value={'state': 'unknown', 'reason': 'mocked'}), \
+                patch('ce_tailnet.firewall', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
+                patch('ce_tailnet.listener', return_value={'status': 'NOT_TESTED', 'detail': 'mocked'}), \
+                patch('ce_orca.status', return_value={'service': {}, 'errors': [], 'context': None, 'inspected': False,
+                                                      'pending_activation': None, 'detail': 'mocked', 'scope': 'mocked'}), \
+                patch('ce_projects.audit', return_value=[]), \
+                patch('ce_hermes.doctor_rows', return_value=[]), \
+                patch('ce_browser.doctor_rows', return_value=[]), \
+                patch('ce_orca_restart.baseline_row', return_value=None):
+            rows = doctor.check_rows(edge=True)
+        edge_rows = [r for r in rows if r['check'] == 'edge:reachable']
+        self.assertEqual(len(edge_rows), 1)
+        self.assertEqual(edge_rows[0]['level'], 'NOT_TESTED')
+        self.assertIn('omctl host check --edge', edge_rows[0]['detail'])
+        self.assertIn('without sudo', edge_rows[0]['detail'])
+
 
 class TaskStateTests(unittest.TestCase):
     def test_tasks_carry_their_working_state(self):
