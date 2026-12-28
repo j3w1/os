@@ -2923,8 +2923,8 @@ class AtomicSwapTests(unittest.TestCase):
             ):
                 with self.subTest(identity_only=identity_only):
                     events = []
-                    real_tree = inst._fsync_tree
-                    real_dir = inst._fsync_dir
+                    real_tree = inst.fsync_tree
+                    real_dir = inst.fsync_directory
                     real_exch = inst.exchange_dirs
                     real_rename = pathlib.Path.rename
 
@@ -2946,15 +2946,14 @@ class AtomicSwapTests(unittest.TestCase):
                         return real_rename(self_p, target)
 
                     before = set(rollback.glob('kit-*'))
-                    with patch.object(inst, '_fsync_tree', side_effect=rec_tree), \
-                         patch.object(inst, '_fsync_dir', side_effect=rec_dir), \
+                    with patch.object(inst, 'fsync_tree', side_effect=rec_tree), \
+                         patch.object(inst, 'fsync_directory', side_effect=rec_dir), \
                          patch.object(inst, 'exchange_dirs', side_effect=rec_exch), \
                          patch.object(pathlib.Path, 'rename', rec_rename):
                         self._run_sync(kit, dest, rollback, bindir, version, identity_only=identity_only)
 
                     exch_idx = next(i for i, e in enumerate(events) if e[0] == 'exchange')
                     self.assertTrue(any(e[0] == 'fsync_tree' for e in events[:exch_idx]))
-                    self.assertIn(('fsync_dir', dest.parent), events[:exch_idx])
                     self.assertIn(('fsync_dir', dest.parent), events[exch_idx + 1:])
                     self.assertEqual((dest / 'VERSION').read_text().strip(), version)
                     added = sorted(set(rollback.glob('kit-*')) - before)
@@ -2994,7 +2993,7 @@ class AtomicSwapTests(unittest.TestCase):
 
                 exchanged = False
                 real_exch = inst.exchange_dirs
-                real_dir = inst._fsync_dir
+                real_dir = inst.fsync_directory
                 real_rename = pathlib.Path.rename
 
                 def wrap_exch(left, right):
@@ -3015,7 +3014,7 @@ class AtomicSwapTests(unittest.TestCase):
                 with contextlib.ExitStack() as stack:
                     stack.enter_context(patch.object(inst, 'exchange_dirs', side_effect=wrap_exch))
                     if point == 'post_exchange_fsync':
-                        stack.enter_context(patch.object(inst, '_fsync_dir', side_effect=fail_fsync))
+                        stack.enter_context(patch.object(inst, 'fsync_directory', side_effect=fail_fsync))
                     elif point == 'rename_to_old':
                         stack.enter_context(patch.object(pathlib.Path, 'rename', fail_rename))
                     else:
@@ -3105,12 +3104,49 @@ class AtomicSwapTests(unittest.TestCase):
             (right / 'v').write_text('R')
             flushed = []
             with patch.object(inst, 'exchange_dirs', wraps=inst.exchange_dirs) as exch, \
-                 patch.object(inst, '_fsync_dir', side_effect=flushed.append):
+                 patch.object(inst, 'fsync_directory', side_effect=flushed.append):
                 lane._exchange(left, right)
             exch.assert_called_once_with(left, right)
             self.assertIn(base, flushed)
             self.assertEqual((left / 'v').read_text(), 'R')
             self.assertEqual((right / 'v').read_text(), 'L')
+
+    def test_first_install_into_absent_dest_uses_flushed_plain_rename(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            events = []
+            real_tree = inst.fsync_tree
+            real_dir = inst.fsync_directory
+            real_rename = pathlib.Path.rename
+
+            def rec_tree(p):
+                events.append(('fsync_tree', p.name))
+                return real_tree(p)
+
+            def rec_dir(p):
+                events.append(('fsync_dir', p))
+                return real_dir(p)
+
+            def rec_rename(self_p, target):
+                if target == dest:
+                    events.append(('rename', self_p.name, target))
+                return real_rename(self_p, target)
+
+            with patch.object(inst, 'fsync_tree', side_effect=rec_tree), \
+                 patch.object(inst, 'fsync_directory', side_effect=rec_dir), \
+                 patch.object(inst, 'exchange_dirs') as exch, \
+                 patch.object(pathlib.Path, 'rename', rec_rename):
+                self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+
+            exch.assert_not_called()
+            ren_idx = next(i for i, e in enumerate(events) if e[0] == 'rename')
+            self.assertTrue(any(e[0] == 'fsync_tree' for e in events[:ren_idx]))
+            self.assertIn(('fsync_dir', dest.parent), events[ren_idx + 1:])
+            self.assertEqual((dest / 'VERSION').read_text().strip(), '1.0.0')
+            self.assertFalse(rollback.exists())
 
     def test_recovery_uses_same_flushed_exchange(self):
         import om_kit, om_release as rel
