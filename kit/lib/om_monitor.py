@@ -5266,6 +5266,10 @@ class Monitor:
         if isinstance(state.get('quota_handoff'), dict):
             for key in ('implementation', 'implementation_resume'):
                 state['quota_handoff'].pop(key, None)
+        try:
+            st.canonical(state.get('found_release'))
+        except (ValueError, RecursionError):
+            del state['found_release']     # JSON can hold what cannot be saved again; the next look starts anew
         state.setdefault('outbox', [])
         state.setdefault('investigations', {'launched': [], 'running': None, 'history': []})
         state.setdefault('counters', {'sweeps': 0, 'model_launches': 0, 'notices_sent': 0, 'repairs_requested': 0})

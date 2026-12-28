@@ -692,7 +692,7 @@ def release_catalog():
     raise ValueError('Incomplete GitHub release list.')
 
 
-def _select_github_release(tag=None):
+def _select_github_release(tag=None, commit=None):
     if tag is None:
         releases = release_catalog()
         if not releases:
@@ -713,27 +713,37 @@ def _select_github_release(tag=None):
     digest = ASSET_DIGEST_RE.fullmatch(str(assets[0].get('digest')))
     if not digest:
         raise ValueError('Missing or invalid release SHA-256 for ' + name)
-    return dict(tag=tag, version=tag[1:], commit=release_ref('tags/' + tag), archive_name=name,
+    return dict(tag=tag, version=tag[1:], commit=commit or release_ref('tags/' + tag), archive_name=name,
                 archive_sha256=digest[1])
 
 
-def release_tags(*, run=None, as_root=None) -> list[str]:
-    """Release tags on GitHub, newest first. Only a hint: a tag can be there before its release."""
+def release_tags(*, run=None, as_root=None) -> dict[str, str]:
+    """Release tags on GitHub and their commits, newest first. Only a hint: a tag can be there before its release."""
     from om_core import os_version_key
     p, lines = _ask_github(RELEASE_TAGS, run, as_root)
     if p.returncode != 0 or not lines:
         raise ValueError('GitHub gave no release tags (exit ' + str(p.returncode) + ')')
-    tags = set()
+    tags = {}
     for line in lines:
-        sha, _, ref = line.partition('\t')
-        if not SHA1.fullmatch(sha) or not ref.startswith('refs/tags/'):
+        row = re.fullmatch(r'([0-9a-f]{40})\trefs/tags/(\S+)', line)
+        if not row:
             raise ValueError("GitHub's answer for the release tags is malformed")
-        if RELEASE_TAG_RE.fullmatch(tag := ref.removeprefix('refs/tags/')):
-            tags.add(tag)
-    return sorted(tags, key=os_version_key, reverse=True)
+        if RELEASE_TAG_RE.fullmatch(tag := row[2].removesuffix('^{}')):
+            tags[tag] = row[1]         # the ^{} line of an annotated tag comes second and names its commit
+    return dict(sorted(tags.items(), key=lambda item: os_version_key(item[0]), reverse=True))
 
 
-#: Unfinished tags read in one look before giving up, and the longest wait after repeated errors.
+def _saved_release(value):
+    """A release kept in a note, only if it is complete."""
+    if not isinstance(value, dict) or not all(isinstance(text, str) for text in value.values()):
+        return None
+    tag, commit, sha256 = (value.get(key, '') for key in ('tag', 'commit', 'archive_sha256'))
+    whole = dict(tag=tag, version=tag[1:], commit=commit, archive_name=f'os-{tag[1:]}.tar.gz', archive_sha256=sha256)
+    good = RELEASE_TAG_RE.fullmatch(tag) and SHA1.fullmatch(commit) and ASSET_DIGEST_RE.fullmatch('sha256:' + sha256)
+    return value if good and value == whole else None
+
+
+#: Releases read in one look at most, and the longest wait after repeated errors.
 LOOK_TAGS = 3
 LOOK_WAIT_S = 3600
 
@@ -745,13 +755,13 @@ def find_release(seen, now) -> dict:
     from om_core import os_version_key
     seen = seen if isinstance(seen, dict) else {}
     failures = seen.get('failures')
-    failures = failures if type(failures) is int and failures > 0 else 0
-    since = seen.get('failing_since') if failures else None
-    kept, error = seen.get('release'), None
+    failures = failures if type(failures) is int and 0 < failures <= 1000 else 0
+    since = seen.get('failing_since')
+    since = since if failures and type(since) in (int, float) and 0 < since <= now else now
+    skip, kept, error = seen.get('skip'), _saved_release(seen.get('release')), None
     installed = installed_release()
     have = os_version_key(installed.get('version')) if installed.get('state') == 'ok' else ()
-    if (not have or not isinstance(kept, dict) or not RELEASE_TAG_RE.fullmatch(str(kept.get('tag')))
-            or kept.get('version') != kept['tag'][1:] or os_version_key(kept['version']) <= have):
+    if not have or kept and os_version_key(kept['version']) <= have:
         kept = None
     due = seen.get('next_look')
     # A later clock or a damaged note can never postpone a look beyond the longest wait.
@@ -760,25 +770,28 @@ def find_release(seen, now) -> dict:
     try:
         if not have:
             raise ValueError('Cannot identify the installed release')
-        tags = [tag for tag in release_tags() if os_version_key(tag) > have]
-        if kept and kept['tag'] not in tags:
+        tags = release_tags()
+        if kept and tags.get(kept['tag']) != kept['commit']:
             kept = None
-        for tag in tags[:LOOK_TAGS]:
-            if kept and tag == kept['tag']:
-                break
+        above = [tag for tag in tags if os_version_key(tag) > (os_version_key(kept['tag']) if kept else have)]
+        # The newest tag is read in every look. Behind it the look goes on where the last one stopped.
+        skip = skip if type(skip) is int and 0 <= skip < len(above) else 0
+        for tag in above[:1] + above[1 + skip:][:LOOK_TAGS - 1]:
             try:
-                kept = _select_github_release(tag)
+                kept, skip = _select_github_release(tag, tags[tag]), 0
                 break
             except ValueError as exc:
                 error = error or f'{tag}: {exc}'[:300]
+        else:
+            skip = skip + LOOK_TAGS - 1 if skip + LOOK_TAGS < len(above) else 0
     except ValueError as exc:
         error = str(exc)[:300]
     if error is None:
         return dict(release=kept, error=None, failures=0, failing_since=None, next_look=now)
-    failures += 1
+    failures = min(failures + 1, 1000)
     wait = 0 if failures == 1 else min(LOOK_WAIT_S, 300 * 2 ** min(failures - 1, 10))
-    return dict(release=kept, error=error, failures=failures, failing_since=now if since is None else since,
-                next_look=now + wait)
+    return dict(release=kept, error=error, failures=failures, failing_since=since, next_look=now + wait,
+                skip=skip)
 
 
 def _verify_provenance(archive, release):
