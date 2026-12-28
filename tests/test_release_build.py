@@ -3330,11 +3330,11 @@ class LayoutTransitionTrialTests(unittest.TestCase):
                 '    sys.stderr.write("systemctl failed\\n")\n'
                 '    sys.exit(1)\n'
                 'if len(sys.argv) > 1 and sys.argv[1] == "list-unit-files":\n'
-                '    print("ce-monitor.timer enabled enabled")\n'
+                '    print("ce-dev.service enabled enabled")\n'
                 '    print("home-demo-Downloads-ce\\\\x2dbrowser.mount enabled enabled")\n'
                 '    print("sshd.service enabled enabled")\n'
                 'elif len(sys.argv) > 1 and sys.argv[1] == "list-units":\n'
-                '    print("ce-monitor.timer loaded active waiting")\n'
+                '    print("ce-dev.service loaded active running")\n'
                 '    print("home-demo-Downloads-ce\\\\x2dbrowser.mount loaded active mounted")\n'
                 '    print("sshd.service loaded active running")\n',
                 encoding='utf-8',

@@ -188,11 +188,12 @@ def config() -> dict:
             raise ValueError('Invalid writable profile: '+repr(rel))
     return d
 
-def atomic(path: pathlib.Path, text: str, mode=0o644):
+def atomic(path: pathlib.Path, text: str, mode=0o644, *, owner=None):
     path.parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(prefix='.'+path.name+'.',dir=path.parent)
     try:
         with os.fdopen(fd,'w') as f:
+            if owner is not None: os.fchown(f.fileno(),*owner)
             os.fchmod(f.fileno(),mode); f.write(text); f.flush(); os.fsync(f.fileno())
         os.replace(tmp,path)
     finally:

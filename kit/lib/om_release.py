@@ -1835,10 +1835,11 @@ def _incomplete_rollback_holds(retention) -> list:
 _LAYOUT_MOVE_BASE = pathlib.Path('/var/lib/os-move')
 
 
-def _in_layout_move(base: pathlib.Path | None = None, *, owner_uid: int = 0) -> bool:
+def _in_layout_move(base: pathlib.Path | None = None, *, owner_uid: int = 0, owner_gid: int | None = None) -> bool:
     """True only while move-layout.py's root-private journal is inside its install step."""
     root = _LAYOUT_MOVE_BASE if base is None else base
     journal = root / 'move.json'
+    gid = owner_gid if owner_gid is not None else (0 if owner_uid == 0 else os.getgid())
     try:
         if owner_uid == 0:
             for folder in root.parents:
@@ -1846,10 +1847,12 @@ def _in_layout_move(base: pathlib.Path | None = None, *, owner_uid: int = 0) -> 
                 if not (stat.S_ISDIR(fi.st_mode) and fi.st_uid == 0 and not fi.st_mode & 0o022):
                     return False
         bi = root.lstat()
-        if not (stat.S_ISDIR(bi.st_mode) and bi.st_uid == owner_uid and not bi.st_mode & 0o077):
+        if not (stat.S_ISDIR(bi.st_mode) and bi.st_uid == owner_uid and bi.st_gid == gid
+                and stat.S_IMODE(bi.st_mode) == 0o700):
             return False
         ji = journal.lstat()
-        if not (stat.S_ISREG(ji.st_mode) and ji.st_uid == owner_uid and not ji.st_mode & 0o077):
+        if not (stat.S_ISREG(ji.st_mode) and ji.st_uid == owner_uid and ji.st_gid == gid
+                and stat.S_IMODE(ji.st_mode) == 0o600):
             return False
         return json.loads(journal.read_bytes()).get('last') == ['install', 'pending']
     except (OSError, ValueError, AttributeError):
