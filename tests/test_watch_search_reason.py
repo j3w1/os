@@ -100,19 +100,28 @@ class _StandstillHarness(tm.WatchCase):
     def default_graphql(self, args):
         joined = ' '.join(args)
         nodes = [n for n in self.search['nodes'] if 'repo:' + n['repository']['nameWithOwner'] in joined]
-        page = dict(self.search, nodes=nodes[:100], issueCount=len(nodes))
-        if len(nodes) > 100:
-            page['pageInfo'] = {'hasNextPage': True}
         repo_data = {'defaultBranchRef': getattr(self, 'default_ref', None)}
         for head in re.findall(r'h([a-f0-9]{40}):object', joined):
             if head in self.commit_replies:
                 repo_data['h' + head] = self.commit_replies[head]
             else:
                 repo_data['h' + head] = {'oid': head, 'statusCheckRollup': None}
-        reply = {'data': {'search': page, 'repository': repo_data}}
-        if self.graphql_errors:
-            reply['errors'] = list(self.graphql_errors)
-        return 0, json.dumps([reply] if '--slurp' in args else reply).encode(), b''
+        if '--slurp' not in args:
+            reply = {'data': {'search': dict(self.search, nodes=nodes[:100], issueCount=len(nodes)), 'repository': repo_data}}
+            if self.graphql_errors:
+                reply['errors'] = list(self.graphql_errors)
+            return 0, json.dumps(reply).encode(), b''
+        chunks = [nodes[i:i + 100] for i in range(0, len(nodes), 100)] or [[]]
+        pages = []
+        for idx, chunk in enumerate(chunks):
+            has_next = idx < len(chunks) - 1
+            page_info = {'hasNextPage': has_next} if len(chunks) > 1 else dict(self.search['pageInfo'])
+            page = {'issueCount': len(nodes), 'pageInfo': page_info, 'nodes': chunk}
+            reply = {'data': {'search': page, 'repository': repo_data}}
+            if self.graphql_errors:
+                reply['errors'] = list(self.graphql_errors)
+            pages.append(reply)
+        return 0, json.dumps(pages).encode(), b''
 
     def notices(self, run='run_lead'):
         return [call.args[3] for call in self.outcome.call_args_list
@@ -206,9 +215,20 @@ class WatchSearchReasonTests(_StandstillHarness):
         self.assertEqual(self.queries, [])
 
         # Also prove Watch state and plain-word message for no_time_left (not timeout).
-        ticks = iter([base, base, base, base + 85.0, base + 85.0, base + 85.0, base + 85.0, base + 85.0])
+        now_m = {'t': base}
+
+        def reset_for_pass(native):
+            now_m['t'] = base
+            return (self.worktrees, list(self.orca.live.values()))
+
+        def advance_after_gate(project):
+            now_m['t'] = base + 85.0  # 15 s left: past 10 s floor, under 22 s needed for both reads
+            return 'j3w1/' + project
+
         with (patch.object(st, 'admission_deadline', return_value=base + 100.0),
-              patch.object(mon.time, 'monotonic', side_effect=lambda: next(ticks, base + 85.0))):
+              patch.object(mon.time, 'monotonic', side_effect=lambda: now_m['t']),
+              patch.object(self.monitor, '_watch_pane_inventory', side_effect=reset_for_pass),
+              patch('ce_hermes_broker.canonical_origin_repository', side_effect=advance_after_gate)):
             self.watch(0)
         self.assertEqual(self.queries, [])
         state = self.record().get('standstill_search', {}).get('fixture')

@@ -6661,7 +6661,8 @@ class Monitor:
         affected = {p for p, r in readings.items() if dict(notices(p, r))}
         affected.update(k.split(':')[1] for k in pending)
         if affected:
-            fresh = self._standstill_read(native, now, deadline, seen, only=affected, retried=retried, search_failures=search_failures)
+            fresh_failures = {}
+            fresh = self._standstill_read(native, now, deadline, seen, only=affected, retried=retried, search_failures=fresh_failures)
             if director:
                 try:
                     director = director if director == self.answer_alert_target() else None
@@ -6670,6 +6671,18 @@ class Monitor:
             for p in affected & readings.keys():
                 lead, items, _ = readings[p]
                 current_lead, current, problem = fresh.get(p, (None, {}, 'lead binding'))
+                if p in fresh_failures:
+                    rec = dict(fresh_failures[p])
+                    prev = search_failures.get(p)
+                    if prev and prev['kind'] == rec['kind'] and prev['tries'] > rec['tries']:
+                        old_msg = _GitHubSearchError(rec['kind'], rec['seconds'], tries=rec['tries']).message()
+                        rec['tries'] = prev['tries']
+                        new_msg = _GitHubSearchError(rec['kind'], rec['seconds'], tries=rec['tries']).message()
+                        if problem:
+                            problem = problem.replace(old_msg, new_msg)
+                    search_failures[p] = rec
+                elif not problem:
+                    search_failures.pop(p, None)
                 # The reread determines health. Only a lead proved on both reads may receive mail.
                 target = lead if current_lead == lead else None
                 readings[p] = target, {k: v for k, v in current.items() if k in items}, problem
