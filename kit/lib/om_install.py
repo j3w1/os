@@ -98,9 +98,14 @@ def render_policy_identity(text):
     # workboard labels and link anchors use the same spelling as identifiers.
     identity = (
         rf'(?P<home>{source_home}(?=/))'
+        rf'|(?P<waiting_on>waiting-on-{source_owner}(?![\w-]))'
         rf'|(?P<owner_name>(?<![\w-]){source_owner}(?![\w-]| [Tt]heme\b))'
     )
-    return re.sub(identity, lambda match: settings[match.lastgroup], text)
+    def _sub(match):
+        if match.lastgroup == 'waiting_on':
+            return 'waiting-on-' + settings['owner_name'].lower()
+        return settings[match.lastgroup]
+    return re.sub(identity, _sub, text)
 
 
 def render_agent_policy(text):
