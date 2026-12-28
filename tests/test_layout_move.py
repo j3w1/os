@@ -2358,6 +2358,262 @@ class MoveTests(unittest.TestCase):
                 # Journaled aside entry records the final post-return path under ce-dev-phone.
                 self.assertTrue(any(str(asides[0]) in entry for entry in reloaded.get('aside', [])))
 
+    def test_back_refuses_shell_cwd_below_moved_path_with_plain_cd_root_hint(self):
+        import hashlib
+        import json
+        m = self.move
+        sub = self.root / 'shell_cwd'
+        old_dir = sub / 'etc/ce-dev'
+        new_dir = sub / 'etc/om'
+        new_dir.mkdir(parents=True)
+        (new_dir / 'settings.toml').write_text('[host]\n')
+        orig_id = new_dir.stat().st_dev, new_dir.stat().st_ino
+        (self.root / 'before.tar').write_bytes(b'bak')
+        bak_sha = hashlib.sha256(b'bak').hexdigest()
+        fake_proc = sub / 'proc'
+        (fake_proc / '515151/fd').mkdir(parents=True)
+        (fake_proc / '515151/comm').write_text('bash\n')
+        (fake_proc / '515151/cwd').symlink_to(new_dir)
+        (fake_proc / '515151/exe').symlink_to('/usr/bin/bash')
+        state = dict(
+            commit='a' * 40, home=str(sub),
+            done=['access', 'login', 'stop', 'backup', 'move:' + str(old_dir), 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'move:' + str(old_dir), 'install'],
+            moves=[[str(old_dir), str(new_dir), *orig_id]],
+            accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+            active=[], enabled=[], records={}, backup=bak_sha,
+        )
+        # 1) Shell cwd inside a moved path refuses plainly with "change to / and run it again".
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            with self.assertRaisesRegex(ValueError, r'change to / and run it again.*515151.*bash'):
+                m.back(state)
+        self.assertTrue(new_dir.is_dir())
+        self.assertFalse(old_dir.exists())
+        # 2) Mixed shell cwd + open fd writer still says "change to / and run it again" and names both.
+        (fake_proc / '525252/fd').mkdir(parents=True)
+        (fake_proc / '525252/comm').write_text('helper\n')
+        (fake_proc / '525252/cwd').symlink_to('/')
+        (fake_proc / '525252/exe').symlink_to('/usr/bin/python3')
+        (fake_proc / '525252/fd/3').symlink_to(new_dir / 'settings.toml')
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            with self.assertRaisesRegex(ValueError, r'change to / and run it again') as err:
+                m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertIn('515151', str(err.exception))
+        self.assertIn('525252', str(err.exception))
+        # 3) Once shell cwd leaves moved path (changed to /) and other writer closes, retry completes.
+        (fake_proc / '515151/cwd').unlink()
+        (fake_proc / '515151/cwd').symlink_to('/')
+        (fake_proc / '525252/fd/3').unlink()
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'control'), patch.object(m, 'restore'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertTrue(old_dir.is_dir())
+        self.assertFalse(new_dir.exists())
+
+    def test_main_audit_start_ready_project_dir_and_watch_active_move_and_return(self):
+        import hashlib
+        import json
+        import stat as stat_mod
+        m = self.move
+        sub = self.root / 'audit_sr'
+        home = sub / 'home/demo'
+        old_cache = home / '.cache/ce-dev'
+        new_cache = home / '.cache/om'
+        proj_dir = old_cache / 'claude-status/.start-ready/os'
+        proj_dir.mkdir(parents=True)
+        proj_dir.chmod(0o700)
+        rec_payload = {
+            'schema': 'ce-start-ready-record/v1',
+            'project': 'os',
+            'repository': 'j3w1/os',
+            'issue': 255,
+            'worktree': str(home / 'worktrees/os/issue-255'),
+            'state': 'launched',
+        }
+        rec_file = proj_dir / 'issue-255.json'
+        rec_file.write_text(json.dumps(rec_payload, sort_keys=True) + '\n')
+        rec_file.chmod(0o600)
+        flat_file = proj_dir.parent / 'issue-200.json'
+        flat_file.write_text(json.dumps(dict(rec_payload, issue=200), sort_keys=True) + '\n')
+        flat_file.chmod(0o600)
+        (proj_dir.parent / 'start-ready.lock').write_bytes(b'')
+        # Verify ~/.cache/ce-dev -> ~/.cache/om is in the move list and excluded from before.tar.
+        self.assertIn((old_cache, new_cache), list(m.paths(str(home))))
+        self.assertIn(str(old_cache).lstrip('/'), m.backup_excludes(str(home)))
+        old_var = sub / 'var/lib/ce-dev'
+        new_var = sub / 'var/lib/om'
+        (old_var / 'admin').mkdir(parents=True)
+        watch_doc = {
+            'since': 1, 'rows': {}, 'seen': {},
+            'start_ready_active': {
+                'os': {
+                    'refusal:start_ready_state_unreadable': 'a' * 32,
+                    'damaged:os/issue-255.json': 'b' * 32,
+                },
+            },
+        }
+        watch_bytes = (json.dumps(watch_doc, sort_keys=True) + '\n').encode()
+        (old_var / 'admin/watch.json').write_bytes(watch_bytes)
+        cache_id = old_cache.stat().st_dev, old_cache.stat().st_ino
+        var_id = old_var.stat().st_dev, old_var.stat().st_ino
+        # Forward atomic renames.
+        m.rename(old_cache, new_cache, *cache_id)
+        m.rename(old_var, new_var, *var_id)
+        moved_rec = new_cache / 'claude-status/.start-ready/os/issue-255.json'
+        self.assertEqual(json.loads(moved_rec.read_text()), rec_payload)
+        self.assertEqual(stat_mod.S_IMODE(moved_rec.parent.stat().st_mode), 0o700)
+        self.assertEqual(stat_mod.S_IMODE(moved_rec.stat().st_mode), 0o600)
+        self.assertTrue((new_cache / 'claude-status/.start-ready/issue-200.json').is_file())
+        self.assertEqual((new_var / 'admin/watch.json').read_bytes(), watch_bytes)
+        # Verify records() fingerprints watch.json including start_ready_active, and --back returns both.
+        snap = m.records(str(home), new_var)
+        self.assertEqual(snap['watch.json'], hashlib.sha256(watch_bytes).hexdigest())
+        (self.root / 'before.tar').write_bytes(b'bak')
+        fake_proc = sub / 'proc'
+        fake_proc.mkdir()
+        state = dict(
+            commit='a' * 40, home=str(home),
+            done=['access', 'login', 'stop', 'backup', 'move:' + str(old_cache), 'move:' + str(old_var), 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'move:' + str(old_cache), 'move:' + str(old_var), 'install'],
+            moves=[[str(old_cache), str(new_cache), *cache_id], [str(old_var), str(new_var), *var_id]],
+            accounts=[], branches=[], edits=[], access=[], units=[], targets=[],
+            active=[], enabled=[], records=snap, backup=hashlib.sha256(b'bak').hexdigest(),
+        )
+        with patch.object(m, 'PROC', fake_proc), patch.object(m, 'DATA', new_var), \
+                patch.object(m, 'control'), patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+            m.back(state)
+        self.assertEqual(json.loads(rec_file.read_text()), rec_payload)
+        self.assertEqual(stat_mod.S_IMODE(proj_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat_mod.S_IMODE(rec_file.stat().st_mode), 0o600)
+        self.assertEqual(m.records(str(home), old_var), snap)
+
+    def test_main_audit_neighbour_restart_socket_moves_with_etc_and_stays_untouched(self):
+        import json
+        import om_neighbour
+        import om_secrets
+        m = self.move
+        sub = self.root / 'audit_neighbour'
+        old_etc = sub / 'etc/ce-dev'
+        new_etc = sub / 'etc/om'
+        old_etc.mkdir(parents=True)
+        doc = {
+            'unit': 'alpha-controller.service',
+            'cgroup': '/alpha.slice/alpha-controller.service',
+            'units': ['alpha-controller.service', 'alpha-desk.service'],
+            'restart_socket': '/run/alpha/restart.sock',
+        }
+        raw = (json.dumps(doc, sort_keys=True) + '\n').encode()
+        (old_etc / 'neighbour.json').write_bytes(raw)
+        # /etc/ce-dev -> /etc/om is in the move list; om_neighbour reads /etc/om/neighbour.json.
+        self.assertIn((pathlib.Path('/etc/ce-dev'), pathlib.Path('/etc/om')), list(m.paths(str(sub))))
+        self.assertEqual(om_neighbour.LIST, pathlib.Path('/etc/om/neighbour.json'))
+        ident = old_etc.stat().st_dev, old_etc.stat().st_ino
+        m.rename(old_etc, new_etc, *ident)
+        moved = new_etc / 'neighbour.json'
+        self.assertEqual(moved.read_bytes(), raw)
+        with patch.object(om_neighbour, 'LIST', moved), \
+                patch.object(om_secrets, 'protected_json', side_effect=lambda p, private=True: json.loads(p.read_text())):
+            loaded = om_neighbour.neighbour()
+        self.assertEqual(loaded['restart_socket'], '/run/alpha/restart.sock')
+        # Return via rename preserves restart_socket byte-for-byte.
+        m.rename(new_etc, old_etc, *ident)
+        self.assertEqual((old_etc / 'neighbour.json').read_bytes(), raw)
+
+    def test_main_audit_reboot_saved_conversations_move_sealed_and_external_stores_untouched(self):
+        import json
+        import om_admin_store as st
+        import om_orca_resume as orca_resume
+        m = self.move
+        sub = self.root / 'audit_reboot'
+        home = sub / 'home/demo'
+        old_var = sub / 'var/lib/ce-dev'
+        new_var = sub / 'var/lib/om'
+        resume_dir = old_var / 'admin/orca-resume'
+        win_dir = old_var / 'admin/orca-windows'
+        resume_dir.mkdir(parents=True)
+        win_dir.mkdir(parents=True)
+        entry = {
+            'id': 'a' * 24, 'handle': 'term_11111111-1111-4111-8111-111111111111',
+            'incarnation': None, 'title': 'issue-137', 'worktree': str(home / 'worktrees/os/issue-137'),
+            'project': 'os', 'kind': 'coordinator', 'agent': 'claude', 'model': 'opus', 'effort': 'high',
+            'session': '22222222-2222-4222-8222-222222222222', 'session_file': None, 'process': None,
+            'binding': {'run': 'run_111111111111'}, 'reference': 'orca-1-2', 'provider_flags': [],
+            'state': 'held', 'attempts': 0, 'launch': None, 'send': None, 'reason': 'manual_resume',
+        }
+        manifest = {
+            'schema': 'ce-orca-resume/v1',
+            'id': 'win-abcdef012345',
+            'reboot_from': 'boot-before-move',
+            'entries': [entry],
+            'seal': st.digest([orca_resume._entry_binding(entry)]),
+        }
+        manifest_bytes = (json.dumps(manifest, sort_keys=True) + '\n').encode()
+        (resume_dir / 'win-abcdef012345.json').write_bytes(manifest_bytes)
+        (win_dir / 'win-abcdef012345.json').write_text('{"id":"win-abcdef012345","effect":"reboot"}\n')
+        state_bytes = json.dumps({
+            'one_tap_window': {'saved_runs': ['run_111111111111'], 'saved_by_label': {'OS/issue-137': 'run_111111111111'}},
+            'orca_start': {'pre_stop_seats': ['OS/issue-137'], 'saved_by_label': {'OS/issue-137': 'run_111111111111'}, 'free_sent_runs': []},
+        }, sort_keys=True).encode()
+        (old_var / 'admin/state.json').write_bytes(state_bytes)
+        # External Orca/Claude conversation stores are deliberately untouched by the move list.
+        orca_db = home / '.config/orca/profiles/default/profile-state.db'
+        claude_sess = home / '.local/state/claude/sessions/1234.json'
+        orca_db.parent.mkdir(parents=True)
+        claude_sess.parent.mkdir(parents=True)
+        orca_db.write_bytes(b'orca-profile-db-bytes')
+        claude_sess.write_text('{"sessionId":"22222222-2222-4222-8222-222222222222"}\n')
+        orca_ino = orca_db.stat().st_ino
+        claude_ino = claude_sess.stat().st_ino
+        moved_sources = {a for a, _ in m.paths(str(home))}
+        self.assertNotIn(home / '.config/orca', moved_sources)
+        self.assertNotIn(home / '.local/state/claude', moved_sources)
+        self.assertIn(pathlib.Path('/var/lib/ce-dev'), moved_sources)
+        # Forward and back move /var/lib/ce-dev <-> /var/lib/om preserving the sealed manifest and reboot state.
+        var_id = old_var.stat().st_dev, old_var.stat().st_ino
+        m.rename(old_var, new_var, *var_id)
+        moved_manifest = json.loads((new_var / 'admin/orca-resume/win-abcdef012345.json').read_bytes())
+        self.assertEqual(moved_manifest['reboot_from'], 'boot-before-move')
+        self.assertEqual(moved_manifest['seal'], st.digest([orca_resume._entry_binding(e) for e in moved_manifest['entries']]))
+        self.assertEqual((new_var / 'admin/state.json').read_bytes(), state_bytes)
+        self.assertEqual(orca_db.stat().st_ino, orca_ino)
+        self.assertEqual(claude_sess.stat().st_ino, claude_ino)
+        m.rename(new_var, old_var, *var_id)
+        self.assertEqual((resume_dir / 'win-abcdef012345.json').read_bytes(), manifest_bytes)
+        self.assertEqual((old_var / 'admin/state.json').read_bytes(), state_bytes)
+
+    def test_main_audit_planned_cut_release_state_and_urgent_archive_identity(self):
+        import json
+        import om_kit
+        m = self.move
+        expected_release_state = {
+            '/var/lib/ce-dev/release-update-status.json',
+            '/var/lib/ce-dev/release-sweep-ready.json',
+            '/var/lib/ce-dev/release-lane.json',
+            '/var/lib/ce-dev/machine-update-status.json',
+            '/var/lib/ce-dev/pending-toolchain-release.json',
+            '/var/lib/ce-dev/toolchain-lock.json',
+        }
+        self.assertEqual(set(m.RELEASE_STATE), expected_release_state)
+        # Planned Cut optional `urgent: true` in RELEASE.json is accepted by archive identity verification.
+        cut_tree = self.root / 'cut_urgent_tree'
+        cut_tree.mkdir()
+        (cut_tree / 'VERSION').write_text('0.6.635\n')
+        (cut_tree / 'RELEASE.json').write_text(json.dumps({
+            'schema_version': 1,
+            'version': '0.6.635',
+            'commit': 'a' * 40,
+            'tree': 'b' * 40,
+            'urgent': True,
+        }) + '\n')
+        self.assertIs(om_kit._archive_identity(cut_tree)['urgent'], True)
+
 
 if __name__ == '__main__':
     unittest.main()
