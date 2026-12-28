@@ -227,13 +227,14 @@ def placement(role: str, project: str | None = None) -> dict:
             'title': 'Director',
             'parent': None,
         }
+    info = resolve_lead_parent(project)
     return {
         'role': 'lead',
         'project': project,
         'worktree': str(c.HOME / 'worktrees' / project / 'lead'),
         'branch': 'os/lead' if project == 'os' else f'os/{project}-lead',
         'title': 'Lead',
-        'parent': lead_parent(),
+        'parent': ('path:' + info['path']) if info['path'] else None,
     }
 
 
@@ -268,8 +269,96 @@ def _director_branch_problem(role: str, place: dict, existing=None) -> tuple[str
     return None
 
 
-def lead_parent() -> str:
-    return 'path:' + placement('director')['worktree']
+def resolve_lead_parent(project: str | None = None, *, home=None, trees=None, repos=None) -> dict:
+    """Single decision for a lead's Orca parent: the project's own protected director worktree, else ★ Director."""
+    from om_coordinator_launch import RESERVED_ROLE_BRANCHES, _git_current_branch
+    root = (pathlib.Path(home) if home is not None else c.HOME) / 'worktrees'
+    global_director = str(root / 'os/director')
+    if not project or project == 'os':
+        return {'path': global_director, 'scope': 'global', 'problem': None}
+    candidate = root / project / 'director'
+    cand_str = str(candidate)
+    try:
+        cand_stat = os.lstat(candidate)
+        on_disk = True
+    except FileNotFoundError:
+        cand_stat, on_disk = None, False
+    except OSError:
+        return {'path': None, 'scope': 'project', 'problem': f'{project} Director path is unreadable.'}
+    orca_rows = None
+    if trees is not None:
+        orca_rows = [
+            row for row in trees
+            if isinstance(row, dict)
+            and row.get('path') == cand_str
+            and (row.get('hostId') == 'local' or row.get('host_id') == 'local')
+            and row.get('isArchived') is not True and row.get('is_archived') is not True
+        ]
+    if not on_disk and not orca_rows:
+        return {'path': global_director, 'scope': 'global', 'problem': None}
+    known_repos = repos if repos is not None else c.config()['repos']
+    if project not in known_repos:
+        return {'path': None, 'scope': 'project', 'problem': f'{project} is not a registered project.'}
+    if not on_disk or stat.S_ISLNK(cand_stat.st_mode) or not stat.S_ISDIR(cand_stat.st_mode):
+        return {'path': None, 'scope': 'project', 'problem': f'{project} Director worktree is missing or not a plain directory.'}
+    try:
+        git_stat = os.lstat(candidate / '.git')
+    except OSError:
+        git_stat = None
+    if git_stat is None or stat.S_ISLNK(git_stat.st_mode) or not stat.S_ISREG(git_stat.st_mode):
+        return {'path': None, 'scope': 'project', 'problem': f'{project} Director is not a linked Git worktree.'}
+    try:
+        raw_gitdir = (candidate / '.git').read_text(encoding='utf-8', errors='replace').strip()
+        if not raw_gitdir.startswith('gitdir:'):
+            raise ValueError
+        raw_target = raw_gitdir[len('gitdir:'):].strip()
+        git_dir = pathlib.Path(raw_target)
+        if not git_dir.is_absolute():
+            git_dir = candidate / git_dir
+        git_dir_real = git_dir.resolve(strict=True)
+        expected_parent = ((pathlib.Path(home) if home is not None else c.HOME) / 'dev' / project / '.git' / 'worktrees').resolve(strict=True)
+        raw_back = (git_dir_real / 'gitdir').read_text(encoding='utf-8', errors='replace').strip()
+        back_path = pathlib.Path(raw_back)
+        if not back_path.is_absolute():
+            back_path = git_dir_real / back_path
+        back_ref = back_path.resolve(strict=True)
+        if git_dir_real.parent != expected_parent or back_ref != (candidate / '.git').resolve(strict=True):
+            raise ValueError
+    except (OSError, ValueError):
+        return {'path': None, 'scope': 'project', 'problem': f'{project} Director does not belong to {project}.'}
+    if _git_current_branch(candidate) not in (RESERVED_ROLE_BRANCHES - {'orca/ce-lead'}):
+        return {'path': None, 'scope': 'project', 'problem': f'{project} Director is not on a reserved Director branch.'}
+    if orca_rows is not None:
+        valid = [row for row in orca_rows if row.get('isMainWorktree') is False or row.get('is_main') is False]
+        if len(orca_rows) != 1 or len(valid) != 1:
+            return {'path': None, 'scope': 'project', 'problem': f'{project} Director is missing or ambiguous in Orca.'}
+    return {'path': cand_str, 'scope': 'project', 'problem': None}
+
+
+def _is_selector_not_found(reply) -> bool:
+    if not isinstance(reply, dict) or reply.get('ok') is not False:
+        return False
+    err = reply.get('error')
+    code = err.get('code') if isinstance(err, dict) else reply.get('code')
+    return code == 'selector_not_found'
+
+
+def _complete_local_worktree_for_path(wt, expected_path: str) -> bool:
+    """Return True only when an Orca `worktree show` row is a complete local record for `expected_path`."""
+    return (isinstance(wt, dict)
+            and wt.get('path') == expected_path
+            and wt.get('hostId') == 'local'
+            and isinstance(wt.get('id'), str) and bool(wt['id'])
+            and isinstance(wt.get('instanceId'), str) and bool(wt['instanceId'])
+            and isinstance(wt.get('isMainWorktree'), bool)
+            and (wt.get('isArchived') is None or isinstance(wt.get('isArchived'), bool)))
+
+
+def lead_parent(project: str | None = None, *, home=None, trees=None, repos=None) -> str:
+    info = resolve_lead_parent(project, home=home, trees=trees, repos=repos)
+    if info['problem']:
+        raise ValueError(info['problem'])
+    return 'path:' + info['path']
 
 
 def session_pattern(agent: str | None):
@@ -623,12 +712,12 @@ def _sidebar_best_effort(adapter, row: dict, **names) -> None:
               + sanitize(str(e))[0][:200], file=sys.stderr)
 
 
-def _lead_parent_best_effort(adapter, row: dict) -> str | None:
-    """Parent a running lead under ★ Director in Orca. Best effort like the name: a failure is reported, never undone."""
+def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = False, trees=None) -> str | None:
+    """Parent a running lead under its Director in Orca. Best effort like the name: a failure is reported, never undone."""
     if row.get('role') != 'lead':
         return
     try:
-        return adapter.apply_lead_parent(row)
+        return adapter.apply_lead_parent(row, allow_director_move=allow_director_move, trees=trees)
     except Exception as e:
         from om_redact import sanitize
         print('warning: the Orca parent of lead ' + str(row.get('project')) + ' was not applied: '
@@ -1487,27 +1576,45 @@ class Native:
                 return []
         return om_orca_names.apply(row['worktree'], meta, terminal=terminal, orca=write)
 
-    def apply_lead_parent(self, row: dict) -> str:
-        """Parent a lead's Orca worktree under ★ Director's (computed `lead_parent()`), proved by exact native readback.
+    def apply_lead_parent(self, row: dict, *, allow_director_move: bool = False, trees=None) -> str:
+        """Parent a lead's Orca worktree under `lead_parent(project)`, proved by exact native readback.
 
         Orca parents across repositories on one host. Both worktrees must be exact local non-main rows with an
-        instance. A lead that already has another parent is reported, never re-parented."""
-        if row.get('role') != 'lead' or row.get('worktree') != placement('lead', row.get('project'))['worktree']:
+        instance. Reconcile moves only between ★ Director and a verified project Director; any other parent stays."""
+        project = row.get('project')
+        if row.get('role') != 'lead' or row.get('worktree') != placement('lead', project)['worktree']:
             raise ValueError('Only a lead in its reserved worktree is parented.')
-        return self.apply_missing_parent(row['worktree'], placement('director')['worktree'])
+        proj_dir = str(c.HOME / 'worktrees' / project / 'director') if project and project != 'os' else None
+        if trees is None and proj_dir and not os.path.lexists(proj_dir):
+            probe = self.orca('worktree', 'show', '--worktree', 'path:' + proj_dir)
+            wt = (probe.get('result') or {}).get('worktree') if isinstance(probe, dict) and probe.get('ok') is True else None
+            if _complete_local_worktree_for_path(wt, proj_dir):
+                trees = [wt]
+            elif _is_selector_not_found(probe):
+                trees = []
+            else:
+                raise ValueError(f'Orca did not prove whether {project} Director exists.')
+        target_path = lead_parent(project, trees=trees).removeprefix('path:')
+        replaceable = ()
+        if allow_director_move and proj_dir:
+            global_dir = placement('director')['worktree']
+            replaceable = (global_dir if target_path == proj_dir else proj_dir,)
+        return self.apply_missing_parent(row['worktree'], target_path, replaceable_parent_paths=replaceable)
 
     def set_dev_lead_place(self, runtime, worktree, order):
         from om_orca_names import set_dev_lead_place
         return set_dev_lead_place(runtime, worktree, order)
 
-    def apply_missing_parent(self, child_path: str, parent_path: str, *, child_id=None, child_instance=None) -> str:
-        """Set an absent parent, checking both native identities and the saved lineage."""
+    def apply_missing_parent(self, child_path: str, parent_path: str, *, child_id=None, child_instance=None,
+                             replaceable_parent_paths=()) -> str:
+        """Set an absent parent (or move between verified Director parents), checking native identities and lineage."""
 
         def shown(selector: str, path: str | None = None) -> dict:
             reply = self.orca('worktree', 'show', '--worktree', selector)
             wt = (reply.get('result') or {}).get('worktree') if isinstance(reply, dict) and reply.get('ok') is True else None
             if (not isinstance(wt, dict) or (path is not None and wt.get('path') != path)
                     or wt.get('hostId') != 'local' or wt.get('isMainWorktree') is not False
+                    or wt.get('isArchived') is True
                     or not isinstance(wt.get('id'), str) or not wt['id']
                     or not isinstance(wt.get('instanceId'), str) or not wt['instanceId']):
                 raise ValueError('Orca did not prove the exact local worktree ' + selector + '.')
@@ -1520,7 +1627,9 @@ class Native:
                                                  'parentWorktreeInstanceId'))
             keyed = (str(ws.get('childWorkspaceKey') or '').removeprefix('worktree:'), ws.get('childInstanceId'),
                      str(ws.get('parentWorkspaceKey') or '').removeprefix('worktree:'), ws.get('parentInstanceId'))
-            return native if native == keyed and wt.get('parentWorktreeId') == native[2] else None
+            return (native if native == keyed
+                    and wt.get('parentWorktreeId') == native[2]
+                    and wt.get('parentWorktreeInstanceId') in (None, native[3]) else None)
 
         parent = shown('path:' + parent_path, parent_path)
         child = shown('path:' + child_path, child_path)
@@ -1528,11 +1637,30 @@ class Native:
                 or (child_instance is not None and child['instanceId'] != child_instance)):
             raise ValueError('Orca lists a different worktree at the recorded path.')
         expected = (child['id'], child['instanceId'], parent['id'], parent['instanceId'])
-        if lineage(child) == expected:
+        cur_lineage = lineage(child)
+        if cur_lineage == expected:
             return 'kept'
         if (child.get('parentWorktreeId') is not None or child.get('parentWorktreeInstanceId') is not None
                 or child.get('lineage') or child.get('workspaceLineage')):
-            raise ValueError('The worktree has another Orca parent.')
+            allowed = False
+            if replaceable_parent_paths and cur_lineage is not None and cur_lineage[:2] == (child['id'], child['instanceId']):
+                global_dir = placement('director')['worktree']
+                for old_path in replaceable_parent_paths:
+                    old_reply = self.orca('worktree', 'show', '--worktree', 'path:' + old_path)
+                    old_wt = (old_reply.get('result') or {}).get('worktree') if isinstance(old_reply, dict) and old_reply.get('ok') is True else None
+                    if (_complete_local_worktree_for_path(old_wt, old_path)
+                            and old_wt['isMainWorktree'] is False and old_wt.get('isArchived') is not True
+                            and cur_lineage[2:] == (old_wt['id'], old_wt['instanceId'])):
+                        allowed = True
+                        break
+                    elif (_is_selector_not_found(old_reply)
+                            and old_path != global_dir and not os.path.lexists(old_path)
+                            and isinstance(cur_lineage[2], str) and cur_lineage[2].endswith('::' + old_path)
+                            and isinstance(cur_lineage[3], str) and cur_lineage[3]):
+                        allowed = True
+                        break
+            if not allowed:
+                raise ValueError('The worktree has another Orca parent.')
         reply = self.orca('worktree', 'set', '--worktree', 'id:' + child['id'],
                           '--parent-worktree', 'id:' + parent['id'], write=True)
         if not isinstance(reply, dict) or reply.get('ok') is not True:
@@ -7304,9 +7432,11 @@ def _refresh_lead_sidebar(adapter, result, *, pane=None, effect_check=None):
     if not result.get('ok') or result.get('native_state') != 'live' or not row or row.get('role') != 'lead':
         return result
     adapter = writes_checked(adapter, effect_check)
-    parent = _lead_parent_best_effort(adapter, row)
+    parent = _lead_parent_best_effort(adapter, row, allow_director_move=True)
     if parent == 'set':
-        result['sidebar_parent'] = 'set to ★ Director'
+        info = resolve_lead_parent(row.get('project'))
+        result['sidebar_parent'] = ('set to ★ Director' if info['scope'] == 'global'
+                                    else f"set to {row.get('project')} Director")
     if pane is None:
         try:
             pane = adapter.terminal_live(row.get('terminal'))
@@ -7390,8 +7520,10 @@ def repair_missing_sidebar_parents(store, *, native=None):
     repaired = []
     for repo, lead in leads.items():
         adapter = native or Native(repo)
-        if lead['worktree'] in missing and _lead_parent_best_effort(adapter, lead) == 'set':
-            repaired.append(f'{repo} lead parent set to ★ Director.')
+        if lead['worktree'] in missing and _lead_parent_best_effort(adapter, lead, trees=trees) == 'set':
+            info = resolve_lead_parent(repo, trees=trees)
+            target_label = '★ Director' if info['scope'] == 'global' else f'{repo} Director'
+            repaired.append(f'{repo} lead parent set to {target_label}.')
         # Start-ready is a writer that always asks for the default parent. A receipt
         # for its exact live terminal distinguishes this path from a lead override.
         if repo != 'os' or not any(

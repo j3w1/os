@@ -100,7 +100,7 @@ EXTERNAL = {'ce-edge', 'ce-preview-smoke',
 # remote backups, Infisical encodings, Pod holds, cookies, and workstation rules survive cutover.
 STORED_VALUES = frozenset("""
 ce-password-manager-store ce-password-manager ce-password-manager-backup ce-password-manager-backup-record
-ce-enc ce_version ce-browser ce-op ce-operator ce-operator-notes ce-jobs-reviewed
+ce-enc ce_version ce-browser ce-op ce-operator ce-operator-notes ce-jobs-reviewed ce-links
 ce_newer ce_patch ce-patches ce_delivery_absent ce_delivery_present ce_delivery_binds_record
 ce_explanation ce-om-digest ce-monitor ce-watch ce-derived ce-lead ce-recover ce-replace-
 ce_phase ce_wait_s ce_request_message_id ce_context_steer_ids ce_admin_session_record ce_unknown

@@ -857,6 +857,12 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
                     watch['start_ready_active'] = active_sr
                 else:
                     watch.pop('start_ready_active', None)
+            if 'standstill_search' in watch:
+                cleaned_search = _clean_standstill_search(watch['standstill_search'])
+                if cleaned_search:
+                    watch['standstill_search'] = cleaned_search
+                else:
+                    watch.pop('standstill_search', None)
             watch.pop('sidebar_placement_scan', None)
             watch.pop('unread_worker_pending_reports', None)
             watch.pop('bad_address_scan', None)
@@ -1104,47 +1110,253 @@ def standstill_logs(timeout, live_runs=None):
     return {'ok': True, 'jobs': sorted(jobs), 'problems': sorted({p['namespace'] for p in problems})}
 
 
-def _open_work(native, repo, heads):
-    """Read every page for one repository. Never infer absence from a partial search."""
+GITHUB_SEARCH_FAILURE_PHRASES = {
+    'timeout': f'no answer within {WATCH_READ_S} s',
+    'refused': 'GitHub refused',
+    'graphql_error': 'GitHub answered with an error',
+    'too_large': 'answer too large',
+    'unreadable': 'unreadable answer',
+    'page_incomplete': 'page incomplete',
+    'no_time_left': 'no time left in this sweep',
+    'too_many': 'too many heads',
+}
+_RETRYABLE_SEARCH_KINDS = frozenset({'timeout', 'refused', 'graphql_error'})
+_HEX40 = re.compile(r'^[0-9a-f]{40}$')
+
+
+def _clean_standstill_search(raw):
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for project, entry in raw.items():
+        if not isinstance(project, str) or not project or not isinstance(entry, dict):
+            continue
+        kind = entry.get('kind')
+        seconds = entry.get('seconds')
+        tries = entry.get('tries')
+        at = entry.get('at')
+        if not (isinstance(kind, str) and kind in GITHUB_SEARCH_FAILURE_PHRASES):
+            continue
+        if type(tries) is not int or not (0 <= tries <= 2):
+            continue
+        if type(seconds) not in (int, float) or type(at) not in (int, float):
+            continue
+        try:
+            sec_f = float(seconds)
+            at_f = float(at)
+        except OverflowError:
+            continue
+        if math.isfinite(sec_f) and sec_f >= 0 and math.isfinite(at_f):
+            cleaned[project] = {'kind': kind, 'seconds': round(sec_f, 3), 'tries': tries, 'at': at}
+    return cleaned
+
+
+class _GitHubSearchError(Exception):
+    """Fixed-kind failure of Watch's GitHub standstill search; never carries response content."""
+
+    def __init__(self, kind, elapsed_s, *, tries=1):
+        if kind not in GITHUB_SEARCH_FAILURE_PHRASES:
+            raise ValueError(kind)
+        self.kind = kind
+        self.elapsed_s = round(max(0.0, float(elapsed_s)), 3)
+        self.tries = int(tries)
+        super().__init__(kind)
+
+    def message(self):
+        phrase = GITHUB_SEARCH_FAILURE_PHRASES[self.kind]
+        suffix = ', tried twice' if self.tries >= 2 else ''
+        return f'GitHub search: {phrase}{suffix}'
+
+    def state_record(self, now):
+        return {'kind': self.kind, 'seconds': self.elapsed_s, 'tries': self.tries, 'at': now}
+
+
+def _open_work(native, repo, heads, *, owned_prs=(), owned_branches=(), aliases=(), deadline=None, retried=None):
+    """Read every page for one repository in two bounded reads (list + needed commit checks).
+    Never infer absence from a partial search; never include response content in errors."""
+    started = time.monotonic()
+
+    def elapsed():
+        return time.monotonic() - started
+
     owner, name = repo.split('/')
     if len(heads) > 100:
-        raise ValueError('GitHub head budget')
-    objects = ' '.join(f'h{oid}:object(oid:"{oid}") {{ ...checks }}' for oid in sorted(heads))
-    query = """query($q:String!, $endCursor:String, $owner:String!, $name:String!) {
+        raise _GitHubSearchError('too_many', elapsed(), tries=0)
+    if any(not isinstance(oid, str) or not _HEX40.fullmatch(oid) for oid in heads):
+        raise _GitHubSearchError('unreadable', elapsed(), tries=0)
+    if deadline is not None and deadline - time.monotonic() < 10 + 2 * WATCH_READ_S:
+        raise _GitHubSearchError('no_time_left', elapsed(), tries=0)
+    if retried is None:
+        retried = set()
+
+    def call_once(argv, *, slurp):
+        try:
+            rc, raw, err = native.call(argv, timeout=WATCH_READ_S, bounded_read=True)
+        except Exception as exc:
+            if getattr(exc, 'code', None) == 'admission_deadline':
+                raise _GitHubSearchError('no_time_left', elapsed()) from None
+            raise _GitHubSearchError('refused', elapsed()) from None
+        if rc is None:
+            err_text = err.decode('utf-8', errors='replace') if isinstance(err, (bytes, bytearray)) else str(err or '')
+            raise _GitHubSearchError('timeout' if 'Timeout' in err_text else 'refused', elapsed())
+        if rc != 0:
+            if rc == 124:
+                raise _GitHubSearchError('timeout', elapsed())
+            # `gh api graphql` exits 1 when GitHub returns a GraphQL `errors` envelope on stdout.
+            err_bytes = bytes(raw) if isinstance(raw, (bytes, bytearray)) else (raw.encode('utf-8') if isinstance(raw, str) else b'')
+            if err_bytes and len(err_bytes) <= WATCH_READY_MAX_BYTES:
+                try:
+                    err_parsed = json.loads(err_bytes.decode('utf-8', errors='strict'))
+                except (UnicodeDecodeError, ValueError, RecursionError):
+                    err_parsed = None
+                if slurp and isinstance(err_parsed, list) and any(isinstance(p, dict) and p.get('errors') for p in err_parsed):
+                    raise _GitHubSearchError('graphql_error', elapsed())
+                if not slurp and isinstance(err_parsed, dict) and err_parsed.get('errors'):
+                    raise _GitHubSearchError('graphql_error', elapsed())
+            raise _GitHubSearchError('refused', elapsed())
+        if isinstance(raw, (bytes, bytearray)):
+            raw_bytes = bytes(raw)
+        elif isinstance(raw, str):
+            raw_bytes = raw.encode('utf-8')
+        else:
+            raise _GitHubSearchError('unreadable', elapsed())
+        if len(raw_bytes) > WATCH_READY_MAX_BYTES:
+            raise _GitHubSearchError('too_large', elapsed())
+        try:
+            parsed = json.loads(raw_bytes.decode('utf-8', errors='strict'))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            raise _GitHubSearchError('unreadable', elapsed()) from None
+        if slurp:
+            if not isinstance(parsed, list) or any(not isinstance(page, dict) for page in parsed):
+                raise _GitHubSearchError('unreadable', elapsed())
+            if any(page.get('errors') for page in parsed):
+                raise _GitHubSearchError('graphql_error', elapsed())
+        else:
+            if not isinstance(parsed, dict):
+                raise _GitHubSearchError('unreadable', elapsed())
+            if parsed.get('errors'):
+                raise _GitHubSearchError('graphql_error', elapsed())
+        return parsed
+
+    def run_with_retry(step, argv, *, slurp, parse_fn):
+        needed_for_retry = 10 + (2 if step == 1 else 1) * WATCH_READ_S
+        tries = 0
+        while True:
+            tries += 1
+            try:
+                parsed = call_once(argv, slurp=slurp)
+                return parse_fn(parsed)
+            except _GitHubSearchError as err:
+                can_retry = (
+                    err.kind in _RETRYABLE_SEARCH_KINDS
+                    and tries == 1
+                    and repo not in retried
+                    and (deadline is None or deadline - time.monotonic() >= needed_for_retry)
+                )
+                if can_retry:
+                    retried.add(repo)
+                    continue
+                raise _GitHubSearchError(err.kind, elapsed(), tries=tries) from None
+
+    query1 = """query($q:String!, $endCursor:String) {
+      search(query:$q,type:ISSUE,first:100,after:$endCursor) {
+        issueCount pageInfo { hasNextPage endCursor } nodes { __typename
+          ... on Issue { number labels(first:50) { totalCount nodes { name } } }
+          ... on PullRequest { number headRefName headRefOid headRepository { nameWithOwner } }
+        }
+      }
+    }"""
+
+    def parse_read1(pages):
+        if not pages:
+            raise _GitHubSearchError('page_incomplete', elapsed())
+        items = {}
+        try:
+            for page in pages:
+                search = page['data']['search']
+                for item in search['nodes']:
+                    n = item['number']
+                    typename = item['__typename']
+                    if type(n) is not int or n < 1 or n in items or typename not in ('Issue', 'PullRequest'):
+                        raise _GitHubSearchError('unreadable', elapsed())
+                    if typename == 'PullRequest':
+                        oid = item.get('headRefOid')
+                        if not isinstance(oid, str) or not _HEX40.fullmatch(oid):
+                            raise _GitHubSearchError('unreadable', elapsed())
+                    items[n] = item
+            last_search = pages[-1]['data']['search']
+            first_search = pages[0]['data']['search']
+            has_next = last_search['pageInfo']['hasNextPage']
+            issue_count = first_search['issueCount']
+        except _GitHubSearchError:
+            raise
+        except (KeyError, TypeError):
+            raise _GitHubSearchError('unreadable', elapsed()) from None
+        if has_next is not False or issue_count != len(items):
+            raise _GitHubSearchError('page_incomplete', elapsed())
+        return items
+
+    argv1 = ['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + query1,
+             '-f', 'q=is:open repo:' + repo]
+    items = run_with_retry(1, argv1, slurp=True, parse_fn=parse_read1)
+
+    owned = set(owned_prs)
+    if owned_branches and aliases:
+        branches = {}
+        for n, pr in items.items():
+            if pr['__typename'] == 'PullRequest' and (pr.get('headRepository') or {}).get('nameWithOwner') in aliases:
+                branches.setdefault(pr.get('headRefName'), []).append(n)
+        for br in owned_branches:
+            links = branches.get(br, ())
+            if len(links) == 1:
+                owned.add(links[0])
+    all_pr_oids = {item['headRefOid'] for item in items.values() if item['__typename'] == 'PullRequest'}
+    unowned_pr_heads = {item['headRefOid'] for n, item in items.items()
+                        if item['__typename'] == 'PullRequest' and n not in owned}
+    needed_oids = set(heads) | unowned_pr_heads
+    if len(needed_oids) > 100:
+        raise _GitHubSearchError('too_many', elapsed(), tries=0)
+    pr_heads = all_pr_oids & needed_oids
+    if deadline is not None and deadline - time.monotonic() < 10 + WATCH_READ_S:
+        raise _GitHubSearchError('no_time_left', elapsed(), tries=0)
+
+    objects = ' '.join(f'h{oid}:object(oid:"{oid}") {{ ...checks }}' for oid in sorted(needed_oids))
+    checks_fragment = ("""
+    fragment checks on Commit { oid statusCheckRollup { state
+      contexts(first:100) { totalCount nodes { ... on CheckRun { id status completedAt } ... on StatusContext { id state createdAt } } }
+    } }""" if needed_oids else '')
+    query2 = ("""query($owner:String!, $name:String!) {
       repository(owner:$owner,name:$name) { HEADS defaultBranchRef { name target { ... on Commit {
         oid associatedPullRequests(first:5) { nodes { number mergeCommit { oid } } }
         checkSuites(first:100) { totalCount nodes { id branch { name } status conclusion updatedAt
           workflowRun { workflow { id } } app { id } checkRuns(first:1) { totalCount } } }
       } } } }
-      search(query:$q,type:ISSUE,first:100,after:$endCursor) {
-        issueCount pageInfo { hasNextPage endCursor } nodes { __typename
-          ... on Issue { number labels(first:50) { totalCount nodes { name } } }
-          ... on PullRequest { number headRefName headRefOid headRepository { nameWithOwner }
-            commits(last:1) { nodes { commit { ...checks } } } }
-        }
-      }
-    }
-    fragment checks on Commit { oid statusCheckRollup { state
-      contexts(first:100) { totalCount nodes { ... on CheckRun { id status completedAt } ... on StatusContext { id state createdAt } } }
-    } }""".replace('HEADS', objects)
-    rc, raw, _ = native.call(['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + query,
-                             '-f', 'q=is:open repo:' + repo, '-f', 'owner=' + owner, '-f', 'name=' + name],
-                             timeout=WATCH_READ_S, bounded_read=True)
-    pages = json.loads(raw) if rc == 0 and len(raw) <= WATCH_READY_MAX_BYTES else []
-    items = {}
-    for page in pages:
-        if page.get('errors'):
-            raise ValueError('GitHub search')
-        for item in page['data']['search']['nodes']:
-            n = item['number']
-            if type(n) is not int or n < 1 or n in items or item['__typename'] not in ('Issue', 'PullRequest'):
-                raise ValueError('GitHub item')
-            items[n] = item
-    if (not pages or pages[-1]['data']['search']['pageInfo']['hasNextPage'] is not False
-            or pages[0]['data']['search']['issueCount'] != len(items)):
-        raise ValueError('GitHub pages')
-    repository = pages[-1]['data']['repository']
-    return items, repository['defaultBranchRef'], {oid: repository['h' + oid] for oid in heads}
+    }""" + checks_fragment).replace('HEADS', objects)
+
+    def parse_read2(payload):
+        try:
+            repository = payload['data']['repository']
+            if not isinstance(repository, dict) or 'defaultBranchRef' not in repository:
+                raise _GitHubSearchError('unreadable', elapsed())
+            default_branch = repository['defaultBranchRef']
+            commits = {}
+            for oid in needed_oids:
+                key = 'h' + oid
+                if key not in repository:
+                    raise _GitHubSearchError('unreadable', elapsed())
+                obj = repository[key]
+                if obj is not None and not isinstance(obj, dict):
+                    raise _GitHubSearchError('unreadable', elapsed())
+                commits[oid] = obj
+            return default_branch, commits
+        except _GitHubSearchError:
+            raise
+        except (KeyError, TypeError):
+            raise _GitHubSearchError('unreadable', elapsed()) from None
+
+    argv2 = ['gh', 'api', 'graphql', '-f', 'query=' + query2, '-f', 'owner=' + owner, '-f', 'name=' + name]
+    default_branch, commits = run_with_retry(2, argv2, slurp=False, parse_fn=parse_read2)
+    return items, default_branch, commits, pr_heads
 
 
 def _held_work(rows, info, cards, now, repo, aliases, seen_loops=()):
@@ -5324,9 +5536,12 @@ class Monitor:
             mark_names = [mark] if isinstance(mark, str) else list(mark or ())
 
             def mutate(w):
-                previous = w[section].pop(key, None)
+                bucket = w.setdefault(section, {})
+                previous = bucket.pop(key, None)
                 if stored is not None:
-                    w[section][key] = copy.deepcopy(stored)
+                    bucket[key] = copy.deepcopy(stored)
+                elif section == 'standstill_search' and not bucket:
+                    w.pop(section, None)
                 if previous and mark == key and key.startswith('standstill:'):
                     for item in previous.get('standstill_marks', ()):
                         w['seen'][item] = now
@@ -6146,7 +6361,7 @@ class Monitor:
             return False
         return '0::/system.slice/om-monitor.service' in cgroup
 
-    def _standstill_items(self, project, repo, jobs, logs, github, panes, conn, cards, now, seen):
+    def _standstill_items(self, project, repo, jobs, logs, github, panes, conn, cards, now, seen, *, github_error=None):
         import om_pod_reads as pod
         from om_release_waits import bound_run_panes
         from om_telegram_relay import format_china_time
@@ -6159,11 +6374,14 @@ class Monitor:
                 or records.get((r.objective, r.run), (True,))[0] for r in rows)):
             return {}, 'Pod logs or waits'
         owned, errors, by_head, commits = set(), set(), {}, {}
+        pr_heads = set()
         items = {}
         if github is None:
-            errors.add('GitHub search')
+            errors.add(github_error.message() if github_error is not None else 'GitHub search')
         else:
-            github, branch, commits = github
+            github, branch, commits, *rest = github
+            commits = dict(commits)
+            pr_heads = set(rest[0]) if rest else set()
             if branch:
                 target, name = branch['target'], branch['name']
                 suites = target['checkSuites']
@@ -6187,11 +6405,21 @@ class Monitor:
                         if now - at >= 3600 and len(runs) == len(finished):
                             items['list:' + key] = text
         for item in (github or {}).values():
-            if item['__typename'] == 'PullRequest':
-                commits[item['headRefOid']] = item['commits']['nodes'][0]['commit']
+            if item['__typename'] == 'PullRequest' and 'commits' in item:
+                commit_obj = item['commits']['nodes'][0]['commit']
+                commits[item['headRefOid']] = commit_obj
+                if commit_obj is None:
+                    pr_heads.add(item['headRefOid'])
+        for oid in pr_heads:
+            if oid not in commits:
+                errors.add('GitHub head')
         for oid, commit in commits.items():
-            if commit is None:  # An error-free lookup of an unpushed head has no hosted checks.
-                by_head[oid] = []
+            if commit is None:
+                if oid in pr_heads:  # Between-reads missing object or unreachable fork PR head is unknown, never no checks.
+                    errors.add('GitHub head')
+                    by_head[oid] = None
+                else:  # An error-free lookup of an unpushed local head has no hosted checks.
+                    by_head[oid] = []
                 continue
             if commit['oid'] != oid:
                 errors.add('GitHub head')
@@ -6278,7 +6506,7 @@ class Monitor:
                     items[f'list:issue:{number}'] = f'Nobody on it — issue #{number}'
         return items, ', '.join(sorted(errors))
 
-    def _standstill_read(self, native, now, deadline, seen, only=None):
+    def _standstill_read(self, native, now, deadline, seen, only=None, *, retried=None, search_failures=None, search_ok=None):
         from om_core import _open_orca_db_ro
         from om_hermes_broker import canonical_origin_repository
         from om_owner_requests import Requests, effective_state
@@ -6351,17 +6579,42 @@ class Monitor:
                         repo = canonical_origin_repository(project)
                         if not repo or not SLUG.fullmatch(repo):
                             raise ValueError
+                        github_error = None
                         try:
                             from om_pod_reads import key
                             own = {repo, f'{c.OWNER}/{project}'}
                             own.update(key(slug) for slug in list(own))
+                            project_rows = [row for row in jobs if row.repository in own]
+                            owned_prs = {row.pr for row in project_rows if row.pr}
+                            owned_branches = {
+                                row.branch for row in project_rows
+                                if not row.pr and row.branch and sum(r.branch == row.branch for r in project_rows) == 1
+                            }
                             heads = {head for slug, _, _, closed, _, head, _, last in logs['jobs']
                                      if slug in own and not closed and head and now - last >= 3600}
-                            github = _open_work(native, repo, heads)
+                            github = _open_work(
+                                native, repo, heads,
+                                owned_prs=owned_prs, owned_branches=owned_branches, aliases=own,
+                                deadline=deadline, retried=retried,
+                            )
+                        except _GitHubSearchError as err:
+                            github = None
+                            github_error = err
                         except Exception:
                             github = None
+                            github_error = _GitHubSearchError('refused', 0.0, tries=1)
+                        if search_failures is not None:
+                            if github_error is not None:
+                                search_failures[project] = github_error.state_record(now)
+                            else:
+                                search_failures.pop(project, None)
+                        if search_ok is not None and github_error is None:
+                            search_ok.add(project)
                         source = 'Pod, Orca or GitHub'
-                        items, error = self._standstill_items(project, repo, jobs, logs, github, panes, conn, cards, now, seen)
+                        items, error = self._standstill_items(
+                            project, repo, jobs, logs, github, panes, conn, cards, now, seen,
+                            github_error=github_error,
+                        )
                         if deadline is not None and time.monotonic() >= deadline:
                             items, error = {}, 'time budget'
                         result[project] = run, items, error
@@ -6395,7 +6648,8 @@ class Monitor:
                 failure, recovery = key + ':failure', key + ':recovery'
                 notified = seen.get(failure, 0) > seen.get(recovery, 0)
                 if failed and not notified:
-                    lines.append(f"Check failed — {problem} unknown. Last complete check "
+                    detail = problem if ':' in problem else f'{problem} unknown'
+                    lines.append(f"Check failed — {detail}. Last complete check "
                                  + (format_china_time(last, now) if last else 'unavailable'))
                     marks.append(failure)
                 elif not problem and notified:
@@ -6423,20 +6677,44 @@ class Monitor:
                 if lines:
                     yield key, (target, marks, '\n'.join(lines))
 
-        readings = self._standstill_read(native, now, deadline, seen)
+        retried = set()
+        search_failures = {}
+        search_ok = set()
+        readings = self._standstill_read(native, now, deadline, seen, retried=retried,
+                                         search_failures=search_failures, search_ok=search_ok)
         pending = [key for key in watch['rows'] if key.startswith('standstill:')]
         affected = {p for p, r in readings.items() if dict(notices(p, r))}
         affected.update(k.split(':')[1] for k in pending)
         if affected:
-            fresh = self._standstill_read(native, now, deadline, seen, only=affected)
+            fresh_failures = {}
+            fresh_ok = set()
+            fresh = self._standstill_read(native, now, deadline, seen, only=affected, retried=retried,
+                                          search_failures=fresh_failures, search_ok=fresh_ok)
             if director:
                 try:
                     director = director if director == self.answer_alert_target() else None
                 except (ValueError, OSError, st.StoreError):
                     director = None
             for p in affected & readings.keys():
-                lead, items, _ = readings[p]
+                lead, items, prev_problem = readings[p]
                 current_lead, current, problem = fresh.get(p, (None, {}, 'lead binding'))
+                if p in fresh_failures:
+                    rec = dict(fresh_failures[p])
+                    prev = search_failures.get(p)
+                    if prev and prev['kind'] == rec['kind'] and prev['tries'] > rec['tries']:
+                        old_msg = _GitHubSearchError(rec['kind'], rec['seconds'], tries=rec['tries']).message()
+                        rec['tries'] = prev['tries']
+                        new_msg = _GitHubSearchError(rec['kind'], rec['seconds'], tries=rec['tries']).message()
+                        if problem:
+                            problem = problem.replace(old_msg, new_msg)
+                    search_failures[p] = rec
+                    search_ok.discard(p)
+                elif p in fresh_ok:
+                    search_failures.pop(p, None)
+                    search_ok.add(p)
+                elif p in search_failures and problem == 'time budget' and prev_problem:
+                    # The reread stopped before reaching GitHub; keep pass 1's specific GitHub diagnostic.
+                    problem = prev_problem
                 # The reread determines health. Only a lead proved on both reads may receive mail.
                 target = lead if current_lead == lead else None
                 readings[p] = target, {k: v for k, v in current.items() if k in items}, problem
@@ -6446,6 +6724,10 @@ class Monitor:
                 save('seen', prefix + 'complete', now)
             elif prefix + 'since' not in seen:
                 save('seen', prefix + 'since', now)
+            if project in search_failures:
+                save('standstill_search', project, search_failures[project])
+            elif project in search_ok and project in watch.get('standstill_search', {}):
+                save('standstill_search', project)
         desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
         for key in sorted(set(pending) | desired.keys(), reverse=True):
             row = watch['rows'].get(key)

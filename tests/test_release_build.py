@@ -1357,6 +1357,19 @@ class PublishAndPromoteTests(unittest.TestCase):
                             return 404, {'message': 'Not Found'}
                         return pre_latest_status, {'id': 100, 'tag_name': pre_latest_tag}
                     return 200, {'id': latest_id, 'tag_name': latest_tag}
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases?per_page=100&page=1'):
+                    rows = []
+                    if pre_latest_status != 404:
+                        rows.append({
+                            'id': 100, 'tag_name': pre_latest_tag, 'draft': False,
+                            'prerelease': False, 'assets': [],
+                        })
+                    rows.append({
+                        'id': 101, 'tag_name': 'v0.6.631', 'draft': False,
+                        'prerelease': not state['done'],
+                        'assets': [{'id': asset_id, 'name': 'os-0.6.631.tar.gz', 'digest': asset_digest}],
+                    })
+                    return 200, rows
                 if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/101'):
                     self.assertFalse(body['prerelease'])
                     self.assertEqual(body['make_latest'], 'true')
@@ -1459,6 +1472,226 @@ class PublishAndPromoteTests(unittest.TestCase):
                 asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
                 notes='notes', prev_tag='v0.6.630', api_request=api_lat,
             )
+
+    def test_promote_ship_release_rechecks_live_release_list_before_patch(self):
+        """#322: promote_ship_release re-reads the paginated live release list before the final ref check."""
+        digest = hashlib.sha256(b'payload-632').hexdigest()
+
+        def rel_row(rid, tag, *, prerelease=False, asset_id=None, asset_name=None, asset_digest=None):
+            assets = []
+            if asset_id is not None:
+                assets.append({'id': asset_id, 'name': asset_name, 'digest': asset_digest})
+            return {
+                'id': rid, 'tag_name': tag, 'draft': False,
+                'prerelease': prerelease, 'assets': assets,
+            }
+
+        def make_api(*, pages, pre_latest_status=200, pre_latest_tag='v0.6.630',
+                     fail_first_ref=False, list_status_by_page=None):
+            state = {'done': False, 'patch_called': False, 'calls': [], 'ref_attempts': 0}
+            status_map = dict(list_status_by_page or {})
+
+            def fake_api(endpoint, *, method='GET', body=None, **kwargs):
+                state['calls'].append((method, endpoint))
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/102'):
+                    return 200, rel_row(
+                        102, 'v0.6.632', prerelease=not state['done'],
+                        asset_id=202, asset_name='os-0.6.632.tar.gz',
+                        asset_digest=f'sha256:{digest}',
+                    )
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/latest'):
+                    if not state['done']:
+                        if pre_latest_status == 404:
+                            return 404, {'message': 'Not Found'}
+                        return pre_latest_status, {'id': 100, 'tag_name': pre_latest_tag}
+                    return 200, {'id': 102, 'tag_name': 'v0.6.632'}
+                if method == 'GET' and endpoint.startswith('repos/j3w1/os/releases?per_page=100&page='):
+                    page_num = int(endpoint.rsplit('page=', 1)[1])
+                    if page_num in status_map:
+                        return status_map[page_num]
+                    if 1 <= page_num <= len(pages):
+                        return 200, pages[page_num - 1]
+                    return 200, []
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.632'):
+                    state['ref_attempts'] += 1
+                    if fail_first_ref and state['ref_attempts'] == 1:
+                        return 500, {'message': 'transient error'}
+                    return 200, {'object': {'type': 'commit', 'sha': SHA_B}}
+                if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/102'):
+                    state['patch_called'] = True
+                    state['done'] = True
+                    return 200, {'id': 102}
+                raise AssertionError(f'Unexpected API call: {method} {endpoint}')
+
+            return fake_api, state
+
+        rel_630 = rel_row(100, 'v0.6.630', prerelease=False)
+        rel_632_pre = rel_row(
+            102, 'v0.6.632', prerelease=True,
+            asset_id=202, asset_name='os-0.6.632.tar.gz', asset_digest=f'sha256:{digest}',
+        )
+
+        # 1. Normal Ship: v0.6.632 prepared over v0.6.630 succeeds and checks release list before tag ref & PATCH.
+        api_ok, st_ok = make_api(pages=[[rel_630, rel_632_pre]])
+        res = build_release.promote_ship_release(
+            repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+            asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+            notes='notes', prev_tag='v0.6.630', api_request=api_ok,
+        )
+        self.assertTrue(res['latest_confirmed'])
+        self.assertTrue(st_ok['patch_called'])
+        list_idx = st_ok['calls'].index(('GET', 'repos/j3w1/os/releases?per_page=100&page=1'))
+        ref_idx = st_ok['calls'].index(('GET', 'repos/j3w1/os/git/ref/tags/v0.6.632'))
+        patch_idx = st_ok['calls'].index(('PATCH', 'repos/j3w1/os/releases/102'))
+        self.assertLess(list_idx, ref_idx)
+        self.assertLess(ref_idx, patch_idx)
+
+        # 2. Honest repetition: first attempt fails before PATCH, nothing shipped in between, retry succeeds.
+        api_retry, st_retry = make_api(pages=[[rel_630, rel_632_pre]], fail_first_ref=True)
+        with self.assertRaisesRegex(build_release.ReleaseError, 'Could not read tag ref'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_retry,
+            )
+        self.assertFalse(st_retry['patch_called'])
+        res_retry = build_release.promote_ship_release(
+            repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+            asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+            notes='notes', prev_tag='v0.6.630', api_request=api_retry,
+        )
+        self.assertTrue(res_retry['latest_confirmed'])
+        self.assertTrue(st_retry['patch_called'])
+
+        # 3. 632 prepared over 630, then 631 shipped while Latest still says 630 -> refuse before PATCH.
+        rel_631 = rel_row(101, 'v0.6.631', prerelease=False)
+        api_631, st_631 = make_api(pages=[[rel_630, rel_631, rel_632_pre]])
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.631.*prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_631,
+            )
+        self.assertFalse(st_631['patch_called'])
+
+        # 4. 632 prepared over 630, then 633 shipped while Latest still says 630 -> refuse downgrade before PATCH.
+        rel_633 = rel_row(103, 'v0.6.633', prerelease=False)
+        api_633, st_633 = make_api(pages=[[rel_630, rel_633, rel_632_pre]])
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.633.*prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_633,
+            )
+        self.assertFalse(st_633['patch_called'])
+
+        # 5. Paginated list: intervening shipped release on page 2 still stops promotion before PATCH.
+        filler = [rel_row(1000 + i, f'v0.6.{i}', prerelease=False) for i in range(1, 99)]
+        page1 = [rel_630, rel_632_pre, *filler]
+        self.assertEqual(len(page1), 100)
+        api_paged, st_paged = make_api(pages=[page1, [rel_633]])
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.633.*prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_paged,
+            )
+        self.assertFalse(st_paged['patch_called'])
+        self.assertIn(('GET', 'repos/j3w1/os/releases?per_page=100&page=2'), st_paged['calls'])
+
+        # 6. First release (prev_tag='') prepared, then 631 shipped while Latest still 404 -> refuse before PATCH.
+        api_first_race, st_first_race = make_api(pages=[[rel_631, rel_632_pre]], pre_latest_status=404)
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.631.*prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='', api_request=api_first_race,
+            )
+        self.assertFalse(st_first_race['patch_called'])
+
+        # 7. Release list API failure (page 1 or page 2) fails closed before PATCH with recovery guidance.
+        for case_name, pages_in, err_map in (
+            ('page 1', [], {1: (500, {'message': 'boom'})}),
+            ('page 2', [page1], {2: (500, {'message': 'boom'})}),
+        ):
+            with self.subTest(case_name):
+                api_err, st_err = make_api(pages=pages_in, list_status_by_page=err_map)
+                with self.assertRaisesRegex(build_release.ReleaseError, 'HTTP 500.*prepare again'):
+                    build_release.promote_ship_release(
+                        repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                        asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                        notes='notes', prev_tag='v0.6.630', api_request=api_err,
+                    )
+                self.assertFalse(st_err['patch_called'])
+
+        # 8. Release identity drift in live list refuses before PATCH.
+        rel_632_swapped = rel_row(
+            999, 'v0.6.632', prerelease=True,
+            asset_id=202, asset_name='os-0.6.632.tar.gz', asset_digest=f'sha256:{digest}',
+        )
+        api_swap, st_swap = make_api(pages=[[rel_630, rel_632_swapped]])
+        with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_swap,
+            )
+        self.assertFalse(st_swap['patch_called'])
+
+        # 9. Malformed release rows alongside valid 630/632 rows must stop before PATCH with prepare-again guidance.
+        for case_name, bad_row in (
+            ('missing tag_name', {'id': 103, 'draft': False, 'prerelease': False, 'assets': []}),
+            ('blank tag_name', {'id': 103, 'tag_name': '   ', 'draft': False, 'prerelease': False, 'assets': []}),
+            ('string prerelease', {'id': 103, 'tag_name': 'v0.6.633', 'draft': False, 'prerelease': 'false', 'assets': []}),
+            ('string draft', {'id': 103, 'tag_name': 'v0.6.633', 'draft': 'false', 'prerelease': False, 'assets': []}),
+            ('non-dict entry', 'not-a-dict'),
+        ):
+            with self.subTest(f'malformed:{case_name}'):
+                api_bad, st_bad = make_api(pages=[[rel_630, rel_632_pre, bad_row]])
+                with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+                    build_release.promote_ship_release(
+                        repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                        asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                        notes='notes', prev_tag='v0.6.630', api_request=api_bad,
+                    )
+                self.assertFalse(st_bad['patch_called'])
+
+        # 10. Exhausting the page cap fails closed before PATCH with prepare-again guidance.
+        page2_full = [rel_row(2000 + i, f'v0.6.{100 + i}', prerelease=False) for i in range(100)]
+        self.assertEqual(len(page2_full), 100)
+        api_cap, st_cap = make_api(pages=[page1, page2_full])
+        with patch.object(build_release, 'SHIP_RELEASE_LIST_MAX_PAGES', 2):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'exceeded 2 pages.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630', api_request=api_cap,
+                )
+        self.assertFalse(st_cap['patch_called'])
+
+        # 11. Live default path uses gh api --paginate --slurp (Link headers), handling short multi-page lists and errors.
+        api_live, st_live = make_api(pages=[])
+        with patch.object(build_release, '_gh_api_request', side_effect=api_live), \
+             patch.object(build_release, '_gh_api_json', return_value=[[rel_630, rel_632_pre], [rel_633]]) as mock_json:
+            with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.633.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630',
+                )
+        self.assertFalse(st_live['patch_called'])
+        mock_json.assert_called_once_with('repos/j3w1/os/releases?per_page=100', paginate=True)
+
+        api_live_err, st_live_err = make_api(pages=[])
+        with patch.object(build_release, '_gh_api_request', side_effect=api_live_err), \
+             patch.object(build_release, '_gh_api_json', side_effect=build_release.ReleaseError('api boom')):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'api boom.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630',
+                )
+        self.assertFalse(st_live_err['patch_called'])
 
 
 class InstallerFilesAndPublishGateTests(unittest.TestCase):
