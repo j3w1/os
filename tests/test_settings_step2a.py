@@ -877,7 +877,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             'om-hermes-broker@.service': '25aaf18eb46675837314b71d47d368f50361c87aec0ab69a70a5e036ca188626',
             'om-hermes-env.service': '4eb42a008de7bc9e7f34611e0d78c1d3385e06c80fef6bc4ba4126013d9c43e9',
             'om-browser-controller.service': 'fe2c0e3f1568df5e05b9334177b8995c13af07447574343615f3d96406cb8ef7',
-            'om-browser-display.service': '6cd86290ef2699bbcb8ab57545e0fbabf2ba254ed782801fb91474475cf394a7',
+            'om-browser-display.service': '6cd86290ef2699bbcb8ab57545e0fbabf2ba254ed872801fb91474475cf394a7',
             'om-browser-session.service': '5c55e08060d1b7e44cbe640f197015c440ded011294ca5bfc46ac39bf8cf6dcd',
             'om-browser.service': '95d91d6b0b15c5a28b6525f8e056379d0ba29c18bc5e05770d006de4bb1f6c1c',
             'om-browser.tmpfiles': 'c3a800d6141bd871cc256c78155067dc25741febc239b3c070db23ce04c5f2ed',
