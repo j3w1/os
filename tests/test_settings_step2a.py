@@ -991,23 +991,28 @@ def root_owned(fd):
     return os.stat_result((*info[:4], 0, *info[5:]))
 os.fstat = root_owned
 from omctl import cli
-import builtins
+import builtins, importlib
 mode = sys.argv[4]
 orig_bi = builtins.__import__
-def hooked(name, *a, **kw):
-    mod = orig_bi(name, *a, **kw)
+orig_im = importlib.import_module
+def _patch_mod(name, mod):
     if mode == 'accept' and name == 'om_kit':
         def fake_accept(spec, rest, inv):
             print(json.dumps({'handler': 'accept', 'rest': rest, 'role': inv.role}))
             return 0
         mod.host_update_accept = fake_accept
     if mode == 'for-request' and name == 'om_owner_requests':
-        def fake_owner(req_id, label, cmd):
+        def fake_owner(req_id, label, cmd, **kw):
             print(json.dumps({'handler': 'for-request', 'req_id': req_id, 'label': label, 'cmd': cmd[2:]}))
             return 0
         mod.run_owner_command = fake_owner
     return mod
-builtins.__import__ = hooked
+def hooked_bi(name, *a, **kw):
+    return _patch_mod(name, orig_bi(name, *a, **kw))
+def hooked_im(name, *a, **kw):
+    return _patch_mod(name, orig_im(name, *a, **kw))
+builtins.__import__ = hooked_bi
+importlib.import_module = hooked_im
 try:
     if mode == 'for-request':
         rc = cli.run(['--for-request', 'req-123', 'host', 'update', 'accept', 'apply'])
@@ -1015,6 +1020,7 @@ try:
         rc = cli.run(['host', 'update', 'accept', 'apply'])
 finally:
     builtins.__import__ = orig_bi
+    importlib.import_module = orig_im
 raise SystemExit(rc)
 """
         for mode, record_path in (
@@ -1030,7 +1036,7 @@ raise SystemExit(rc)
                 )
                 if mode == 'missing-record':
                     self.assertEqual(result.returncode, 3, result.stderr)
-                    self.assertIn('invalid TOML', result.stderr)
+                    self.assertIn('cannot use return record', result.stderr)
                     self.assertNotIn('Traceback', result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
