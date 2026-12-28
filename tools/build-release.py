@@ -2332,7 +2332,10 @@ def unclosed_block(text: str) -> tuple[str, int] | None:
         if fence := CODE_FENCE_RE.match(line[len(before):]):
             prefix = re.sub(r'[^ >]', ' ', re.sub(r'>(?! )', '> ', before))
             opened = prefix, fence[1] or fence[2], number
-        elif '<!--' in HTML_COMMENT_RE.sub('', CODE_SPAN_RE.sub('', line)):
+            continue
+        if not line.startswith('<!--', len(before)):       # after a comment at the start, backticks are plain text
+            line = CODE_SPAN_RE.sub('', line)
+        if '<!--' in HTML_COMMENT_RE.sub('', line):
             return 'an HTML comment in line {} and does not close it in that line', number
     return ('a code block in line {} and does not close it in the same column', opened[2]) if opened else None
 

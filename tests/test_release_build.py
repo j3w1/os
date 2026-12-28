@@ -747,7 +747,8 @@ class ShipReleaseTextTests(unittest.TestCase):
                 ('an HTML comment', (
                     ('Text\n<!-- note', 2), ('- <!-- note', 1), ('- > <!-- note', 1), ('10. Item\n    > <!-- note', 2),
                     ('<!-- a --> <!-- b', 1), ('<!-- a --> <!-- b\n-->', 1), ('<!-- a\n-->', 1), ('<details><!-- note', 1),
-                    ('```\n```\n<!-- `a`', 3)))):
+                    ('```\n```\n<!-- `a`', 3),
+                    ('<!-- a --> `<!-- b`', 1), ('- <!-- a --> `<!-- b`', 1)))):
             for text, line in cases:
                 with self.subTest(text=text):
                     found = build_release.unclosed_block(text)

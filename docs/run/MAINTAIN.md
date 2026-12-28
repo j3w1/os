@@ -1313,8 +1313,8 @@ full pull request list. Leave it blank to use the automatic New and Fixes sectio
 
 An open code block or HTML comment would hide the list below it. Ship refuses a headline or
 text unless each code block closes in the column where it opened, and each comment in its own
-line. A text collected from a pull request that breaks this rule is left out, and the run
-summary names the pull request.
+line. Cut and Ship also collect texts from pull requests. One that breaks this rule never stops
+a release: it is left out, and the run summary names the pull request.
 
 To preview the page without publishing, fetch the release tags, write the text to
 `release-text.md`, and run this from the OS checkout with the tags for the release:
