@@ -1447,11 +1447,12 @@ ADMIN_UNITS=('om-gov.slice','om-gov-admission.socket','om-gov-admission@.service
 
 def admin_documents(templates):
     """The CE administrator's group, state folders and units, all inactive until setup."""
+    import om_settings as _settings
     docs={ADMIN_SYSUSERS:(templates/'om-admin.sysusers').read_text(),
-          ADMIN_TMPFILES:(templates/'om-admin.tmpfiles').read_text(),
+          ADMIN_TMPFILES:_settings.render_unit_template((templates/'om-admin.tmpfiles').read_text()),
           RELAY_SYSUSERS:(templates/'om-telegram.sysusers').read_text()}
     for name in ADMIN_UNITS:
-        docs['/etc/systemd/system/'+name]=(templates/name).read_text()
+        docs['/etc/systemd/system/'+name]=_settings.render_unit_template((templates/name).read_text())
     return docs
 
 
@@ -1853,5 +1854,6 @@ def secrets_documents(templates):
     when the release, the owner or a new binding starts it. The units: the broker's socket and request service, the
     Telegram relay's confirmation socket and service (the same broker program in relay mode), and the Password
     Manager adoption oneshot (PES #149)."""
-    return {'/etc/systemd/system/'+name:(templates/name).read_text()
+    import om_settings as _settings
+    return {'/etc/systemd/system/'+name:_settings.render_unit_template((templates/name).read_text())
             for name in SECRETS_UNITS}

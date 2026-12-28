@@ -1,17 +1,17 @@
 # CE administrator state. Managed by omctl. Root's alone: neither Hermes nor any worker reads it,
 # except the redacted pub/status.json, which the root folder lets anyone open by name (0711), and the
-# relay requests, which only j3w1's group reads: Orca runs OM Hermes's per-message relay terminals as j3w1. The
+# relay requests, which only @LINUX_USER@'s group reads: Orca runs OM Hermes's per-message relay terminals as @LINUX_USER@. The
 # relay folder is setgid so each request gets that group without a chown: the broker writing it has no CAP_CHOWN.
 d /var/lib/om/admin 0711 root root -
 d /var/lib/om/admin/pub 0755 root root -
-d /var/lib/om/admin/relay 2750 root j3w1 1d
-d /var/lib/om/admin/coordinator 2750 root j3w1 1d
-d /var/lib/om/admin/telegram-inbox 2750 root j3w1 7d
+d /var/lib/om/admin/relay 2750 root @LINUX_USER@ 1d
+d /var/lib/om/admin/coordinator 2750 root @LINUX_USER@ 1d
+d /var/lib/om/admin/telegram-inbox 2750 root @LINUX_USER@ 7d
 d /var/lib/om/admin/ops 0700 root root -
 d /var/lib/om/admin/owner-requests 0700 root root -
 d /var/lib/om/admin/src 0700 root root -
 d /etc/om/admin 0755 root root -
-d /run/om-admin/om 0750 root j3w1 -
-d /run/om-admin/om-refresh 0770 root j3w1 -
+d /run/om-admin/om 0750 root @LINUX_USER@ -
+d /run/om-admin/om-refresh 0770 root @LINUX_USER@ -
 d /var/lib/om-hold 0755 root root -
 f /run/om-preview-edge.lock 0644 root root -

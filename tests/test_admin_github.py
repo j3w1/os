@@ -384,9 +384,12 @@ if launch:
 
             # Keep all sandbox properties from the typed request service. Only
             # its socket wiring and installed executable are fixture-specific.
+            import om_settings
             settings = configparser.ConfigParser(interpolation=None)
             settings.optionxform = str
-            settings.read(support.ROOT / 'kit/templates/om-owner-requests@.service')
+            settings.read_string(om_settings.render_unit_template(
+                (support.ROOT / 'kit/templates/om-owner-requests@.service').read_text()
+            ))
             wiring = {'Type', 'ExecStart', 'StandardInput', 'StandardOutput', 'StandardError'}
             properties = [f'--property={key}={value}' for key, value in settings['Service'].items()
                           if key not in wiring]

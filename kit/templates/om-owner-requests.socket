@@ -4,7 +4,7 @@ Description=CE ordinary owner questions from Orca (managed by omctl)
 [Socket]
 ListenStream=/run/om-admin/owner-requests.sock
 SocketUser=root
-SocketGroup=j3w1
+SocketGroup=@LINUX_USER@
 SocketMode=0660
 DirectoryMode=0755
 PassCredentials=yes

@@ -2499,7 +2499,8 @@ class ServerDirectReadTests(unittest.TestCase):
 
     def test_r9_refresh_drop_folder_tmpfiles_and_controller_sandbox(self):
         root = pathlib.Path(__file__).resolve().parent.parent
-        tmpfiles = (root / 'kit/templates/om-admin.tmpfiles').read_text()
+        import om_settings
+        tmpfiles = om_settings.render_unit_template((root / 'kit/templates/om-admin.tmpfiles').read_text())
         self.assertIn('d /run/om-admin/om 0750 root j3w1 -', tmpfiles)
         self.assertIn('d /run/om-admin/om-refresh 0770 root j3w1 -', tmpfiles)
         controller = (root / 'kit/templates/om-browser-controller.service').read_text()

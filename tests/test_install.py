@@ -1950,8 +1950,10 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertEqual(sorted(docs), ['/etc/systemd/system/' + name for name in sorted(
             ('om-secrets-broker.socket', 'om-secrets-broker@.service', 'om-secrets-relay.socket',
              'om-secrets-relay@.service', 'om-pm-adopt.service'))])
+        import om_settings
         for path, text in docs.items():
-            self.assertEqual(text, (ROOT / 'kit/templates' / pathlib.Path(path).name).read_text())
+            self.assertEqual(text, om_settings.render_unit_template((ROOT / 'kit/templates' / pathlib.Path(path).name).read_text()))
+        self.assertIn('SocketGroup=j3w1\n', docs['/etc/systemd/system/om-secrets-broker.socket'])
         import om_release
         with patch.object(om_release, 'visible_memory_gib', return_value=78.0):
             generated = om_release.generated_documents('dev')
