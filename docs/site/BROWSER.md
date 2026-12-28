@@ -1590,7 +1590,8 @@ estimates how many more browser backups would fit at the last published backup's
 The estimate is unknown until there is a published size and a cap. After publishing, `apply` shows
 the estimate again using the new backup's size and the space left after it. Browser and OM Hermes
 backups share the cap. The estimate counts usage across all branches and keeps the Hermes reserve
-free. Actual backup sizes can change.
+free. The plan looks for the current Hermes commit in both local checkouts. If neither has it,
+**Headroom** stays unknown until `backup apply` fetches the repository. Actual backup sizes can change.
 
 When fewer than two more fit, the command prints a warning and sends the owner a Telegram notice.
 The warning stays visible on every run. OS repeats the notice only if the repository, cap or number
@@ -1603,8 +1604,14 @@ that fit changes, and retries on the next low-space check if the relay did not a
    Keep the old checkouts and their records together as described in
    [Hermes preservation](../agents/HERMES.md#preservation-and-restore). Create the private repository
    and give its own deploy key write access. Configure the matching root-only key on the host.
-   In `/etc/ce-dev/hermes.json`, set `state_repo` to the new `OWNER/REPO` and set `lfs_cap_bytes`
-   within the remaining account budget. The old backups still count against that budget.
+   In `/etc/ce-dev/hermes.json`, set `state_repo` to the new `OWNER/REPO`.
+
+   Switching repositories does not reset the cap calculation. OS records object sizes before each
+   LFS upload attempt in the shared local ledger, `lfs-uploads.json`. Even for an empty repository,
+   `lfs_usage` counts those objects against `lfs_cap_bytes`. Subtract that carryover and the Hermes
+   reserve from the current cap to see whether another browser backup fits. Old uploads also count
+   against GitHub's account-wide LFS budget. If the cap still leaves too little room, raise it only
+   if the remaining account budget covers the additional uploads.
 
 After either change, run `sudo omctl host browser backup` and check the destination and any warnings.
 Then run `sudo omctl host browser backup apply` and check the updated **Headroom**.

@@ -691,7 +691,7 @@ def state_settings() -> dict:
 
 def repo_preflight(settings, lane=None) -> dict:
     """What publishing needs before anything is captured: a known LFS budget, the deploy key, a private
-    repository, and the branch's head."""
+    repository, the backup branch's head and, for browser plans, the current Hermes head."""
     lane = lane or browser_lane()
     import ce_hermes_paths as hp
     import ce_hermes_preserve as pr
@@ -710,30 +710,70 @@ def repo_preflight(settings, lane=None) -> dict:
         if not out['private']:
             problems.append(repo + ' is visible to anonymous API calls; it must be private.')
         out['head'] = pr.remote_head(repo, lane.branch)
+        if lane is browser_lane():
+            out['hermes_head'] = pr.remote_head(repo, settings['branch'])
     except pr.Refused as e:
         problems.append(str(e))
     return out
 
 
-def lfs_room(repo, settings, folder, staged=None) -> dict:
+# An omitted head means use local refs. An explicit None means the remote branch does not exist.
+_LOCAL_REFS = object()
+
+
+def _hermes_payload(repo, branch, folder, head) -> int | None:
+    """Use the exact published commit for a plan, or the largest local payload after a fetch."""
+    import ce_hermes_paths as hp
+    import ce_hermes_preserve as pr
+    if head is None:
+        return 0
+    refs = ('refs/remotes/origin/' + branch, 'refs/heads/' + branch) if head is _LOCAL_REFS else (head,)
+    sizes = {}
+    for checkout in (folder, hp.PRESERVE / 'repo'):
+        if checkout != folder:
+            if not (checkout / '.git').is_dir():
+                continue
+            try:
+                pr.verify_origin(repo, checkout)
+            except (pr.Refused, OSError):
+                continue
+        for ref in refs:
+            result = pr.git(repo, checkout, 'rev-parse', '--verify', '-q', ref + '^{commit}', check=False)
+            if result.returncode:
+                continue
+            commit = result.stdout.strip()
+            if head is not _LOCAL_REFS:
+                if commit == head:
+                    return sum(pr.commit_objects(repo, commit, checkout).values())
+            elif commit not in sizes:
+                sizes[commit] = sum(pr.commit_objects(repo, commit, checkout).values())
+    return max(sizes.values(), default=0) if head is _LOCAL_REFS else None
+
+
+def lfs_room(repo, settings, folder, staged=None, *, hermes_head=_LOCAL_REFS) -> dict:
     """The repository's LFS storage (every lane, every branch, uploads no commit names) and what OM Browser
     may use of lfs_cap_bytes: the cap less a reserve of twice OM Hermes's payload on its branch, or
     HERMES_FLOOR before Hermes has published, so a Hermes preservation always fits."""
     import ce_hermes_preserve as pr
     usage = pr.lfs_usage(repo, staged, folder)
-    ref = 'refs/remotes/origin/' + settings['branch']
-    known = pr.git(repo, folder, 'rev-parse', '--verify', '-q', ref, check=False).returncode == 0
-    hermes = sum(pr.commit_objects(repo, ref, folder).values()) if known else 0
-    reserve = 2 * hermes if hermes else HERMES_FLOOR
+    hermes = _hermes_payload(repo, settings['branch'], folder, hermes_head)
     cap = settings['lfs_cap_bytes']
+    if hermes is None:
+        return dict(usage, hermes=None, reserve=None, cap=cap, allowed=None, hermes_stale=True)
+    reserve = 2 * hermes if hermes else HERMES_FLOOR
     return dict(usage, hermes=hermes, reserve=reserve, cap=cap, allowed=None if cap is None else cap - reserve)
 
 
 def room_line(room) -> str:
+    if room.get('hermes_stale'):
+        cap = launch.mib(room['cap']) if room['cap'] is not None else 'not set'
+        return f"  LFS storage        {launch.mib(room['total'])} used of lfs_cap_bytes {cap} (OM Hermes reserve unknown)"
     return preserve_room_line(room, launch.mib, label='browser backups')
 
 
 def headroom_line(room, last_bytes) -> str:
+    if room.get('hermes_stale'):
+        return '  Headroom           unknown (Hermes branch moved on remote). Run backup apply to refresh the reserve.'
     return '  Headroom           ' + preserve_headroom_text(room, last_bytes, launch.mib,
                                                            label='browser backups', singular='browser backup')
 
@@ -773,10 +813,10 @@ def publish_main(settings, recipient, do_apply) -> int:
     with hermes_refusals():
         pre = repo_preflight(settings)
         room = None
-        if (folder / '.git').is_dir():
+        if 'hermes_head' in pre and (folder / '.git').is_dir():
             with contextlib.suppress(pr.Refused, OSError):
                 pr.verify_origin(repo, folder)
-                room = lfs_room(repo, settings, folder)
+                room = lfs_room(repo, settings, folder, hermes_head=pre['hermes_head'])
     lines = [instances.prose('OM Browser BACKUP PLAN (to ') + repo + ', branch ' + paths().BRANCH + ')', ''] + capture_lines(facts, recipient, running)
     lines += ['  Publishes          ' + paths().PAYLOADS + '/<UTC time>.tar.zst.age (Git LFS) and its record, on ' + paths().BRANCH + ' at '
               + (str(pre['head'])[:12] if pre['head'] else 'a new branch') + ' (' + ('private' if pre['private'] else
@@ -984,6 +1024,12 @@ def verify_published(repo, folder, commit, names, row, lane=None):
     except pr.Refused as e:
         raise Unverified(lane.branch + ' holds ' + commit[:12] + ', but reading it back failed (' + str(e)[:200] + '): it is '
                          'not reported as a verified backup. The next backup apply reads it back first.') from None
+    if lane is browser_lane() and 'bytes' not in row and names:
+        # Recovery has no capture result. Read the pointer from the same commit just verified.
+        with contextlib.suppress(OSError, ValueError):
+            pointer = pr.git(repo, folder, 'show', commit + ':' + lane.payloads + '/' + names[-1]).stdout
+            if match := pr.POINTER.fullmatch(pointer):
+                row = dict(row, bytes=int(match[2]))
     lane.record(dict({'kind': 'backup', 'target': 'repository', 'result': 'published', 'commit': commit,
                       'repo': repo, 'branch': lane.branch, 'payloads': names}, **row))
     if lane.verified:

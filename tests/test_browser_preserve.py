@@ -990,16 +990,20 @@ class HeadroomTests(unittest.TestCase):
         e(patch.object(P, 'repo_dir', return_value=root))
         e(patch.object(P, 'current_facts', return_value={'bytes': 10, 'files': 1, 'excluded': {}}))
         e(patch.object(P, 'unit_running', return_value=False))
-        e(patch.object(P, 'repo_preflight', return_value=dict(problems=[], private=True, head=None)))
-        e(patch.object(pr, 'verify_origin'))
-        e(patch.object(pr, 'git')).return_value.returncode = 0
-        e(patch.object(pr, 'commit_objects', return_value={'hermes': 2 * self.size}))
+        e(patch.object(hp, 'PRESERVE', root / 'preserve'))
+        e(patch.object(hp, 'DEPLOY_KEY', root / 'deploy_key'))
+        hp.DEPLOY_KEY.touch()
+        e(patch.object(pr, 'private', return_value=True))
+        self.remote = {'main': 'a' * 40}
+        e(patch.object(pr, 'remote_head', side_effect=lambda repo, branch: self.remote.get(branch)))
+        self.verify_origin = e(patch.object(pr, 'verify_origin'))
+        self.git = e(patch.object(pr, 'git', return_value=subprocess.CompletedProcess([], 0, 'a' * 40)))
+        self.objects = e(patch.object(pr, 'commit_objects', return_value={'hermes': 2 * self.size}))
         self.usage = e(patch.object(pr, 'lfs_usage'))
         self.relay = e(patch('ce_telegram_relay.control', return_value={'ok': True}))
         self.settings = dict(state_repo='j3w1/example', branch='main', lfs_cap_bytes=10 * self.size)
 
     def publish(self, used, *, apply=False):
-        # Of ten units, four are reserved for Hermes and two of the used units are Hermes's own.
         self.usage.return_value = {'total': used * self.size}
         before = self.settings.copy()
         out = io.StringIO()
@@ -1032,6 +1036,69 @@ class HeadroomTests(unittest.TestCase):
                       'raise lfs_cap_bytes', '/etc/ce-dev/hermes.json', 'switch state_repo',
                       'new, empty private repository'):
             self.assertIn(words, text.lower())
+
+    def hermes_publish(self):
+        # Browser last fetched the smaller commit. Only Hermes's checkout has the new one.
+        hermes = hp.PRESERVE / 'repo'
+        (hermes / '.git').mkdir(parents=True)
+        old, new = 'a' * 40, 'b' * 40
+        self.remote['main'] = new
+        self.settings['lfs_cap_bytes'] = 2000 * self.size
+        P.record(dict(kind='backup', result='published', bytes=200 * self.size))
+
+        def resolve(repo, folder, *args, check):
+            self.assertEqual(args[:3], ('rev-parse', '--verify', '-q'))
+            commit = new if folder == hermes else old
+            if args[-1] in (commit + '^{commit}', 'refs/remotes/origin/main^{commit}'):
+                return subprocess.CompletedProcess(args, 0, commit)
+            return subprocess.CompletedProcess(args, 1, '')
+
+        self.git.side_effect = resolve
+        self.objects.side_effect = lambda repo, commit, folder: {commit: {old: 100, new: 400}[commit] * self.size}
+        return hermes
+
+    def test_plan_warns_before_apply_when_hermes_published_after_the_last_browser_fetch(self):
+        hermes = self.hermes_publish()
+        out = self.publish(1300)
+        self.verify_origin.assert_any_call(self.settings['state_repo'], hermes)
+        self.assertIn('800.0 MiB kept for OM Hermes', out)
+        self.assertIn('no more browser backups of the last size fit', out)
+        self.assert_warning(out, 0)
+        self.relay.assert_called_once()
+        self.assert_warning(self.relay.call_args.args[0]['text_html'], 0)
+
+    def test_plan_reports_unknown_when_neither_checkout_has_the_remote_hermes_commit(self):
+        self.hermes_publish()
+        self.remote['main'] = 'c' * 40
+        out = self.publish(1300)
+        self.assertIn('Headroom           unknown (Hermes branch moved on remote', out)
+        self.assertNotIn('more browser backups', out)
+        self.assertNotIn('left for browser backups', out)
+        self.objects.assert_not_called()
+        self.relay.assert_not_called()
+
+    def test_plan_prefers_the_remote_commit_over_a_larger_local_payload(self):
+        self.hermes_publish()
+        self.remote['main'] = 'a' * 40
+        out = self.publish(1300)
+        self.assertIn('200.0 MiB kept for OM Hermes', out)
+        self.assertIn('Headroom           about 2 more browser backups', out)
+        self.relay.assert_not_called()
+
+    def test_local_estimate_uses_larger_payload_but_absent_remote_branch_uses_floor(self):
+        self.hermes_publish()
+        repo = self.settings['state_repo']
+        self.usage.return_value = {'total': 1300 * self.size}
+        self.assertEqual(P.lfs_room(repo, self.settings, P.repo_dir())['reserve'], 800 * self.size)
+        room = P.lfs_room(repo, self.settings, P.repo_dir(), hermes_head=None)
+        self.assertEqual((room['hermes'], room['reserve']), (0, P.HERMES_FLOOR))
+
+    def test_plan_ignores_hermes_checkout_for_another_destination(self):
+        self.hermes_publish()
+        self.verify_origin.side_effect = [True, pr.Refused('wrong origin')]
+        self.assertIn('OM Hermes reserve unknown', self.publish(1300))
+        self.objects.assert_not_called()
+        self.relay.assert_not_called()
 
     def test_plan_uses_last_valid_published_size_and_apply_uses_the_new_size(self):
         self.assertIn('Headroom           unknown (no prior browser backup size yet)', self.publish(5))
@@ -1274,7 +1341,13 @@ class RepositoryTests(hermes_tests.ApplyCase):
         self.assertIn('Publishing the backup an earlier backup apply committed but did not publish (' + waiting[:12], out)
         self.assertEqual(self.remote('rev-parse', 'ce-browser~1').strip(), waiting)
         self.assertEqual(len([n for n in self.tree() if n.endswith('.tar.zst.age')]), 2)
-        self.assertEqual([r.get('reconciled') for r in self.browser_records() if r['result'] == 'published'], [True, None])
+        published = [r for r in self.browser_records() if r['result'] == 'published']
+        self.assertEqual([r.get('reconciled') for r in published], [True, None])
+        self.assert_recovered_size(published[0], waiting)
+
+    def assert_recovered_size(self, row, commit):
+        payload = P.PAYLOADS + '/' + row['payloads'][-1]
+        self.assertEqual(row['bytes'], self.obj(self.oid(payload, commit)).stat().st_size)
 
     def test_a_read_back_that_failed_is_finished_by_the_next_backup(self):
         real = pr.readback
@@ -1291,8 +1364,9 @@ class RepositoryTests(hermes_tests.ApplyCase):
             code, out = self.publish()
         self.assertEqual(code, 0)
         self.assertIn('Reading back ' + landed[:12], out)
-        self.assertEqual([r.get('resumed') for r in self.browser_records() if r['result'] == 'published'],
-                         ['readback', None])
+        published = [r for r in self.browser_records() if r['result'] == 'published']
+        self.assertEqual([r.get('resumed') for r in published], ['readback', None])
+        self.assert_recovered_size(published[0], landed)
 
     def test_a_branch_that_moved_elsewhere_is_never_overwritten(self):
         self.hook()
