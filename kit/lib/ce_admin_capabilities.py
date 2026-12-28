@@ -32,6 +32,7 @@ The catalogue uses deployment settings and performs no operations on its targets
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from ce_core import GITHUB_USER
 from dataclasses import dataclass
@@ -78,12 +79,12 @@ SWITCH_FRONT_MARGIN_SECONDS = 120
 SWITCH_BATCH_MAX = 8
 
 ID = re.compile(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}\Z')
-def _repo_pattern(github_user=None):
-    user = GITHUB_USER if github_user is None else github_user
-    return re.compile(re.escape(user) + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z')
+@lru_cache(maxsize=4)
+def _repo_pattern(github_user: str) -> re.Pattern[str]:
+    return re.compile(re.escape(github_user) + r'/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z')
 
 
-REPO_FULL = _repo_pattern()
+REPO_FULL = _repo_pattern(GITHUB_USER)
 PROJECT = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z')
 SLUG = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z')
 SHA = re.compile(r'[0-9a-f]{40}\Z')
@@ -214,7 +215,7 @@ def check_field(name: str, spec: Field, value, ctx: dict):
             raise Invalid('format', name + ' has an invalid format.')
         return value
     if k == 'repo':
-        if not isinstance(value, str) or not _repo_pattern().fullmatch(value):
+        if not isinstance(value, str) or not _repo_pattern(GITHUB_USER).fullmatch(value):
             raise Invalid('repo', f'{name} must be {GITHUB_USER}/<name>.')
         return value
     if k == 'project':
