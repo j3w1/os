@@ -1063,6 +1063,12 @@ download of the backup repository: it holds no key, but it can hold readable not
 The one-time key stays on the server, for root only, and ends by itself within 24 hours. Each run makes a new one,
 which replaces the key of a manual export you have not imported yet: that export then has to be made again.
 
+- If the login over `ssh` fails, on any workstation, you see `Reason: ssh could not reach the server or log in.` and
+  then `FAILED at:` with the step, normally `asking the server for a one-time key`. Run `ssh dev-server` in the same
+  window, with your own name for the server: it shows the real message, which the script hides. When that login works,
+  leave it with `exit` and start the command again. When it does not, check that Tailscale is connected on this
+  workstation, then follow [Workstation SSH client](../run/SSH.md#workstation-ssh-client-any-registered-workstation).
+  Never accept a changed host key just to get in.
 - The server must have the OS version that knows version 3 copies, and must allow your account `sudo` without a
   password; the script never asks for one.
 - If Windows says that `pwsh` is not recognized, install PowerShell 7 with `winget install --id Microsoft.PowerShell`
