@@ -105,6 +105,7 @@ OM_INCOMPLETE_RETRY_S = 180
 OM_INTERRUPTED_RETRY_S = 180 + OM_RETRY_S  # project-status unit timeout plus the retry delay
 UNKNOWN_WAKE_LIST = 15  # Watch: operations one grouped unknown-operation wake names; the rest are counted (#649)
 READY_WAKE_LIST = 15    # Bound the findings on a Watch wake.
+FORMER_COORDINATOR_TERMINALS = 8  # Watch: the newest former terminals of one running coordinator (#199)
 REPLACED_MAIL_BUDGET_S = 10.0  # Watch: total wall-clock seconds spent checking replaced mailboxes in one pass (#176)
 WATCH_READY_MAX_BYTES = 256 * 1024
 SCRATCH_ROUND = c.SCRATCH_ROUND
@@ -5674,8 +5675,13 @@ class Monitor:
             self.lead_asks_watch(watch, save, letter, now, quiet)
         except Exception as error:
             done['problem'] = 'Lead asks ' + type(error).__name__
+        former = {}
         try:
-            self.replaced_seat_mail_watch(native, watch, save, letter, quiet, now=now)
+            former = self._former_coordinator_terminals(native)
+        except Exception as error:
+            done['problem'] = 'Former coordinator mail ' + type(error).__name__
+        try:
+            self.replaced_seat_mail_watch(native, watch, save, letter, quiet, now=now, former_coordinators=former)
         except Exception as error:
             done['problem'] = 'Replaced seat mail ' + type(error).__name__
 
@@ -6977,8 +6983,79 @@ class Monitor:
             return None
         return bool(overdue(rows, shown_at(lead), now))
 
-    def replaced_seat_mail_watch(self, native, watch, save, letter, quiet, now=None):
-        """Report unread mail left in former mailboxes of replaced or re-bound standing seats (#176).
+    @staticmethod
+    def _coordinator_starts(folder):
+        """{terminal: (objective, time)} of every readable launch receipt of one worktree (#199).
+
+        Watch is root and the receipts belong to the owner: the folder is opened once without following a link, and one
+        receipt that is damaged or just gone costs no other."""
+        import ce_coordinator_launch as launch
+        import ce_roles_thin as roles
+
+        started = {}
+        directory = roles.status_directory(launch.coordinator_status_path(folder, 'term_any').parent)
+        try:
+            for name in os.listdir(directory):
+                if name.endswith('.coordinator'):
+                    with contextlib.suppress(OSError, ValueError, RecursionError):
+                        record = roles.read_status_entry(directory, name)
+                        if launch._valid_coordinator_record(record) and record['terminal']['worktreePath'] == folder:
+                            at = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mtime
+                            started[record['terminal']['handle']] = record.get('objective'), at
+        finally:
+            os.close(directory)
+        return started
+
+    @staticmethod
+    def _former_coordinator_terminals(native):
+        """{former terminal: Run} of the running coordinators, from the launch receipts beside their own (#199).
+
+        A former one was started in the same folder for the same job, and its tab is gone. The receipt can name no Run or
+        an earlier one, so the Run is the one that Orca names for the open tab. Orca is asked only when some folder holds
+        two receipts: with one there is no former terminal."""
+        import sqlite3
+        import ce_roles_thin as roles
+        from ce_coordinator_launch import Refused
+        from ce_core import _open_orca_db_ro
+        from ce_installed_release import SweepRefused
+        from ce_peer import Refusal
+        from ce_release_waits import bound_run_panes
+
+        try:
+            base = roles.status_directory(roles.CLAUDE_STATUS_DIR)
+            try:
+                if not any(sum(name.endswith('.coordinator') for name in names) > 1
+                           for _, _, names, _ in os.fwalk('.', dir_fd=base)):
+                    return {}
+            finally:
+                os.close(base)
+            observed = Monitor._watch_pane_inventory(native)
+            if observed is None:
+                return {}
+            folders = {row.get('handle'): row.get('worktreePath') for row in observed[1]}
+            with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
+                runs = conn.execute('SELECT id, coordinator_handle FROM runs WHERE legacy = 0 ORDER BY created_at, rowid')
+                seats = [(run, folders[handle]) for run, handle in runs.fetchall()
+                         if folders.get(handle) and isinstance(run, str) and roles.RUN.fullmatch(run)]
+                bound = bound_run_panes(seats, *observed, conn)
+        except (OSError, ValueError, KeyError, sqlite3.Error, SweepRefused, Refusal):       # KeyError: no owner account.
+            return {}
+        former = {}
+        for handle, (run, folder) in {pane['handle']: seat for seat, (pane, _) in bound.items()}.items():   # Its newest Run.
+            try:
+                started = Monitor._coordinator_starts(folder)
+            except (OSError, ValueError, Refused):
+                continue                                # A standing seat's folder holds no coordinator.
+            job = started.get(handle, (None,))[0]
+            gone = [old for old, (objective, _) in started.items() if job and objective == job and old not in folders]
+            gone.sort(key=lambda old: started[old][1], reverse=True)
+            for old in gone[:FORMER_COORDINATOR_TERMINALS]:
+                former.setdefault(old, run)
+        return former
+
+    def replaced_seat_mail_watch(self, native, watch, save, letter, quiet, now=None, *, former_coordinators=None):
+        """Report unread mail left in former mailboxes of replaced or re-bound standing seats (#176), and after them in
+        the former terminals of running coordinators (#199).
 
         Read-only: uses `orca orchestration inbox`, never moves, answers, deletes or marks mail read,
         never includes mail text, emits at most one report per mailbox, and skips living seat mailboxes.
@@ -7037,6 +7114,10 @@ class Monitor:
                     if isinstance(old_term, str) and HANDLE.fullmatch(old_term):
                         if old_term not in living_mailboxes and old_term not in term_candidates:
                             term_candidates[old_term] = recipient
+
+        for old_term, run in (former_coordinators or {}).items():
+            if run not in quiet and old_term not in living_mailboxes:
+                term_candidates.setdefault(old_term, run)
 
         ordered_runs = list(run_candidates.items())
         ordered_terms = list(term_candidates.items())
