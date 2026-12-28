@@ -4248,9 +4248,10 @@ class DrainCardTests(CardCase):
         args = {'action': 'update', 'drain': True, 'target': 'reviewed'}
 
         def make_near_limit_card(tag):
-            # Build a name list that sits just under _DRAIN_FOLD_LIMIT without restart_facts,
-            # then crosses _DRAIN_FOLD_LIMIT once version + duration lines are attached.
-            names = [f'Claude in worktree-tab-{i:03d} (issue-{3100 + i} drain row ' + 'a' * 30 + ')' for i in range(1, 50)]
+            # Build a name list that sits well under _DRAIN_FOLD_LIMIT, then pad the final row
+            # using the exact measured length of the same card text so it fits without restart_facts
+            # and crosses _DRAIN_FOLD_LIMIT once version + duration lines are attached.
+            names = [f'Claude in worktree-tab-{i:03d} (issue-{3100 + i} drain row ' + 'a' * 30 + ')' for i in range(1, 41)]
             probe_census = self._census_for_names(names, runtime='rt-' + tag + '-probe')
             with patch.object(om, 'drain_census', return_value=probe_census):
                 probe = self.propose('dev.orca.maintain', args, reason='Near limit ' + tag + '.',
@@ -4260,7 +4261,8 @@ class DrainCardTests(CardCase):
                 telegram._TelegramHTML(telegram.Relay._update_restart_card_html(probe_row, include_names_fold=True)).text
             )
             self.requests.retire(probe['card'], 'closed')
-            pad = max(0, om._DRAIN_FOLD_LIMIT - base_len - 10)
+            pad = om._DRAIN_FOLD_LIMIT - base_len - 10
+            self.assertGreater(pad, 0)
             names[-1] = names[-1][:-1] + ('p' * pad) + ')'
             census = self._census_for_names(names, runtime='rt-' + tag)
             with patch.object(om, 'drain_census', return_value=census):
