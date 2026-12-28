@@ -1271,7 +1271,7 @@ class StandingOrdersTests(unittest.TestCase):
         for phrase in ('P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'Ready / Not now',
                        'Approved / No prompt arrived / Number differs / Another way',
                        'exact number', 'expiry', 'replaces', 'ordinary card or chat message',
-                       'never asks j3w1 to open the viewer or take over OM Browser',
+                       'never asks the owner to open the viewer or take over OM Browser',
                        'stops and reports to its lead', 'Retry once', 'one prompt only'):
             self.assertIn(phrase, ' '.join(admin.split()))
         for rel in ('docs/browser/BROWSER.md', 'kit/browser/guide.md'):
@@ -2745,7 +2745,7 @@ class AnalystStandardDocTests(unittest.TestCase):
         for bad_bracket in ('[--dispatcher', '[--analyst-scope', '[--legacy-analyst]', '[--author-agent', '[--repo'):
             self.assertNotIn(bad_bracket, raw_start_section)
         for phrase in (
-            '/home/j3w1/.local/share/ce-dev-analysts',
+            '<home>/.local/share/ce-dev-analysts',
             "orca worktree create --environment local --name 'TASK' --repo id:ANALYSTS_PROJECT_ID --parent-worktree id:LAB_ROOT_WORKTREE_ID --json",
             'orca worktree show --environment local --worktree id:RAW_WORKTREE_ID --json',
             'orca worktree set --environment local --worktree id:RAW_WORKTREE_ID --parent-worktree id:LAB_ROOT_WORKTREE_ID --json',
@@ -2763,7 +2763,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             'start --role analyst --worktree ORCA_SELECTOR --repo', 'claude claude-opus-5-6 high',
             'Analyst │ <model>/<effort>', 'antigravity gemini-4-neon high',
             'never auto-retries after the launcher has claimed the seat',
-            'seats j3w1 names explicitly keep their routes',
+            'seats the owner names explicitly keep their routes',
             '[Sidebar rule](../agents/ORCA.md#sidebar)',
             'no post-create Analyst or Designer title writes', '--environment local',
             '~/evidence/PROJECT/analysts/TASK/PLAN.md', 'evidence_dir: analysts/TASK',
@@ -2864,7 +2864,7 @@ class AnalystStandardDocTests(unittest.TestCase):
         self.assertNotIn('For the `ui-design` profile', strategy)
 
         self.assertIn(
-            "/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'j3w1 authorization'",
+            "/usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch close-analyst --workspace id:WORKSPACE --words 'owner authorization'",
             admin,
         )
         self.assertIn('Status: Closed (YYYY-MM-DD, analyst closed)', admin)
