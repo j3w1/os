@@ -9,7 +9,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
+from unittest.mock import patch
 
 import support  # noqa: F401
 import om_settings
@@ -23,10 +25,10 @@ def _synthetic_settings(profile: str) -> dict:
     if profile == 'alpha':
         data.update(
             machine_name='anvil',
-            owner_name='Alex',
-            linux_user='alex',
-            github_user='alex-dev',
-            home='/srv/alex',
+            owner_name='Nora',
+            linux_user='nora',
+            github_user='nora-dev',
+            home='/srv/nora',
             domain='north.test',
             web_address='ui.north.test',
             dev_lan='192.0.2.20',
@@ -36,7 +38,7 @@ def _synthetic_settings(profile: str) -> dict:
         )
         data['preview']['address'] = 'previews.north.test'
         data['gateway'].update(enabled=True, host='gate-1', lan='192.0.2.21')
-        data['tailscale']['login'] = 'alex@north.test'
+        data['tailscale']['login'] = 'nora@north.test'
         data['secrets']['main_project'] = 'vault-north'
         data['accounts']['doctl_context'] = 'north-ops'
     else:
@@ -98,9 +100,32 @@ def _run_generator_in_child(settings_path: pathlib.Path, tool_name: str, call_ex
 class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
     maxDiff = None
 
+    def test_public_example_values_matches_parsed_render_example(self):
+        parsed = tomllib.loads(om_settings.render_example())
+        first = om_settings.public_example_values()
+        second = om_settings.public_example_values()
+        self.assertEqual(first, parsed)
+        # Fresh mutable containers per call.
+        first['projects'].append('mutated')
+        first['gateway']['host'] = 'mutated'
+        self.assertEqual(second, parsed)
+
+    def test_help_data_public_defaults_propagates_through_operation_and_group_catalog(self):
+        from omctl import cli, registry
+
+        custom = _synthetic_settings('alpha')
+        afk_spec = registry.by_path(('tasks', 'afk'))
+        with patch.object(om_settings, 'core_snapshot', return_value=custom):
+            afk_pub = json.dumps(cli.help_data(('tasks', 'afk'), afk_spec, registry.DEV, public_defaults=True))
+            top_pub = json.dumps(cli.help_data((), None, registry.DEV, public_defaults=True))
+            grp_pub = json.dumps(cli.help_data(('tasks',), None, registry.DEV, public_defaults=True))
+        for label, blob in (('tasks afk', afk_pub), ('catalog', top_pub), ('tasks group', grp_pub)):
+            self.assertNotIn('Nora', blob, f'custom owner leaked into public_defaults {label}')
+            self.assertNotIn('nora', blob, f'custom linux_user leaked into public_defaults {label}')
+
     def test_generators_output_byte_for_byte_identical_across_two_settings_files(self):
         forbidden = (
-            'Alex', 'alex', '/srv/alex', 'anvil', 'gate-1', 'north.test',
+            'Nora', 'nora', '/srv/nora', 'anvil', 'gate-1', 'north.test',
             'Zorn', 'zorn', '/home/zorn', 'workbench', 'south.test',
         )
         cases = (
@@ -121,6 +146,9 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
                     self.assertEqual(rc_a, 0, f'{tool_name} --check failed on alpha:\n{chk_a}')
                     self.assertEqual(rc_b, 0, f'{tool_name} --check failed on beta:\n{chk_b}')
                     self.assertEqual(out_a.encode('utf-8'), out_b.encode('utf-8'))
+                    if tool_name == 'render-capabilities.py':
+                        self.assertIn("alex's verified drain card", out_a)
+                        self.assertNotIn("j3w1's verified drain card", out_a)
                     for token in forbidden:
                         self.assertIsNone(
                             re.search(rf'(?<!\w){re.escape(token)}(?!\w)', out_a),
@@ -162,21 +190,26 @@ class PublicGeneratorSettingsIsolationTests(unittest.TestCase):
         self.assertIn('REFUSED:', res.stdout)
 
     def test_pin_public_defaults_refuses_after_settings_already_read_in_process(self):
-        script = (
-            'import json, sys\n'
-            f'sys.path.insert(0, {json.dumps(str(ROOT / "kit/lib"))})\n'
-            'import om_settings\n'
-            'om_settings.core_snapshot()\n'
-            'try:\n'
-            '    om_settings.pin_public_defaults()\n'
-            'except RuntimeError as exc:\n'
-            '    print("REFUSED:" + str(exc))\n'
-            '    sys.exit(0)\n'
-            'sys.exit(1)\n'
-        )
-        res = subprocess.run([sys.executable, '-IB', '-c', script], capture_output=True, text=True, timeout=15)
-        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertIn('REFUSED:', res.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = pathlib.Path(tmp) / 'absent-settings.toml'
+            for call_name in ('core_snapshot', 'load_core'):
+                with self.subTest(call=call_name):
+                    script = (
+                        'import pathlib, sys\n'
+                        f'sys.path.insert(0, {json.dumps(str(ROOT / "kit/lib"))})\n'
+                        'import om_settings\n'
+                        f'om_settings.SETTINGS_PATH = pathlib.Path({json.dumps(str(missing))})\n'
+                        f'om_settings.{call_name}()\n'
+                        'try:\n'
+                        '    om_settings.pin_public_defaults()\n'
+                        'except RuntimeError as exc:\n'
+                        '    print("REFUSED:" + str(exc))\n'
+                        '    sys.exit(0)\n'
+                        'sys.exit(1)\n'
+                    )
+                    res = subprocess.run([sys.executable, '-IB', '-c', script], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                    self.assertIn('REFUSED:', res.stdout)
 
     def test_pin_public_defaults_has_no_env_var_and_no_product_module_calls_it(self):
         settings_src = (ROOT / 'kit/lib/om_settings.py').read_text(encoding='utf-8')

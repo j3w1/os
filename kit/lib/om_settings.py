@@ -449,6 +449,8 @@ def load_core() -> dict[str, Any]:
     Verifies root ownership, permissions, schema, and passwd account/UID (safe in confined services with
     ProtectHome/PrivateDevices/ProcSubset=pid). Host filesystem, block device, and swap checks run via --machine.
     """
+    global _REAL_SETTINGS_READ
+    _REAL_SETTINGS_READ = True
     return load(SETTINGS_PATH, allow_missing=not _is_installed(), owner_uid=0, check_mode=True, check_account=True)
 
 
@@ -457,8 +459,12 @@ _REAL_SETTINGS_READ = False
 
 
 def public_example_values() -> dict[str, Any]:
-    """Return public example defaults without reading /etc/om/settings.toml."""
-    return fallback_values()
+    """Return the published public example defaults (matching render_example() / settings.example.toml)."""
+    out: dict[str, Any] = {}
+    for spec in SETTINGS:
+        val = list(spec.default) if spec.kind == 'list' else spec.default
+        (out.setdefault(spec.section, {}) if spec.section else out)[spec.key] = val
+    return out
 
 
 def pin_public_defaults() -> None:
