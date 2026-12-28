@@ -218,6 +218,17 @@ def _catalog_domains() -> frozenset[str] | None:
 
 def _open_previews() -> list[str]:
     """Read local preview hostnames fail-closed from PREVIEW_REG_PATH (no symlinks, bounded reads)."""
+    def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError('duplicate preview record key')
+            out[key] = value
+        return out
+
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f'nonstandard JSON constant: {token}')
+
     dir_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | getattr(os, 'O_CLOEXEC', 0)
     try:
         dir_fd = os.open(PREVIEW_REG_PATH, dir_flags)
@@ -241,7 +252,11 @@ def _open_previews() -> list[str]:
                     raise ValueError('oversized preview record')
             finally:
                 os.close(fd)
-            doc = json.loads(chunks.decode('utf-8'))
+            doc = json.loads(
+                chunks.decode('utf-8'),
+                object_pairs_hook=_unique_object,
+                parse_constant=_reject_constant,
+            )
             host = doc.get('hostname') if isinstance(doc, dict) else None
             if not isinstance(host, str) or not host or len(host) > 253 or not re.fullmatch(_FQDN, host):
                 raise ValueError('invalid preview hostname')

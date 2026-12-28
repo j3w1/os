@@ -789,12 +789,31 @@ class SettingsIssue324Tests(unittest.TestCase):
                 # 2. Read-only runtime load_core() still works so status/inspection can diagnose what is wrong.
                 self.assertEqual(s.load_core()['preview']['address'], 'new-previews.north.test')
 
-                # 3. Unreadable / corrupt / symlink preview record counts as unknown and refuses (never "none open").
+                # 3. Unreadable / corrupt / duplicate-key / nonstandard-JSON / symlink preview records count as unknown.
                 old_rec.write_text('{not-json', encoding='utf-8')
                 with self.assertRaises(s.SettingsError) as corrupt_exc:
                     s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
                 self.assertIn('preview.address', str(corrupt_exc.exception))
                 self.assertIn('unknown', str(corrupt_exc.exception).lower())
+
+                old_rec.write_text(
+                    '{"hostname":"demo.old-previews.north.test","hostname":"demo.new-previews.north.test"}',
+                    encoding='utf-8',
+                )
+                with self.assertRaises(s.SettingsError) as dup_exc:
+                    s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                self.assertIn('preview.address', str(dup_exc.exception))
+                self.assertIn('unknown', str(dup_exc.exception).lower())
+
+                for bad_const in ('NaN', 'Infinity', '-Infinity'):
+                    old_rec.write_text(
+                        f'{{"hostname":"demo.new-previews.north.test","port":{bad_const}}}',
+                        encoding='utf-8',
+                    )
+                    with self.subTest(bad_const=bad_const), self.assertRaises(s.SettingsError) as const_exc:
+                        s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                    self.assertIn('preview.address', str(const_exc.exception))
+                    self.assertIn('unknown', str(const_exc.exception).lower())
 
                 old_rec.unlink()
                 target = folder / 'outside.json'
@@ -806,7 +825,17 @@ class SettingsIssue324Tests(unittest.TestCase):
                 self.assertIn('unknown', str(link_exc.exception).lower())
                 (reg / 'linked.json').unlink()
 
-                # 4. After closing the open previews, the preview.address change is accepted.
+                # 4. A populated registry whose open preview already matches the configured preview.address is accepted.
+                matching_rec = reg / 'matching.json'
+                matching_rec.write_text(
+                    json.dumps({'id': 'matching', 'hostname': 'matching.new-previews.north.test'}),
+                    encoding='utf-8',
+                )
+                loaded_matching = s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
+                self.assertEqual(loaded_matching['preview']['address'], 'new-previews.north.test')
+                matching_rec.unlink()
+
+                # 5. After closing the open previews, the preview.address change is accepted.
                 loaded = s.load(path, allow_missing=False, owner_uid=0, check_mode=True, check_machine=True)
                 self.assertEqual(loaded['preview']['address'], 'new-previews.north.test')
                 out = io.StringIO()
