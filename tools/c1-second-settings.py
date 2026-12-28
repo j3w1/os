@@ -168,55 +168,6 @@ MODULES: tuple[str, ...] = (
 
 VARIANTS = ('no-gateway', 'with-gateway')
 
-_BASE_SETTINGS = """\
-schema_version = 1
-owner_name = "alex"
-linux_user = "alex"
-home = "/home/alex"
-machine_name = "anvil"
-github_user = "alex-dev"
-time_zone = "Europe/Berlin"
-domain = "north.test"
-web_address = "ui.north.test"
-dev_lan = "192.0.2.20"
-workstations = ["desk-a", "desk-b"]
-
-[preview]
-address = "previews.north.test"
-
-[secrets]
-main_project = "vault-north"
-
-[accounts]
-doctl_context = "north-ops"
-"""
-
-_NO_GATEWAY_BLOCK = """\
-
-[gateway]
-enabled = false
-host = ""
-lan = ""
-esxi_lan = ""
-public_ipv4 = ""
-
-[tailscale]
-login = ""
-"""
-
-_WITH_GATEWAY_BLOCK = """\
-
-[gateway]
-enabled = true
-host = "gate-1"
-lan = "192.0.2.21"
-esxi_lan = "192.0.2.10"
-public_ipv4 = "198.51.100.20"
-
-[tailscale]
-login = "alex@north.test"
-"""
-
 _SITECUSTOMIZE = """\
 import os
 import pathlib
@@ -249,12 +200,62 @@ if _cfg:
 """
 
 
+def _toml_scalar(value: object) -> str:
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, (list, tuple)):
+        return '[' + ', '.join(json.dumps(item) for item in value) + ']'
+    raise TypeError(f'Unsupported TOML value: {value!r}')
+
+
 def render_settings(variant: str) -> str:
-    if variant == 'no-gateway':
-        return _BASE_SETTINGS + _NO_GATEWAY_BLOCK
+    if variant not in VARIANTS:
+        raise ValueError(f'Unknown variant: {variant!r}; expected one of {VARIANTS}')
+    lib = str(ROOT / 'kit' / 'lib')
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import om_settings
+
+    data = om_settings.public_example_values()
+    data.update({
+        'owner_name': 'alex',
+        'linux_user': 'alex',
+        'home': '/home/alex',
+        'machine_name': 'anvil',
+        'github_user': 'alex-dev',
+        'time_zone': 'Europe/Berlin',
+        'domain': 'north.test',
+        'web_address': 'ui.north.test',
+        'dev_lan': '192.0.2.20',
+        'workstations': ['desk-a', 'desk-b'],
+        'esxi_lan': '192.0.2.10' if variant == 'with-gateway' else '',
+        'public_ipv4': '198.51.100.20' if variant == 'with-gateway' else '',
+    })
+    data['preview']['address'] = 'previews.north.test'
+    data['secrets']['main_project'] = 'vault-north'
+    data['accounts']['doctl_context'] = 'north-ops'
     if variant == 'with-gateway':
-        return _BASE_SETTINGS + _WITH_GATEWAY_BLOCK
-    raise ValueError(f'Unknown variant: {variant!r}; expected one of {VARIANTS}')
+        data['gateway']['enabled'] = True
+        data['gateway']['host'] = 'gate-1'
+        data['gateway']['lan'] = '192.0.2.21'
+        data['tailscale']['login'] = 'alex@north.test'
+    else:
+        data['gateway']['enabled'] = False
+        data['gateway']['host'] = ''
+        data['gateway']['lan'] = ''
+        data['tailscale']['login'] = ''
+
+    lines = [f'{k} = {_toml_scalar(v)}' for k, v in data.items() if not isinstance(v, dict)]
+    for section, table in data.items():
+        if isinstance(table, dict):
+            lines.append('')
+            lines.append(f'[{section}]')
+            lines.extend(f'{k} = {_toml_scalar(v)}' for k, v in table.items())
+    return '\n'.join(lines) + '\n'
 
 
 def check_modules(root: pathlib.Path = ROOT) -> None:
@@ -293,14 +294,30 @@ def run_variant(variant: str, jobs: int, timings_out: str | None) -> int:
         prove = (
             'import sys, om_core, om_settings\n'
             'snap = om_settings.core_snapshot()\n'
-            f'assert om_core.OWNER == "alex", om_core.OWNER\n'
-            f'assert om_core.GITHUB_USER == "alex-dev", om_core.GITHUB_USER\n'
-            f'assert om_core.DEV_HOST == "anvil", om_core.DEV_HOST\n'
+            'builtin = om_settings.fallback_values()\n'
+            'assert om_core.OWNER == "alex", om_core.OWNER\n'
+            'assert om_core.GITHUB_USER == "alex-dev", om_core.GITHUB_USER\n'
+            'assert om_core.DEV_HOST == "anvil", om_core.DEV_HOST\n'
             f'assert om_core.EDGE_HOST == {expected_edge!r}, om_core.EDGE_HOST\n'
             'gw = snap["gateway"]["enabled"]\n'
             f'assert gw is {expected_gw!r}, snap["gateway"]\n'
+            'def _flat(d, prefix=""):\n'
+            '    out = {}\n'
+            '    for k, v in d.items():\n'
+            '        p = f"{prefix}.{k}" if prefix else k\n'
+            '        if isinstance(v, dict): out.update(_flat(v, p))\n'
+            '        else: out[p] = v\n'
+            '    return out\n'
+            'fs, fb = _flat(snap), _flat(builtin)\n'
+            'changed = sorted(k for k in fs if fs[k] != fb.get(k))\n'
+            'unchanged = sorted(k for k in fs if fs[k] == fb.get(k))\n'
+            'for req in ("owner_name", "linux_user", "home", "machine_name", "github_user", '
+            '"domain", "web_address", "dev_lan", "preview.address", "secrets.main_project"):\n'
+            '    assert fs[req] != fb[req], f"{req} equals built-in {fb[req]!r}"\n'
             'print(f"PROVED c1 settings: owner={om_core.OWNER} github={om_core.GITHUB_USER} '
             'machine={om_core.DEV_HOST} gateway={gw}")\n'
+            'print("PROVED changed vs built-in:", ", ".join(changed))\n'
+            'print("NOTE unchanged (equals built-in, not counted as tested):", ", ".join(unchanged))\n'
         )
         proof = subprocess.run([sys.executable, '-c', prove], cwd=ROOT, env=env)
         if proof.returncode != 0:
