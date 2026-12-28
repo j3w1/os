@@ -72,7 +72,7 @@ class SmallGroup3OwnerTextTests(unittest.TestCase):
             'import json, sys\n'
             f'sys.path.insert(0, {json.dumps(str(ROOT / "kit/lib"))})\n'
             'import om_settings\n'
-            f'snap = {json.dumps(_second_owner())}\n'
+            f'snap = json.loads({json.dumps(json.dumps(_second_owner()))})\n'
             'om_settings.core_snapshot = lambda: dict(snap)\n'
             'import om_hermes_paths as hp\n'
             'row = next(detail for title, _, detail in hp.CONTROLS if title == "Orca drain gate")\n'
