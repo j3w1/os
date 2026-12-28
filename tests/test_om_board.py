@@ -12364,9 +12364,9 @@ class PageFieldTests(Fixture):
         self.assertLessEqual(roles, guide.keys())
         self.assertTrue(all(row['route'] and row['owns'] for row in guide.values()))
 
-    def test_the_role_guide_includes_j3w1(self):
+    def test_the_role_guide_includes_the_owner(self):
         roles = {row['role']: row for row in board.role_catalogue()}
-        for name in ('j3w1',):
+        for name in ('The owner',):
             with self.subTest(role=name):
                 self.assertTrue(roles[name]['route'])
                 self.assertTrue(roles[name]['owns'])
