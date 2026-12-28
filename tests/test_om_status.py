@@ -4011,6 +4011,7 @@ class OrcaQuotaReaderTests(unittest.TestCase):
                 with self.subTest(sample=bad):
                     unavailable = read(bad)
                     self.assertFalse(unavailable['available'])
+                    self.assertEqual(unavailable['code'], 'invalid')
 
     def test_daily_usage_preserves_both_repeated_hours_across_berlin_october_clock_change(self):
         import datetime as dt
@@ -4045,7 +4046,6 @@ class OrcaQuotaReaderTests(unittest.TestCase):
         self.assertFalse(day['pools']['claude-max']['partial_coverage'])
         self.assertEqual(day['pools']['codex']['used_percent'], 24.0)
         self.assertFalse(day['pools']['codex']['partial_coverage'])
-                    self.assertEqual(unavailable['code'], 'invalid')
 
     @staticmethod
     def _agy_usage_fixture(*, gem_weekly=0.68, gem_5h=0.94, cld_weekly=0,
