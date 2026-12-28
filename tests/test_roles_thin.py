@@ -6858,6 +6858,15 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held_suffix.exception.code, 'role_session_live_elsewhere')
 
+            # Only the exact extension at the end of the argument qualifies.
+            for word in (jsonl_arg.removesuffix('.jsonl') + '.JSONL', jsonl_arg + '\n',
+                         f'cat {jsonl_arg} {self.SESSION}'):
+                with self.subTest(word=word):
+                    (helper / 'cmdline').write_bytes(b'zsh\0' + os.fsencode(word) + b'\0')
+                    with self.assertRaises(rt.RoleProblem) as refused:
+                        rt.standing_role_process(self.record, proc=self.proc)
+                    self.assertEqual(refused.exception.code, 'role_session_live_elsewhere')
+
             # 3. Shell outside the seat's descent with the exact SESSION-ID.jsonl -> still refused
             shutil.rmtree(helper)
             outside = self.add_proc(226, 1, exe=self.shell_bin, cmdline=['zsh', jsonl_arg], environ=[], tty=0)
