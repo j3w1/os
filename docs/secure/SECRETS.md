@@ -1305,7 +1305,8 @@ sudo omctl secrets backup apply                 # encrypt, publish, read back
   a warning and no count. Reading status leaves it untouched. The next successful backup replaces it.
 
 **Restore** works like OM Browser's ([BROWSER.md](../browser/BROWSER.md#restore-re-encrypt-on-laptop-1-import-here)): the recovery
-identity never comes to dev.
+identity never comes to dev. On each Windows workstation, set your GitHub account once in advance in
+`%USERPROFILE%\.config\om\settings.toml` (`New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\om" | Out-Null; [IO.File]::WriteAllText("$env:USERPROFILE\.config\om\settings.toml", 'github_user = "YOUR_GITHUB_USER"')`) so `Export-BrowserRestore.ps1` only accepts repositories under that account.
 
 1. `sudo omctl secrets backup restore` lists the published backups, newest last, and the steps.
 2. `sudo omctl secrets backup restore --import-prepare` makes a one-use transport key, root-only and valid 24
