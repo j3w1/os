@@ -1483,7 +1483,7 @@ class PublishAndPromoteTests(unittest.TestCase):
                 assets.append({'id': asset_id, 'name': asset_name, 'digest': asset_digest})
             return {
                 'id': rid, 'tag_name': tag, 'draft': False,
-                'prerelease': prerelease, 'assets': assets,
+                'prerelease': prerelease, 'body': '', 'assets': assets,
             }
 
         def make_api(*, pages, pre_latest_status=200, pre_latest_tag='v0.6.630',
