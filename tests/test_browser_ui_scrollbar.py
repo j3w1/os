@@ -419,6 +419,7 @@ async function testCopyAndScrollReveal(browser) {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}, colorScheme: 'dark', deviceScaleFactor: 1});
   const page = await context.newPage();
   const body = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="om-deployment" content='{"timeZone":"Asia/Shanghai"}'>
     <link rel="stylesheet" href="/om-ui.css"></head>
     <body>
       <div id="sc" style="height:100px;overflow:auto">${'<p>line</p>'.repeat(40)}</div>

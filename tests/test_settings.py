@@ -4,6 +4,7 @@ import importlib
 import io
 import os
 import pathlib
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -17,6 +18,14 @@ import om_settings as s
 
 def _example_data() -> dict:
     return tomllib.loads(s.render_example())
+
+
+def _step1_guard():
+    """Exercise the shipped guard even when the alternate-profile runner lifted it at startup."""
+    with patch.dict(sys.modules):
+        del sys.modules[s.__name__]
+        original = importlib.import_module(s.__name__)
+    return patch.object(s, '_check_step1_compatibility', original._check_step1_compatibility)
 
 
 def _write_toml(folder: pathlib.Path, name: str, data: dict, mode: int = 0o644) -> pathlib.Path:
@@ -479,6 +488,7 @@ class CoreIntegrationTests(unittest.TestCase):
                 self.assertEqual(s.load_core(), s.fallback_values())
 
     def test_core_and_machine_check_accept_host_changes_and_guard_owner(self):
+        self.enterContext(_step1_guard())
         data = s.fallback_values()
         data.update(machine_name='anvil', domain='other.test', web_address='ui.other.test',
                     workstations=['desk-1'], dev_vcpu=16, dev_lan='192.0.2.10',

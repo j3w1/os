@@ -12,6 +12,7 @@ sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
 import om_admin_store as st  # noqa: E402
+import om_core as c  # noqa: E402
 import om_orca  # noqa: E402
 import om_orca_maintenance as om  # noqa: E402
 import om_orca_proc  # noqa: E402
@@ -103,8 +104,9 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
 
     def setUp(self):
         self.base = cards.DrainCardTests()
-        self.base.setUp()
         self.addCleanup(self.base.doCleanups)
+        with patch.dict(cards.test_admin.POLICY['owner'], login=c.GITHUB_USER):
+            self.base.setUp()
 
     def _run_rollback_scenario(self, *, client_ref, kill_mode='process', running_km='process',
                                replacement_invocation='inv-replacement-2',
@@ -151,7 +153,7 @@ class DrainRollbackSurvivingAgentsTests(unittest.TestCase):
                         *b.orca.terminals,
                         {
                             'handle': 'term_intruder', 'connected': True, 'orphaned': False,
-                            'executionHostId': 'local', 'worktreePath': '/home/j3w1/dev/intruder',
+                            'executionHostId': 'local', 'worktreePath': str(c.HOME / 'dev/intruder'),
                             'incarnationId': 'inc-intruder', 'agentIdentity': 'claude',
                             'tabId': 'tab-i', 'leafId': 'leaf-i',
                         },

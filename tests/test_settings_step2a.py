@@ -29,7 +29,7 @@ import om_machine_update
 import om_release as release
 import om_settings as settings
 from test_browser_launch import Layout, unlocked
-from test_settings import _write_toml
+from test_settings import _step1_guard, _write_toml
 
 DEFAULTS = settings.fallback_values()
 DEFAULT_HOME = Path(DEFAULTS['home'])
@@ -119,6 +119,7 @@ class SettingsInstallTests(unittest.TestCase):
             plan.assert_called_once()
 
     def test_step_2a_requires_a_gateway_for_deployment(self):
+        self.enterContext(_step1_guard())
         data = settings.fallback_values()
         data['gateway']['enabled'] = False
         machine = {
@@ -216,6 +217,7 @@ class SettingsInstallTests(unittest.TestCase):
         self.assertTrue(role.endswith('\n\n' + local_rules))
 
     def test_owner_rules_render_and_participate_in_source_drift(self):
+        self.enterContext(patch.object(settings, 'core_snapshot', return_value=settings.fallback_values()))
         rules = self.folder / 'owner-rules.md'
         templates = install.KIT / 'templates'
         agents = (templates / 'AGENTS.md').read_text()
@@ -245,9 +247,14 @@ class SettingsInstallTests(unittest.TestCase):
         self.assertEqual(release.generated_documents('dev')[target], agents)
 
     def test_native_hosts_coexist_at_start(self):
-        with Layout() as layout:
+        layout = Layout()
+        layout.paths['PROFILE'] = layout.paths['DATA'] / 'profiles' / om_core.OWNER
+        with layout, patch.object(settings, 'core_snapshot', return_value=om_core._DEPLOY):
             layout.chromium()
-            layout.profile()
+            profile = layout.profile(marker=False)
+            (profile / launch.MARKER).write_text(json.dumps({
+                'schema': 1, 'kind': 'ce-browser-profile', 'profile': om_core.OWNER,
+            }))
             custom = 'com.other.helper'
             launch.SETTINGS.write_text(json.dumps(dict(launch.DEFAULT_SETTINGS, native_host=custom)))
             read = launch.read_settings
@@ -277,7 +284,8 @@ class SettingsInstallTests(unittest.TestCase):
         self.enterContext(patch.dict(vars(om_browser_ctl)))
         for name in ('om_phone_cards', 'om_browser_ctl.fold', 'om_browser_ctl.fold_adb'):
             sys.modules.pop(name, None)
-        with patch.object(settings, 'protected_json_file', return_value={'phones': rows}):
+        with patch.object(settings, 'core_snapshot', return_value=om_core._DEPLOY), \
+                patch.object(settings, 'protected_json_file', return_value={'phones': rows}):
             from om_browser_ctl.fold import FoldPhone, FoldSpec
         spec = FoldSpec.from_settings(rows)
         config = SimpleNamespace(state=self.folder, instance=SimpleNamespace(runtime=self.folder), fold=spec)
@@ -681,6 +689,7 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
         )
 
     def test_refuses_incompatible_step1_values_before_host_change(self):
+        self.enterContext(_step1_guard())
         for mutator, reason in (
             (lambda d: d['gateway'].__setitem__('enabled', False), 'gateway.enabled differs from the built-in value'),
             (lambda d: d.__setitem__('linux_user', 'alex'), 'linux_user differs from the built-in value'),
@@ -852,7 +861,7 @@ class GatewayFreePeerAndLinkListTests(unittest.TestCase):
 
 
 class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
-    """os#2 Piece C: runtime owner/home paths keep exact defaults and fail closed on invalid home."""
+    """os#2 Piece C: runtime paths follow the configured home and fail closed on invalid home."""
 
     def _load_browser_mcp(self):
         import importlib.machinery
@@ -871,16 +880,23 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         import om_system
         from om_browser_ui import server as ui_server, system_view
 
-        self.assertEqual(om_hold._CANONICAL_HOME, DEFAULT_HOME)
-        self.assertEqual(om_core.validated_home(), DEFAULT_HOME)
-        self.assertEqual(ui_server.DOWNLOADS, DEFAULT_HOME / 'Downloads/om-browser')
-        self.assertEqual(system_view.HOME_BIND_PATH, DEFAULT_HOME / 'dev')
-        self.assertEqual(system_view.HOME_OWN_FS_ROOT, f'/{DEFAULT_HOME.name}/dev')
-        self.assertEqual(system_view.HOME_ON_ROOT_ROOT, str(DEFAULT_HOME / 'dev'))
-        self.assertEqual(
-            om_system._rollback_authorized_keys(),
-            (om_system.ROLLBACK / DEFAULT_HOME.name / '.ssh/authorized_keys', DEFAULT_HOME / '.ssh/authorized_keys'),
-        )
+        home = om_core.HOME
+        self.assertEqual(om_hold._CANONICAL_HOME, home)
+        self.assertEqual(om_core.validated_home(), home)
+        self.assertEqual(ui_server.DOWNLOADS, home / 'Downloads/om-browser')
+        self.assertEqual(system_view.HOME_BIND_PATH, home / 'dev')
+        self.assertEqual(system_view.HOME_ON_ROOT_ROOT, str(home / 'dev'))
+        if Path('/home') in home.parents:
+            relative_home = home.relative_to('/home')
+            self.assertEqual(system_view.HOME_OWN_FS_ROOT, f'/{relative_home}/dev')
+            self.assertEqual(
+                om_system._rollback_authorized_keys(),
+                (om_system.ROLLBACK / relative_home / '.ssh/authorized_keys', home / '.ssh/authorized_keys'),
+            )
+        else:
+            self.assertEqual(system_view.HOME_OWN_FS_ROOT, '')
+            with self.assertRaisesRegex(ValueError, 'not under /home'):
+                om_system._rollback_authorized_keys()
         # HOME_OWN_FS_ROOT and ROLLBACK key path derive from HOME, not OWNER (e.g. home=/home/alex, owner=sam).
         with patch.object(om_core, 'OWNER', 'sam'):
             self.assertEqual(system_view._home_own_fs_root(Path('/home/alex')), '/alex/dev')
@@ -905,19 +921,19 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             )
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('OM_KIT_SOURCE', None)
-            self.assertEqual(om_kit.source_root(), DEFAULT_HOME / 'dev/os')
+            self.assertEqual(om_kit.source_root(), home / 'dev/os')
 
         mcp = self._load_browser_mcp()
+        coordinator = {'title': 'Coordinator'}
+        worktree = {'path': str(home / 'worktrees/os/issue-2'), 'displayName': 'issue-2'}
+        self.assertEqual(mcp.orca_identity(coordinator, worktree)['project'], 'os')
         self.assertEqual(
-            mcp.orca_identity({'title': 'Coordinator'}, {'path': str(DEFAULT_HOME / 'worktrees/os/issue-2'), 'displayName': 'issue-2'})['project'],
-            'os',
-        )
-        self.assertEqual(
-            mcp.orca_identity({'title': 'Lead'}, {'path': str(DEFAULT_HOME / 'dev/os'), 'displayName': 'os'})['project'],
+            mcp.orca_identity({'title': 'Lead'}, {'path': str(home / 'dev/os'), 'displayName': 'os'})['project'],
             'os',
         )
 
-        # om_context.inspect keeps exact protected mount list for the default home and tracks configured /home/alex.
+        # Only the current home's SSH mount is protected, including after an owner switch.
+        other_home = home.with_name('other-' + home.name)
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
             pdir = proc / '42'
@@ -925,27 +941,21 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             (pdir / 'status').write_text('Name:\tbash\nNoNewPrivs:\t0\nUid:\t1000\t1000\t1000\t1000\nSeccomp:\t0\n', encoding='utf-8')
             (pdir / 'cgroup').write_text('0::/user.slice/user-1000.slice/session-1.scope\n', encoding='utf-8')
             (pdir / 'mountinfo').write_text(
-                f'1 0 8:1 / {DEFAULT_HOME}/.ssh rw - ext4 /dev/sda1 rw\n'
-                '2 0 8:1 / /home/alex/.ssh rw - ext4 /dev/sda1 rw\n',
+                f'1 0 8:1 / {home}/.ssh rw - ext4 /dev/sda1 rw\n'
+                f'2 0 8:1 / {other_home}/.ssh rw - ext4 /dev/sda1 rw\n',
                 encoding='utf-8',
             )
             with patch.object(os, 'readlink', return_value='/'):
-                default_mounts = [m['path'] for m in om_context.inspect(42, proc_root=proc)['mounts']]
-                self.assertEqual(default_mounts, [str(DEFAULT_HOME / '.ssh')])
-                with patch.object(om_core, 'HOME', Path('/home/alex')), \
-                        patch.object(om_core, 'OWNER', 'alex'):
-                    alex_mounts = [m['path'] for m in om_context.inspect(42, proc_root=proc)['mounts']]
-                    self.assertEqual(alex_mounts, ['/home/alex/.ssh'])
+                mounts = [m['path'] for m in om_context.inspect(42, proc_root=proc)['mounts']]
+                self.assertEqual(mounts, [f'{home}/.ssh'])
+                with patch.object(om_core, 'HOME', other_home), patch.object(om_core, 'OWNER', other_home.name):
+                    other_mounts = [m['path'] for m in om_context.inspect(42, proc_root=proc)['mounts']]
+                    self.assertEqual(other_mounts, [f'{other_home}/.ssh'])
 
-        with patch.object(mcp, 'HOME', Path('/home/alex')):
-            self.assertEqual(
-                mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/alex/worktrees/os/issue-2', 'displayName': 'issue-2'})['project'],
-                'os',
-            )
-            self.assertNotIn(
-                'project',
-                mcp.orca_identity({'title': 'Coordinator'}, {'path': str(DEFAULT_HOME / 'worktrees/os/issue-2'), 'displayName': 'issue-2'}),
-            )
+        with patch.object(mcp, 'HOME', other_home):
+            other_worktree = dict(worktree, path=str(other_home / 'worktrees/os/issue-2'))
+            self.assertEqual(mcp.orca_identity(coordinator, other_worktree)['project'], 'os')
+            self.assertNotIn('project', mcp.orca_identity(coordinator, worktree))
 
     def test_folder_protecting_guards_refuse_empty_relative_or_root_home(self):
         import om_context
@@ -1005,7 +1015,8 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         import om_orca
 
         # Exact SHA-256 digests of the 10 D1 templates at rename head f020b990.
-        # Under present settings for the default account, rendered output must be byte-for-byte identical.
+        # Pin the built-in profile for both the renderers and their live callers.
+        self.enterContext(patch.object(settings, 'core_snapshot', return_value=settings.fallback_values()))
         f020b990_digests = {
             'om-disk-hygiene.service': '3b5c2a113c3632b582da0af76a6b5bb934db803ea7736fcb296c61c81712bdfe',
             'om-project-audit.service': '349ec30b949bec57106a883e9aa86281a06a6c1c076dfc7e7f823234ea5a4701',
@@ -1101,7 +1112,8 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         import om_browser_instances as I
 
         templates_dir = support.ROOT / 'kit/templates'
-        # zshrc renders byte-for-byte identical to f020b990 under present settings.
+        # zshrc renders byte-for-byte identical to f020b990 under the built-in profile.
+        self.enterContext(patch.object(settings, 'core_snapshot', return_value=settings.fallback_values()))
         zshrc_raw = (templates_dir / 'zshrc').read_text(encoding='utf-8')
         self.assertNotIn(f'DEFAULT_USER={DEFAULT_USER}', zshrc_raw)
         zshrc_rendered = settings.render_shell_template(zshrc_raw)
@@ -1179,7 +1191,8 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         self.assertEqual(pol_alt['URLAllowlist'], ['file:///srv/alex/Downloads/om-browser/.om-uploads/session-'])
         bp = I.browser_policy(pol_raw, I.MAIN)
         self.assertNotRegex(bp, r'@[A-Z][A-Z0-9_]*@')
-        self.assertEqual(json.loads(bp)['URLAllowlist'], [f'file://{DEFAULT_HOME}/Downloads/om-browser/.om-uploads/session-'])
+        # The running browser instance binds its downloads folder at import.
+        self.assertEqual(json.loads(bp)['URLAllowlist'], [f'{om_core.HOME.as_uri()}/Downloads/om-browser/.om-uploads/session-'])
 
         # JSON renderer refuses unsafe home chars and unreplaced marks.
         for bad_home in ('/home/al ex', '/home/alex"q', '/home/alex\\x', '/home/alex%n'):
@@ -1194,6 +1207,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         import hashlib
 
         # Exact SHA-256 digests of the 5 D2 risk templates at rename head f020b990.
+        self.enterContext(patch.object(settings, 'core_snapshot', return_value=settings.fallback_values()))
         f020b990_digests = {
             'om-admin.tmpfiles': 'e594b74e07124da51c9e76c9c720c9f76c83858df667319160e91cc87a21c56c',
             'om-owner-requests.socket': '2cdcc8fc4c7792f28ad26d85fac2139fd06a1d56853b317b83bd42716396a7a3',
@@ -1275,7 +1289,8 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             with self.assertRaises(om_secrets.Refusal):
                 om_secrets.owner_shell()
 
-        self.assertIn(f'from {DEFAULT_OWNER} on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
+        owner = om_core._DEPLOY['owner_name']
+        self.assertIn(f'from {owner} on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
         snap = dict(settings.core_snapshot(), owner_name='Alex')
         with patch.object(settings, 'core_snapshot', return_value=snap):
             self.assertIn('from Alex on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
@@ -1287,7 +1302,9 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
 
         self.assertEqual(broker.OWNER, om_core.OWNER)
         self.assertEqual(relay.BROWSER_OWNER, om_core.OWNER)
-        self.assertEqual(dl_cap.MOUNT_UNIT, f'home-{DEFAULT_HOME.name}-Downloads-om\\x2dbrowser.mount')
+        self.assertEqual(dl_cap.MOUNTPOINT, om_core.HOME / 'Downloads/om-browser')
+        unit_home = str(om_core.HOME).strip('/').replace('-', r'\x2d').replace('/', '-')
+        self.assertEqual(dl_cap.MOUNT_UNIT, unit_home + '-Downloads-om\\x2dbrowser.mount')
         self.assertEqual(
             dl_cap._systemd_mount_unit(Path('/srv/alex/Downloads/om-browser')),
             'srv-alex-Downloads-om\\x2dbrowser.mount',

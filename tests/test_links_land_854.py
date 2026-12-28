@@ -1021,7 +1021,7 @@ globalThis.localStorage = {
   removeItem: k => { store.delete(k); },
 };
 globalThis.window = globalThis;
-globalThis.document = { querySelector: () => null, addEventListener: () => {} };
+globalThis.document = { querySelector: s => s === 'meta[name="om-deployment"]' ? { content: '{"timeZone":"Asia/Shanghai"}' } : null, addEventListener: () => {} };
 vm.runInThisContext(fs.readFileSync(path.join(staticDir, 'om-ui.js'), 'utf8'));
 globalThis.CEUI = globalThis.window.CEUI;
 
@@ -1207,7 +1207,7 @@ globalThis.localStorage = {
   removeItem: k => { store.delete(k); },
 };
 globalThis.window = globalThis;
-globalThis.document = { querySelector: () => null, addEventListener: () => {} };
+globalThis.document = { querySelector: s => s === 'meta[name="om-deployment"]' ? { content: '{"timeZone":"Asia/Shanghai"}' } : null, addEventListener: () => {} };
 vm.runInThisContext(fs.readFileSync(path.join(staticDir, 'om-ui.js'), 'utf8'));
 globalThis.CEUI = globalThis.window.CEUI;
 
@@ -1398,7 +1398,7 @@ const element = {
 globalThis.document = {
   hidden: false,
   activeElement: null,
-  querySelector: () => null,
+  querySelector: s => s === 'meta[name="om-deployment"]' ? { content: '{"timeZone":"Asia/Shanghai"}' } : null,
   addEventListener(type, fn) {
     if (!docListeners.has(type)) docListeners.set(type, new Set());
     docListeners.get(type).add(fn);

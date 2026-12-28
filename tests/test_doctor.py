@@ -71,7 +71,9 @@ class OwnerProbeTests(unittest.TestCase):
         checks = {r['check'] for r in report['checks']}
         self.assertIn('browser-profile', checks)  # host check carries the OM Browser rows
         import om_doctor as d
-        with patch.object(d, 'edge_call', side_effect=ValueError('Gateway outcome unknown.')):
+        with patch.dict(c._DEPLOY['gateway'], enabled=True), \
+                patch.object(c, 'EDGE_HOST', c.EDGE_HOST or 'gateway-fixture'), \
+                patch.object(d, 'edge_call', side_effect=ValueError('Gateway outcome unknown.')):
             _, edge_report = self.host_report(extra_args=['--edge'])
         edge_row = {r['check']: r for r in edge_report['checks']}['edge:reachable']
         self.assertEqual((edge_row['level'], edge_row['detail']), ('WARN', 'the gateway did not answer'))
@@ -429,13 +431,13 @@ class ReadingTests(unittest.TestCase):
         import om_doctor as d
         # Real kernel oom-kill lines from Sat Dec 26 04:34 China time (Dec 25 14:02 & 14:05 EST).
         journal_lines = '\n'.join([
-            r'1798225360.075926 forge kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
+            f'1798225360.075926 {c.DEV_HOST} kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
             r'cpuset=system-om\x2dgov\x2dcredential.slice,mems_allowed=0,'
             r'oom_memcg=/system.slice/system-om\x2dgov\x2dcredential.slice/'
             r'om-gov-credential@166-89715-641808_13219333-0.service,'
             r'task_memcg=/system.slice/system-om\x2dgov\x2dcredential.slice/'
             r'om-gov-credential@166-89715-641808_13219333-0.service,task=python3,pid=641810,uid=0',
-            r'1798225514.442709 forge kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
+            f'1798225514.442709 {c.DEV_HOST} kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),'
             r'cpuset=om-credmem-cold1.service,mems_allowed=0,'
             r'oom_memcg=/system.slice/om-credmem-cold1.service,'
             r'task_memcg=/system.slice/om-credmem-cold1.service,task=python3,pid=697505,uid=0',
@@ -467,7 +469,7 @@ class ReadingTests(unittest.TestCase):
 
             # A host-wide OOM kill (CONSTRAINT_NONE) stays strict (WARN) even after the quiet period.
             host_line = (
-                '1798225600.000000 forge kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),'
+                f'1798225600.000000 {c.DEV_HOST} kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),'
                 'cpuset=/,mems_allowed=0,oom_memcg=/,task_memcg=/user.slice,task=node,pid=700001,uid=1000'
             )
             host_parsed = d.parse_kernel_oom_kills(journal_lines + '\n' + host_line)

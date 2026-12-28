@@ -31,7 +31,7 @@ LOGIC = r"""
 const path = require('path');
 const { pathToFileURL } = require('url');
 // The modules read a CSRF meta tag and look for their page when imported: a page that is neither.
-globalThis.document = { querySelector: (s) => (s.startsWith('meta') ? { content: 'X' } : null),
+globalThis.document = { querySelector: (s) => s.includes("om-deployment") ? { content: '{"timeZone":"Asia/Shanghai"}' } : (s.startsWith('meta') ? { content: 'X' } : null),
   getElementById: () => null, addEventListener() {}, documentElement: {} };
 globalThis.window = globalThis; globalThis.location = { pathname: '/', search: '', hash: '' };
 globalThis.addEventListener = () => {}; globalThis.navigator = {};

@@ -9,7 +9,7 @@ import RFB from '../novnc/core/rfb.js';
 import KeyTable from '../novnc/core/input/keysym.js';
 import keysyms from '../novnc/core/input/keysymdef.js';
 import { releaseCapture } from '../novnc/core/util/events.js';
-import { api as request, banner as showBanner, clear, copyCode, copyStatusIn, el, events, pick, show, tipAddsInfo, when } from './common.js';
+import { api as request, banner as showBanner, chinaClock, clear, copyCode, copyStatusIn, el, events, pick, show, tipAddsInfo, when } from './common.js';
 import { startPanel } from './panel.js';
 import { startShell } from './shell.js';
 import { phonePath, pushPath } from './routes.js';
@@ -382,9 +382,7 @@ function connect({ manual = false } = {}) {
         screenMsg.hidden = true;
         hideConnectionChip();
         if (kitPage) {
-            const time = new Intl.DateTimeFormat('en-GB', {
-                hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai',
-            }).format(new Date());
+            const time = chinaClock(Date.now());
             window.CESite.setStatus(screen, { subject: 'globe', status: 'Desktop · connected since ' + time });
             if (lastStatus === null) { $('desktop-startup-status').textContent = 'Desktop connected'; }
         }

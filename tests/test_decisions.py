@@ -5,12 +5,13 @@ import unittest
 from unittest.mock import patch
 
 import support
+import om_core as c
 import om_admin_store as st
 import om_decisions as d
 import om_owner_requests as q
 import test_owner_requests as fixtures
 
-TARGET = {'repository': 'j3w1/fixture', 'remote': 'origin', 'base': 'main'}
+TARGET = {'repository': c.owner_repo('fixture'), 'remote': 'origin', 'base': 'main'}
 CONTEXT = {'project': 'fixture', 'objective': 'objective', 'task': 'task', 'route': 'pod', 'run': 'run_fixture'}
 SOURCE = {'kind': 'telegram', 'update_id': 101, 'message_id': 10, 'date': fixtures.NOW}
 DEFAULT = {'type': 'default', 'operation': 'on', 'scope': list(d.SCOPES), 'widening': []}
@@ -253,15 +254,16 @@ class RetiredDecisionTests(DecisionFixture):
 
 
 PROPOSER = {'role': 'director', 'project': 'os', 'run': 'run_director',
-            'terminal': 'term_director', 'worktree': '/home/j3w1/worktrees/os/director'}
+            'terminal': 'term_director', 'worktree': f'{c.HOME}/worktrees/os/director'}
 LEAD = {'role': 'lead', 'project': 'pod', 'run': 'run_lead', 'terminal': 'term_lead',
-        'worktree': '/home/j3w1/worktrees/pod/lead'}
+        'worktree': f'{c.HOME}/worktrees/pod/lead'}
 SETTLED = {'operation': 'sha256:' + 'e' * 64, 'capability': 'github.pr.merge', 'class': 'ordinary_unknown'}
 SHIP_CANDIDATE = 'a' * 40
 SHIP_BASE = 'b' * 40
 SHIP_ARGS = {'sha': SHIP_CANDIDATE}
+# Release cards bind the upstream OS repository independently of the deployment.
 SHIP_BINDING = {'repo': 'j3w1/os', 'candidate': SHIP_CANDIDATE, 'base': SHIP_BASE}
-DRAIN_BINDING = {'down': False, 'runtime': 'rt-1', 'count': 1, 'names': ['Claude in forge (Director)'],
+DRAIN_BINDING = {'down': False, 'runtime': 'rt-1', 'count': 1, 'names': [f'Claude in {c.DEV_HOST} (Director)'],
                  'digest': 'sha256:' + 'd' * 64}
 REPLACE_BINDING = {'diff_sha256': 'sha256:' + 'f' * 64,
                    'entries': [{'path': '/etc/profile.d/om.sh', 'kind': 'replace',
@@ -307,7 +309,7 @@ class ConfirmListTests(unittest.TestCase):
               ('owner.exec', PROJECT_ADD, DAY),
               ('owner.exec', {'argv': ['omctl', 'projects', 'unregister', 'old.repo', 'apply'], 'as': 'root'}, DAY),
               ('admin.resolve', RESOLVE, DAY),
-              ('github.labels.delete', {'repo': 'j3w1/lead-less', 'names': ['area:legacy'], 'reason': '#991'}, DAY))
+              ('github.labels.delete', {'repo': c.owner_repo('lead-less'), 'names': ['area:legacy'], 'reason': '#991'}, DAY))
     UNLISTED = (('dev.orca.maintain', {'action': 'drain'}), ('dev.orca.maintain', {'action': 'resume'}),
                 ('dev.orca.maintain', {'action': 'update'}),
                 ('dev.orca.maintain', {'action': 'update', 'target': 'reviewed', 'wait_minutes': 60}),
@@ -384,7 +386,7 @@ class ConfirmListTests(unittest.TestCase):
         self.assertIn('This can end the running session', retire)
         digest = {'plan_digest': 'sha256:' + 'c' * 64}
         full = d.confirm_row('dev.system.maintain', digest)[1]
-        self.assertIn('Install the planned system package and developer-tool updates on forge. Orca keeps running.', full)
+        self.assertIn(f'Install the planned system package and developer-tool updates on {c.DEV_HOST}. Orca keeps running.', full)
         self.assertNotIn('private runner', full)
         tools = d.confirm_row('dev.system.maintain', dict(digest, only=['codex', 'pnpm']))[1]
         self.assertIn('Update only codex, pnpm', tools)
@@ -398,7 +400,7 @@ class ConfirmListTests(unittest.TestCase):
                                                            'handoff': 'HANDOFF-20261113-1902.md'})[1],
                          'Start the Director with effort xhigh from the handoff file HANDOFF-20261113-1902.md.')
         self.assertEqual(d.confirm_row('owner.exec', PROJECT_ADD)[1], 'Register the repository name new-repo on '
-                         'forge, by running exactly `omctl projects add new-repo apply` as root.')
+                         f'{c.DEV_HOST}, by running exactly `omctl projects add new-repo apply` as root.')
         self.assertIn('runs nothing; no role is restored', d.confirm_row('admin.resolve', RESOLVE)[1])
 
     def test_owner_exec_matches_only_the_one_fixed_root_command(self):
@@ -420,7 +422,7 @@ class ConfirmListTests(unittest.TestCase):
                 ('an option-looking slug', {'argv': [*argv[:3], '--allow-similar', 'apply'], 'as': 'root'}),
                 ('a dash slug', {'argv': [*argv[:3], '-x', 'apply'], 'as': 'root'}),
                 ('a slug with a space', {'argv': [*argv[:3], 'a b', 'apply'], 'as': 'root'}),
-                ('a slug with a slash', {'argv': [*argv[:3], 'j3w1/a', 'apply'], 'as': 'root'}),
+                ('a slug with a slash', {'argv': [*argv[:3], c.owner_repo('a'), 'apply'], 'as': 'root'}),
                 ('a slug with a line break', {'argv': [*argv[:3], 'a\nb', 'apply'], 'as': 'root'}),
                 ('a trailing line break', {'argv': [*argv[:3], 'a\n', 'apply'], 'as': 'root'}),
                 ('the word apply as slug', {'argv': [*argv[:3], 'apply', 'apply'], 'as': 'root'}),
@@ -447,7 +449,7 @@ class ConfirmListTests(unittest.TestCase):
         for name, value in (
                 ('an extra key', dict(confirm_value(), project='os')),
                 ('a missing key', {k: v for k, v in confirm_value().items() if k != 'binding'}),
-                ('an effect the agent wrote', confirm_value(effect='Reboot forge; nothing else happens.')),
+                ('an effect the agent wrote', confirm_value(effect=f'Reboot {c.DEV_HOST}; nothing else happens.')),
                 ('an effect of another operation', confirm_value(effect=d.confirm_row('dev.roles.retire', {'role': 'director'})[1])),
                 ('a binding on an ordinary card', confirm_value(binding=dict(SETTLED))),
                 ('no binding on a settlement', confirm_value('admin.resolve', RESOLVE, binding=None)),

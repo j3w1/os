@@ -320,6 +320,7 @@ function dashboardFixtureReads() {
 
 const files = new Map([
   ['om-font.css', 'text/css'], ['om-ui.css', 'text/css'], ['om-dashboard.css', 'text/css'],
+  ['common.js', 'text/javascript'],
   ['om-ui.js', 'text/javascript'], ['om-site.js', 'text/javascript'], ['om-work-read.js', 'text/javascript'], ['om-work-pages.js', 'text/javascript'], ['om-dashboard.js', 'text/javascript'],
   ['fonts/SourceCodeVF-Upright.ttf.woff2', 'font/woff2'],
 ]);

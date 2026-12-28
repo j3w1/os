@@ -14,12 +14,18 @@ from unittest import mock
 import om_admin_store as st
 import om_admin
 import om_afk as afk
+import om_core as c
+import om_settings
 import om_owner_request_cli as cli
 import om_owner_requests as oq
 import test_owner_requests as owner_fixtures
 import test_telegram_relay as relay_fixtures
 from omctl import registry
 from om_shared_fmt import CHINA
+
+OS_REPO = c.owner_repo('os')
+OS_KEY = f'{c.GITHUB_USER.lower()}--os'
+OWNER_NAME = om_settings.core_snapshot()['owner_name']
 
 
 def china(hour, minute=0, *, day=18):
@@ -97,8 +103,8 @@ class AfkUnitTests(unittest.TestCase):
         self.assertEqual(self.window(), window)
 
     def test_pod_delegation_requires_live_window_exact_card_and_unspent_recommendation(self):
-        actor = {'handle': 'term_original', 'worktreePath': '/home/j3w1/worktrees/os/issue-1227'}
-        lead = {'handle': 'term_lead', 'worktreePath': '/home/j3w1/worktrees/os/lead',
+        actor = {'handle': 'term_original', 'worktreePath': f'{c.HOME}/worktrees/os/issue-1227'}
+        lead = {'handle': 'term_lead', 'worktreePath': f'{c.HOME}/worktrees/os/lead',
                 'executionHostId': 'local'}
         self.service.admin.ready = lambda: True
         self.service.admin.registered = {'os'}
@@ -114,7 +120,7 @@ class AfkUnitTests(unittest.TestCase):
                 recommend=0, epoch=1, revision=revision, _pod_card=binding,
             )
 
-        failures = ['j3w1--os/issue-1227#1']
+        failures = [f'{OS_KEY}/issue-1227#1']
         binding = {'objective': 'issue-1227', 'kind': 'review-cap', 'excluded': [], 'failed_reviews': failures}
         eligible = card('eligible', binding)
         replaced = card('replaced', binding)
@@ -125,7 +131,7 @@ class AfkUnitTests(unittest.TestCase):
             thread={'project': 'os', 'task': 'issue-1227', 'route': 'standalone'},
             source={'kind': 'orca', 'answer_run': 'run_job', 'observed': {'handle': 'term_original'}},
             reference='scope-manual', question='Which scope should go through review?',
-            options=['Keep the existing interface.', 'Leave this work with j3w1.'],
+            options=['Keep the existing interface.', f'Leave this work with {OWNER_NAME}.'],
             recommend=0, epoch=1, _pod_card={'objective': 'issue-1227', 'kind': 'scope', 'excluded': []},
         )
         for non_delegable in (park, unbound_cap, scope_card):
@@ -134,7 +140,7 @@ class AfkUnitTests(unittest.TestCase):
                     for flag in sorted(oq.POD_AFK_EXCLUSIONS - {'data-integrity'})]
         data_integrity = card('data-integrity', {**binding, 'excluded': ['data-integrity']})
         req = {'v': 1, 'op': 'owner.afk.delegate', 'id': eligible['id'], 'sender': self.sender,
-               'repository': 'j3w1/os', 'objective': 'issue-1227', 'kind': 'one-more-round',
+               'repository': OS_REPO, 'objective': 'issue-1227', 'kind': 'one-more-round',
                'failed_reviews': failures}
         who = {'kind': 'orca-question'}
         lead_record = {'role': 'lead', 'project': 'os', 'state': 'running',
@@ -155,8 +161,8 @@ class AfkUnitTests(unittest.TestCase):
                         {'id': park['id']}, {'id': unbound_cap['id']},
                         {'id': scope_card['id'], 'kind': 'scope', 'scope': 'Keep the existing interface.',
                          'failed_reviews': None},
-                        {'objective': 'issue-999'}, {'failed_reviews': ['j3w1--os/issue-1227#99']},
-                        {'repository': 'j3w1/other'}, {'kind': 'split'}):
+                        {'objective': 'issue-999'}, {'failed_reviews': [f'{OS_KEY}/issue-1227#99']},
+                        {'repository': c.owner_repo('other')}, {'kind': 'split'}):
                 payload = {**req, **bad}
                 if bad.get('failed_reviews') is None and 'failed_reviews' in bad:
                     payload.pop('failed_reviews', None)
@@ -305,7 +311,7 @@ class AfkUnitTests(unittest.TestCase):
                     thread={'project': 'os', 'task': 'issue-1227', 'route': 'standalone'},
                     source={'kind': 'orca', 'answer_run': 'run_job', 'observed': {'handle': 'term_original'}},
                     reference=f'scope-manual-{index}', question='Which scope should go through review?',
-                    options=[option, 'Leave this with j3w1.'], recommend=0, epoch=1,
+                    options=[option, f'Leave this with {OWNER_NAME}.'], recommend=0, epoch=1,
                     _pod_card={'objective': 'issue-1227', 'kind': 'scope', 'excluded': []},
                 )
                 self.assertNotIn('pod_card', row)
@@ -335,8 +341,8 @@ class AfkUnitTests(unittest.TestCase):
         self.assertIsNone(oq.pod_afk_card(replayed, epoch=1, now=self.now + oq.POD_AFK_DELAY))
 
     def test_review_cap_binding_requires_exact_failed_reviews_through_selection_and_claim(self):
-        actor = {'handle': 'term_original', 'worktreePath': '/home/j3w1/worktrees/os/issue-1227'}
-        lead = {'handle': 'term_lead', 'worktreePath': '/home/j3w1/worktrees/os/lead',
+        actor = {'handle': 'term_original', 'worktreePath': f'{c.HOME}/worktrees/os/issue-1227'}
+        lead = {'handle': 'term_lead', 'worktreePath': f'{c.HOME}/worktrees/os/lead',
                 'executionHostId': 'local'}
         self.service.admin.ready = lambda: True
         self.service.admin.registered = {'os'}
@@ -361,10 +367,10 @@ class AfkUnitTests(unittest.TestCase):
             reference='cap-bound', question='How to continue?',
             options=['One more round', 'Park'], recommend=0, epoch=1,
             _pod_card={'objective': 'issue-1227', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--os/issue-1227#1', 'j3w1--os/issue-1227#2']},
+                       'failed_reviews': [f'{OS_KEY}/issue-1227#1', f'{OS_KEY}/issue-1227#2']},
         )
         self.assertEqual(bound['pod_card']['failed_reviews'],
-                         ['j3w1--os/issue-1227#1', 'j3w1--os/issue-1227#2'])
+                         [f'{OS_KEY}/issue-1227#1', f'{OS_KEY}/issue-1227#2'])
         self.now += oq.POD_AFK_DELAY
         afk.transition(self.store, now=self.now, source='switch', words='AFK')
         select = {'v': 1, 'op': 'owner.afk.select', 'id': bound['id'], 'sender': self.sender,
@@ -378,14 +384,14 @@ class AfkUnitTests(unittest.TestCase):
               mock.patch('om_roles_thin.settled_standing_role', return_value=True)):
             self.assertTrue(self.service.internal(select, who, self.peer)['ok'])
         claim = {'v': 1, 'op': 'owner.afk.delegate', 'id': bound['id'], 'sender': self.sender,
-                 'repository': 'j3w1/os', 'objective': 'issue-1227', 'kind': 'one-more-round',
-                 'failed_reviews': ['j3w1--os/issue-1227#1', 'j3w1--os/issue-1227#2']}
+                 'repository': OS_REPO, 'objective': 'issue-1227', 'kind': 'one-more-round',
+                 'failed_reviews': [f'{OS_KEY}/issue-1227#1', f'{OS_KEY}/issue-1227#2']}
         with (mock.patch.object(oq, 'verify_sender', return_value=actor),
               mock.patch.object(oq, 'answer_run', return_value='run_job'),
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch('om_hermes_broker.canonical_origin_repository', return_value=claim['repository']),
               mock.patch('om_admin_callers._coordinator_process')):
-            for bad in ({'failed_reviews': ['j3w1--os/issue-1227#3']},
+            for bad in ({'failed_reviews': [f'{OS_KEY}/issue-1227#3']},
                         {'failed_reviews': []}):
                 with self.subTest(bad=bad), self.assertRaises(oq.Refused):
                     self.service.internal({**claim, **bad}, who, self.peer)
@@ -401,7 +407,7 @@ class AfkUnitTests(unittest.TestCase):
             reference='cutoff-claim', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=1,
             _pod_card={'objective': 'issue-1227', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--os/issue-1227#1']},
+                       'failed_reviews': [f'{OS_KEY}/issue-1227#1']},
         )
         self.now = china(8, 59)
         afk.transition(self.store, now=self.now, source='switch', words='AFK')
@@ -428,7 +434,7 @@ class AfkUnitTests(unittest.TestCase):
             self.assertIsNone(cards.claim_pod_afk(
                 row['id'], project='os', run='run_job', claimant='term_original',
                 objective='issue-1227', action='one-more-round', scope=None,
-                failed_reviews=['j3w1--os/issue-1227#1'], epoch=1, check=lambda: None,
+                failed_reviews=[f'{OS_KEY}/issue-1227#1'], epoch=1, check=lambda: None,
             ))
         self.assertIsNone(cards.get(row['id']).get('afk_delegated_window'))
         self.assertIsNone(cards.get(row['id']).get('afk_claim'))
@@ -441,9 +447,9 @@ class AfkUnitTests(unittest.TestCase):
         ))
 
     def test_claim_retry_succeeds_after_run_holder_handoff_in_same_window(self):
-        actor_1 = {'handle': 'term_original', 'worktreePath': '/home/j3w1/worktrees/os/issue-1227'}
-        actor_2 = {'handle': 'term_replacement', 'worktreePath': '/home/j3w1/worktrees/os/issue-1227'}
-        lead = {'handle': 'term_lead', 'worktreePath': '/home/j3w1/worktrees/os/lead',
+        actor_1 = {'handle': 'term_original', 'worktreePath': f'{c.HOME}/worktrees/os/issue-1227'}
+        actor_2 = {'handle': 'term_replacement', 'worktreePath': f'{c.HOME}/worktrees/os/issue-1227'}
+        lead = {'handle': 'term_lead', 'worktreePath': f'{c.HOME}/worktrees/os/lead',
                 'executionHostId': 'local'}
         self.service.admin.ready = lambda: True
         self.service.admin.registered = {'os'}
@@ -458,7 +464,7 @@ class AfkUnitTests(unittest.TestCase):
             reference='handoff-retry', question='How should review continue?',
             options=['One more round', 'Park'], recommend=0, epoch=1,
             _pod_card={'objective': 'issue-1227', 'kind': 'review-cap', 'excluded': [],
-                       'failed_reviews': ['j3w1--os/issue-1227#1']},
+                       'failed_reviews': [f'{OS_KEY}/issue-1227#1']},
         )
         self.now += oq.POD_AFK_DELAY
         afk.transition(self.store, now=self.now, source='switch', words='AFK')
@@ -473,8 +479,8 @@ class AfkUnitTests(unittest.TestCase):
               mock.patch('om_roles_thin.settled_standing_role', return_value=True)):
             self.assertTrue(self.service.internal(select, who, self.peer)['ok'])
         claim = {'v': 1, 'op': 'owner.afk.delegate', 'id': row['id'], 'sender': self.sender,
-                 'repository': 'j3w1/os', 'objective': 'issue-1227', 'kind': 'one-more-round',
-                 'failed_reviews': ['j3w1--os/issue-1227#1']}
+                 'repository': OS_REPO, 'objective': 'issue-1227', 'kind': 'one-more-round',
+                 'failed_reviews': [f'{OS_KEY}/issue-1227#1']}
         with (mock.patch.object(oq, 'answer_run', return_value='run_job'),
               mock.patch.object(self.store, 'foreign', return_value=False),
               mock.patch('om_hermes_broker.canonical_origin_repository', return_value=claim['repository']),
@@ -742,7 +748,7 @@ class AfkCardTests(unittest.TestCase):
 
     def pod(self, *, kind='review-cap', excluded=()):
         return {'objective': 'issue-1', 'kind': kind, 'excluded': list(excluded),
-                **({'failed_reviews': ['j3w1--fixture/issue-1#1']} if kind == 'review-cap' else {})}
+                **({'failed_reviews': [f'{c.GITHUB_USER.lower()}--fixture/issue-1#1']} if kind == 'review-cap' else {})}
 
     def pod_kind(self, row):
         card = oq.pod_afk_card(self.requests.get(row['id']), epoch=1, now=self.now)
@@ -795,8 +801,8 @@ class AfkCardTests(unittest.TestCase):
         body = self.native.bodies[child['delivery']['retry_id']]
         self.assertIn('Delegated (AFK) answer for ' + row['id'], body)
         self.assertIn('Go', body)
-        self.assertIn("not j3w1's words", body)
-        self.assertIn('If an answer from j3w1 to this card already reached you, follow that instead', body)
+        self.assertIn(f"not {OWNER_NAME}'s words", body)
+        self.assertIn(f'If an answer from {OWNER_NAME} to this card already reached you, follow that instead', body)
         self.assertNotIn('verified Telegram update', body)
         for record in (done, self.requests.get(row['id'])):
             self.assertFalse(oq.verified_answer_evidence(record))
@@ -1668,7 +1674,7 @@ class AfkCardTests(unittest.TestCase):
 
     def test_scope_cards_need_typed_options(self):
         scope = self.pod(kind='scope')
-        options = ['Keep the existing interface.', 'Leave this with j3w1.']
+        options = ['Keep the existing interface.', f'Leave this with {OWNER_NAME}.']
         typed = self.ask('scope-typed', options, ('progress', 'hold'), pod=scope)
         fallback = self.ask('scope-hold', options, ('progress', 'hold'), recommend=1, pod=scope)
         waits = self.ask('scope-waits', options, ('hold', 'park'), pod=scope)
