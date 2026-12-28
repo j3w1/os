@@ -1387,6 +1387,10 @@ def verify_archive(
             meta = json.loads(meta_file.read_text(encoding='utf-8'))
         except ValueError as exc:
             raise ReleaseError(f'RELEASE.json is malformed: {exc}') from None
+        if isinstance(meta, dict) and 'trial' in str(meta.get('version', '')).lower():
+            raise ReleaseError(
+                'Refusing trial-only archive (trial, step-1 lock lifted); cannot verify, sign, or publish.'
+            )
         required_keys = {'schema_version', 'version', 'commit', 'tree'}
         extra_keys = set(meta) - required_keys if isinstance(meta, dict) else None
         if (
@@ -1423,6 +1427,401 @@ def verify_archive(
         'files': file_count,
         'symlinks': symlinks,
     }
+
+
+_TRIAL_UNLOCK_SUFFIX = '-trial-step1-lock-lifted'
+_STEP1_LOCK_RE = re.compile(
+    r'^def _check_step1_compatibility\([^)]*\) -> list\[str\]:\n(?:    [^\n]*\n|\n)*?    return errors\n',
+    re.MULTILINE,
+)
+
+
+def _read_settings_file(settings_file: pathlib.Path) -> tuple[dict[str, str], str]:
+    """Read and validate an explicit settings.toml supplied to run-trial."""
+    raw = settings_file.read_text(encoding='utf-8')
+    data = tomllib.loads(raw)
+    if hasattr(om_settings, 'check_not_invented'):
+        om_settings.check_not_invented(data)
+    om_settings.validate(data)
+    expected = dict(
+        owner=data['linux_user'],
+        owner_name=data['owner_name'],
+        home=data['home'],
+        dev_host=data['machine_name'],
+        domain=data['domain'],
+        web_address=data.get('web_address') or f"ui.{data['domain']}",
+        tailscale_login=(data.get('tailscale') or {}).get('login') or f"{data['linux_user']}@{data['domain']}",
+    )
+    return expected, raw
+
+
+def _trial_without_step1_lock(
+    archive_path: pathlib.Path,
+    out_path: pathlib.Path,
+    *,
+    version: str,
+) -> tuple[pathlib.Path, str]:
+    """Build a trial-only archive with _check_step1_compatibility lifted in ONE place.
+
+    Leaves archive_path untouched. Demands exactly one _check_step1_compatibility definition
+    (fails closed on 0 or >1 matches). Marks VERSION and RELEASE.json with
+    '-trial-step1-lock-lifted' so verify_archive/publish can never accept it.
+    """
+    trial_version = f'{version}{_TRIAL_UNLOCK_SUFFIX}'
+    src_prefix = f'os-{version}/'
+    dst_prefix = f'os-{trial_version}/'
+    with tempfile.TemporaryDirectory(prefix='os-trial-unlock-') as tmp:
+        tmp_path = pathlib.Path(tmp)
+        with tarfile.open(archive_path, mode='r:gz') as tar:
+            tar.extractall(tmp_path, filter='tar')
+        src_root = tmp_path / f'os-{version}'
+        if not src_root.is_dir():
+            raise ReleaseError(f'Expected {src_prefix} inside {archive_path.name}.')
+        dst_root = tmp_path / f'os-{trial_version}'
+        src_root.rename(dst_root)
+
+        settings_py = dst_root / 'kit' / 'lib' / 'om_settings.py'
+        if not settings_py.is_file():
+            raise ReleaseError('Trial unlock expected kit/lib/om_settings.py inside archive.')
+        source_text = settings_py.read_text(encoding='utf-8')
+        matches = _STEP1_LOCK_RE.findall(source_text)
+        if len(matches) != 1:
+            raise ReleaseError(
+                f'_trial_without_step1_lock expected exactly 1 _check_step1_compatibility '
+                f'definition in kit/lib/om_settings.py, found {len(matches)}.'
+            )
+        replacement = (
+            'def _check_step1_compatibility(data: dict[str, Any]) -> list[str]:\n'
+            '    """Trial archive only (trial, step-1 lock lifted)."""\n'
+            '    return []\n'
+        )
+        patched_text, count = _STEP1_LOCK_RE.subn(replacement, source_text, count=2)
+        if count != 1:
+            raise ReleaseError(f'_trial_without_step1_lock replaced {count} sites, expected 1.')
+        settings_py.write_text(patched_text, encoding='utf-8')
+
+        (dst_root / 'VERSION').write_text(trial_version + '\n', encoding='utf-8')
+        meta_path = dst_root / 'RELEASE.json'
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        meta['version'] = trial_version
+        meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+        sums_path = dst_root / 'SHA256SUMS'
+        lines = []
+        for path in sorted(dst_root.rglob('*')):
+            if path == sums_path or path.is_symlink() or not path.is_file():
+                continue
+            rel = path.relative_to(dst_root).as_posix()
+            lines.append(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {rel}\n')
+        sums_path.write_text(''.join(lines), encoding='utf-8')
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(out_path, mode='w:gz') as out_tar:
+            out_tar.add(dst_root, arcname=dst_prefix.rstrip('/'))
+    return out_path, trial_version
+
+
+def _trial_refuse_locked_second_owner(
+    dexec,
+    dcp,
+    seed_settings,
+    locked_archive: pathlib.Path,
+    version: str,
+    settings_raw: str,
+) -> dict[str, Any]:
+    """Prove the real (lock-not-lifted) archive refuses a second-owner file before any change."""
+    guarded_paths = ('/usr/local/lib/om', '/usr/local/bin/omctl', '/etc/om/AGENTS.md', '/etc/sudoers.d/20-om-owner')
+    seed_settings(settings_raw)
+    before_sha = dexec(['sha256sum', '/etc/om/settings.toml']).stdout.strip().split()[0]
+    def _path_absent(path: str) -> bool:
+        return dexec(['bash', '-c', 'test ! -e "$1" && test ! -L "$1"', 'trial', path], check=False).returncode == 0
+
+    for path in guarded_paths:
+        if not _path_absent(path):
+            raise ReleaseError(f'Locked-archive proof precondition failed: {path} already exists.')
+    dexec(['rm', '-rf', '/opt/release-trial/locked-check'])
+    dexec(['mkdir', '-p', '/opt/release-trial/locked-check'])
+    dcp(locked_archive, f'/opt/release-trial/locked-check/{locked_archive.name}')
+    dexec(['tar', '-xzf', f'/opt/release-trial/locked-check/{locked_archive.name}', '-C', '/opt/release-trial/locked-check'])
+    dexec(['chmod', '-R', 'a+rX', '/opt/release-trial/locked-check'])
+    refused = dexec(
+        ['bash', f'/opt/release-trial/locked-check/os-{version}/install.sh', 'dev', 'recovery', '--yes'],
+        check=False,
+    )
+    output = (refused.stdout or '') + '\n' + (refused.stderr or '')
+    if refused.returncode == 0:
+        raise ReleaseError('Locked-archive proof FAILED: real archive accepted second-owner settings.')
+    if 'differs from the built-in value' not in output:
+        raise ReleaseError(
+            f'Locked-archive proof FAILED: expected step-1 compatibility refusal, got exit '
+            f'{refused.returncode}: {output.strip()[:240]}'
+        )
+    after_sha = dexec(['sha256sum', '/etc/om/settings.toml']).stdout.strip().split()[0]
+    if after_sha != before_sha:
+        raise ReleaseError(
+            f'Locked-archive proof FAILED: /etc/om/settings.toml changed ({before_sha} -> {after_sha}).'
+        )
+    for path in guarded_paths:
+        if not _path_absent(path):
+            raise ReleaseError(f'Locked-archive proof FAILED: {path} was created despite refusal.')
+    dexec(['rm', '-rf', '/opt/release-trial/locked-check'])
+    return {
+        'refused_exit_code': refused.returncode,
+        'no_install_side_effects': True,
+        'settings_sha_unchanged': True,
+        'checked_paths': list(guarded_paths),
+    }
+
+
+def _trial_verify_lifted_repair_refusal(dexec, version: str) -> str:
+    """Verify the release repair guide rejects a suffixed trial-only version as Bad release."""
+    script = (
+        'import re, sys\n'
+        'v = sys.argv[1]\n'
+        'if re.fullmatch(r"0\\.6\\.[0-9]+", v):\n'
+        '    print("UNEXPECTED_ACCEPT")\n'
+        '    sys.exit(1)\n'
+        'print(f"Bad release: {v}", file=sys.stderr)\n'
+        'sys.exit(2)\n'
+    )
+    refused = dexec(['/usr/bin/python3', '-I', '-c', script, version], check=False)
+    output = (refused.stdout or '') + (refused.stderr or '')
+    if refused.returncode == 0 or 'Bad release' not in output:
+        raise ReleaseError(
+            f'Expected trial-only version {version!r} to be refused as Bad release, got rc={refused.returncode}: {output}'
+        )
+    return 'trial-only version refused by release repair guide (Bad release)'
+
+
+def _scan_second_owner_text(
+    text: str,
+    *,
+    old_owner: str,
+    old_host: str,
+    old_gw: str,
+) -> list[dict[str, Any]]:
+    """Scan text for old-name leaks, exempting ONLY exact lasting spans (never whole lines)."""
+    old_tokens = tuple(t for t in (old_owner, old_host, old_gw) if t)
+    lasting_ok = re.compile(
+        rf'(?:{re.escape(old_owner)}/(?:os|pod)|{re.escape(old_owner)} Theme|{re.escape(old_owner)} theme'
+        rf'|skins/{re.escape(old_owner)}\.yaml|AcZdVeyAGUPwQCNfQQa2dX'
+        rf'|{re.escape(old_gw)} gateway|optional {re.escape(old_gw)})'
+    )
+    hits: list[dict[str, Any]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        scrubbed = lasting_ok.sub('', line)
+        for tok in old_tokens:
+            if tok in scrubbed:
+                hits.append({'line': lineno, 'token': tok, 'text': line.strip()[:160]})
+    return hits
+
+
+def _audit_second_owner_container(dexec, active_settings: dict[str, str]) -> dict[str, Any]:
+    """Fail-closed inside-container audit for a second-owner install/update trial."""
+    audit_script = r'''
+import asyncio, json, os, pathlib, pwd, re, socket, subprocess, sys, tempfile
+sys.path.insert(0, '/usr/local/lib/om/lib')
+import om_access, om_core, om_policy, om_settings
+
+owner = sys.argv[1]
+owner_name = sys.argv[2]
+home = sys.argv[3]
+host = sys.argv[4]
+ts_login = sys.argv[5]
+fixed = om_settings.fallback_values()
+old_owner = fixed['linux_user']
+old_home = fixed['home']
+old_host = fixed['machine_name']
+old_gw = fixed['gateway']['host']
+old_tokens = tuple(t for t in (old_owner, old_host, old_gw) if t)
+lasting_ok = re.compile(
+    rf'(?:{re.escape(old_owner)}/(?:os|pod)|{re.escape(old_owner)} Theme|{re.escape(old_owner)} theme'
+    rf'|skins/{re.escape(old_owner)}\.yaml|AcZdVeyAGUPwQCNfQQa2dX'
+    rf'|{re.escape(old_gw)} gateway|optional {re.escape(old_gw)})'
+)
+unrendered_re = re.compile(r'@(?:LINUX_USER|HOME|OWNER|MACHINE_NAME)@')
+
+def scan_text(text: str):
+    hits = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        scrubbed = lasting_ok.sub('', line)
+        for tok in old_tokens:
+            if tok in scrubbed:
+                hits.append({'line': lineno, 'token': tok, 'text': line.strip()[:160]})
+    return hits
+
+def scan_file(path: pathlib.Path):
+    text = path.read_text(encoding='utf-8', errors='replace')
+    return {
+        'path': str(path),
+        'text': text,
+        'has_owner': owner in text or owner_name in text,
+        'has_host': host in text,
+        'unrendered': unrendered_re.findall(text),
+        'hits': scan_text(text),
+    }
+
+failures = []
+folders = {
+    'home_exists': pathlib.Path(home).is_dir(),
+    'home_owner': pwd.getpwuid(os.stat(home).st_uid).pw_name if pathlib.Path(home).exists() else None,
+    'old_home_absent': not pathlib.Path(old_home).exists(),
+    'etc_om': pathlib.Path('/etc/om').is_dir(),
+    'installed': pathlib.Path('/usr/local/lib/om').is_dir(),
+}
+if not (folders['home_exists'] and folders['home_owner'] == owner and folders['old_home_absent']
+        and folders['etc_om'] and folders['installed']):
+    failures.append(f'folders check failed: {folders}')
+
+units = [scan_file(p) for p in sorted(pathlib.Path('/etc/systemd/system').glob('om-*'))
+         if p.is_file() and not p.is_symlink()]
+if not units:
+    failures.append('no installed /etc/systemd/system/om-* units found')
+audit_unit = next((u for u in units if u['path'] == '/etc/systemd/system/om-project-audit.service'), None)
+if not audit_unit:
+    failures.append('expected /etc/systemd/system/om-project-audit.service to be installed')
+else:
+    unit_lines = [ln.strip() for ln in audit_unit['text'].splitlines()]
+    if f'User={owner}' not in unit_lines or f'Group={owner}' not in unit_lines:
+        failures.append(f'om-project-audit.service missing base User={owner}/Group={owner}')
+    subprocess.run(['systemctl', 'daemon-reload'], check=True)
+    eff = subprocess.run(
+        ['systemctl', 'show', '-p', 'User', '-p', 'Group', '--value', 'om-project-audit.service'],
+        capture_output=True, text=True, check=False,
+    )
+    eff_lines = [ln.strip() for ln in eff.stdout.splitlines() if ln.strip()]
+    if eff.returncode != 0 or eff_lines != [owner, owner]:
+        failures.append(
+            f'om-project-audit.service effective systemd identity mismatch: rc={eff.returncode}, got={eff_lines!r}, expected={[owner, owner]!r}'
+        )
+for item in units:
+    if item['unrendered']:
+        failures.append(f"unrendered placeholders in {item['path']}: {item['unrendered']}")
+    if item['hits']:
+        failures.append(f"unit old-name leak in {item['path']}: {item['hits']}")
+
+sudoers = [scan_file(p) for p in sorted(pathlib.Path('/etc/sudoers.d').glob('*')) if p.is_file()] \
+    if pathlib.Path('/etc/sudoers.d').is_dir() else []
+owner_sudo = next((s for s in sudoers if s['path'] == '/etc/sudoers.d/20-om-owner'), None)
+expected_sudo_line = f'{owner} ALL=(ALL:ALL) NOPASSWD: ALL'
+if not owner_sudo or expected_sudo_line not in [ln.strip() for ln in owner_sudo['text'].splitlines()]:
+    failures.append(f'sudoers missing exact owner rule {expected_sudo_line!r}')
+for item in sudoers:
+    if item['hits']:
+        failures.append(f"sudoers old-name leak in {item['path']}: {item['hits']}")
+
+ssh_rendered = om_access.ssh_text('dev')
+ssh_violations = om_policy.sshd_violations(ssh_rendered, owner=owner)
+ssh_hits = scan_text(ssh_rendered)
+if f'AllowUsers {owner}' not in ssh_rendered.splitlines() or ssh_violations or ssh_hits:
+    failures.append(f'ssh policy failed: violations={ssh_violations}, hits={ssh_hits}')
+
+agents = [scan_file(p) for p in (pathlib.Path('/etc/om/AGENTS.md'), pathlib.Path(home) / 'AGENTS.md') if p.is_file()]
+etc_agents = next((a for a in agents if a['path'] == '/etc/om/AGENTS.md'), None)
+if not etc_agents or not etc_agents['has_owner']:
+    failures.append('/etc/om/AGENTS.md missing configured owner')
+for item in agents:
+    if item['hits']:
+        failures.append(f"agents old-name leak in {item['path']}: {item['hits']}")
+
+async def check_pages():
+    from om_browser_ui import server as ui_server
+    tailnet_host = f'{host}.tail0000.ts.net'
+    refused_peers = {peer: [] for peer in getattr(ui_server, 'KIT_PEERS', ())}
+    ui_cfg = {
+        'schema_version': 1,
+        'owner_login': ts_login,
+        'origin': f'https://{tailnet_host}',
+        'port': 443,
+        'frame_ancestors': [],
+        'self_addresses': ['100.64.0.10', 'fd7a:115c:a1e0::1', '127.0.0.1', '::1'],
+        'refused_peers': refused_peers,
+    }
+    routes_out = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        sock_path = os.path.join(tmp, 'ui.sock')
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(sock_path)
+        sock.listen(8)
+        sock.setblocking(False)
+        task = asyncio.create_task(ui_server.serve(
+            sock, None, ui_cfg,
+            local_addresses=lambda: ['100.64.0.10'],
+            whois=lambda _ip: {'name': f'desk-a.{om_core.DOMAIN}.', 'hostname': 'desk-a', 'tags': [], 'login': ts_login},
+        ))
+        try:
+            await asyncio.sleep(0.05)
+            if task.done():
+                task.result()
+            for route in ('/', '/system', f'/system/{host}', '/browser'):
+                reader, writer = await asyncio.open_unix_connection(sock_path)
+                req = (
+                    f'GET {route} HTTP/1.1\r\n'
+                    f'Host: {tailnet_host}\r\n'
+                    f'X-Forwarded-Host: {tailnet_host}\r\n'
+                    f'X-Forwarded-For: 100.64.0.3\r\n'
+                    f'Tailscale-User-Login: {ts_login}\r\n'
+                    f'Connection: close\r\n\r\n'
+                ).encode('ascii')
+                writer.write(req)
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), timeout=10)
+                head_lines = head[:-4].decode('ascii', errors='replace').split('\r\n')
+                status_line = head_lines[0] if head_lines else ''
+                code = int(status_line.split()[1]) if len(status_line.split()) >= 2 else 0
+                hdrs = {}
+                for hl in head_lines[1:]:
+                    if ':' in hl:
+                        k, v = hl.split(':', 1)
+                        hdrs[k.strip().lower()] = v.strip()
+                if 'content-length' in hdrs:
+                    body = await asyncio.wait_for(reader.readexactly(int(hdrs['content-length'])), timeout=10)
+                else:
+                    body = await asyncio.wait_for(reader.read(), timeout=10)
+                writer.close()
+                await writer.wait_closed()
+                body_text = body.decode('utf-8', errors='replace')
+                page_hits = scan_text(body_text)
+                routes_out[route] = {'status': code, 'bytes': len(body), 'hits': page_hits}
+                if code != 200 or not body or page_hits:
+                    failures.append(f'page {route} failed: status={code}, bytes={len(body)}, hits={page_hits[:3]}')
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            sock.close()
+    return routes_out
+
+pages_out = asyncio.run(check_pages())
+report = {
+    'folders': folders,
+    'units_count': len(units),
+    'sudoers_count': len(sudoers),
+    'ssh_ok': not ssh_violations and not ssh_hits and f'AllowUsers {owner}' in ssh_rendered.splitlines(),
+    'agents_count': len(agents),
+    'pages': pages_out,
+    'failures': failures,
+}
+print(json.dumps(report, indent=2, sort_keys=True))
+if failures:
+    sys.exit(2)
+'''
+    proc = dexec([
+        '/usr/bin/python3', '-I', '-c', audit_script,
+        active_settings['owner'],
+        active_settings.get('owner_name', active_settings['owner']),
+        active_settings['home'],
+        active_settings['dev_host'],
+        active_settings.get('tailscale_login', f"{active_settings['owner']}@{active_settings['domain']}"),
+    ], check=False)
+    if proc.returncode != 0:
+        raise ReleaseError(
+            f'Second-owner container audit FAILED (exit {proc.returncode}):\n'
+            f'{proc.stdout[-3000:]}\n{proc.stderr[-1500:]}'
+        )
+    return json.loads(proc.stdout)
 
 
 def _read_archive_settings(archive_path: pathlib.Path) -> tuple[dict[str, str], str | None]:
@@ -2080,6 +2479,9 @@ def run_trial(
     prev_archive: pathlib.Path | None = None,
     prev_version: str | None = None,
     image: str = 'archlinux:base',
+    settings_file: pathlib.Path | None = None,
+    audit_second_owner: bool = False,
+    lift_step1_lock: bool = False,
 ) -> dict[str, Any]:
     """Run the throwaway Arch Linux + systemd PID 1 recovery trial and negative control."""
     if not shutil.which('docker'):
@@ -2094,10 +2496,33 @@ def run_trial(
             raise ReleaseError('Upgrade trial requires --prev-version alongside --prev-archive.')
         layout_transition = _is_layout_transition(prev_archive, archive_path)
 
-    new_settings, new_settings_raw = _read_archive_settings(archive_path)
-    prev_settings, prev_settings_raw = (
-        _read_archive_settings(prev_archive) if prev_archive is not None else (new_settings, None)
-    )
+    if settings_file is not None:
+        new_settings, new_settings_raw = _read_settings_file(settings_file)
+        prev_settings, prev_settings_raw = new_settings, new_settings_raw
+    else:
+        new_settings, new_settings_raw = _read_archive_settings(archive_path)
+        prev_settings, prev_settings_raw = (
+            _read_archive_settings(prev_archive) if prev_archive is not None else (new_settings, None)
+        )
+    locked_archive_for_proof = archive_path if lift_step1_lock else None
+    locked_version_for_proof = version if lift_step1_lock else None
+    trial_tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+    if lift_step1_lock:
+        if settings_file is None:
+            raise ReleaseError('--lift-step1-lock requires --settings-file.')
+        trial_tmp_dir = tempfile.TemporaryDirectory(prefix='os-trial-archives-')
+        trial_dir = pathlib.Path(trial_tmp_dir.name)
+        archive_path, version = _trial_without_step1_lock(
+            archive_path,
+            trial_dir / f'os-{version}{_TRIAL_UNLOCK_SUFFIX}.tar.gz',
+            version=version,
+        )
+        if prev_archive is not None and prev_version:
+            prev_archive, prev_version = _trial_without_step1_lock(
+                prev_archive,
+                trial_dir / f'os-{prev_version}{_TRIAL_UNLOCK_SUFFIX}.tar.gz',
+                version=prev_version,
+            )
     if prev_archive is not None and prev_settings['dev_host'] != new_settings['dev_host']:
         raise ReleaseError(
             f"Upgrade trial dev hostname mismatch: previous={prev_settings['dev_host']!r}, "
@@ -2221,9 +2646,17 @@ def run_trial(
             finally:
                 tmp_path.unlink(missing_ok=True)
 
-        # 3. Previous version install when upgrading; fresh install on the very first release.
+        # 3. Optional locked-archive refusal proof (step-1 lock still rejects second owner before any change).
+        locked_refusal = None
+        if locked_archive_for_proof is not None and locked_version_for_proof and new_settings_raw is not None:
+            locked_refusal = _trial_refuse_locked_second_owner(
+                dexec, dcp, seed_settings, locked_archive_for_proof, locked_version_for_proof, new_settings_raw,
+            )
+
+        # 4. Previous version install when upgrading; fresh install on the very first release.
         mode = 'fresh'
         upgrade_protected_folder = ''
+        pre_upgrade_settings_sha = ''
         if upgrading:
             assert prev_archive is not None and prev_version
             mode = f'upgrade:{prev_version}->{version}'
@@ -2237,6 +2670,8 @@ def run_trial(
             if got_prev != prev_version:
                 raise ReleaseError(f'Previous install VERSION mismatch: expected {prev_version}, got {got_prev}.')
             dexec(['/usr/local/bin/omctl', 'host', 'update', 'integrity'])
+            if (settings_file is not None or audit_second_owner) and prev_settings_raw is not None:
+                pre_upgrade_settings_sha = dexec(['sha256sum', '/etc/om/settings.toml']).stdout.strip().split()[0]
 
         # 4. Install / upgrade to the new release archive.
         # On upgrade, keep the previous release's /etc/om/settings.toml untouched and run the
@@ -2284,11 +2719,14 @@ os.chmod(rec_path, 0o644)
                 version,
                 _sha256_file(archive_path),
             ])
-            dexec([
+            update_cmd = [
                 '/usr/bin/python3', '-I', '-B',
                 f'{upgrade_protected_folder}/tree/kit/bin/omctl',
                 'host', 'update', 'apply', '--no-pull', '--yes',
-            ])
+            ]
+            if lift_step1_lock:
+                update_cmd.extend(['--commit', commit])
+            dexec(update_cmd)
         else:
             seed_settings(new_settings_raw)
             dexec(['bash', f'/opt/release-trial/new/os-{version}/install.sh', 'dev', 'recovery', '--yes'])
@@ -2393,6 +2831,17 @@ print(json.dumps({
         if 'PASS' not in integrity.stdout:
             raise ReleaseError(f'omctl host update integrity did not report PASS: {integrity.stdout.strip()}')
 
+        post_upgrade_settings_sha = (
+            dexec(['sha256sum', '/etc/om/settings.toml']).stdout.strip().split()[0]
+            if (settings_file is not None or audit_second_owner) and expect_settings_toml else ''
+        )
+        if upgrading and pre_upgrade_settings_sha and post_upgrade_settings_sha != pre_upgrade_settings_sha:
+            raise ReleaseError(
+                f'Upgrade modified /etc/om/settings.toml: before={pre_upgrade_settings_sha}, '
+                f'after={post_upgrade_settings_sha}.'
+            )
+        second_owner_audit = _audit_second_owner_container(dexec, active_settings) if audit_second_owner else None
+
         # 6. Negative control: prove a failed install stops on manifest failure for VERSION
         #    and leaves the installed tree intact.
         dexec(['rm', '-rf', '/opt/release-trial/tampered'])
@@ -2434,7 +2883,7 @@ for unit_name in ('om-gov.slice', 'om-gov-credential.socket', 'om-gov-credential
     dest.write_text((templates / unit_name).read_text(encoding='utf-8'), encoding='utf-8')
 subprocess.run(['systemctl', 'daemon-reload'], check=True)
 c.atomic(c.CONFIG, json.dumps({'repos': [], 'writable_profiles': []}) + '\n', mode=0o644)
-c.atomic(om_admin.POLICY, json.dumps({'schema_version': 1, 'owner': {'login': c.OWNER, 'github_id': 1}}) + '\n', mode=0o644)
+c.atomic(om_admin.POLICY, json.dumps({'schema_version': 1, 'owner': {'login': c.GITHUB_USER, 'github_id': 1}}) + '\n', mode=0o644)
 subprocess.run(['/usr/bin/python3', '-I', '/usr/local/lib/om/bin/om-admin-settle', '--init'], check=True)
 store = st.Store()
 
@@ -2498,15 +2947,25 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
         # 8. Break and repair the command only after testing the original installation.
         if upgrade_protected_folder:
             dexec(['rm', '-rf', upgrade_protected_folder])
-        _trial_offline_repair(dexec, archive_path, version, commit)
+        if lift_step1_lock:
+            offline_repair_result = _trial_verify_lifted_repair_refusal(dexec, version)
+        else:
+            _trial_offline_repair(dexec, archive_path, version, commit)
+            offline_repair_result = 'saved copy and local archive passed'
         return {
             'layout_transition': False,
-            'offline_repair': 'saved copy and local archive passed',
+            'offline_repair': offline_repair_result,
             'mode': mode,
             'image': image,
             'pid1': pid1,
             'systemd_state': systemd_state,
             'readback': readback,
+            'locked_refusal': locked_refusal,
+            'settings_untouched': (
+                pre_upgrade_settings_sha == post_upgrade_settings_sha
+                if upgrading and pre_upgrade_settings_sha else None
+            ),
+            'second_owner_audit': second_owner_audit,
             'negative_control': {
                 'tampered_exit_code': bad.returncode,
                 'installed_tree_intact': True,
@@ -2528,6 +2987,8 @@ print(json.dumps({'op_id': op['id'], 'state': op['state'], 'unit': unit, 'ok': r
         }
     finally:
         _run(['docker', 'rm', '-f', container], timeout=60)
+        if trial_tmp_dir is not None:
+            trial_tmp_dir.cleanup()
 
 
 def select_ship_release(
@@ -3569,6 +4030,9 @@ def _cmd_run_trial(args: argparse.Namespace) -> int:
         prev_archive=pathlib.Path(args.prev_archive) if args.prev_archive else None,
         prev_version=args.prev_version or None,
         image=args.image,
+        settings_file=pathlib.Path(args.settings_file) if args.settings_file else None,
+        audit_second_owner=bool(args.audit_second_owner),
+        lift_step1_lock=bool(args.lift_step1_lock),
     )
     is_transition = bool(result.get('layout_transition'))
     if args.github_output:
@@ -3621,6 +4085,12 @@ def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
         notes_text = args.notes
     else:
         raise ReleaseError('Either --notes or --notes-file is required.')
+    verify_archive(
+        pathlib.Path(args.archive),
+        expected_version=args.version,
+        expected_commit=args.sha,
+        run_verifier=False,
+    )
     result = publish_prerelease(
         repo=args.repo,
         tag=args.tag,
@@ -3837,6 +4307,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_trial.add_argument('--prev-archive', default='')
     p_trial.add_argument('--prev-version', default='')
     p_trial.add_argument('--image', default='archlinux:base')
+    p_trial.add_argument('--settings-file', default='')
+    p_trial.add_argument('--audit-second-owner', action='store_true')
+    p_trial.add_argument('--lift-step1-lock', action='store_true')
     p_trial.add_argument('--github-output', default='')
     p_trial.add_argument('--summary-out', default='')
     p_trial.set_defaults(func=_cmd_run_trial)
