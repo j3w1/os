@@ -6,10 +6,14 @@ call them directly without importing a module-level executable.
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
+import pwd
 import shutil
+import stat
 
 from om_core import DEV_HOST, HOME, VAR, boot_id, capture, meminfo_kib, require_host, run, take_apply, validated_home
+import om_settings
 from omctl.style import echo
 from om_manage import confirm, managed_write
 from om_policy import slice_text
@@ -28,12 +32,26 @@ def home_verified() -> tuple:
     return ok, out
 
 
+def _configured_home_and_user() -> tuple[pathlib.Path, str]:
+    """Return validated (home, linux_user) from settings at call time, or raise ValueError."""
+    snap = om_settings.core_snapshot()
+    raw_home = snap.get('home') if isinstance(snap, dict) else None
+    if not isinstance(raw_home, str) or not raw_home:
+        raise ValueError(f'Configured home is missing in settings; inspect {ROLLBACK} manually.')
+    raw_user = snap.get('linux_user') if isinstance(snap, dict) else None
+    if not isinstance(raw_user, str) or not raw_user:
+        raise ValueError(f'Configured linux_user is missing in settings; inspect {ROLLBACK} manually.')
+    return validated_home(raw_home), raw_user
+
+
 def _rollback_authorized_keys(home=None) -> tuple[pathlib.Path, pathlib.Path]:
-    h = validated_home(HOME) if home is None else validated_home(home)
+    h = _configured_home_and_user()[0] if home is None else validated_home(home)
     try:
         rel = h.relative_to('/home')
     except ValueError:
         raise ValueError(f'Configured home {h} is not under /home; inspect {ROLLBACK} manually.') from None
+    if rel == pathlib.Path('.'):
+        raise ValueError(f'Configured home {h} is not under /home; inspect {ROLLBACK} manually.')
     return ROLLBACK / rel / '.ssh/authorized_keys', h / '.ssh/authorized_keys'
 
 
@@ -55,8 +73,21 @@ def home_finalize(apply: bool = False) -> int:
         raise ValueError('Unexpected rollback path type.')
     if not BOOT_MARKER.exists() or BOOT_MARKER.read_text().strip() == boot_id():
         raise ValueError('Reboot and prove fresh SSH access first; no recorded post-reboot boundary.')
-    before, after = _rollback_authorized_keys()
-    if not before.exists() or before.read_bytes() != after.read_bytes():
+    live_home, owner_user = _configured_home_and_user()
+    try:
+        st = os.lstat(live_home)
+    except OSError:
+        raise ValueError(f'Configured home {live_home} is missing or unreadable; keep rollback data.') from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f'Configured home {live_home} must be a real directory, not a symlink; keep rollback data.')
+    try:
+        owner_uid = pwd.getpwnam(owner_user).pw_uid
+    except KeyError:
+        raise ValueError(f'Configured owner {owner_user!r} does not exist; keep rollback data.') from None
+    if st.st_uid != owner_uid:
+        raise ValueError(f'Configured home {live_home} is not owned by {owner_user}; keep rollback data.')
+    before, after = _rollback_authorized_keys(live_home)
+    if not before.exists() or not after.exists() or before.read_bytes() != after.read_bytes():
         raise ValueError('SSH key copies differ; inspect before deleting rollback data.')
     echo('PLAN: remove only /root/home-before-data-disk; keep the mounted /home.')
     if apply:
