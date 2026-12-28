@@ -1403,8 +1403,9 @@ The lead decides routing per this standard.
   For OS, each slice can merge on its own and goes into the next eligible
   [evening release](#os-evening-release).
 - The ledger closes after its members, never before.
-- A member closes on install plus a live check wherever mocks can't show the behaviour. Its Pod job ends at the
-  release; the live check stays as a [box on the issue](../agents/ROLES.md#completion-and-evidence-led-cleanup).
+- A member closes on install plus a live check wherever mocks can't show the behaviour. Whether the Pod job stays open
+  for required live proof or ends with an independent follow-up on the issue follows the Waits rule in
+  [Completion and evidence-led cleanup](../agents/ROLES.md#completion-and-evidence-led-cleanup).
 - Routes are fixed at open.
 - Use smaller slices for the seat-lifecycle files (`ce_coordinator_launch`, `ce_roles_thin`, `ce_orca_resume`, `ce_monitor`).
 - Other lanes never pause: priority orders slots only.
