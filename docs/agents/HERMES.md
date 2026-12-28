@@ -1052,9 +1052,16 @@ workstation. The server reads every file into a private folder, compares it and 
 `PASSED: 1,157 files read back and compared` (with your number) or `FAILED at:` and the step; no key and no file name
 of the backup is shown, so a failure gives only its step and a general reason. A backup in the older form is refused.
 
-After a run, a failure or Ctrl+C the script tries to remove its own files on both machines. When it cannot, for example
-because the connection is gone, it names the folder that is left; what lies there is encrypted. The one-time key stays
-on the server, for root only, and ends by itself within 24 hours.
+After a run, a failure or Ctrl+C the script tries to remove its own files on both machines. It uses two transfer
+folders, one on the server and one on your workstation. When it cannot remove one of them, for example because the
+connection is gone, it tries to name it; what lies there is encrypted.
+
+It does not name a third folder. If it ends with `FAILED at: exporting on this PC` or you pressed Ctrl+C, open the
+temporary folder of Windows (`%TEMP%`) and delete any folder whose name starts with `ce-hermes-export-`. That is a
+download of the backup repository: it holds no key, but it can hold readable notes of older backups.
+
+The one-time key stays on the server, for root only, and ends by itself within 24 hours. Each run makes a new one,
+which replaces the key of a manual export you have not imported yet: that export then has to be made again.
 
 - The server must have the OS version that knows version 3 copies, and must allow your account `sudo` without a
   password; the script never asks for one.
