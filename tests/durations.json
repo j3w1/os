@@ -204,6 +204,7 @@
  "test_send_guard": 1.0,
  "test_settings": 1.0,
  "test_settings_e2_e3": 1.0,
+ "test_settings_home_paths": 1.0,
  "test_settings_nonrisk_names": 1.0,
  "test_settings_step2a": 1.0,
  "test_settings_texts_1": 1.0,

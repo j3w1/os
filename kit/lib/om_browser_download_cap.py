@@ -25,6 +25,8 @@ import subprocess
 import time
 
 import om_browser_instances as instances
+import om_core
+import om_settings
 
 #: Exact backing image size in bytes (2 GB decimal; aggregate staging including ext4 metadata).
 LIMIT_BYTES = 2_000_000_000
@@ -115,11 +117,17 @@ class CapError(Exception):
         self.state = state
 
 
+def _configured_home() -> pathlib.Path:
+    """Return the validated owner home folder from settings at call time."""
+    return om_core.validated_home(om_settings.core_snapshot()['home'])
+
+
 def mount_unit_text(*, image_path=None, mountpoint=None) -> str:
     """Render the root-managed systemd .mount unit for main OM Browser's capped staging."""
     image = pathlib.Path(image_path or IMAGE_PATH)
-    target = pathlib.Path(mountpoint or MOUNTPOINT)
-    home_dir = target.parents[1] if len(target.parents) >= 2 else pathlib.Path('/home') / OWNER
+    configured_home = _configured_home()
+    target = pathlib.Path(mountpoint) if mountpoint is not None else (configured_home / 'Downloads/om-browser')
+    home_dir = target.parents[1] if len(target.parents) >= 2 else configured_home
     downloads_parent = target.parent
     return (
         '[Unit]\n'
