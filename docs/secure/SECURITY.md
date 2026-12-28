@@ -488,8 +488,9 @@ Everything is encrypted to an `age` recipient whose identity never exists on thi
   safeguard, no proof: a password it does not recognise is readable in the private repository.
 - What a commit once showed stays in the repository's history, also after a file left the newest copy.
 - Root scans the manifest text, because database paths and link targets come from `ce-hermes`. The manifest
-  carries no file names from encrypted archives or excluded folders. Root cannot read the encrypted parts:
-  their content is the capture's.
+  carries no file names from encrypted archives or excluded folders, except what a listed link names. Root takes
+  files from the capture only through one check (no links, one name, that account) and sorts every path again. Root cannot read the encrypted
+  parts: their content is the capture's. The capture checks each part with the restore's own check before sealing it.
 - The state program runs as `python3 -I`, so nothing in the Hermes account's own Python paths runs
   inside a capture or a restore.
 

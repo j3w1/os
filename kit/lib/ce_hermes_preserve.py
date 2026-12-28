@@ -30,7 +30,7 @@ import uuid
 
 import ce_hermes_paths as hp
 from ce_core import (DEV_HOST, INSTALLED, atomic, iso_now, local_time, preserve_destroy_transport,
-                     preserve_read_transport, preserve_state_settings, run)
+                     preserve_read_transport, preserve_state_settings, read_regular_file, run)
 from ce_dev.style import echo
 
 REPO_DIR = hp.PRESERVE / 'repo'
@@ -234,7 +234,7 @@ def _sizes(repo, blobs, folder=None) -> dict[str, int]:
 def lfs_payload(path) -> bool:
     """An encrypted LFS payload of any lane: Hermes's payload/*.age, OM Browser's ce-browser/payload/*.age.
     GitHub meters the repository's LFS as one, so every lane counts against the same cap."""
-    return path.endswith('.age') and (path.startswith('payload/') or '/payload/' in path)
+    return re.fullmatch(r'(?:[^/]+/)?payload/[^/]+\.age', path) is not None
 
 
 def pointer_sizes(repo, folder=None) -> dict[str, int]:
@@ -416,6 +416,19 @@ def preflight(settings, *, network=True) -> dict:
     return result
 
 
+def redacted(text) -> str:
+    """Text of the capture for a message. Redact first and cut afterwards: half a password is not recognised."""
+    from ce_redact import sanitize
+    return sanitize(str(text).strip())[0]
+
+
+def safe_errors(errors) -> list[str]:
+    """The errors to print, one per file; one whose path looks like a password is only counted."""
+    shown = [str(e) for e in errors if redacted(e) == str(e).strip()]
+    more = len(errors) - len(shown)
+    return shown + ([str(more) + ' more, whose names are not shown'] if more else [])
+
+
 def inventory_as_hermes() -> dict:
     import ce_hermes_update as upd
     rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'), 'inventory'],
@@ -423,7 +436,7 @@ def inventory_as_hermes() -> dict:
     try:
         return json.loads(out.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        raise Refused('The Hermes state inventory failed: ' + (err or out).strip()[-300:])
+        raise Refused('The Hermes state inventory failed: ' + redacted(err or out)[-300:])
 
 
 def render_inventory(inv) -> list[str]:
@@ -465,7 +478,7 @@ def preserve_main(do_apply) -> int:
              + ' upload(s) no commit names (counted: GitHub keeps them)')
     for line in render_inventory(inv):
         echo(line)
-    for e in inv.get('errors', []):
+    for e in safe_errors(inv.get('errors', [])):
         echo('  cannot capture: ' + e)
     for p in pre['problems']:
         echo('  ✕ ' + p)
@@ -563,23 +576,15 @@ def capture(staging, recipient, previous) -> dict:
     try:
         result = json.loads(out.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        raise Refused('The capture failed: ' + (err or out).strip()[-300:])
-    if rc or result.get('error') or not result.get('complete'):
-        raise Refused('Capture incomplete; nothing was published: ' + str(result.get('error') or result.get('errors'))[:400])
+        raise Refused('The capture failed: ' + redacted(err or out)[-300:])
+    if rc or result.get('error') or result.get('errors') or result.get('complete') is not True:
+        raise Refused('Capture incomplete; nothing was published: '
+                      + (redacted(result.get('error') or '') or '; '.join(safe_errors(result.get('errors') or [])))[:400])
     return result
 
 
-def safe_rel(rel) -> str:
-    """A normalised relative path: one spelling per file, so no check can be sidestepped."""
-    parts = pathlib.PurePosixPath(rel).parts if isinstance(rel, str) else ()
-    if (not parts or rel.startswith('/') or '..' in parts or str(pathlib.PurePosixPath(rel)) != rel
-            or any(p.startswith('.git') or p == '.lfsconfig' for p in parts)):
-        raise Refused('Unsafe path in the capture: ' + repr(rel)[:120])
-    return rel
-
-
 def read_regular(path: pathlib.Path, limit=512 * 1024**2) -> bytes:
-    """Read a file ce-hermes wrote without following anything it could have swapped in."""
+    """A regular file at a path only root or the owner's import names, never through a link."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -591,6 +596,60 @@ def read_regular(path: pathlib.Path, limit=512 * 1024**2) -> bytes:
     if len(data) > limit:
         raise Refused('Capture file too large: ' + str(path))
     return data
+
+
+def staged(staging, folder, name=None, limit=512 * 1024**2):
+    """The one way root takes anything from the folder ce-hermes wrote: opened step by step from the folder's own
+    handle, never through a link, and only a plain file of that account with one name. Without `name`: the
+    names in `folder`."""
+    handles, flags = [], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        handles.append(os.open(staging, flags))
+        handles.append(os.open(folder, flags, dir_fd=handles[0]))
+        if name is None:
+            return set(os.listdir(handles[1]))
+        info = os.stat(name, dir_fd=handles[1], follow_symlinks=False)
+        data, problem = read_regular_file(handles[1], name, limit)
+        if data is None or info.st_nlink != 1 or info.st_uid != os.fstat(handles[0]).st_uid:
+            raise Refused('The capture left no plain file at ' + folder + '/' + name + ' (' + (problem or 'shared') + ').')
+        return data
+    except OSError as e:
+        raise Refused('The capture left ' + folder + ' unreadable (' + type(e).__name__ + '); nothing was published.') from None
+    finally:
+        for handle in handles:
+            os.close(handle)
+
+
+def checked_capture(result) -> dict:
+    """The capture's answer, rebuilt from the expected fields only. Root sorts every path again with the same
+    rules, so a file belongs to the part that names it, once, and a restore accepts its name."""
+    import ce_hermes_state as state
+
+    def need(ok, what):
+        if not ok:
+            raise Refused('The capture sent a malformed ' + what + '; nothing was published.')
+    reported, held, links, excluded = result.get('components'), set(), {}, []
+    need(result.get('complete') is True and not result.get('errors') and isinstance(reported, dict) and reported
+         and all(isinstance(result.get(key), list) for key in ('links', 'excluded')), 'answer')
+    for name, c in reported.items():
+        kind = 'rows' if name.startswith('db-') else 'tar'
+        need(isinstance(c, dict) and c.get('file') == 'payload/' + name + '.tar.zst.age' and state.COMPONENT_FILE.match(c['file'])
+             and re.fullmatch(kind + ':[0-9a-f]{64}', str(c.get('digest'))) and isinstance(c.get('paths'), list) and c['paths']
+             and (kind == 'tar' or len(c['paths']) == 1) and redacted(name) == name, 'component')
+        for rel in c['paths']:
+            need(state.clean_path(rel) and rel not in held and state.classify(rel)[0] != 'excluded'
+                 and state.classify(rel)[1] == name, 'file list')
+            held.add(rel)
+    for link in result['links']:
+        rel, target = (link.get('path'), link.get('target')) if isinstance(link, dict) else (None, None)
+        need(state.clean_path(rel) and rel not in held and rel not in links and state.classify(rel)[0] != 'excluded'
+             and isinstance(target, str) and target and '\0' not in target, 'link')
+        links[rel] = target
+    need(not any(str(parent) in links for rel in [*held, *links] for parent in pathlib.PurePosixPath(rel).parents), 'link')
+    for row in result['excluded']:
+        need(isinstance(row, dict) and row.get('rule') in (*state.EXCLUDED, 'runtime side file', 'runtime socket'), 'exclusion')
+        excluded.append({'rule': row['rule']})
+    return {'components': reported, 'links': [{'path': p, 'target': target} for p, target in links.items()], 'excluded': excluded}
 
 
 def capture_previous(repo, head) -> dict:
@@ -609,9 +668,9 @@ WINDOWS_NAME = re.compile(r'(?i)(?:.*[<>:"|?*\\].*|.*[. ]|git~.*|\.git.*|(?:con|
 
 def note_name_fits(rel: str, taken: set, shown: set) -> bool:
     """Whether every machine can check this path out beside the ones already shown (Windows ignores case)."""
-    parts = safe_rel(rel).split('/')
+    parts = rel.split('/')
     keys = ['/'.join(parts[:n]).casefold() for n in range(1, len(parts) + 1)]
-    if (not rel.isprintable() or len(rel) > 140 or any(WINDOWS_NAME.match(part) for part in parts)
+    if (not rel.isprintable() or len(rel.encode('utf-16-le')) > 280 or any(WINDOWS_NAME.match(part) for part in parts)
             or keys[-1] in taken or shown.intersection(keys)):
         return False
     taken.update(keys)
@@ -626,38 +685,40 @@ def shipped_unchanged(rel: str, data: bytes) -> bool:
                for path in (state.source_file(source, rel) for source in state.SKILL_SOURCES))
 
 
+def looks_clean(text) -> bool:
+    """The check of everything the reading copy publishes. An error of the check means: not shown."""
+    from ce_redact import sanitize
+    try:
+        return not sanitize(text)[1]
+    except Exception:
+        return False
+
+
 def reading_copy(staging, components) -> tuple[dict, int]:
     """({path: bytes} for notes/, how many files it does not show). Only for reading: every file is in the
     encrypted part, so whatever goes wrong with one leaves it out and never stops the preservation."""
-    from ce_redact import sanitize
     held = {name: components[name]['paths'] if name in components else [] for name in ('personal', 'supporting')}
-    wanted = [(str(number), rel) for number, rel in enumerate(held['personal'])]
+    wanted = {str(number): rel for number, rel in enumerate(held['personal'])}
     if 'config.yaml' in held['supporting']:
-        wanted.append(('config', 'config.yaml.sanitized'))
+        wanted['config'] = 'config.yaml.sanitized'
+    if staged(staging, 'notes') - set(wanted):
+        raise Refused('The capture left other files for the reading copy than it reports; nothing was published.')
     files, hidden, unnamed, taken, shown = {}, [], 0, set(), set()
-    for number, rel in wanted:
-        data = None
+    for number, rel in wanted.items():
+        data, name = None, rel if rel.isprintable() else json.dumps(rel)
         try:
-            data = read_regular(staging / 'notes' / number, NOTE_LIMIT)
+            data = staged(staging, 'notes', number, NOTE_LIMIT)
             if shipped_unchanged(rel, data):
                 continue
         except Exception:
             pass
-        try:
-            if sanitize(rel)[1]:
-                unnamed += 1
-                continue
-            name = rel if rel.isprintable() else json.dumps(rel)
-        except Exception:
+        # A name is also checked between two others: a rule can reach over the end of a line.
+        if not looks_clean(rel) or not looks_clean('- some/other-file.md\n- ' + name + '\n- some/other-file.md\n'):
             unnamed += 1
-            continue
-        try:
-            if data is not None and not sanitize(data.decode(errors='replace'))[1] and note_name_fits(rel, taken, shown):
-                files['notes/' + rel] = data
-                continue
-        except Exception:
-            pass
-        hidden.append(name)
+        elif data is not None and looks_clean(data.decode(errors='replace')) and note_name_fits(rel, taken, shown):
+            files['notes/' + rel] = data
+        else:
+            hidden.append(name)
 
     def listing(names, count):
         return ('# Not shown here\n\nThese files are only in the encrypted part: they look as if they hold a password, or '
@@ -666,7 +727,7 @@ def reading_copy(staging, components) -> tuple[dict, int]:
                 + ('- ' + str(count) + ' more, whose names are not shown either\n' if count else '')
                 + ('' if names or count else 'None.\n'))
     text = listing(hidden, unnamed)
-    if sanitize(text)[1]:
+    if not looks_clean(text):
         text = listing([], len(hidden) + unnamed)
     files['notes/NOT-SHOWN.md'] = text.encode()
     return files, len(hidden) + unnamed
@@ -698,22 +759,20 @@ def publish(repo, branch, head, staging, result, settings) -> int:
     # Everything the capture sent is checked, and the manifest built, before the repository
     # changes: a refusal leaves it as it was.
     from ce_redact import sanitize
+    result = checked_capture(result)
     previous = capture_previous(repo, head)
     old = previous['components']
     recipient_sha256 = hp.recipient_sha256(settings['age_recipient'])
     payload, sizes, reused = {}, {}, {}
     for name, c in result['components'].items():
-        rel = safe_rel(c.get('file'))
-        if (rel != 'payload/' + name + '.tar.zst.age' or not re.fullmatch(r'(?:tar|rows):[0-9a-f]{64}', str(c.get('digest')))
-                or not isinstance(c.get('paths'), list) or not c['paths']
-                or (name.startswith('db-') and (len(c['paths']) != 1 or safe_rel(c['paths'][0]) != c['paths'][0]))):
-            raise Refused('The capture sent a malformed component ' + repr(name)[:60] + '; nothing was published.')
+        rel = c['file']
         if c.get('reused'):
             if previous.get('recipient_sha256') != recipient_sha256:
                 raise Refused('Cannot reuse component ' + name
                               + ' without proof of its recovery recipient; nothing was published.')
             prior = old.get(name)
-            if not isinstance(prior, dict) or prior.get('digest') != c['digest'] or prior.get('file') != rel:
+            if (not isinstance(prior, dict) or prior.get('digest') != c['digest'] or prior.get('file') != rel
+                    or (prior.get('paths') != c['paths'] if name.startswith('db-') else prior.get('files') != len(c['paths']))):
                 raise Refused('Component ' + name + ' was marked unchanged but the published copy is missing.')
             pointer = _blob(repo, REPO_DIR, head, rel)
             match = POINTER.fullmatch(pointer)
@@ -722,9 +781,11 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             sizes[name] = int(match[2])
             reused[rel] = pointer
             continue
-        payload[rel] = read_regular(staging / rel)
+        payload[rel] = staged(staging, 'payload', rel[len('payload/'):])
         sizes[name] = len(payload[rel])
-    if {'payload/' + name for name in os.listdir(staging / 'payload')} != set(payload):
+        if (c.get('bytes'), c.get('sha256')) != (sizes[name], hashlib.sha256(payload[rel]).hexdigest()):
+            raise Refused('The encrypted component ' + name + ' is not the file the capture sealed; nothing was published.')
+    if {'payload/' + name for name in staged(staging, 'payload')} != set(payload):
         raise Refused('The capture left other encrypted files than it reports; nothing was published.')
     manifest_text = json.dumps(manifest_of(result, sizes, recipient_sha256), indent=2, sort_keys=True) + '\n'
     if sanitize(manifest_text)[1]:
@@ -762,7 +823,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                 for rel in payload:
                     text = git(repo, REPO_DIR, 'show', ':' + rel).stdout
                     m = POINTER.fullmatch(text)
-                    if not m:
+                    if not m or m[1] != hashlib.sha256(payload[rel]).hexdigest():
                         raise Refused('The encrypted component ' + rel + ' was not stored as an LFS pointer.')
                     staged_sizes[m[1]] = int(m[2])
                 usage = require_lfs_headroom(repo, settings['lfs_cap_bytes'], staged_sizes)
@@ -796,7 +857,7 @@ def reset_checkout(repo, head):
     What the attempt wrote goes first (each publish rewrites both trees, and LFS keeps its scratch
     files in .git/lfs/tmp): on a full disk, git has no room to reset until it is gone (found on a
     real full tmpfs). Then the tracked files come back and anything untracked goes."""
-    for rel in ('readable', 'payload', '.git/lfs/tmp'):
+    for rel in ('readable', 'notes', 'payload', '.git/lfs/tmp'):
         shutil.rmtree(REPO_DIR / rel, ignore_errors=True)
     git(repo, REPO_DIR, 'reset', '-q', '--hard', head or 'HEAD', check=False)
     git(repo, REPO_DIR, 'clean', '-q', '-f', '-d', check=False)
