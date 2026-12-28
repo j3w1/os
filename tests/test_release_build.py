@@ -736,6 +736,103 @@ class ShipReleaseTextTests(unittest.TestCase):
             self.assertFalse(notes.exists())
             self.assertFalse(outputs.exists())
 
+    def test_a_block_that_can_hide_the_list_is_found_with_its_line_146(self):
+        for kind, cases in (
+                ('a code block', (
+                    ('Text\n\n```\ncode', 3), ('~~~ sh\ncode\n```', 1), ('````\ncode\n```', 1), ('```\ncode\n``` end', 1),
+                    ('```\ncode\n    ```', 1), ('```\na\n```\n\n```', 5), ('```\rcode', 1), ('```\r\ncode', 1),
+                    ('- Item\n  ```\n  code\n```', 2), ('- ```\n  code', 1), ('- ```\ncode\n  ```', 1),
+                    ('> ```\n> code\n\nText', 1), ('> ```\n> code\n```', 1), ('- > ```\n  > code\n  ```', 1),
+                    ('>```\n>code', 1), ('> > ```\n> > code\n> ```', 1))),
+                ('an HTML comment', (
+                    ('Text\n<!-- note', 2), ('- <!-- note', 1), ('- > <!-- note', 1), ('10. Item\n    > <!-- note', 2),
+                    ('<!-- a --> <!-- b', 1), ('<!-- a --> <!-- b\n-->', 1), ('<!-- a\n-->', 1), ('<details><!-- note', 1),
+                    ('```\n```\n<!-- `a`', 3),
+                    ('<!-- a --> `<!-- b`', 1), ('- <!-- a --> `<!-- b`', 1)))):
+            for text, line in cases:
+                with self.subTest(text=text):
+                    found = build_release.unclosed_block(text)
+                    self.assertIsNotNone(found)
+                    self.assertEqual((found[0].startswith(kind), found[1]), (True, line))
+
+    def test_closed_blocks_and_inline_code_pass_146(self):
+        for text in ('```\ncode\n```', '```\ncode\n`````', '~~~ sh\n```\n~~~', '```\n<!--\n```', '```\n\n  code\n\n``` ',
+                     '- Item\n\n  ```\n  code\n\n  ```\n- Next', '1. ```\n   code\n   ```', '- a\n  - ```\n    code\n    ```',
+                     '> ```\n> code\n>\n> ```', '>```\n>code\n>```', '\t```\n\tcode\n\t```', '<!-- a --> Text <!-- b -->',
+                     'Use ``` or `<!--` in a line', '``` a ``` in one line', '- `code` and ``two ` code``', ''):
+            with self.subTest(text=text):
+                self.assertIsNone(build_release.unclosed_block(text))
+
+    def test_a_person_text_that_hides_the_list_is_refused_before_anything_is_written_146(self):
+        code = 'opens a code block in line {} and does not close it in the same column.'
+        comment = 'opens an HTML comment in line {} and does not close it in that line.'
+        for headline, text, reason in (
+                ('Fine', 'New:\n\n```\ncode', 'The release text ' + code.format(3)),
+                ('Fine', '\n\n    ```\ncode', 'The release text ' + code.format(3)),
+                ('Fine', '\t```\n    code\n    ```', 'The release text ' + code.format(1)),
+                ('Fine', '\n<!-- note', 'The release text ' + comment.format(2)),
+                ('<!-- note', '', 'The headline ' + comment.format(1)),
+                ('~~~\nBig\n~~~', '', 'The headline ' + code.format(1))):
+            with self.subTest(text=text, headline=headline), tempfile.TemporaryDirectory() as tmp:
+                notes, stderr = pathlib.Path(tmp) / 'release-notes.md', io.StringIO()
+                with (patch.dict(os.environ, {'OS_RELEASE_TEXT': text}), redirect_stderr(stderr),
+                      patch.object(build_release, '_git') as git):
+                    status = build_release.main(
+                        ['render-notes', '--tag', 'v0.6.631', '--headline', headline, '--out', str(notes)])
+                git.assert_not_called()
+                self.assertEqual(status, 1)
+                self.assertIn(reason, stderr.getvalue())
+                self.assertFalse(notes.exists())
+
+    def _render(self, tmp, prs, text=''):
+        source, summary = pathlib.Path(tmp) / 'prs.json', pathlib.Path(tmp) / 'summary.md'
+        source.write_text(json.dumps(prs))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch.dict(os.environ, {'OS_RELEASE_TEXT': text, 'GITHUB_STEP_SUMMARY': str(summary)}),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            status = build_release.main(['render-notes', '--repo', 'j3w1/os', '--tag', 'v0.6.631', '--commit', SHA_B,
+                                         '--prs-json', str(source)])
+        return status, stdout.getvalue(), summary.read_text() if summary.exists() else '', stderr.getvalue()
+
+    def test_the_limit_counts_only_the_text_that_is_published_146(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status, notes, _, _ = self._render(tmp, [], '\n ' + 'x' * 3000 + ' \n\n')
+            self.assertEqual(status, 0)
+            self.assertIn('\n\n' + 'x' * 3000 + '\n\n## Pull requests', notes)
+            status, _, _, stderr = self._render(tmp, [], 'x' * 3001)
+            self.assertEqual(status, 1)
+            self.assertIn('3000 characters', stderr)
+
+    def test_a_collected_text_that_hides_the_list_is_left_out_and_named_146(self):
+        prs = [
+            {'number': 12, 'title': 'Add a feature', 'author': 'alex', 'body': '## Release note\n<!-- never closed\n'},
+            {'number': 13, 'title': '<!-- Fix a crash', 'author': 'sam', 'labels': [{'name': 'fix'}]},
+            {'number': 14, 'title': 'Add a page', 'author': 'alex', 'body': '## Release note\n```\ncode\n```\n'},
+            {'number': 15, 'title': 'Add a button', 'author': 'alex'},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            status, notes, summary, _ = self._render(tmp, prs)
+        self.assertEqual(status, 0)
+        self.assertNotIn('<!--', notes)
+        self.assertNotIn('```', notes)
+        self.assertIn('## New\n\n- (text left out) (#12)\n- (text left out) (#14)\n- Add a button (#15)\n', notes)
+        self.assertIn('- Add a feature by @alex in #12\n- (text left out) by @sam in #13\n', notes)
+        self.assertIn('left out for #12, #13, #14.', summary)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self._render(tmp, prs[3:])[2], '')
+
+    def test_the_run_summary_names_only_what_the_notes_leave_out_146(self):
+        bad_note = {'number': 12, 'title': 'Add a feature', 'author': 'alex', 'body': '## Release note\n> <!-- open\n'}
+        bad_title = {'number': 13, 'title': '> <!-- Add a page', 'author': 'sam'}
+        for prs, text, named in (([bad_note, bad_title], '', 'for #12, #13.'), ([bad_note, bad_title], 'Text', 'for #13.'),
+                                 ([bad_note], 'Text', ''), ([bad_title, dict(bad_title, title='Add a page')], '', '')):
+            with self.subTest(named=named, text=text), tempfile.TemporaryDirectory() as tmp:
+                status, notes, summary, _ = self._render(tmp, prs, text)
+                self.assertEqual(status, 0)
+                self.assertNotIn('<!--', notes)
+                self.assertEqual('(text left out)' in notes, bool(named))
+                self.assertTrue(summary.endswith(named + '\n') if named else summary == '')
+
     def test_blank_text_uses_automatic_sections_without_no_change_entry_under_new(self):
         prs = [
             {'number': 12, 'title': 'Rename tests', 'author': 'alex',
