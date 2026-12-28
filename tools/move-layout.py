@@ -424,15 +424,20 @@ def check_open_ops(var=Path('/var/lib/ce-dev')):
     return errors
 
 
-def check_hermes_build_network(*, hermes_opt=Path('/opt/ce-hermes'), timeout=5):
+def check_hermes_build_network(*, hermes_opt=Path('/opt/ce-hermes'), timeout=5, total_timeout=15.0):
     """Read-only reachability check of Hermes build hosts before move; any HTTP status counts as reachable."""
     if not exists(hermes_opt):
         return []
+    deadline = time.monotonic() + total_timeout
     errors = []
     for host in HERMES_BUILD_HOSTS:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            errors.append(f'Hermes build host unreachable ({host}): timed out')
+            continue
         req = urllib.request.Request(f'https://{host}/', method='HEAD')
         try:
-            with urllib.request.urlopen(req, timeout=timeout):
+            with urllib.request.urlopen(req, timeout=min(timeout, left)):
                 pass
         except urllib.error.HTTPError:
             pass
@@ -1533,7 +1538,7 @@ def open_writers(roots):
     return hits
 
 
-def back_preflight(state, attempted):
+def back_preflight(state, attempted, *, stopped_move=False):
     errors = []
     done = set(state.get('done', ()))
     need_restore = ('files' in attempted or 'install' in attempted
@@ -1616,7 +1621,10 @@ def back_preflight(state, attempted):
             path = Path(dest)
             if exists(path) and not om_kit._owned(path, False):
                 errors.append(f'Unsafe new configuration during reversal: {dest}')
-    require(not errors, 'Rollback preflight refused (nothing changed):\n' + '\n'.join(dict.fromkeys(errors)))
+    header = ('Rollback preflight refused. The running rename was stopped; repeat the first command to continue, '
+              'or fix the cause and repeat --back:\n'
+              if stopped_move else 'Rollback preflight refused (nothing changed):\n')
+    require(not errors, header + '\n'.join(dict.fromkeys(errors)))
 
 
 def unit_active(unit):
@@ -1808,13 +1816,14 @@ def today():
 
 def _stop_live_move():
     if unit_active('os-layout-move.service') not in ('active', 'activating', 'deactivating'):
-        return
+        return False
     control('stop', ['os-layout-move.service'])
     deadline = time.monotonic() + MOVE_STOP_WAIT
     while unit_active('os-layout-move.service') in ('active', 'activating', 'deactivating'):
         if time.monotonic() >= deadline:
             raise ValueError('The rename service did not stop in time; nothing was changed.')
         time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+    return True
 
 
 def main():
@@ -1828,10 +1837,11 @@ def main():
     os.umask(0o077)
     os.chdir('/')
     proof = identity()
+    stopped_move = False
     if args.back:
         require(unit_active('os-layout-back.service') not in ('active', 'activating', 'deactivating'),
                 'Undo of the rename is already running; follow with: journalctl -u os-layout-back -f')
-        _stop_live_move()
+        stopped_move = _stop_live_move()
     with contextlib.ExitStack() as stack:
         lock = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, lock)
@@ -1847,7 +1857,9 @@ def main():
             require(not (args.back or args.back_run or args.prove_access or args.resume), 'No move in progress.')
             state = preflight(proof)
         if args.back:
-            back_preflight(state, set(state.get('reversing', state.get('attempted', ()))))
+            require(unit_active('os-layout-back.service') not in ('active', 'activating', 'deactivating'),
+                    'Undo of the rename is already running; follow with: journalctl -u os-layout-back -f')
+            back_preflight(state, set(state.get('reversing', state.get('attempted', ()))), stopped_move=stopped_move)
             fcntl.flock(lock, fcntl.LOCK_UN)
             run('systemd-run', '--collect', '--unit=os-layout-back', '--property=Type=exec',
                 '/usr/bin/python3', '-IB', TREE / 'tools/move-layout.py', '--back-run')
