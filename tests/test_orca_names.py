@@ -5,6 +5,7 @@ import unittest
 import json
 
 import support  # noqa: F401
+import om_core as c
 import om_orca_names as names
 
 
@@ -609,7 +610,7 @@ class IssueDisplayNameTests(unittest.TestCase):
 
     def test_fetch_issue_title_parses_json_and_handles_failures(self):
         def ok_runner(cmd, timeout=5.0):
-            self.assertEqual(cmd, ['gh', 'issue', 'view', '950', '--repo', 'j3w1/os', '--json', 'title'])
+            self.assertEqual(cmd, ['gh', 'issue', 'view', '950', '--repo', f'{c.GITHUB_USER}/os', '--json', 'title'])
             return 0, '{"title": "Telegram routing without a model"}', ''
 
         self.assertEqual(

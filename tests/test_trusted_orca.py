@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import support
 import om_context as context
+import om_core as c
 import om_browser_instances as I
 import om_orca as orca
 import om_settings
@@ -44,14 +45,15 @@ UNCHANGED_UNITS = {
 
 class RetainedBoundaryTests(unittest.TestCase):
     def test_independent_units_keep_reviewed_bytes(self):
-        for path,digest in UNCHANGED_UNITS.items():
-            with self.subTest(path=path):
-                text = (support.ROOT/path).read_text()
-                if path.startswith('kit/templates/om-browser'):
-                    text = I.render(text, I.MAIN)
-                else:
-                    text = om_settings.render_unit_template(text)
-                self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),digest)
+        with patch.object(om_settings, 'core_snapshot', om_settings.fallback_values):
+            for path,digest in UNCHANGED_UNITS.items():
+                with self.subTest(path=path):
+                    text = (support.ROOT/path).read_text()
+                    if path.startswith('kit/templates/om-browser'):
+                        text = I.render(text, I.MAIN)
+                    else:
+                        text = om_settings.render_unit_template(text)
+                    self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),digest)
 
     def test_old_and_new_orca_are_agents_without_owner_default_or_audience_shortcuts(self):
         cgroup='0::/om.slice/om-workloads.slice/orca-serve.service'
@@ -68,7 +70,7 @@ class RetainedBoundaryTests(unittest.TestCase):
                 self.assertIn(pm.ORCA_AGENT,pm.OPERATIONS['pm.propose'][2])
                 self.assertEqual(broker.audiences(mode),broker.CODING_ONLY)
                 self.assertEqual(peers.principal_of({'uids':[1000]*4,'no_new_privileges':nnp,
-                                                   'cgroup':cgroup},{'j3w1':1000}), 'orca_agent')
+                                                   'cgroup':cgroup},{c.OWNER:1000}), 'orca_agent')
         for fake in ('0::/user.slice/orca-serve.service',
                      '0::/om.slice/om-workloads.slice/other.service/orca-serve.service'):
             self.assertNotEqual(context.classify(fake,0,1000),context.ORCA_OWNER)

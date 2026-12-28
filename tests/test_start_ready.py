@@ -17,13 +17,14 @@ from unittest.mock import MagicMock, patch
 
 import support  # noqa: F401
 from support import ROOT
+import om_core as c
 import om_pod_reads as pod_reads
 import om_priority as priority
 import om_start_ready as start_ready
 from omctl import cli, completion, registry
 from omctl.registry import DEV
 
-REPO = 'j3w1/os'
+REPO = f'{c.GITHUB_USER}/os'
 REPO_KEY = pod_reads.key(REPO)
 
 
