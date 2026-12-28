@@ -695,6 +695,7 @@ class Assets:
                 'lanExample': om_core.DEV_LAN.rpartition('.')[0] + '.57',
                 'owner': om_core._DEPLOY['owner_name'],
                 'githubUser': om_core.GITHUB_USER,
+                'timeZone': om_core.TIME_ZONE,
             }), quote=True)
             text = text.replace('</head>', f'<meta name="om-deployment" content="{deployment}">\n</head>', 1)
             if adapter := RENOVATION_ADAPTERS.get(name):

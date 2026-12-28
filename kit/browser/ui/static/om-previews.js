@@ -2,6 +2,7 @@
 // Loaded after classic om-ui.js and om-site.js; registers before DOMContentLoaded via CESite.mount().
 // Reads /api/previews on the Workboard cadence while this page is visible.
 // All DOM updates go through CESite.nodes() (the single audited sink). Never uses banned HTML sinks.
+import { chinaWhen } from './common.js';
 import { REFRESH_MS } from './om-work-read.js';
 
 (() => {
@@ -10,10 +11,6 @@ import { REFRESH_MS } from './om-work-read.js';
   const C = window.CEUI;
   const Site = window.CESite;
 
-  const fmtHM = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const fmtDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
-  const fmtWk = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', weekday: 'short' });
-  const fmtMonDay = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', month: 'short', day: 'numeric' });
   const csrf = document.querySelector('meta[name="om-csrf"]').content;
 
   const STATUS_VALUES = new Set(['ok', 'none', 'attention', 'unavailable']);
@@ -40,11 +37,7 @@ import { REFRESH_MS } from './om-work-read.js';
     return new Date(value);
   };
 
-  const shortChinaTime = (date, now) => {
-    if (fmtDate.format(date) === fmtDate.format(now)) return fmtHM.format(date);
-    if (Math.abs(date - now) < 6 * 86400000) return fmtWk.format(date) + ' ' + fmtHM.format(date);
-    return fmtMonDay.format(date);
-  };
+  const shortChinaTime = (date, now) => chinaWhen(+date, +now, { rolling: true, future: true });
 
   const formatDuration = totalMinutes => {
     const minutes = Math.max(0, Math.round(totalMinutes));

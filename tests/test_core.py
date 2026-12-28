@@ -57,7 +57,7 @@ class ValidationTests(unittest.TestCase):
         self.t=tempfile.TemporaryDirectory(); self.home=pathlib.Path(self.t.name)
         self.p=patch.object(c,'HOME',self.home); self.p.start()
         self.root=self.home/'dev'/'demo'; self.root.mkdir(parents=True)
-        self.raw={'schema_version':1,'project':'demo','deployment':dict(id='demo',type='ephemeral',target='forge',hostname='demo.dev.example.com',port=20001,ttl_minutes=60,health_path='/health',command=['python','app.py'],working_directory='.',access='public')}
+        self.raw={'schema_version':1,'project':'demo','deployment':dict(id='demo',type='ephemeral',target=c.DEV_HOST,hostname=f'demo.{c.PREVIEW_DOMAIN}',port=20001,ttl_minutes=60,health_path='/health',command=['python','app.py'],working_directory='.',access='public')}
     def tearDown(self): self.p.stop(); self.t.cleanup()
     def val(self): return c.validate_manifest(self.raw,self.root,['demo'])
     def test_valid(self): self.assertEqual(self.val()['cwd'],str(self.root))
@@ -65,8 +65,9 @@ class ValidationTests(unittest.TestCase):
         self.raw['deployment']['type']='production'
         with self.assertRaisesRegex(ValueError,'There is no production host'): self.val()
     def test_other_target(self):
-        self.raw['deployment']['target']='ce-edge'
-        with self.assertRaisesRegex(ValueError,'Previews target forge only'): self.val()
+        self.enterContext(patch.dict(c._DEPLOY['gateway'], enabled=True))
+        self.raw['deployment']['target']=c.EDGE_HOST or 'gateway-fixture'
+        with self.assertRaisesRegex(ValueError,f'Previews target {c.DEV_HOST} only'): self.val()
     def test_low_port(self):
         self.raw['deployment']['port']=22
         with self.assertRaises(ValueError): self.val()
@@ -74,10 +75,10 @@ class ValidationTests(unittest.TestCase):
         self.raw['deployment']['port']=True
         with self.assertRaises(ValueError): self.val()
     def test_hostname_injection(self):
-        self.raw['deployment']['hostname']='a.dev.example.com; return 200;'
+        self.raw['deployment']['hostname']=f'a.{c.PREVIEW_DOMAIN}; return 200;'
         with self.assertRaises(ValueError): self.val()
     def test_multilevel_hostname(self):
-        self.raw['deployment']['hostname']='a.b.dev.example.com'
+        self.raw['deployment']['hostname']=f'a.b.{c.PREVIEW_DOMAIN}'
         with self.assertRaises(ValueError): self.val()
     def test_unregistered(self):
         with self.assertRaises(ValueError): c.validate_manifest(self.raw,self.root,[])
@@ -106,11 +107,12 @@ class ValidationTests(unittest.TestCase):
         root=self.home/'worktrees/demo/task/extra'; root.mkdir(parents=True)
         with self.assertRaises(ValueError): c.validate_manifest(self.raw,root,['demo'])
     def test_the_private_viewer_name_is_reserved_on_dev(self):
-        # The private viewer name dev.example.com resolves to dev's tailnet address only; no preview may claim it.
-        self.assertEqual(c.VIEWER_NAME,'dev.example.com')
+        # No preview may claim the private viewer's own name.
+        self.assertEqual(c.VIEWER_NAME,c._DEPLOY['web_address'])
         self.raw['deployment']['hostname']=c.VIEWER_NAME
         with self.assertRaisesRegex(ValueError,'reserved for the private OM Browser viewer'): self.val()
-        for other in ('browsers.dev.example.com','browser-1.dev.example.com','my-browser.dev.example.com'):
+        for label in ('browsers','browser-1','my-browser'):
+            other=f'{label}.{c.PREVIEW_DOMAIN}'
             self.raw['deployment']['hostname']=other
             self.assertEqual(self.val()['hostname'],other)
     def test_atomic_file(self):
@@ -127,7 +129,7 @@ class ValidationTests(unittest.TestCase):
 
 class OwnerPrivilegeDropTests(unittest.TestCase):
     """Mocked. `sudo om-kit update` runs as root, but GitHub authentication and the
-    owner's tools live in j3w1's environment. A root `git fetch` finds neither the
+    owner's tools live in the owner's environment. A root `git fetch` finds neither the
     credential helper nor gh's token and prompts for a password GitHub no longer
     accepts over HTTPS."""
 
@@ -147,14 +149,14 @@ class OwnerPrivilegeDropTests(unittest.TestCase):
         self.assertEqual(got[:9],['/usr/bin/unshare','--mount','--pid','--fork','--mount-proc',
                                   '--kill-child','--propagation','private','--'])
         self.assertEqual(got[9:11],['/usr/bin/bash','-c'])
-        self.assertEqual(got[12:14],['om-as-owner','/home/j3w1/.ssh'])
+        self.assertEqual(got[12:14],['om-as-owner',f'{c.HOME}/.ssh'])
         for hidden in ('/run/user','/run/dbus'):
             self.assertIn(hidden,got[11])
         i=got.index('/usr/bin/setpriv')
-        self.assertEqual(got[i:i+8],['/usr/bin/setpriv','--no-new-privs','--reuid=j3w1','--regid=j3w1','--init-groups',
+        self.assertEqual(got[i:i+8],['/usr/bin/setpriv','--no-new-privs',f'--reuid={c.OWNER}',f'--regid={c.OWNER}','--init-groups',
                                     '--inh-caps=-all','--ambient-caps=-all','--'])
-        self.assertIn('USER=j3w1',got)
-        self.assertIn('LOGNAME=j3w1',got)
+        self.assertIn(f'USER={c.OWNER}',got)
+        self.assertIn(f'LOGNAME={c.OWNER}',got)
         self.assertEqual(got[-2:],['git','fetch'])
         self.assertNotIn('runuser',got)
 
@@ -207,11 +209,11 @@ class OwnerPrivilegeDropTests(unittest.TestCase):
         """gh reads its token under XDG_CONFIG_HOME; the agent CLIs live on the owner's
         PATH, not root's."""
         got=self.as_root(['claude','--version'])
-        self.assertIn('HOME=/home/j3w1',got)
-        self.assertIn('XDG_CONFIG_HOME=/home/j3w1/.config',got)
+        self.assertIn(f'HOME={c.HOME}',got)
+        self.assertIn(f'XDG_CONFIG_HOME={c.HOME}/.config',got)
         path=[x for x in got if x.startswith('PATH=')][0]
-        self.assertIn('/home/j3w1/.local/bin',path)
-        self.assertIn('/home/j3w1/.npm-global/bin',path)
+        self.assertIn(f'{c.HOME}/.local/bin',path)
+        self.assertIn(f'{c.HOME}/.npm-global/bin',path)
 
     def test_pull_runs_git_as_the_owner_and_never_prompts(self):
         src=(ROOT/'kit/lib/om_install.py').read_text()
@@ -427,8 +429,8 @@ class PreserveHelpersTests(unittest.TestCase):
     def test_preserve_state_settings_success_and_refusal(self):
         import om_hermes_paths as hp
 
-        with patch.object(hp, 'read_settings', return_value={'state_repo': 'j3w1/state'}):
-            self.assertEqual(c.preserve_state_settings(refused_cls=self._Refused), {'state_repo': 'j3w1/state'})
+        with patch.object(hp, 'read_settings', return_value={'state_repo': c.owner_repo('state')}):
+            self.assertEqual(c.preserve_state_settings(refused_cls=self._Refused), {'state_repo': c.owner_repo('state')})
         with patch.object(hp, 'read_settings', side_effect=OSError('boom')):
             with self.assertRaisesRegex(self._Refused, r'cannot be read \(OSError\); nothing was changed\.'):
                 c.preserve_state_settings(refused_cls=self._Refused)

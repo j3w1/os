@@ -67,7 +67,7 @@ class AdminAgentTests(unittest.TestCase):
     def test_restricted_context_cannot_launch_admin(self):
         with patch.object(self.mod, 'require_host'), \
              patch.object(self.mod.os, 'geteuid', return_value=1000), \
-             patch.object(self.mod.pwd, 'getpwuid', return_value=type('U', (), {'pw_name': 'j3w1'})), \
+             patch.object(self.mod.pwd, 'getpwuid', return_value=type('U', (), {'pw_name': c.OWNER})), \
              patch.object(self.mod.om_context, 'inspect', return_value={'no_new_privileges': 1}):
             with self.assertRaises(ValueError) as e:
                 self.mod.launch('os', 'bash', [], admin=True)
@@ -83,7 +83,7 @@ class AdminAgentTests(unittest.TestCase):
     def test_admin_requires_working_sudo_before_launching(self):
         with patch.object(self.mod, 'require_host'), \
              patch.object(self.mod.os, 'geteuid', return_value=1000), \
-             patch.object(self.mod.pwd, 'getpwuid', return_value=type('U', (), {'pw_name': 'j3w1'})), \
+             patch.object(self.mod.pwd, 'getpwuid', return_value=type('U', (), {'pw_name': c.OWNER})), \
              patch.object(self.mod.om_context, 'inspect', return_value={'no_new_privileges': 0}), \
              patch.object(self.mod, 'capture', return_value=(1, 'sudo: a password is required')), \
              patch.object(self.mod, 'run') as spawn:
@@ -124,7 +124,7 @@ class AdminAgentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             home=pathlib.Path(t);(home/'dev'/'demo').mkdir(parents=True);(home/'worktrees'/'demo').mkdir(parents=True)
             with patch.object(self.mod,'require_host'),patch.object(self.mod.os,'geteuid',return_value=1000), \
-                 patch.object(self.mod.pwd,'getpwuid',return_value=type('U',(),{'pw_name':'j3w1'})()), \
+                 patch.object(self.mod.pwd,'getpwuid',return_value=type('U',(),{'pw_name':c.OWNER})()), \
                  patch.object(self.mod.om_context,'inspect',return_value={'no_new_privileges':0}), \
                  patch.object(self.mod,'capture',return_value=(0,'')),patch.object(self.mod,'config',return_value={'repos':['demo'],'writable_profiles':[]}), \
                  patch.object(self.mod,'HOME',home),patch.object(self.mod.shutil,'which',return_value='/usr/bin/bash'), \
@@ -137,10 +137,10 @@ class AdminAgentTests(unittest.TestCase):
 
     def test_admin_session_records_baseline_and_new_violations(self):
         import om_project_contract as contract
-        stray=contract.finding('forbidden-root','FAIL','/home/j3w1/foo','/home/j3w1/foo')
+        stray=contract.finding('forbidden-root','FAIL',f'{c.HOME}/foo',f'{c.HOME}/foo')
         rows,out=self.admin_session([],[stray])
         self.assertEqual(rows[0]['workspace_baseline']['violations'],[])
-        self.assertEqual(rows[1]['workspace_new_violations'],[['forbidden-root','/home/j3w1/foo']])
+        self.assertEqual(rows[1]['workspace_new_violations'],[['forbidden-root',f'{c.HOME}/foo']])
         self.assertIn('ADMIN SESSION: LAYOUT DRIFT',out)
 
     def test_pre_existing_drift_is_recorded_not_refused_and_not_counted_as_new(self):
@@ -324,14 +324,14 @@ class AdminAuditLogTests(unittest.TestCase):
         self.assertEqual(self.log.read_text(), '')
 
     def test_strings_lose_control_characters_dollars_and_backticks(self):
-        hostile = '/home/j3w1/dev/x$(touch /tmp/pwn)`id`\n\r\x00\x1b[2J‮ end'
+        hostile = f'{c.HOME}/dev/x$(touch /tmp/pwn)`id`\n\r\x00\x1b[2J‮ end'
         entry, err = self.audit(repo=hostile, workspace_baseline={'violations': [['k', hostile]], hostile: [hostile]})
         self.assertEqual(err, '')
         text = self.log.read_text()
         self.assertEqual(len(text.splitlines()), 1)
         for bad in ('$', '`', '\\n', '\\r', '\\u0000', '\\u001b', '\\u202e', '\\u2028'):
             self.assertNotIn(bad, text)
-        clean = '/home/j3w1/dev/x(touch /tmp/pwn)id[2Jend'
+        clean = f'{c.HOME}/dev/x(touch /tmp/pwn)id[2Jend'
         row = json.loads(text)
         self.assertEqual((row['repo'], row['workspace_baseline']), (clean, {'violations': [['k', clean]], clean: [clean]}))
         self.assertEqual(row, entry)

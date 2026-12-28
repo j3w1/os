@@ -18,20 +18,37 @@ from test_coordinator_recovery_1166 import (  # noqa: E402
     CLAUDE, OLD, OTHER_RUN, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk, fenced_argv,
 )
 import om_coordinator_launch as cl  # noqa: E402
+import om_core as c  # noqa: E402
 import om_pod_reads as pod_reads  # noqa: E402
 
 
-class OneRunOneSeatTests(CoordinatorDesk):
+class OsCoordinatorDesk(CoordinatorDesk):
+    """Keep the inherited first job and its Pod log in the same repository as later jobs."""
+
+    def setUp(self):
+        super().setUp()
+        first, = self.desk.rows
+        self.desk.rows[0] = dataclasses.replace(first, repository=c.owner_repo('os'))
+        self.write_job_log(first.objective, 'Coordinators come back')
+
+    def write_job_log(self, name, title):
+        repo = c.owner_repo('os')
+        folder = self.home / '.local/state/pod/objectives' / f'{c.GITHUB_USER.lower()}--os'
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / f'{name}.jsonl'
+        log.write_text(json.dumps({'kind': 'objective', 'id': name, 'repository': repo,
+                                   'source': {'kind': 'issue', 'repository': repo, 'number': 1166,
+                                              'title': title, 'digest': '0' * 64}}) + '\n')
+
+
+class OneRunOneSeatTests(OsCoordinatorDesk):
     def job(self, name, *, folder=None, run=RUN, **changes):
         """Another open job; `folder` is its worktree, or the coordinator's own one."""
         worktree = self.worktree if folder is None else self.worktree.parent / folder
         worktree.mkdir(exist_ok=True)
-        row = pod_reads.Row(name, 'j3w1/os', worktree=str(worktree), branch='orca/' + name, run=run, **changes)
+        row = pod_reads.Row(name, c.owner_repo('os'), worktree=str(worktree), branch='orca/' + name, run=run, **changes)
         self.desk.rows.append(row)
-        log = self.home / f'.local/state/pod/objectives/j3w1--os/{name}.jsonl'
-        log.write_text(json.dumps({'kind': 'objective', 'id': name, 'repository': 'j3w1/os',
-                                   'source': {'kind': 'issue', 'repository': 'j3w1/os', 'number': 1166,
-                                              'title': name, 'digest': '0' * 64}}) + '\n')
+        self.write_job_log(name, name)
         return row
 
     def moved(self, folder):

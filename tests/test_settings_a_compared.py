@@ -114,6 +114,7 @@ class GroupAComparedTests(unittest.TestCase):
         ordinary_ctx = {'cgroup': '0::/user.slice/user-1501.slice/session-1.scope', 'no_new_privileges': 0}
 
         # Default account ('j3w1') still passes owner check and preserves default refusal/hint text.
+        self.enterContext(patch.object(settings, 'core_snapshot', return_value=settings.fallback_values()))
         self.assertEqual(
             heal.owner_terminal_root_refusal(),
             'Run omctl auth heal apply as j3w1, not root and not through sudo.',

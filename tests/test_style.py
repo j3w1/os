@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import support
 from support import ROOT
+import om_core as c
 from omctl import cli, live, registry, style
 from omctl.model import Usage
 
@@ -298,7 +299,7 @@ class ReportStyleTests(unittest.TestCase):
         from omctl import net_machines as machines, net_probes as probes, net_report as report
         fleet = machines.fleet()
         token = 'ghp_' + 'A' * 36
-        fleet['forge'].probes['x'] = probes.Probe('x', probes.FAIL, 'leaked ' + token)
+        fleet[c.DEV_HOST].probes['x'] = probes.Probe('x', probes.FAIL, 'leaked ' + token)
         ctx = probes.Probe('context', probes.INFO, 'owner shell')
         plain = report.render(fleet, ctx, [], True)
         styled = report.render(fleet, ctx, [], True, self.STYLED)

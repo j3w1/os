@@ -201,6 +201,7 @@ class DigestTests(unittest.TestCase):
 import assert from 'node:assert/strict';
 import {{pathToFileURL}} from 'node:url';
 const base = {json.dumps(str(static))};
+import {json.dumps((support.ROOT / "tests/ui/page-deployment.mjs").as_uri())};
 const {{validateTypedParts}} = await import(pathToFileURL(base + '/om-work-read.js'));
 const {{extractBoardWorkState}} = await import(pathToFileURL(base + '/om-work-pages.js'));
 const steps = JSON.parse(process.argv[2]);

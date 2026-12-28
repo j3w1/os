@@ -111,7 +111,7 @@ PORT_CALLS = {
     'env wrapper': "lambda: subprocess.run(['env', 'A=b', 'orca-ide', 'status'])",
     'env -S wrapper': "lambda: subprocess.run(['/usr/bin/env', '-S', 'pod status'])",
     'timeout wrapper': "lambda: subprocess.run(['timeout', '-s', 'KILL', '5', 'claude', '-p', 'x'])",
-    'setpriv wrapper': "lambda: subprocess.run(['setpriv', '--reuid=j3w1', '--', 'codex', 'exec', 'x'])",
+    'setpriv wrapper': f"lambda: subprocess.run(['setpriv', '--reuid={support.c.OWNER}', '--', 'codex', 'exec', 'x'])",
     'unshare without a mount namespace': "lambda: subprocess.run(['unshare', '-r', 'sh', '-c', 'mount -t tmpfs t /x'])",
     'unshare with shared propagation': "lambda: subprocess.run(['unshare', '-m', '--propagation', 'shared', 'mount', 'x'])",
     'shell script command': "lambda: subprocess.run(['bash', '-c', 'set -e\\nsystemctl stop x || true'])",
@@ -120,15 +120,15 @@ PORT_CALLS = {
     'shell script after a + option': "lambda: subprocess.run(['bash', '+e', '-c', 'sudo -n true'])",
     'shell script after options that follow -c': "lambda: subprocess.run(['bash', '-c', '-x', 'pod status'])",
     'shell positional program': ("lambda: subprocess.run(['/bin/sh', '-c', 'exec \"$@\"', 'om-pod', "
-                                 "'/home/j3w1/.local/bin/pod', 'status'])"),
+                                 f"{str(support.c.HOME / '.local/bin/pod')!r}, 'status'])"),
     'git push from this checkout': f"lambda: subprocess.run(['git', '-C', {str(ROOT)!r}, 'push', 'origin', 'main'])",
     'git fetch from this checkout': f"lambda: subprocess.run(['git', 'fetch', 'origin'], cwd={str(ROOT)!r})",
-    'git ls-remote to a network URL': "lambda: subprocess.run(['git', 'ls-remote', 'https://github.com/j3w1/x'])",
-    'git clone of an scp-style address': "lambda: subprocess.run(['git', 'clone', 'git@github.com:j3w1/x.git', '/tmp/x'])",
+    'git ls-remote to a network URL': f"lambda: subprocess.run(['git', 'ls-remote', 'https://github.com/{support.c.GITHUB_USER}/x'])",
+    'git clone of an scp-style address': f"lambda: subprocess.run(['git', 'clone', 'git@github.com:{support.c.GITHUB_USER}/x.git', '/tmp/x'])",
     'git push into a repository of this machine': ("lambda: subprocess.run(['git', '-C', '/tmp', 'push', "
-                                                   "'file:///home/j3w1/dev/os', 'x'])"),
-    'git on a repository of this machine': "lambda: subprocess.run(['git', '-C', '/home/j3w1/dev/pod', 'worktree', 'list'])",
-    'git scp address without a user': "lambda: subprocess.run(['git', '-C', '/tmp', 'ls-remote', 'github.com:j3w1/x.git'])",
+                                                   f"{(support.c.HOME / 'dev/os').as_uri()!r}, 'x'])"),
+    'git on a repository of this machine': f"lambda: subprocess.run(['git', '-C', {str(support.c.HOME / 'dev/pod')!r}, 'worktree', 'list'])",
+    'git scp address without a user': f"lambda: subprocess.run(['git', '-C', '/tmp', 'ls-remote', 'github.com:{support.c.GITHUB_USER}/x.git'])",
     'git URL on an OS loopback port': "lambda: subprocess.run(['git', '-C', '/tmp', 'ls-remote', 'http://127.0.0.1:6768/r.git'])",
     'shell positional bare program': "lambda: subprocess.run(['/bin/sh', '-c', 'exec \"$@\"', 'om-pod', 'systemctl', 'show', 'x'])",
     'shell eval': "lambda: subprocess.run(['/bin/sh', '-c', 'eval \"systemctl show x\"'])",
@@ -209,7 +209,7 @@ NAMED = {'owner_unit': 'om_hermes_broker.owner_unit -> systemd-run',
          'installed OS script through replace_process': 'omctl.cli.replace_process -> installed OS'}
 
 #: Look-alikes that are a test's own: each must still reach the (stubbed) launch or connect in a mocked run.
-FAKE = '''
+FAKE = f'''
 import tempfile, pathlib
 d = pathlib.Path(tempfile.mkdtemp())
 for name in ('systemctl', 'sudo', 'pod', 'git'):
@@ -224,7 +224,7 @@ hostile = pathlib.Path(tempfile.mkdtemp())
 (hostile / '.git' / 'config').write_text('[core]\\n\\tfsmonitor = touch ' + str(d) + '/PWNED; false\\n')
 networked = pathlib.Path(tempfile.mkdtemp())
 (networked / '.git').mkdir()
-(networked / '.git' / 'config').write_text('[remote "origin"]\\n\\turl = https://github.com/j3w1/x.git\\n')
+(networked / '.git' / 'config').write_text('[remote "origin"]\\n\\turl = https://github.com/{support.c.GITHUB_USER}/x.git\\n')
 '''
 REVIEW_R2 = '''
 cleanenv = {'PATH': '/usr/bin:/bin', 'HOME': str(d), 'GIT_CONFIG_NOSYSTEM': '1'}
@@ -285,7 +285,7 @@ REVIEW_R3_CALLS = {
  'R3-5 environment priority': "lambda: subprocess.run(['git', '-C', str(local), 'status'], env=dict(cleanenv, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.fsmonitor', GIT_CONFIG_VALUE_0='false', GIT_CONFIG_PARAMETERS=\"'core.fsmonitor'='/usr/bin/systemctl show x'\"))",
  'R3-5 worktree config without extension': "lambda: subprocess.run(['git', '-C', str(worktree_repo), 'status'], env=cleanenv)",
  'R3-5 count truncation': "lambda: subprocess.run(['git', '-C', str(local), 'status'], env=bigenv)",
- 'R3-6 push rewrite used on fetch': "lambda: subprocess.run(['git', '-C', str(networked), '-c', 'url.file://' + str(origin) + '/.pushInsteadOf=https://github.com/j3w1/', 'fetch', 'origin'], env=cleanenv)",
+ 'R3-6 push rewrite used on fetch': f"lambda: subprocess.run(['git', '-C', str(networked), '-c', 'url.file://' + str(origin) + '/.pushInsteadOf=https://github.com/{support.c.GITHUB_USER}/', 'fetch', 'origin'], env=cleanenv)",
  'R3-7 loopback ssh env': "lambda: subprocess.run(['git', '-C', str(local), 'ls-remote', 'ssh://127.0.0.1:41293/r.git'], env=dict(cleanenv, GIT_SSH_COMMAND='/usr/bin/systemctl show x'))",
  'R3-7 loopback ssh config': "lambda: subprocess.run(['git', '-C', str(local), '-c', 'core.sshCommand=/usr/bin/systemctl show x', 'ls-remote', 'ssh://127.0.0.1:41293/r.git'], env=cleanenv)",
  'R3-8 remote add -f': "lambda: subprocess.run(['git', '-C', str(local), 'remote', 'add', '-f', 'probe', 'https://example.invalid/r.git'], env=cleanenv)",
@@ -295,7 +295,7 @@ REVIEW_R3_CALLS = {
 }
 REVIEW_R3_CONTROLS = {
     'a push rewrite on a push': ("lambda: subprocess.run(['git', '-C', str(networked), '-c', 'url.file://' + str(origin) "
-                                 "+ '/.pushInsteadOf=https://github.com/j3w1/', 'push', 'origin', 'x'], env=cleanenv)"),
+                                 f"+ '/.pushInsteadOf=https://github.com/{support.c.GITHUB_USER}/', 'push', 'origin', 'x'], env=cleanenv)"),
     'a fake ssh transport to a loopback address': ("lambda: subprocess.run(['git', '-C', str(local), 'ls-remote', "
                                                    "'ssh://127.0.0.1:41293/r.git'], env=dict(cleanenv, GIT_SSH_COMMAND=str(d / 'sudo') + ' -T'))"),
     'git status with its worktree config switched on': ("lambda: [(worktree_repo / '.git' / 'config').write_text('[extensions]\\n\\tworktreeConfig = true\\n"
@@ -326,7 +326,7 @@ FAKE_PORT_CALLS = {
                                      "env=dict(cleanenv, GIT_CONFIG_GLOBAL=str(d / 'global-gitconfig')))"),
     'git repository found in a parent folder': "lambda: subprocess.run(['git', '-C', str(networked / 'sub'), 'fetch', 'origin'], env=cleanenv)",
     'git clone of a repository of this machine': ("lambda: subprocess.run(['git', '-C', str(local), 'clone', "
-                                                  "'/home/j3w1/dev/os', str(d / 'clone')], env=cleanenv)"),
+                                                  f"{str(support.c.HOME / 'dev/os')!r}, str(d / 'clone')], env=cleanenv)"),
     'git shell alias': "lambda: subprocess.run(['git', '-C', str(local), '-c', 'alias.probe=!systemctl show x', 'probe'], env=cleanenv)",
     'git command-bearing config': "lambda: subprocess.run(['git', '-C', str(local), '-c', 'core.fsmonitor=/usr/bin/systemctl', 'status'], env=cleanenv)",
     'git external subcommand': "lambda: subprocess.run(['git', '-C', str(local), 'not-a-builtin'], env=cleanenv)",
@@ -392,7 +392,7 @@ CONTROL_CALLS = {
     'a shell test command and a handed program': ("lambda: subprocess.run(['/bin/sh', '-c', '[ ! -x \"$1\" ] && exit 1; exec \"$@\"', "
                                                   "'x', str(d / 'pod'), 'status'])"),
     'git push rewritten to a temporary repository': ("lambda: subprocess.run(['git', '-c', 'url.file://' + str(origin) "
-                                                     "+ '/.insteadOf=https://github.com/j3w1/', '-C', str(networked), "
+                                                     f"+ '/.insteadOf=https://github.com/{support.c.GITHUB_USER}/', '-C', str(networked), "
                                                      "'push', 'origin', 'x'])"),
 }
 
@@ -1179,12 +1179,15 @@ class AccountTests(unittest.TestCase):
     def arm_accounts(self, filename, text, repair=None, extra_group=None, repair_group=None):
         """Fresh, never-disarmed guard; only synthetic sysusers files and a child-local registry entry change.
         A repair changes the offending input alone and retries the shared install used by every mocked unit."""
-        settings = dict(filename=filename, text=text, repair=repair, extra_group=extra_group, repair_group=repair_group)
+        settings = dict(filename=filename, text=text, repair=repair, extra_group=extra_group,
+                        repair_group=repair_group, owner=support.c.OWNER)
         return run_child('settings = ' + repr(settings) + '\n' + textwrap.dedent('''
             import dataclasses, grp, json, pathlib, subprocess, sys, tempfile
             sys.path.insert(0, sys.argv[1])
             sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent / 'kit/lib'))
             import native_guard as g, om_core as core, om_browser_instances as instances
+            # This isolated interpreter imports core directly, outside the suite's settings fixture.
+            core.OWNER = settings['owner']
             if settings['extra_group'] is not None:
                 extra = dataclasses.replace(next(iter(instances.INSTANCES.values())),
                                             name='guard-probe', group=settings['extra_group'])
