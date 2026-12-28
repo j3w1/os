@@ -12041,7 +12041,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             },
         )
 
-    def _native(self, project, rows_by_path):
+    def _native(self, project, rows_by_path, *, absent_error='selector_not_found'):
         test = self
 
         class Parenting(FakeNative):
@@ -12056,7 +12056,9 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                         if item is not None and sel in ('path:' + item['path'], 'id:' + item['id']):
                             row = item
                             break
-                    return {'ok': row is not None, 'result': {'worktree': dict(row)} if row else {}}
+                    if row is not None:
+                        return {'ok': True, 'result': {'worktree': dict(row)}}
+                    return {'ok': False, 'error': {'code': absent_error}, 'result': {}}
                 if words[:2] == ('worktree', 'set') and '--parent-worktree' in words:
                     self.calls.append((words, write))
                     child_sel = words[words.index('--worktree') + 1]
@@ -12177,9 +12179,23 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertEqual(rec1['sidebar_parent'], 'set to acme Director')
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
 
-            # Cleanly remove acme's Director (disk + Orca) -> reconcile moves lead back to os/director
+            # Cleanly remove acme's Director (disk + Orca): outage/ambiguous lookup refuses reverse move (a2.1/a2.3)
             shutil.rmtree(self.acme_dir)
             rows[str(self.acme_dir)] = None
+            outage_native = self._native('acme', rows, absent_error='unavailable')
+            with patch('sys.stderr', new_callable=io.StringIO) as err_outage:
+                rec_outage = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=outage_native)
+            self.assertNotIn('sidebar_parent', rec_outage)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+            self.assertIn('did not prove whether acme Director exists', err_outage.getvalue())
+            # Also verify apply_missing_parent refuses reverse move on outage when probe is bypassed via trees=[]
+            with self.assertRaises(ValueError):
+                outage_native.apply_lead_parent(
+                    {'role': 'lead', 'project': 'acme', 'worktree': str(self.acme_lead)},
+                    allow_director_move=True, trees=[])
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+
+            # Typed selector_not_found proves clean removal -> reconcile moves lead back to os/director
             rec2 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
             self.assertEqual(rec2['sidebar_parent'], 'set to ★ Director')
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
@@ -12277,6 +12293,38 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             missing_info = rt.resolve_lead_parent('acme', home=self.home,
                                                   trees=[self.global_dir_row, self.acme_lead_row], repos=self.repos)
             self.assertIsNotNone(missing_info['problem'])
+
+            # Case 6 (a2.4): relative gitdir back-reference (worktree.useRelativePaths=true) is accepted
+            shutil.rmtree(self.acme_dir)
+            acme_repo = self._init_repo('acme')
+            subprocess.run(['git', '-C', str(acme_repo), 'worktree', 'prune'], check=True)
+            subprocess.run(['git', '-C', str(acme_repo), 'config', 'worktree.useRelativePaths', 'true'], check=True)
+            subprocess.run(['git', '-C', str(acme_repo), 'worktree', 'add', '-q', '-B', 'orca/ce-director',
+                            str(self.acme_dir), 'HEAD'], check=True)
+            rel_info = rt.resolve_lead_parent('acme', home=self.home,
+                                              trees=[self.global_dir_row, self.acme_dir_row, self.acme_lead_row],
+                                              repos=self.repos)
+            self.assertIsNone(rel_info['problem'])
+            self.assertEqual(rel_info['path'], str(self.acme_dir))
+
+            # Case 7 (a2.2): ce_worktree.default_parent(..., standing_lead=True) fails closed on outage/stale row
+            # and falls back to os/director only on typed selector_not_found
+            import ce_orca_names as names
+            import ce_worktree as wt
+            shutil.rmtree(self.acme_dir)
+            with (patch.object(wt, 'caller_context', return_value='owner shell'),
+                  patch('ce_orca_names.validate_parent',
+                        side_effect=lambda proj, sel, expected_path=None: 'id:' + expected_path)):
+                with self.assertRaises(ValueError):
+                    wt.default_parent('acme', standing_lead=True,
+                                      native=lambda *a, **_k: (_ for _ in ()).throw(names.MetadataError('down', 'unavailable')))
+                with self.assertRaises(ValueError):
+                    wt.default_parent('acme', standing_lead=True,
+                                      native=lambda *a, **_k: {'worktree': dict(self.acme_dir_row)})
+                sel_ok, _ = wt.default_parent(
+                    'acme', standing_lead=True,
+                    native=lambda *a, **_k: (_ for _ in ()).throw(names.MetadataError('absent', 'selector_not_found')))
+                self.assertEqual(sel_ok, 'id:' + str(self.global_dir))
 
     def test_roles_mail_routes_rights_and_orca_guide_sentence(self):
         import ce_coordinator_launch as launch

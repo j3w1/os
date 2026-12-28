@@ -902,10 +902,15 @@ def default_parent(project, *, standing_lead=False, native=None) -> tuple:
                     and (native is not None or getattr(metadata.validate_parent, '__module__', '') == 'ce_orca_names')):
                 try:
                     shown = metadata._call_local(native or metadata.orca, ('worktree', 'show', '--worktree', 'path:' + str(proj_dir)))
-                    wt = shown.get('worktree') if isinstance(shown, dict) else None
-                    trees = [wt] if isinstance(wt, dict) else []
-                except Exception:  # noqa: BLE001 - absence in Orca means no stale row
+                except metadata.MetadataError as exc:
+                    if exc.code != 'selector_not_found':
+                        raise
                     trees = []
+                else:
+                    wt = shown.get('worktree') if isinstance(shown, dict) else None
+                    if not isinstance(wt, dict):
+                        raise ValueError('Orca did not return a valid worktree row.')
+                    trees = [wt]
             where = lead_parent(project, trees=trees).removeprefix('path:')
         else:
             where = project_lead(project)

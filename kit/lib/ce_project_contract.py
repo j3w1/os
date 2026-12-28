@@ -440,7 +440,6 @@ def sidebar_placement(trees, repos, *, home=None, worker_parents=None, worker_co
 
     by_path = {}
     by_id = {}
-    reported_director_problems = set()
     for row in local:
         if isinstance(row.get('path'), str):
             by_path.setdefault(pathlib.Path(row['path']), []).append(row)

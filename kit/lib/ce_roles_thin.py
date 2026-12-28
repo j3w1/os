@@ -318,7 +318,11 @@ def resolve_lead_parent(project: str | None = None, *, home=None, trees=None, re
             git_dir = candidate / git_dir
         git_dir_real = git_dir.resolve(strict=True)
         expected_parent = ((pathlib.Path(home) if home is not None else c.HOME) / 'dev' / project / '.git' / 'worktrees').resolve(strict=True)
-        back_ref = pathlib.Path((git_dir_real / 'gitdir').read_text(encoding='utf-8', errors='replace').strip()).resolve(strict=True)
+        raw_back = (git_dir_real / 'gitdir').read_text(encoding='utf-8', errors='replace').strip()
+        back_path = pathlib.Path(raw_back)
+        if not back_path.is_absolute():
+            back_path = git_dir_real / back_path
+        back_ref = back_path.resolve(strict=True)
         if git_dir_real.parent != expected_parent or back_ref != (candidate / '.git').resolve(strict=True):
             raise ValueError
     except (OSError, ValueError):
@@ -330,6 +334,14 @@ def resolve_lead_parent(project: str | None = None, *, home=None, trees=None, re
         if len(orca_rows) != 1 or len(valid) != 1:
             return {'path': None, 'scope': 'project', 'problem': f'{project} Director is missing or ambiguous in Orca.'}
     return {'path': cand_str, 'scope': 'project', 'problem': None}
+
+
+def _is_selector_not_found(reply) -> bool:
+    if not isinstance(reply, dict) or reply.get('ok') is not False:
+        return False
+    err = reply.get('error')
+    code = err.get('code') if isinstance(err, dict) else reply.get('code')
+    return code == 'selector_not_found'
 
 
 def lead_parent(project: str | None = None, *, home=None, trees=None, repos=None) -> str:
@@ -1572,7 +1584,12 @@ class Native:
         if trees is None and allow_director_move and proj_dir and not os.path.lexists(proj_dir):
             probe = self.orca('worktree', 'show', '--worktree', 'path:' + proj_dir)
             wt = (probe.get('result') or {}).get('worktree') if isinstance(probe, dict) and probe.get('ok') is True else None
-            trees = [wt] if isinstance(wt, dict) else []
+            if isinstance(wt, dict):
+                trees = [wt]
+            elif _is_selector_not_found(probe):
+                trees = []
+            else:
+                raise ValueError(f'Orca did not prove whether {project} Director exists.')
         target_path = lead_parent(project, trees=trees).removeprefix('path:')
         replaceable = ()
         if allow_director_move and proj_dir:
@@ -1631,7 +1648,7 @@ class Native:
                                 and cur_lineage[2:] == (old_wt.get('id'), old_wt.get('instanceId'))):
                             allowed = True
                             break
-                    elif (isinstance(old_reply, dict) and old_reply.get('ok') is False
+                    elif (_is_selector_not_found(old_reply)
                             and old_path != global_dir and not os.path.lexists(old_path)
                             and isinstance(cur_lineage[2], str) and cur_lineage[2].endswith('::' + old_path)
                             and isinstance(cur_lineage[3], str) and cur_lineage[3]):
