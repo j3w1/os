@@ -14,6 +14,7 @@ import om_monitor
 import test_monitor
 
 NOW = 1000
+ON = {'mode': 'normal', 'installs': {'state': 'on'}}
 EMPTY = dict(release=None, error=None, failures=0, failing_since=None, next_look=0, skip=0)
 DEEP = '[' * 50000 + ']' * 50000
 HUGE = '9' * 4300
@@ -32,12 +33,11 @@ def failed(**fields):
     return note(**dict(dict(error='x', failures=3, failing_since=5, next_look=NOW), **fields))
 
 
-def nested(depth=5000):
-    """A value json.loads may still accept, but that text or a comparison cannot always follow."""
-    value = 0
-    for _ in range(depth):
-        value = [value]
-    return value
+class Nested(list):
+    """A value that json.loads still accepts but that cannot be turned into text. The real depth depends on the machine."""
+
+    def __repr__(self):
+        raise AssertionError('the search read a value it must not touch')
 
 
 class TagLookupTests(unittest.TestCase):
@@ -110,7 +110,7 @@ class ReleaseSearchTests(unittest.TestCase):
         self.path.unlink(missing_ok=True)
         if seen is not None:
             self.path.write_bytes(seen if isinstance(seen, bytes) else om_monitor.st.canonical(seen))
-        om_monitor.look_for_release({'installs': {'state': 'on'}}, self.path, now)
+        om_monitor.look_for_release(ON, self.path, now)
         seen = json.loads(self.path.read_bytes())
         self.assertEqual(om_kit.read_release_note(self.path, now), seen)       # what one look writes the next one accepts
         return seen
@@ -129,6 +129,8 @@ class ReleaseSearchTests(unittest.TestCase):
         self.assertEqual((self.look(seen, 1300)['release'], self.asked), (release(12), ['tags', 12]))
         self.missing.add(12)
         self.assertEqual((self.look(seen, 1300)['release'], self.asked), (release(11), ['tags', 12, 11]))
+        self.numbers = [10, 12]
+        self.assertEqual((self.look(seen, 1300)['release'], self.asked), (None, ['tags', 12]))
 
     def test_a_tag_before_its_release_keeps_the_finished_one_on_offer(self):
         self.missing.add(12)
@@ -161,7 +163,7 @@ class ReleaseSearchTests(unittest.TestCase):
     def test_no_field_of_a_github_release_can_hide_the_finished_one_below(self):
         """Every field the search reads, each with every kind of wrong value; and fields it does not read."""
         self.numbers = [13, 12, 11, 10]
-        deep, right = nested(), self.answer(13)
+        deep, right = Nested([0]), self.answer(13)
         kinds = dict(missing=None, number=7, minus=-1, odd=float('nan'), truth=True, text='x', long='x' * 10 ** 6, deep=deep,
                      list=[], object={}, other_tag='v0.6.12', upper='SHA256:' + 'A' * 64, line='sha256:' + 'a' * 64 + '\n')
         asset = right['assets'][0]
@@ -177,13 +179,17 @@ class ReleaseSearchTests(unittest.TestCase):
         rows += [('answer', kind, value) for kind, value in kinds.items()]
         replies = [(field, kind, json.dumps(value).encode()) for field, kind, value in rows if kind != 'deep']
         replies += [(field, kind, value) for field, kind, value in rows if kind == 'deep']      # handed over as parsed
-        replies += [('answer', 'bytes', reply) for reply in (b'', b'{', b'\xff', DEEP.encode(), HUGE.encode() + b'9')]
+        replies += [('answer', 'bytes', reply) for reply in (b'', b'{', b'\xff', DEEP.encode(),
+                                                            HUGE.encode() + b'9', b'too deep')]
         loads = json.loads
         for field, kind, reply in replies:
-            parsed = reply if kind == 'deep' else None
+            def parse(data, *args, **more):
+                if data == b'too deep':
+                    raise RecursionError
+                return reply if data == b'deep' else loads(data, *args, **more)
             self.replies[13] = b'deep' if kind == 'deep' else reply or b' '
-            with self.subTest(field=field, kind=kind), patch.object(
-                    json, 'loads', lambda data, *a, **k: parsed if data == b'deep' else loads(data, *a, **k)):
+            with self.subTest(field=field, kind=kind, text=reply[:9] if kind == 'bytes' else None),\
+                    patch.object(json, 'loads', parse):
                 seen = self.look(note(release=release(11)))
                 self.assertEqual((seen['release'], self.asked), (release(12), ['tags', 13, 12]))
                 self.assertIn('v0.6.13', seen['error'])
@@ -268,7 +274,7 @@ class ReleaseSearchTests(unittest.TestCase):
     def test_a_note_that_cannot_be_read_as_a_file_is_replaced_or_left_and_never_raises(self):
         self.path.mkdir()
         self.assertIn('damaged', om_kit.read_release_note(self.path, NOW)['error'])
-        om_monitor.look_for_release({'installs': {'state': 'on'}}, self.path, NOW)
+        om_monitor.look_for_release(ON, self.path, NOW)
         om_monitor.look_for_release({}, self.path, NOW)
         self.path.rmdir()
         self.assertEqual(om_kit.read_release_note(self.path, NOW), EMPTY)
@@ -310,7 +316,7 @@ class WatchTests(test_monitor.MonitorCase):
                           {'state': 'on', 'since': float('nan')}, {'state': 'on', 'since': float('inf')}):
                 with self.subTest(value=value):
                     self.path.write_text('{}')
-                    om_monitor.look_for_release({'installs': value}, self.path, 5)
+                    om_monitor.look_for_release(dict(ON, installs=value), self.path, 5)
                     self.assertFalse(self.path.exists())
             self.path.write_text('{}')
             self.switch = {'state': 'off'}

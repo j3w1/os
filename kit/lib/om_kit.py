@@ -320,7 +320,7 @@ RELEASE_TAGS = 'refs/tags/v0.6.*'
 RELEASE_TAG_RE = re.compile(r'v(0\.6\.(?:0|[1-9][0-9]{0,3}))\Z')
 ASSET_DIGEST_RE = re.compile(r'sha256:([0-9a-f]{64})\Z')
 #: A tag line of `git ls-remote`. Names that Git itself forbids do not match.
-TAG_ROW = re.compile(r'([0-9a-f]{40})\trefs/tags/'
+TAG_ROW = re.compile(r'([0-9a-f]{40})\trefs/tags/(?!.*(?:\.\.|@\{|//|/\.|\.lock(?:/|\Z)|[./]\Z))'
                      r'([^\x00-\x20\x7f~^:?*\\\[]+)(?:\^\{\})?\Z')
 
 
@@ -720,7 +720,7 @@ def _select_github_release(tag=None, commit=None):
             or assets[0].get('name') != name or assets[0].get('state') != 'uploaded'):
         raise ValueError('Expected exactly one uploaded archive named ' + name)
     digest = assets[0].get('digest')
-    if not ASSET_DIGEST_RE.fullmatch(str(digest)):
+    if not isinstance(digest, str) or not ASSET_DIGEST_RE.fullmatch(digest):
         raise ValueError('Missing or invalid release SHA-256 for ' + name)
     return _release(tag, commit or release_ref('tags/' + tag), digest.removeprefix('sha256:'))
 
@@ -752,18 +752,18 @@ def read_release_note(path, now) -> dict:
     """The note of the last look. A damaged one is an empty note with an error, whatever is in it."""
     try:
         with open(path, 'rb') as file:
-            data = file.read()
-        note = json.loads(data)
+            data = file.read(8193)
+        note = json.loads(data) if len(data) <= 8192 else {}
         release, error, failures, since, due, skip = (note[key] for key in NOTE)
-        if (type(failures) is type(skip) is int and 0 <= failures <= 1000 and 0 <= skip < 10000
+        if (len(note) == len(NOTE) and type(failures) is type(skip) is int and 0 <= failures <= 1000 and 0 <= skip < 10000
                 and all(type(value) in (int, float) and 0 <= value <= most
                         for value, most in ((due, now + LOOK_WAIT_S), (since if failures else 0, now)))
-                and (len(error) <= 300 if failures else error is since is None)
+                and (len(error) <= 300 and error.isprintable() if failures else error is since is None)
                 and (release is None or release == _release(*(release[key] for key in ('tag', 'commit', 'archive_sha256'))))):
             return note
     except FileNotFoundError:
         return dict(NOTE)
-    except (OSError, ValueError):
+    except Exception:       # nothing in the file may stop the round
         pass
     return dict(NOTE, error='The note of the last look was damaged')
 
@@ -786,15 +786,16 @@ def find_release(note, now) -> dict:
             raise ValueError('Cannot identify the installed release')
         tags = release_tags()
         if kept and tags.get(kept['tag']) != kept['commit']:
-            error = error or kept['tag'] + ' was withdrawn or moved'
+            kept, error = None, error or kept['tag'] + ' was withdrawn or moved'
         above = [tag for tag in tags if os_version_key(tag) > have]
         # The newest tag is read in every look. Behind it the look goes on where the last one stopped.
         for tag in above[:1] + above[1 + skip:][:LOOK_TAGS - 1]:
             try:
                 kept, skip = _select_github_release(tag, tags[tag]), 0
                 break
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 error = error or f'{tag}: {exc}'[:300]
+                kept = None if kept and kept['tag'] == tag else kept
         else:
             skip = skip + LOOK_TAGS - 1 if skip + LOOK_TAGS < len(above) else 0
     except ValueError as exc:
