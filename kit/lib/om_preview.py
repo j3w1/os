@@ -189,7 +189,7 @@ def unit(d) -> str:
     # Public applications do not get coding-agent profiles or cloud credentials.
     text = ('[Unit]\nDescription=OS public ephemeral preview\nAfter=network-online.target\n'
             'RequiresMountsFor=/home\n')
-    text += (f'[Service]\nType=simple\nUser={OWNER}\nGroup={OWNER}\nSlice=om-workloads.slice\n'
+    text += (f'[Service]\nType=simple\nUser={OWNER}\nSlice=om-workloads.slice\n'
              'Restart=no\nKillMode=control-group\nTimeoutStopSec=30\nUMask=0077\n')
     text += 'ExecStart=' + str(INSTALLED / 'bin/om-preview-exec') + ' ' + d['id'] + '\n'
     text += '\n'.join(props) + '\n'
