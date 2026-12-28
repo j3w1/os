@@ -445,7 +445,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `host orca`: `sudo omctl host orca status`, `sudo omctl host orca restart apply`, `sudo omctl host orca update`, `sudo omctl host orca update apply`
 - `host hermes`: `omctl host hermes status`, `omctl host hermes chat`, `omctl host hermes chat --project example.com --task fix-footer`, `sudo omctl host hermes restart apply`, `sudo omctl host hermes preserve apply`, `sudo omctl host hermes restore --import /home/j3w1/hermes-export --target scratch apply`
 - `host browser`: `omctl host browser status`, `omctl host browser doctor --json`, `sudo omctl host browser setup apply`, `sudo omctl host browser restart apply`, `sudo omctl host browser restart --controller apply`, `omctl host browser viewer status`, `sudo omctl host browser viewer enable apply`, `sudo omctl host browser viewer renew apply`, `sudo omctl host browser backup apply`, `sudo omctl host browser restore --import-prepare`, `sudo omctl host browser restore --import /root/browser-import.age --target scratch apply`
-- `host admin`: `omctl host admin status`, `omctl host admin capabilities`, `sudo omctl host admin ops --all`, `sudo omctl host admin show op-4f2a91c8bd10`, `sudo omctl host admin setup`, `sudo omctl host admin setup apply`, `sudo omctl host admin stop apply`, `sudo omctl host admin resume apply`, `sudo omctl host admin resolve op-4f2a91c8bd10 failed apply`
+- `host admin`: `omctl host admin status`, `omctl host admin capabilities`, `sudo omctl host admin ops --all`, `sudo omctl host admin show op-4f2a91c8bd10`, `sudo omctl host admin setup`, `sudo omctl host admin setup apply`, `sudo omctl host admin stop apply`, `sudo omctl host admin resume apply`, `sudo omctl host admin installs off apply`, `sudo omctl host admin resolve op-4f2a91c8bd10 failed apply`
 - `host limits`: `omctl host limits status`, `sudo omctl host limits configure apply`
 - `host db`: `sudo omctl host db postgresql status`, `sudo omctl host db postgresql setup apply`
 - `host rebuild`: `omctl host rebuild status`, `sudo omctl host rebuild status --json`
@@ -2669,8 +2669,8 @@ Stop it at once with sudo omctl host admin stop apply, or /os_stop in Telegram.
 
 | Argument | Meaning |
 |---|---|
-| `ACTION` | status \| capabilities \| ops \| show \| setup \| stop \| resume \| resolve \| reconcile \| probe \| monitor Choices: status, capabilities, ops, show, setup, stop, resume, resolve, reconcile, probe, monitor. |
-| `TARGET` | The operation id (op-…) for show and resolve. Optional. |
+| `ACTION` | status \| capabilities \| ops \| show \| setup \| stop \| resume \| installs \| resolve \| reconcile \| probe \| monitor Choices: status, capabilities, ops, show, setup, stop, resume, installs, resolve, reconcile, probe, monitor. |
+| `TARGET` | The operation id (op-…) for show and resolve, or on \| off for installs. Optional. |
 | `OUTCOME` | For resolve, the outcome established by native inspection. Optional. Choices: succeeded, failed. |
 
 **ACTION=status** — Setup, mode, epoch, operation counts and unknown outcomes. Read only. Supports JSON. Options: `--json`. Without sudo, the public redacted view; with sudo, also the operations whose outcome is unknown.
@@ -2686,6 +2686,8 @@ Stop it at once with sudo omctl host admin stop apply, or /os_stop in Telegram.
 **ACTION=stop** — Stop all administration: nothing new starts, running work stops at a safe point. Plan, then apply. Needs sudo, from any root shell (the VM console too). Nothing new starts; running work stops at its next safe point, and a package or database transaction finishes first.
 
 **ACTION=resume** — Resume administration after a stop. Plan, then apply. Needs sudo and your SSH terminal; see docs/agents/ROLES.md.
+
+**ACTION=installs** — Switch automatic OS installs on or off (off by default). Plan, then apply. Switching on needs sudo, your SSH terminal and normal mode; switching off works from any root shell, even while stopped. Stays off by default.
 
 **ACTION=resolve** — Settle an unknown outcome as succeeded or failed, from what you checked natively. Plan, then apply. Needs sudo and your SSH terminal. Only an operation in state unknown; it frees its locks and runs nothing.
 
@@ -2712,6 +2714,7 @@ sudo omctl host admin setup
 sudo omctl host admin setup apply
 sudo omctl host admin stop apply
 sudo omctl host admin resume apply
+sudo omctl host admin installs off apply
 sudo omctl host admin resolve op-4f2a91c8bd10 failed apply
 ```
 

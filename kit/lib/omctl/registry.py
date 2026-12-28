@@ -405,11 +405,11 @@ REGISTRY = (
                         'replaces, wipes or re-seeds a profile; backup stops the browser for the copy and starts it\n'
                         'again; restore --target live apply replaces the profile only after RESTORE-BROWSER.'),
     CommandSpec(('host', 'admin'), 'OS operations: status, setup, controls and native receipts.',
-                args=(P('ACTION', 'status | capabilities | ops | show | setup | stop | resume | resolve | reconcile | '
+                args=(P('ACTION', 'status | capabilities | ops | show | setup | stop | resume | installs | resolve | reconcile | '
                         'probe | monitor',
-                        choices=('status', 'capabilities', 'ops', 'show', 'setup', 'stop', 'resume', 'resolve',
+                        choices=('status', 'capabilities', 'ops', 'show', 'setup', 'stop', 'resume', 'installs', 'resolve',
                                  'reconcile', 'probe', 'monitor')),
-                      P('TARGET', 'The operation id (op-…) for show and resolve.', required=False),
+                      P('TARGET', 'The operation id (op-…) for show and resolve, or on | off for installs.', required=False),
                       P('OUTCOME', 'For resolve, the outcome established by native inspection.', required=False,
                         choices=('succeeded', 'failed'))),
                 delegate=_m('om_admin_cli'), json=True, root=None, apply=True,
@@ -1097,6 +1097,7 @@ ACTION_HELP = {
                   'up, once.'),
         'stop': (True, False, (), 'Stop all administration: nothing new starts, running work stops at a safe point.'),
         'resume': (True, False, (), 'Resume administration after a stop.'),
+        'installs': (True, False, (), 'Switch automatic OS installs on or off (off by default).'),
         'resolve': (True, False, (), 'Settle an unknown outcome as succeeded or failed, from what you checked natively.'),
         'reconcile': (True, False, (), 'Settle operations whose executor ended without a result.'),
         'probe': (False, True, ('--json', '--evidence <dir>'),
@@ -1639,6 +1640,7 @@ EXAMPLES = {
                         'sudo omctl host admin setup apply',
                         'sudo omctl host admin stop apply',
                         'sudo omctl host admin resume apply',
+                        'sudo omctl host admin installs off apply',
                         'sudo omctl host admin resolve op-4f2a91c8bd10 failed apply'),
     ('host', 'limits'): ('omctl host limits status',
                               'sudo omctl host limits configure apply'),
@@ -1813,6 +1815,8 @@ ACTION_NOTES = {
         'stop': 'Needs sudo, from any root shell (the VM console too). Nothing new starts; running work stops at its '
                 'next safe point, and a package or database transaction finishes first.',
         'resume': 'Needs sudo and your SSH terminal; see docs/agents/ROLES.md.',
+        'installs': 'Switching on needs sudo, your SSH terminal and normal mode; switching off works from any root shell, '
+                    'even while stopped. Stays off by default.',
         'resolve': 'Needs sudo and your SSH terminal. Only an operation in state unknown; it frees its locks and runs '
                    'nothing.',
         'reconcile': 'Needs sudo. Marks a gone executor unknown, never success; starts and retries nothing.',
