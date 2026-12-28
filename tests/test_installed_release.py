@@ -6,12 +6,16 @@ temporary Git repositories. Never touches live worktrees, Pod, Orca or GitHub.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import support  # noqa: F401 - puts kit/lib on the path
 
+import om_core as c
 import om_installed_release as release
 
 class InstalledReleaseTests(unittest.TestCase):
@@ -30,6 +34,26 @@ class InstalledReleaseTests(unittest.TestCase):
         self.assertEqual(release.release_issue_references(
             'j3w1/os', '5.0.2', '## 5.0.2\n- One (#12)\n\n## 5.0.1\n- Old (#11)\n',
             'Release 5.0.2: more (#13), j3w1/pod#14'), {12, 13})
+
+    def test_sweep_env_default_repo_slug_uses_github_user_not_linux_owner_or_upstream(self):
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            env = release.SweepEnv()
+            self.assertEqual(env.repo_slug, 'alex-dev/os')
+            self.assertNotIn(env.repo_slug, ('alex/os', 'j3w1/os'))
+            self.assertEqual(release.release_issue_references(
+                env.repo_slug, '5.0.2', '## 5.0.2\n- One (#12)\n',
+                'Release 5.0.2: j3w1/os#99, alex-dev/os#15'), {12, 15})
+
+    def test_sweep_env_default_repo_slug_parity_when_names_match(self):
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(release.SweepEnv().repo_slug, 'j3w1/os')
+
+    def test_expected_owner_uid_keeps_linux_owner(self):
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(os, 'geteuid', return_value=0), \
+                patch.object(release.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=1234)) as pwnam:
+            self.assertEqual(release._expected_owner_uid(), 1234)
+        pwnam.assert_called_once_with('alex')
 
 
 if __name__ == '__main__':

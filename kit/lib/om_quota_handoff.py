@@ -2323,7 +2323,7 @@ def handoff_objective_key(objective_id: str, *, repository: str | None = None, w
         if 'worktrees' in parts:
             idx = parts.index('worktrees')
             if idx + 1 < len(parts) and parts[idx + 1]:
-                repo = _canonical_repo_key(f'{c.OWNER}/{parts[idx + 1]}')
+                repo = _canonical_repo_key(c.owner_repo(parts[idx + 1]))
     return f'{repo}::{obj}' if repo else obj
 
 

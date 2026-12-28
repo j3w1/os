@@ -3740,5 +3740,24 @@ class TimerHygieneTests(unittest.TestCase):
             self.assertNotIn('OnUnitActiveSec=1min', text, name)
 
 
+class HandoffObjectiveKeyGithubUserTests(unittest.TestCase):
+    def test_handoff_objective_key_derives_repo_from_github_user_not_linux_owner(self):
+        import om_core as core
+        with patch.object(core, 'OWNER', 'alex'), patch.object(core, 'GITHUB_USER', 'alex-dev'):
+            os_key = qh.handoff_objective_key('issue-42', worktree='/home/alex/worktrees/os/issue-42')
+            app_key = qh.handoff_objective_key('issue-42', worktree='/home/alex/worktrees/app/issue-42')
+            self.assertEqual(os_key, 'alex-dev--os::issue-42')
+            self.assertEqual(app_key, 'alex-dev--app::issue-42')
+            self.assertNotEqual(os_key, 'j3w1--os::issue-42')
+
+    def test_handoff_objective_key_parity_when_linux_and_github_names_match(self):
+        import om_core as core
+        with patch.object(core, 'OWNER', 'j3w1'), patch.object(core, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(
+                qh.handoff_objective_key('issue-42', worktree='/home/j3w1/worktrees/os/issue-42'),
+                'j3w1--os::issue-42',
+            )
+
+
 if __name__ == '__main__':
     unittest.main()
