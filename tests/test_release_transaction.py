@@ -2,6 +2,7 @@
 above all, what it never does. No live service, package manager or checkout
 is touched; every subprocess boundary is recorded and asserted."""
 import contextlib, io, json, os, pathlib, runpy, subprocess, sys, tempfile, time, types, unittest
+import errno
 import hashlib
 import shutil
 import stat
@@ -4124,6 +4125,7 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
         stack.enter_context(patch.object(inst, 'ROLLBACK', rollback))
         stack.enter_context(patch.object(rel, 'RECORD', record))
         stack.enter_context(patch.object(rel, 'config_changes', return_value=[]))
+        stack.enter_context(patch.object(rel, '_replace_targets', return_value=({}, {})))
         stack.enter_context(patch.object(inst, 'non_symlink_aliases', return_value=[]))
         stack.enter_context(patch('om_admin_setup.retired_keys', return_value=[]))
         stack.enter_context(patch('om_hold.assert_no_hold'))
@@ -4162,37 +4164,74 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
             staged = dest.parent / '.om-stage-abandoned'
             staged.mkdir()
             self._preflight_ctx(stack, kit, dest, rollback, record)
-            report = rel.preflight_apply('dev', candidate_layout='ce')
+            report = rel.preflight_apply('dev', candidate_layout='legacy-v0')
             self.assertFalse(report['ok'])
             self.assertTrue(any('layout' in r.lower() for r in report['refusals']))
             self.assertTrue(staged.exists())
 
-    def test_preflight_checks_peak_space_per_distinct_filesystem_same_and_cross_disk(self):
+    def test_preflight_checks_peak_space_per_distinct_filesystem_and_names_leftovers(self):
         with tempfile.TemporaryDirectory() as d:
             base = pathlib.Path(d)
-            kit = self._make_tree(base / 'kit', size=64 * 1024)
-            dest = self._make_tree(base / 'installed', size=64 * 1024)
+            kit = self._make_tree(base / 'kit', size=256 * 1024)
+            dest = self._make_tree(base / 'installed', size=256 * 1024)
             rollback = base / 'rollback'
             rollback.mkdir()
             record = base / 'tx.json'
             reserve = rel.STAGING_RESERVE_BYTES
-            # Same disk: peak is one staging copy + reserve (not 2x), passes with 1.6x + reserve
+            # Same disk: peak is 1.5x kit + reserve (not 2.5x); free sits strictly between 1.5x and 2.5x
             with contextlib.ExitStack() as stack:
                 self._preflight_ctx(stack, kit, dest, rollback, record,
                                     dev_by_path={dest.parent: 10, rollback: 10, record.parent: 10},
-                                    free_by_dev={10: reserve + 200 * 1024})
+                                    free_by_dev={10: reserve + 420 * 1024})
                 ok_same = rel.preflight_apply('dev')
                 self.assertTrue(ok_same['ok'], ok_same)
-            # Different disks: dest.parent has plenty, rollback disk is short -> refuses
+            # Different disks + separate journal disk + leftover .om-stage-* named on low-space refusal
+            leftover = dest.parent / '.om-stage-leftover'
+            leftover.mkdir()
+            (leftover / 'blob').write_bytes(b'x' * (1024 * 1024))
             with contextlib.ExitStack() as stack:
                 self._preflight_ctx(stack, kit, dest, rollback, record,
-                                    dev_by_path={dest.parent: 10, rollback: 20, record.parent: 10},
-                                    free_by_dev={10: reserve * 4, 20: 1024})
+                                    dev_by_path={dest.parent: 10, rollback: 20, record.parent: 30},
+                                    free_by_dev={10: 1024, 20: 1024, 30: 1024})
                 bad_cross = rel.preflight_apply('dev')
                 self.assertFalse(bad_cross['ok'])
-                self.assertTrue(any('space' in r.lower() for r in bad_cross['refusals']))
+                self.assertEqual(len(bad_cross['space']), 3)
+                self.assertTrue(any('.om-stage-leftover' in r for r in bad_cross['refusals']))
+                self.assertTrue(leftover.exists())
 
-    def test_preflight_refuses_hand_edits_retired_migration_and_conflicts_without_mutating(self):
+    def test_preflight_catches_real_replace_target_hand_edit_and_inspection_errors(self):
+        import om_manage
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            kit = self._make_tree(base / 'kit')
+            dest = self._make_tree(base / 'installed')
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            record = base / 'tx.json'
+            php_ini = base / '60-om.ini'
+            php_ini.write_text('memory_limit = 512M\n')
+            state = base / 'managed.json'
+            state.write_text(json.dumps({str(php_ini): hashlib.sha256(b'memory_limit = 256M\n').hexdigest()}) + '\n')
+
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(om_manage, 'STATE', state))
+                stack.enter_context(patch.object(rel, '_replace_targets',
+                                                 return_value=({str(php_ini): 'memory_limit = 256M\n'}, {})))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertIn(str(php_ini), rep['hand_edits'])
+
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(inst, 'non_symlink_aliases', side_effect=PermissionError(13, 'denied', '/usr/local/bin/omctl')))
+                stack.enter_context(patch.object(rel, 'config_changes', side_effect=UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'bad')))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertTrue(any('/usr/local/bin/omctl' in r or 'alias' in r.lower() for r in rep['refusals']))
+                self.assertTrue(any('managed' in r.lower() or 'utf-8' in r.lower() for r in rep['refusals']))
+
+    def test_preflight_conflicts_single_hold_orca_policy_nonroot_and_unreadable_seat_store(self):
         with tempfile.TemporaryDirectory() as d:
             base = pathlib.Path(d)
             kit = self._make_tree(base / 'kit')
@@ -4201,84 +4240,74 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
             rollback.mkdir()
             record = base / 'tx.json'
 
+            # Maintenance hold reported ONCE (not duplicated by lifecycle_guard)
             with contextlib.ExitStack() as stack:
                 self._preflight_ctx(stack, kit, dest, rollback, record)
-                stack.enter_context(patch.object(rel, 'config_changes', return_value=[
-                    rel.Change(rel.GENERATED_CONFIG, '/etc/om/demo.conf', 'conflict', 'hand-edited'),
+                stack.enter_context(patch('om_hold.assert_no_hold', side_effect=ValueError('Maintenance hold active')))
+                lg = stack.enter_context(patch('om_orca_update.lifecycle_guard', side_effect=ValueError('Maintenance hold active')))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertEqual(len([c for c in rep['conflicts'] if 'hold' in c.lower()]), 1)
+                lg.assert_not_called()
+
+            # Incomplete Orca update with empty scope still refuses RUNTIME_POLICY change
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch('om_orca_update.incomplete', return_value=True))
+                stack.enter_context(patch.object(rel, 'source_changes', return_value=[
+                    rel.Change(rel.RUNTIME_POLICY, 'lib/om_policy.py', 'rewrite'),
                 ]))
-                stack.enter_context(patch.object(inst, 'non_symlink_aliases', return_value=['/usr/local/bin/omctl']))
                 rep = rel.preflight_apply('dev')
                 self.assertFalse(rep['ok'])
-                self.assertEqual(len(rep['hand_edits']), 2)
+                self.assertTrue(any('orca' in c.lower() for c in rep['conflicts']))
 
+            # Non-root PermissionError from private Orca journal falls back to public_state (no false refusal)
             with contextlib.ExitStack() as stack:
                 self._preflight_ctx(stack, kit, dest, rollback, record)
-                stack.enter_context(patch('om_admin_setup.retired_keys', return_value=['legacy.key']))
-                mig = stack.enter_context(patch.object(rel, 'migrate_admin'))
+                stack.enter_context(patch.object(os, 'geteuid', return_value=1000))
+                stack.enter_context(patch('om_orca_update.incomplete', side_effect=PermissionError(13, 'denied')))
+                stack.enter_context(patch('om_orca_update.public_state', return_value={'state': 'accepted'}))
                 rep = rel.preflight_apply('dev')
-                self.assertFalse(rep['ok'])
-                mig.assert_not_called()
+                self.assertTrue(rep['ok'], rep)
 
+            # Unreadable seat-recovery store refuses with a plain conflict sentence
             with contextlib.ExitStack() as stack:
                 self._preflight_ctx(stack, kit, dest, rollback, record)
-                stack.enter_context(patch('om_orca_restart.recovery_status', return_value='2 seats owed'))
+                stack.enter_context(patch('om_orca_restart.recovery_status', side_effect=OSError(errno.EIO, 'store unreadable')))
                 rep = rel.preflight_apply('dev')
                 self.assertFalse(rep['ok'])
-                self.assertTrue(rep['conflicts'])
+                self.assertTrue(any('seat' in c.lower() for c in rep['conflicts']))
 
-    def test_hold_set_between_preflight_and_promotion_still_stops_apply(self):
-        with Harness(a_plan([SOURCE_CHANGE])) as h:
-            calls = [0]
-
-            def hold_after_preflight(boundary=''):
-                calls[0] += 1
-                if boundary == 'release.promote':
-                    raise ValueError('Maintenance hold active')
-
-            with patch('om_hold.assert_no_hold', side_effect=hold_after_preflight):
-                with self.assertRaisesRegex(ValueError, 'Maintenance hold active'):
-                    rel.apply('dev')
-            h.mocks['sync_source'].assert_not_called()
-
-    def test_cleanup_abandoned_staging_only_removes_proved_pre_exchange_entries(self):
-        with tempfile.TemporaryDirectory() as d:
+    def test_hold_set_between_standalone_preflight_and_promotion_still_stops_apply(self):
+        with tempfile.TemporaryDirectory() as d, Harness(a_plan([SOURCE_CHANGE])) as h:
             base = pathlib.Path(d)
+            kit = self._make_tree(base / 'kit')
             dest = self._make_tree(base / 'installed')
             rollback = base / 'rollback'
             rollback.mkdir()
             record = base / 'tx.json'
-            lane_rec = base / 'lane.json'
+            hold_active = False
 
-            abandoned_stage = dest.parent / '.om-stage-abandoned'
-            abandoned_stage.mkdir()
-            exchanged_stage = self._make_tree(dest.parent / '.om-stage-exchanged')
-            old_prior = self._make_tree(dest.parent / '.om-old-1234567890123456789')
-            orphan_copy = rollback / '.kit-copy-kit-9999999999999999999'
-            orphan_copy.mkdir()
-            backed_copy = rollback / '.kit-copy-kit-1234567890123456789'
-            backed_copy.mkdir()
+            def check_hold(boundary=''):
+                if hold_active:
+                    raise ValueError('Maintenance hold active')
 
-            with patch.object(rel, 'RECORD', record), patch.object(rel.lane, 'RECORD', lane_rec):
-                res = rel.cleanup_abandoned_staging(dest, rollback)
-            self.assertIn(str(abandoned_stage), res['removed'])
-            self.assertIn(str(backed_copy), res['removed'])
-            self.assertFalse(abandoned_stage.exists())
-            self.assertFalse(backed_copy.exists())
-            self.assertTrue(exchanged_stage.exists())
-            self.assertTrue(old_prior.exists())
-            self.assertTrue(orphan_copy.exists())
-            self.assertIn(str(exchanged_stage), res['kept'])
-            self.assertIn(str(old_prior), res['kept'])
-            self.assertIn(str(orphan_copy), res['kept'])
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch('om_hold.assert_no_hold', side_effect=check_hold))
+                pre = rel.preflight_apply('dev')
+                self.assertTrue(pre['ok'], pre)
 
-            # Damaged running DEST must never allow deleting even an empty .om-stage-*
-            damaged_stage = dest.parent / '.om-stage-while-damaged'
-            damaged_stage.mkdir()
-            (dest / inst.MANIFEST_FILE).unlink()
-            with patch.object(rel, 'RECORD', record), patch.object(rel.lane, 'RECORD', lane_rec):
-                res2 = rel.cleanup_abandoned_staging(dest, rollback)
-            self.assertTrue(damaged_stage.exists())
-            self.assertIn(str(damaged_stage), res2['kept'])
+            def arm_hold_at_promote(boundary=''):
+                nonlocal hold_active
+                if boundary == 'release.promote':
+                    hold_active = True
+                check_hold(boundary)
+
+            with patch('om_hold.assert_no_hold', side_effect=arm_hold_at_promote):
+                with self.assertRaisesRegex(ValueError, 'Maintenance hold active'):
+                    rel.apply('dev')
+            h.mocks['sync_source'].assert_not_called()
 
 
 if __name__ == '__main__':

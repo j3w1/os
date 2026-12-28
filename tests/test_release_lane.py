@@ -455,6 +455,14 @@ class LaneTests(unittest.TestCase):
                 lane.identity(self.installed)
         verify.assert_called_once_with(self.installed)
 
+    def test_identity_rejects_group_writable_empty_non_cache_directory(self):
+        self.forward()
+        empty_dir = self.installed / 'empty_extra'
+        empty_dir.mkdir()
+        os.chmod(empty_dir, 0o775)
+        with self.assertRaisesRegex(lane.Unreadable, 'unsafe_kit'):
+            lane.identity(self.installed)
+
     def test_settled_replay_all_outcomes_never_reads_checks_or_swaps(self):
         record = self.forward()
         for status in lane.SETTLED:
