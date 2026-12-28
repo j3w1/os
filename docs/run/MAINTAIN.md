@@ -170,7 +170,7 @@ first. Keep every other update and configuration writer stopped until verificati
    policy. The service stops managed services and the downloads mount, verifies the
    post-quiesce backup (measuring its duration separately — including the full stopped
    Hermes state in `/var/lib/os-move/before.tar`, which requires free space on `/var`
-   and stays untouched until the way back is closed and `/var/lib/os-move` is removed
+   and stays untouched until the undo of the rename is closed and `/var/lib/os-move` is removed
    after a clean readback; five exact heavy subtrees
    that come back by renaming — rollback snapshots, tool installers, Orca update
    staging, the phone image store, and old browser rollback versions — are listed
@@ -196,10 +196,16 @@ first. Keep every other update and configuration writer stopped until verificati
    `omctl host hermes status`. If `/opt/om-hermes/current` is absent (for example
    after a transient network error), the move defers starting `om-hermes.service`
    and reports `Hermes: not started, rebuild owed` — never treat that as green.
-   Either return with `--back` (which restores `/opt/.os-before-hermes`,
+   Either run the Hermes-only rebuild below (allowed only when the move finished,
+   the undo of the rename is still open, and nothing else is running), then start
+   Hermes (`sudo omctl host hermes start apply`) and verify `omctl host hermes status`,
+   or return with `--back` (which restores `/opt/.os-before-hermes`,
    `/etc/hermes/config.yaml` and the matching saved Hermes state even if the new
-   Hermes already ran once) and make a new rehearsed attempt, or wait until the
-   way back is closed before running an ordinary update to rebuild Hermes.
+   Hermes already ran once) and make a new rehearsed attempt.
+
+```bash
+sudo python3 -IB -c "import json, pathlib, sys; sys.path.insert(0, '/usr/local/lib/om/lib'); import om_hermes_paths as hp, om_hermes_update as upd; print(upd.stage(hp.pin_of(json.loads(pathlib.Path('/usr/local/lib/om/templates/toolchain.json').read_text()))))"
+```
 
 ```bash
 sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
@@ -209,12 +215,16 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --prove-access
 After an interruption, keep the same verified tree, journal and backup. Repeat
 the first command to continue. If the original login is lost, the old or new
 policy fails, a record differs, or the installed identity or integrity check
-fails, keep services and seats offline. After the move service stops, use the
-independent console or original SSH session to return with
+fails, keep services and seats offline. Use the independent console or original
+SSH session to start the undo of the rename with
 `sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --back`.
-The return reads the original plan in reverse and does not require the new
-command to work. Keep the backup and log for diagnosis. Confirm the original
-release identity and integrity before resuming work.
+It stops `os-layout-move.service` first if still running, checks the reversal
+plan synchronously, runs the undo of the rename in its own `os-layout-back.service`
+from `/var/lib/os-move/tree` (even if `/usr/local/lib/om` is damaged or missing),
+and prints `journalctl -u os-layout-back -f`. A duplicate `--back` while the undo
+is running is refused in one sentence; after an interruption, repeat the exact same
+`--back` command to continue cleanly from `move.json`. Keep the backup and log for
+diagnosis. Confirm the original release identity and integrity before resuming work.
 
 After a completed move, compare the installed commit and tree with the release,
 run `sudo omctl host update integrity`, check the active units and mount, then
@@ -1492,8 +1502,9 @@ The lead decides routing per this standard.
   For OS, each slice can merge on its own and goes into the next eligible
   [evening release](#os-evening-release).
 - The ledger closes after its members, never before.
-- A member closes on install plus a live check wherever mocks can't show the behaviour. Its Pod job ends at the
-  release; the live check stays as a [box on the issue](../agents/ROLES.md#completion-and-evidence-led-cleanup).
+- A member closes on install plus a live check wherever mocks can't show the behaviour. Whether the Pod job stays open
+  for required live proof or ends with an independent follow-up on the issue follows the Waits rule in
+  [Completion and evidence-led cleanup](../agents/ROLES.md#completion-and-evidence-led-cleanup).
 - Routes are fixed at open.
 - Use smaller slices for the seat-lifecycle files (`om_coordinator_launch`, `om_roles_thin`, `om_orca_resume`, `om_monitor`).
 - Other lanes never pause: priority orders slots only.

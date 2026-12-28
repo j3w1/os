@@ -483,18 +483,12 @@ History is encrypted to an `age` recipient whose identity never exists on this m
 - **Restore never replays.** Old cron jobs and queued deliveries come back as data only
   (`cron/restored-inert/`). A set-up administrator moves its epoch before a live restore replaces
   anything, so no operation requested before the restore starts after it.
-- Readable memories and skills are scanned for credential-shaped text, but a scan cannot prove that
-  arbitrary prose holds no secret. Nothing personal or edited is exempt.
-- Unmodified Hermes and OS skill files are not copied at all: the capture, as `om-hermes`, names each
-  by sha256, and root proves each claim against the root-owned release tree before publishing. A
-  false claim refuses publication; it can never add content, because the entry carries none.
-- A file the published preservation proved stock, unchanged since, goes into an encrypted component
-  rather than the readable tree, and root checks each such claim against the published manifest.
-  As with every encrypted component its content is the capture's: a false claim can only move text
-  into encrypted storage, never into readable Git.
-- Root rebuilds the readable rows itself and scans the manifest text too, because file names and
-  link targets come from `om-hermes`. The manifest carries no file names from encrypted archives or
-  excluded folders.
+- A backup puts nothing readable on GitHub: four age-encrypted parts with fixed names, and a manifest, a commit
+  and messages that name no file, folder, database or link. Names of files that cannot be read go only into
+  `/var/lib/om/hermes/preserve-unreadable.txt`, readable by root alone.
+- Root takes the parts from the capture through one check (no links, one name, that account), refuses a file
+  that does not start as age output, and compares size and digest. It cannot look inside a part, because the
+  recovery key is not on the machine: the content is the capture's.
 - The state program runs as `python3 -I`, so nothing in the Hermes account's own Python paths runs
   inside a capture or a restore.
 
@@ -1245,6 +1239,7 @@ Use `--repo OWNER/REPO`, `--title` and `--body` or `--notes` as appropriate.
 `--body-file`, `--notes-file` and REST `gh api repos/OWNER/REPO/… --input -`
 keep the inspected bytes in memory until the CLI reads them. Public REST writes
 are limited to explicit issue, pull request, comment, review and release fields.
+`PATCH repos/OWNER/REPO` may change only `pull_request_creation_policy`, alone.
 Repository protection `PUT` writes (`interaction-limits`, `actions/permissions`,
 `actions/permissions/workflow`, `actions/permissions/fork-pr-contributor-approval`)
 and `POST`/`PUT` `rulesets` writes with `--input` are also permitted with fixed
