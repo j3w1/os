@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 
 const base = new URL('../../kit/browser/ui/static/', import.meta.url);
 const page = content => {
@@ -72,3 +73,39 @@ globalThis.window = { CEUI: { PLACES: [], useSink() {} } };
 await import(new URL('om-site.js', base));
 await window.CESite.timeReady;
 assert.equal(window.CESite.barArgs({ working: 1, at: now }).status, 'updated 12:02');
+
+// Classic om-site.js handles rejected common.js import cleanly both before and after DOMContentLoaded,
+// with zero unhandled rejections, skipping boot and preserving the visible configuration fault.
+for (const readyState of ['loading', 'complete']) {
+  const probe = `
+    import assert from 'node:assert/strict';
+    let onReady = null;
+    let bootQueries = 0;
+    globalThis.document = {
+      readyState: ${JSON.stringify(readyState)},
+      body: { textContent: '' },
+      getElementById: () => ({}),
+      querySelector: s => {
+        if (s === '[data-page-root]') { bootQueries += 1; return null; }
+        return null;
+      },
+      addEventListener(ev, fn) { if (ev === 'DOMContentLoaded') onReady = fn; },
+    };
+    globalThis.window = { CEUI: { PLACES: [], useSink() {} } };
+    await import(${JSON.stringify(new URL('om-site.js', base).href)});
+    await assert.rejects(window.CESite.timeReady, /time zone/i);
+    await new Promise(r => setTimeout(r, 20));
+    const beforeReadyQueries = bootQueries;
+    if (onReady) {
+      await onReady();
+      await new Promise(r => setTimeout(r, 20));
+    }
+    assert.match(document.body.textContent, /time zone/i);
+    if (${JSON.stringify(readyState)} === 'complete') {
+      assert.equal(bootQueries, 0);
+    } else {
+      assert.equal(bootQueries, beforeReadyQueries);
+    }
+  `;
+  execFileSync(process.execPath, ['--unhandled-rejections=throw', '--input-type=module', '-e', probe], { stdio: 'pipe' });
+}

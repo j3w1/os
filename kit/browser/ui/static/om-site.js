@@ -8,6 +8,7 @@
   const C = window.CEUI;
   let dates;
   const timeReady = import('./common.js').then(module => { dates = module; });
+  timeReady.catch(() => {});
   const csrf = (document.querySelector('meta[name="om-csrf"]') || {}).content || '';
 
   // ---- validators: the only way a value reaches a helper ----
@@ -1852,7 +1853,10 @@
     }
     return { ready, setActive: setRootActive };
   }
-  const bootPage = () => timeReady.then(() => boot(document.querySelector('[data-page-root]')));
+  const bootPage = () => timeReady.then(
+    () => boot(document.querySelector('[data-page-root]')),
+    () => {},
+  );
   if (document.readyState === 'interactive' || document.readyState === 'complete') {
     bootPage();
   } else {

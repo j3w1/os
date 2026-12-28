@@ -179,7 +179,7 @@ b4ca744d288cbb3aa546c9753353ee83f7beed231403e523973db926c63d15ac  kit/browser/ui
 c0165e5b64e9dcf11ec178ad9abe1045ae7c19faf6439103e5816df635b256f6  kit/browser/ui/static/om-previews.js
 bf81dcc229ede1c4f09c8c25c60938aa30ea41d09d2120045f08938b99183a23  kit/browser/ui/static/om-releases.css
 2276bb09132d5c816167ca672f51ac3838718fb03a8f99018a73103240148c64  kit/browser/ui/static/om-secondary.css
-2d77386f4e9a4019d35a5ca5df9c7ce913ec7555dae140cce186d56e6b462ef4  kit/browser/ui/static/om-site.js
+b0f5a3e5afc33a14bec0c35623d8aab3f08d8e3ba0a96ccde6a1a22cc3fbda99  kit/browser/ui/static/om-site.js
 568121c448214fe7d98b0c5dc5f5ed8de27050b01880f623c3f94cc81dd5fb5b  kit/browser/ui/static/om-steps.css
 8112dc8b97dd6360ad0bf7e73175b779fd2be9c93a75726be407c9459ab2432a  kit/browser/ui/static/om-system.js
 5a7126b9110eb2a2cbd68231053473cafaeb6f40efb6c545e7e0ec0aa81167d1  kit/browser/ui/static/om-ui.css
@@ -893,7 +893,7 @@ f374f6f83500f511c5393429e91c1779d19ff2e1af2bab7130b1b8a547dad21e  tests/ui/escap
 d1fa6c13703da16b7465651fe4cfb0c8721e0dc6a40505b5933019284ee4dcd2  tests/ui/layout-check.mjs
 4403e3c447fb60656472be17841e1be353b1e3a0c353fedc23a72f3880c362ed  tests/ui/live-alignment.mjs
 d92ead2e512f801fb37ee2491dbe31dc180288007420c64c18dcac013e220d20  tests/ui/page-deployment.mjs
-f10521322071f27687ee44180032caf3daf1b9ff094d05802612bbeda4957938  tests/ui/page-time.mjs
+269dd12d00913abaf08610bc3b5b109c7a48849f0420c4466aa15c0b3e6cf97d  tests/ui/page-time.mjs
 afa3c87b455b795c7c886645e3e00a18884224c1913a42e4dc7ed639d186bfa0  tests/ui/previews.mjs
 c3c52c77ce4bca86bc8f575f09c8eff4cb0b17588b5978ea1baecf9393f356f0  tests/ui/run-checkers.mjs
 29a2ef6f7c41d13c5297259b22bd75318422fc6d538612ff150de07583687ec3  tests/ui/s0.mjs
