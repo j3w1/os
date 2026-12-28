@@ -27,7 +27,7 @@ from omctl import cli, model, registry
 from omctl.model import Refused, Usage
 import test_admin as admin_tests
 
-POLICY = {'schema_version': 1, 'owner': {'login': support.c.OWNER, 'github_id': 4242}}
+POLICY = {'schema_version': 1, 'owner': {'login': support.c.GITHUB_USER, 'github_id': 4242}}
 SETUP = {'release': '4.0.0', 'at': '2026-10-03T12:00:00+00:00', 'by': 'owner-ssh session 7'}
 HERMES = {'kind': 'hermes-gateway', 'peer': 'hermes', 'unit': 'om-hermes.service', 'scope': None}
 OWNER = {'kind': 'owner', 'peer': 'owner', 'session': '7', 'tty': '/dev/pts/1'}

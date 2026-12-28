@@ -124,6 +124,11 @@ class TemplateIsolationTests(unittest.TestCase):
                     old = "# Anyone may connect: the owner's sessions and Orca (j3w1),"
                     self.assertEqual(expected.count(old), 1)
                     expected = expected.replace(old, "# Anyone may connect: the owner's sessions and Orca,", 1)
+                if name == 'om-browser-tls-renew.timer':
+                    # os#2 c1: comment-only gateway rewording (approved by OS lead, msg_3f740cbc893f).
+                    old = "# Away from ce-edge's wildcard renewal at 04:00;"
+                    self.assertEqual(expected.count(old), 1)
+                    expected = expected.replace(old, "# Away from the gateway's wildcard renewal at 04:00;", 1)
                 # Only the deployment fields in the historic bytes vary. The complete rendered
                 # document, including every confinement directive, must still match.
                 display = om_core._DEPLOY['owner_name']
