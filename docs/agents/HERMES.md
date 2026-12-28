@@ -269,7 +269,7 @@ A reply to a Director chat answer also carries the line
 The relay logs one line per reply routing decision, `reply routing: message N target KIND route ROUTE`, never the text.
 Fresh top-level text that defaults to a parked Director goes straight to the Director's
 verified retained local Orca Run mailbox. The mail carries the exact words, original Telegram
-update and message IDs, and the original send time in the configured `time_zone`. The relay reacts with `👍` after Orca
+update and message IDs, and the original local time (setting `time_zone`). The relay reacts with `👍` after Orca
 proves it stored the message. The Director reads it after returning to that Run.
 The handover starts no provider and shows no typing indicator while parked. A failed delivery
 gets `👎`. OS checks an uncertain send by native readback only.
