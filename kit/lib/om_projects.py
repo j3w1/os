@@ -194,9 +194,10 @@ def update(cfg,change):
                 and read_orca(*command, '--force').get('ok')):
             echo('Removed Orca setup ' + setup_id + '.')
         else:
+            import om_settings
             reason = ' The Orca inventory was incomplete.' if not safe else ''
             echo('Orca cleanup still owed for ' + str(directories(r)[0]) + '.' + reason
-                 + ' As j3w1, recheck with orca project setups --host local --environment local --json.'
+                 + f" As {om_settings.core_snapshot()['linux_user']}, recheck with orca project setups --host local --environment local --json."
                  + ' If the exact setup remains, follow the checks in docs/run/PROJECTS.md#advanced-registration'
                  + ' before running ' + shlex.join(('orca', *command)) + ' with the verified setup ID.')
     return True
@@ -313,7 +314,8 @@ def _root_state(path):
     if path.is_mount(): raise ValueError('Refusing mounted target root: ' + str(path))
     uid, gid = c.uidgid()
     if (info.st_uid, info.st_gid) != (uid, gid):
-        raise ValueError('Refusing managed root not owned by j3w1: ' + str(path))
+        import om_settings
+        raise ValueError(f"Refusing managed root not owned by {om_settings.core_snapshot()['linux_user']}: " + str(path))
     try: occupied = any(path.iterdir())
     except OSError as exc: raise ValueError('Cannot inspect managed root ' + str(path) + ': ' + str(exc))
     return ('nonempty' if occupied else 'empty'), info

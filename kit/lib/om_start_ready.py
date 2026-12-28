@@ -2405,7 +2405,9 @@ def run_dry_run(*, env: StartReadyEnv | None = None) -> tuple[int, dict[str, Any
     attempt_box: list[AdmissionAttempt] = []
     try:
         if env.effective_uid() == 0:
-            raise StartReadyRefused('root_forbidden', 'omctl tasks start-ready runs as j3w1, never as root.')
+            import om_settings
+            raise StartReadyRefused('root_forbidden',
+                                    f"omctl tasks start-ready runs as {om_settings.core_snapshot()['linux_user']}, never as root.")
         selection, pod_rows, open_by_issue = _select_ready_issues_with_pod(env)
         counts, active_records = _read_working_counts(env, pod_rows, open_by_issue)
         active_issues = {rec['issue'] for rec in active_records}
@@ -3006,7 +3008,9 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
     attempt_box: list[AdmissionAttempt] = []
     try:
         if env.effective_uid() == 0:
-            raise StartReadyRefused('root_forbidden', 'omctl tasks start-ready runs as j3w1, never as root.')
+            import om_settings
+            raise StartReadyRefused('root_forbidden',
+                                    f"omctl tasks start-ready runs as {om_settings.core_snapshot()['linux_user']}, never as root.")
         if not isinstance(env.repo_slug, str) or not pod_reads.SLUG.fullmatch(env.repo_slug):
             raise StartReadyRefused(
                 'invalid_repository',
