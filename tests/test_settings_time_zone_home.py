@@ -345,10 +345,11 @@ class DisplayTimeTests(unittest.TestCase):
                         return {'ok': True, 'message_id': 42}
 
                 peer = SimpleNamespace(uid=1000, check=lambda: None)
-                with patch.object(broker, 'read_om_digest_job', return_value=('local', slot)), \
-                        patch.object(broker, 'om_admin', SimpleNamespace(Admin=FakeAdmin)), \
+                with patch.object(broker.time, 'time', return_value=sent_at), \
+                        patch.object(broker, 'read_om_digest_job', return_value=('local', slot)), \
+                        patch('om_admin.Admin', FakeAdmin), \
                         patch('om_work.status.scheduled_digest', return_value=html):
-                    res = broker.run_om_digest(peer, now=sent_at)
+                    res = broker.send_om_digest({'action': 'om.digest'}, {'kind': 'gateway'}, peer)
                 self.assertEqual(res['state'], 'sent')
                 key = captured['dedupe_key']
                 self.assertEqual(key, expected_prefix + '2026-11-20T09:00')
