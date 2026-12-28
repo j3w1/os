@@ -61,7 +61,7 @@ def coordinator_binding(item: dict) -> bool:
         and isinstance(objective, dict)
         and set(objective) == {'repository', 'objective', 'worktree', 'branch', 'run'}
         and all(_plain(value) for value in objective.values())
-        and objective['repository'] == c.OWNER + '/' + str(item.get('project'))
+        and objective['repository'] == c.owner_repo(str(item.get('project')))
         and objective['worktree'] == item.get('worktree')
         and objective['run'] == binding.get('run')
         and not binding.get('classification_unknown')
