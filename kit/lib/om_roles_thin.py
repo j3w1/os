@@ -7127,6 +7127,37 @@ def _retire_role(records, adapter, role, project, row):
     return _result('retire', role, project, row, code='retired', native_state='absent')
 
 
+def _parked_lead_run_problem(project: str, *, missing: bool) -> RoleProblem:
+    if missing:
+        cmd = f'sudo omctl tasks roles lead {project} reestablish apply --json'
+        return RoleProblem(
+            'held', 'run_not_found',
+            f'The retained Run is gone (run_not_found). Run `{cmd}` to start a fresh '
+            'session with a new Run (the old conversation is not continued).',
+        )
+    cmd = f'sudo omctl tasks roles lead {project} bring-back apply --json'
+    return _rebind_hold(
+        'operator_recovery_required',
+        f'The retained Run still exists after the restart, but no restored tab was found. '
+        f'Run `{cmd}` to bring the lead back on the retained Run.',
+    )
+
+
+def _diagnose_parked_lead_run(adapter, existing: dict, action: str, reply: dict, runtime: str | None,
+                              *, require_inventory: bool = True, check_live: bool = False) -> None:
+    if existing.get('role') != 'lead' or existing.get('state') != 'parked' or not runtime:
+        return
+    if reply.get('ok') is False and reply.get('code') == 'run_not_found':
+        if require_inventory:
+            _rebind_inventory(adapter, runtime)
+        raise _parked_lead_run_problem(existing['project'], missing=True)
+    if check_live and action == 'resume' and reply.get('ok') is True:
+        if _role_run_binding(_native_field(reply, 'run'), existing['run']) is None:
+            raise RoleProblem('held', 'run_unverified',
+                              'Orca did not prove an active Run, its holder and its generation.')
+        raise _parked_lead_run_problem(existing['project'], missing=False)
+
+
 def lifecycle(action: str, role: str, project: str | None = None, *, store=None, native=None,
               agent: str | None = None, model: str | None = None, effort: str | None = None,
               handoff: str | None = None, admin=None, source=None, rebind: bool = False,
@@ -7363,8 +7394,9 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                       and UUID_RE.fullmatch(str(st.boot_id())))
     if (action in ('resume', 'bring-back') and existing and outgoing_shell is None
             and existing['state'] in ('running', 'parked', 'retired')
-            and (same_boot or (action == 'bring-back' and cross_boot
-                               and card_check is None and existing['state'] in ('running', 'parked', 'retired')))
+            and (same_boot or (cross_boot and (
+                (action == 'bring-back' and card_check is None and existing['state'] in ('running', 'parked', 'retired'))
+                or (action == 'resume' and role == 'lead' and existing['state'] == 'parked'))))
             and existing.get('host') == 'local'
             and (existing.get('worktree'), existing.get('branch')) == (place['worktree'], place['branch'])
             and existing.get('requested_route') == existing.get('effective_route') == route
@@ -7375,14 +7407,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
 
             reply = _local_role_call(adapter, 'orchestration', 'run-show', '--id', existing['run'])
             runtime = _reply_runtime(reply)
-            if (role == 'lead' and existing['state'] == 'parked'
-                    and runtime and reply.get('ok') is False and reply.get('code') == 'run_not_found'):
-                reestablish_cmd = f'sudo omctl tasks roles lead {project} reestablish apply --json'
-                raise RoleProblem(
-                    'held', 'run_not_found',
-                    f'The retained Run is gone (run_not_found). Run `{reestablish_cmd}` to start a fresh '
-                    'session with a new Run (the old conversation is not continued).',
-                )
+            _diagnose_parked_lead_run(adapter, existing, action, reply, runtime, require_inventory=True)
             if action == 'bring-back' and not runtime:
                 raise RoleProblem('held', 'run_runtime_unverified', 'Orca did not prove the retained Run runtime.')
             if runtime and runtime != existing.get('orca_runtime'):
@@ -7419,13 +7444,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                     allow_forward_generation = True
                     cross_runtime_bring_back = runtime
                 else:
-                    if role == 'lead' and existing['state'] == 'parked' and reply.get('ok') is True:
-                        bring_back_cmd = f'sudo omctl tasks roles lead {project} bring-back apply --json'
-                        raise _rebind_hold(
-                            'operator_recovery_required',
-                            f'The retained Run still exists after the Orca restart, but no restored tab was found. '
-                            f'Run `{bring_back_cmd}` to bring the lead back on the retained Run.',
-                        )
+                    _diagnose_parked_lead_run(adapter, existing, action, reply, runtime,
+                                              require_inventory=False, check_live=True)
                     raise _rebind_hold('operator_recovery_required', 'No restored role tab was found. Starting a replacement '
                                        'across Orca runtimes requires explicit operator recovery of the retained Run.')
             elif (runtime and runtime == existing.get('orca_runtime')
@@ -8118,12 +8138,7 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
     replace_run = binding is None
     if replace_run and action != 'reestablish':
         if role == 'lead' and existing.get('state') == 'parked':
-            reestablish_cmd = f'sudo omctl tasks roles lead {project} reestablish apply --json'
-            raise RoleProblem(
-                'held', 'run_not_found',
-                f'The retained Run is gone (run_not_found). Run `{reestablish_cmd}` to start a fresh '
-                'session with a new Run (the old conversation is not continued).',
-            )
+            raise _parked_lead_run_problem(project, missing=True)
         raise RoleProblem('held', 'run_not_found', 'The retained Run is absent. Only reestablish can request a replacement.')
 
     def check_launch_workspace():

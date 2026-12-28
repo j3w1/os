@@ -1698,7 +1698,8 @@ def format_report(report: dict) -> str:
         if seat.get('launch_settings') == 'unknown' and not unproven_back:
             parts.append('launch settings unverified')
         if seat.get('detail') and (seat.get('reason') == 'rebind_native_unavailable'
-                                   or (seat['status'] == 'UNKNOWN' and seat['kind'] == 'coordinator')):
+                                   or (seat['status'] == 'UNKNOWN' and seat['kind'] == 'coordinator')
+                                   or (seat['kind'] == 'lead' and seat.get('reason') == 'role_parked')):
             parts.append(f"detail={seat['detail']}")
         if seat.get('next_step'):
             parts.append(f"next: {seat['next_step']}")

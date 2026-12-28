@@ -10638,6 +10638,24 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 self.assertIn('not continued', res['message'])
         self.assertEqual(native.mutations(), [])
 
+        # Case 1b (a1.1): run_not_found when terminal inventory is unavailable or on a different runtime -> stays unknown, never names reestablish
+        for inv_reply in (
+            {'ok': False, 'code': 'orca_unavailable', 'outage': True},
+            {'ok': True, '_meta': {'runtimeId': 'rt-364-other'},
+             'result': {'terminals': [], 'truncated': False, 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}},
+        ):
+            native.overrides[('terminal', 'list')] = lambda words, r=inv_reply: dict(r)
+            with contextlib.ExitStack() as stack:
+                for ctx in self.host_patches():
+                    stack.enter_context(ctx)
+                for action in ('resume', 'bring-back'):
+                    res_inv = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                    self.assertEqual((res_inv['ok'], res_inv['outcome']), (False, 'held'), res_inv)
+                    self.assertNotEqual(res_inv['code'], 'run_not_found', res_inv)
+                    self.assertNotIn('reestablish', res_inv['message'])
+        native.overrides.pop(('terminal', 'list'), None)
+        self.assertEqual(native.mutations(), [])
+
         # Case 2: Outage or missing runtime stays unknown and does not name reestablish
         for bad_reply in (
             {'ok': False, 'code': 'orca_unavailable', 'outage': True},
@@ -10666,6 +10684,77 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertIn('bring-back', res_live['message'])
         self.assertNotIn('reestablish', res_live['message'])
         self.assertEqual(native.mutations(), [])
+
+        # Case 3b (a1.4): Retired Run on new Orca start -> does NOT advise bring-back, holds as run_unverified
+        native.overrides[('orchestration', 'run-show')] = lambda words: native.reply(
+            run={'id': rec['run'], 'coordinator_handle': None, 'consumer_generation': 6, 'legacy': 0, 'status': 'retired'})
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_retired = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_retired['ok'], res_retired['outcome'], res_retired['code']),
+                         (False, 'held', 'run_unverified'), res_retired)
+        self.assertNotIn('bring-back', res_retired['message'])
+        self.assertNotIn('reestablish', res_retired['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # Case 3c (a1.2): Cross-boot (server reboot) parked-lead resume diagnoses both missing Run and surviving active Run,
+        # and each advised command succeeds in that exact state.
+        prior_boot = '11111111-1111-4111-8111-111111111111'
+        self.records.change('lead', 'os', lambda row: row.update(boot_id=prior_boot, orca_runtime='rt-364-old'))
+        # 3c-i: Cross-boot surviving active Run -> resume names bring-back, and bring-back succeeds in that exact state
+        run_state = {'id': rec['run'], 'coordinator_handle': None, 'consumer_generation': 6, 'legacy': 0}
+        native.overrides[('orchestration', 'run-show')] = lambda words: native.reply(run=dict(run_state))
+        native.overrides[('terminal', 'show')] = lambda words: (
+            {'ok': False, 'code': 'terminal_handle_stale', 'outage': False, '_meta': {'runtimeId': native.runtime}}
+            if words[words.index('--terminal') + 1] == rec['terminal']
+            else native.reply(terminal=dict(native.panes[words[words.index('--terminal') + 1]]))
+        )
+        native.overrides[('orchestration', 'run-use')] = lambda words: (
+            run_state.update(coordinator_handle=words[words.index('--from') + 1], consumer_generation=7)
+            or native.reply(run=dict(run_state))
+        )
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_reboot_live = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+            self.assertEqual((res_reboot_live['ok'], res_reboot_live['code']),
+                             (False, 'rebind_operator_recovery_required'), res_reboot_live)
+            self.assertIn('bring-back', res_reboot_live['message'])
+            self.assertEqual(native.mutations(), [])
+            res_bb = rt.lifecycle('bring-back', 'lead', 'os', store=self.store, native=native)
+            self.assertTrue(res_bb['ok'], res_bb)
+        # 3c-ii: Cross-boot missing Run -> resume names reestablish, and reestablish succeeds in that exact state
+        self.records.change('lead', 'os', lambda row: row.update(
+            state='parked', boot_id=prior_boot, orca_runtime='rt-364-old', run=rec['run'],
+            terminal=rec['terminal'], run_generation=6, pending=None))
+        native.panes.clear()
+        native.calls.clear()
+        created_runs = {}
+        native.overrides[('orchestration', 'run-show')] = lambda words: (
+            native.reply(run=dict(created_runs[words[words.index('--id') + 1]]))
+            if words[words.index('--id') + 1] in created_runs
+            else {'ok': False, 'code': 'run_not_found', '_meta': {'runtimeId': native.runtime}}
+        )
+        native.overrides[('orchestration', 'run-current')] = lambda words: native.reply(
+            run=next((dict(r) for r in created_runs.values()
+                      if r['coordinator_handle'] == words[words.index('--from') + 1]), None)
+        )
+        native.overrides[('orchestration', 'run-create')] = lambda words: (
+            created_runs.setdefault('run_fresh364', {
+                'id': 'run_fresh364', 'coordinator_handle': words[words.index('--from') + 1],
+                'consumer_generation': 1, 'legacy': 0,
+            }) and native.reply(run=dict(created_runs['run_fresh364']))
+        )
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_reboot_gone = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+            self.assertEqual((res_reboot_gone['ok'], res_reboot_gone['code']), (False, 'run_not_found'), res_reboot_gone)
+            self.assertIn('reestablish', res_reboot_gone['message'])
+            self.assertEqual(native.mutations(), [])
+            res_reest = rt.lifecycle('reestablish', 'lead', 'os', store=self.store, native=native)
+            self.assertTrue(res_reest['ok'], res_reest)
 
         # Case 4: ADMIN.md describes reestablish accurately (parked or retired, fresh session) and its command works
         admin_doc = (pathlib.Path(__file__).resolve().parents[1] / 'docs' / 'run' / 'ADMIN.md').read_text(encoding='utf-8')

@@ -722,28 +722,45 @@ class SeatReportTests(unittest.TestCase):
                                   analyst_status_root=self.analyst_root)
             run_reads = [argv for argv, _, _ in transport.calls if 'run-show' in argv and 'run_pod' in argv]
             self.assertEqual(len(run_reads), 1, run_reads)
-            return next(s for s in rep['seats'] if s['seat'] == 'lead:pod')
+            seat = next(s for s in rep['seats'] if s['seat'] == 'lead:pod')
+            rendered_lines = [line for line in sr.format_report(rep).splitlines() if 'pod lead' in line]
+            self.assertEqual(len(rendered_lines), 1, rendered_lines)
+            return seat, rendered_lines[0]
 
         # Run still exists
-        live_seat = report_with(_run_reply('run_pod', None))
+        live_seat, live_line = report_with(_run_reply('run_pod', None))
         self.assertEqual((live_seat['status'], live_seat['reason'], live_seat['run_state']),
                          ('HELD', 'role_parked', 'live'), live_seat)
+        self.assertIn('Retained Run exists.', live_line)
 
         # Run positively gone (run_not_found with verified runtime)
-        gone_seat = report_with((1, _error_envelope('run_not_found', rt=RT1), b''))
+        gone_seat, gone_line = report_with((1, _error_envelope('run_not_found', rt=RT1), b''))
         self.assertEqual((gone_seat['status'], gone_seat['reason'], gone_seat['run_state']),
                          ('HELD', 'role_parked', 'ended'), gone_seat)
         self.assertIn('gone', gone_seat.get('detail') or '')
         self.assertIn('reestablish', gone_seat.get('next_step') or '')
         self.assertIn('not continued', gone_seat.get('next_step') or '')
+        self.assertIn('Retained Run is gone (run_not_found).', gone_line)
+        self.assertIn('reestablish', gone_line)
+
+        # Run ended (retired)
+        ended_reply = (0, _envelope({'run': {'id': 'run_pod', 'coordinator_handle': None, 'consumer_generation': 1,
+                                             'legacy': 0, 'status': 'retired'}}, rt=RT1), b'')
+        ended_seat, ended_line = report_with(ended_reply)
+        self.assertEqual((ended_seat['status'], ended_seat['reason'], ended_seat['run_state']),
+                         ('HELD', 'role_parked', 'ended'), ended_seat)
+        self.assertIn('Retained Run ended', ended_line)
 
         # Failed read -> unknown, never gone, never names reestablish
-        err_seat = report_with((1, _error_envelope('orca_unavailable'), b''))
+        err_seat, err_line = report_with((1, _error_envelope('orca_unavailable'), b''))
         self.assertEqual((err_seat['status'], err_seat['reason'], err_seat['run_state']),
                          ('HELD', 'role_parked', 'unreadable'), err_seat)
         self.assertIn('unknown', err_seat.get('detail') or '')
         self.assertNotIn('gone', err_seat.get('detail') or '')
         self.assertNotIn('reestablish', err_seat.get('next_step') or '')
+        self.assertIn('unknown', err_line)
+        self.assertNotIn('gone', err_line)
+        self.assertNotIn('reestablish', err_line)
 
     def _card_check(self, transport, *, snapshot=None):
         tabs = transport.terminals if snapshot is None else snapshot
