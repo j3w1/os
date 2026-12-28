@@ -107,15 +107,20 @@ def trial(mode: str, folder: pathlib.Path) -> dict:
     try:
         with (patch.object(ce_orca_window, 'unit', unit),
               patch.object(ce_orca_proc, 'profile_database_paths', lambda: [folder / 'profile-state.db'])):
-            token = update._STOP_ATTEMPT.set({'attempted': False})      # as the first stop of an update
+            token = update._STOP_ATTEMPT.set({'first': True})       # as an update marks its first stop
             try:
-                update.stop()
-                update._refuse_forced_end()
+                try:
+                    update.stop()
+                    seen['stop'] = 'accepted'
+                except ValueError as error:
+                    seen['stop'] = 'refused: ' + str(error)
+                first = dict(seen)
+                update.stop()                                       # the stop on the way back
+                seen.update(first, way_back='accepted')
             finally:
                 update._STOP_ATTEMPT.reset(token)
-        seen['stop'] = 'accepted'
     except ValueError as error:
-        seen['stop'] = 'refused: ' + str(error)
+        seen['way_back'] = 'refused: ' + str(error)
     seen.update(after=facts(), agent_alive=alive(agent))
     if seen['agent_alive']:
         os.kill(agent, signal.SIGKILL)
@@ -141,6 +146,7 @@ def problems(results: dict) -> list[str]:
         found.append('stops: a clean stop was refused')
     if 'did not stop in time' not in results['hangs']['stop']:
         found.append('hangs: an update would go on after a forced end')
+    found += [mode + ': the way back was refused' for mode in ended if results[mode]['way_back'] != 'accepted']
     return found
 
 

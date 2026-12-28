@@ -16,7 +16,7 @@ import threading
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
-from unittest.mock import ANY, patch, Mock
+from unittest.mock import ANY, call, patch, Mock
 
 import support  # noqa: F401  (kit/lib on the path; owner guard)
 import ce_orca_update as u
@@ -960,10 +960,73 @@ class TransactionTests(unittest.TestCase):
         effects = self.forced_stop({1})
         self.mocks['backup_profiles'].assert_not_called()
         self.mocks['promote'].assert_not_called()
-        self.assertEqual(effects[:2], ['stop', 'reset-failed'])
+        self.assertEqual(effects[:3], ['stop', 'stop', 'reset-failed'], 'only the way back resets the state')
         self.assertEqual([e for e in effects if e.startswith('start')], ['start ' + self.current['version']])
         self.assertIn('did not stop in time', self.journal['update_error'])
         self.assertEqual(self.journal['phase'], 'rolled-back')
+
+    def governed_forced_stop(self, *, drained):
+        """A forced first stop in a governed update: real stop, unit port, command check and way back."""
+        from ce_orca_maintenance import WaitBudget
+        import ce_orca_window as window
+        previous = self.current['version']
+        group = '/system.slice/orca-serve.service'
+        state = {'ActiveState': 'active', 'MainPID': '42', 'InvocationID': 'old', 'ControlGroup': group, 'Result': 'success'}
+        effects, now = [], [0]
+        budget = WaitBudget(60, lambda: now[0], Mock())
+        grant = Mock(crossed=False, active=[], local_dispatch=True)
+        grant.state.return_value = None
+        grant.cross.side_effect = lambda handle: setattr(grant, 'crossed', True)
+        grant.effect.side_effect = lambda name: patch.object(grant, 'active', [name])
+        census = {'runtime': 'old-runtime', 'invocation': 'old', 'live_handles': []}
+        handle = {'id': 'window', 'path': '/fixture/intent.json', 'invocation': 'old'}
+        gate = Mock(drain=drained, lifecycle=grant, expected_snapshot=census if drained else None, return_value=handle)
+
+        def systemctl(argv, *, timeout):
+            effects.append((argv[1], list(grant.active)))
+            if argv[1] == 'stop' and state['ActiveState'] == 'active':
+                now[0] = 61
+                state.update(ActiveState='failed', Result='timeout', MainPID='0', ControlGroup='')
+            elif argv[1] == 'reset-failed':
+                state.update(ActiveState='inactive', Result='success')
+            return 0, ''
+
+        def start(_j, version):
+            effects.append(('start ' + version, list(grant.active)))
+            state.update(ActiveState='active', MainPID='43', ControlGroup=group)
+            return {'server': 'PASS'}
+
+        self.mocks['stop'].side_effect = self.real_stop
+        self.mocks['rollback'].side_effect = self.real_rollback
+        self.mocks['start_and_validate'].side_effect = start
+        with (budget.scope(), patch.object(u, 'capture', side_effect=systemctl),
+              patch.object(u, 'service', side_effect=state.copy), patch.object(window, '_service', side_effect=state.copy),
+              patch.object(u, '_no_stop_active', return_value=None), patch.object(u, 'restore_profiles'),
+              patch.object(u, 'validate_release'), patch.object(u, 'replace_link'), patch.object(u, 'atomic'),
+              patch.object(u, 'fsync_directory'), patch.object(u, '_note_lock'),
+              patch.object(window, '_processes', return_value={}), patch.object(window, 'cgroup_pids', return_value=set()),
+              patch.object(window, '_read', return_value={'old_runtime': census['runtime'],
+                                                         'invocation': 'old', 'live_handles': []}),
+              patch('ce_orca_resume.load', return_value={'entries': []}), patch.object(window, '_write_once'),
+              patch.object(window, 'sealed', return_value=True), patch.object(window, 'stopped', return_value=True),
+              patch.object(window, 'after_ready'), patch.object(window, 'ready_owed'),
+              patch.object(window, 'prune_stopped_status') as prune,
+              self.assertRaisesRegex(ValueError, 'previous release restored and validated')):
+            u._transact(u.plan, Mock(), window=gate)
+        self.assertTrue(grant.crossed)
+        self.assertNotIn(call(handle), prune.mock_calls)
+        self.mocks['promote'].assert_not_called()
+        self.assertIn('did not stop in time', self.journal['update_error'])
+        self.assertEqual(self.journal['phase'], 'rolled-back')
+        self.assertEqual(effects[0], ('stop', []))
+        self.assertEqual([e for e in effects if e[0] == 'reset-failed'], [('reset-failed', ['rollback'])])
+        self.assertEqual(effects[-1], ('start ' + previous, ['prior-release-restore']))
+
+    def test_a_governed_update_refuses_a_forced_stop_with_its_reason_212(self):
+        self.governed_forced_stop(drained=False)
+
+    def test_a_drained_update_refuses_a_forced_stop_with_its_reason_212(self):
+        self.governed_forced_stop(drained=True)
 
     def test_the_way_back_accepts_a_hanging_new_release_212(self):
         effects = self.forced_stop({2})
