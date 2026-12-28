@@ -4,6 +4,8 @@ import functools
 import json
 import os
 import pathlib
+import shlex
+import shutil
 import sys
 import time
 import types
@@ -710,6 +712,150 @@ class HandCallerTests(analysts.AnalystDesk):
                 self.assertIn('sshd-session' if blocked else 'start or exit', held.exception.detail)
                 self.assertIn('repeat the command', held.exception.detail)
                 self.assertEqual(self.effects(), ['close', 'create'])
+
+    def test_resume_waits_for_late_exit_without_second_exit_or_second_session(self):
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        old_proc = dict(pid=4321, start_ticks='1111')
+        old_path = self.alive(4321, 'claude', ticks='1111')
+        (old_path / 'fd').mkdir(exist_ok=True)
+        self.rec['process'] = old_proc
+        self.base.path.write_text(json.dumps(self.rec))
+        now = [100.0]
+        sleeps, exit_sends, exec_sends = [], [], []
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            now[0] += dt
+            if len(sleeps) == 1:
+                shutil.rmtree(old_path, ignore_errors=True)
+                self.desk.panes['term_lab']['agentIdentity'] = 'shell'
+
+        def send(words):
+            text = words[words.index('--text') + 1]
+            if text == '/exit':
+                exit_sends.append(words)
+                return self.desk.reply(send={})
+            if text.startswith('exec '):
+                exec_sends.append(words)
+                command = shlex.split(text[5:])
+                pane = self.desk.panes['term_lab']
+                with coord._analyst_workspace_lock(self.rec['workspace_id']) as fd:
+                    topic, session, projection = coord._consume_analyst_fence(
+                        fd, coord._read_analyst_attempt(fd), command[command.index('--launch-ticket') + 1],
+                        self.base.fp, coord.analyst_terminal_binding(pane), self.process, self.rec['route'],
+                        self.rec['dispatcher_role'], self.rec.get('analyst_scope', coord.DEFAULT_ANALYST_SCOPE),
+                        self.base.root)
+                self.argv[:] = coord._claude_seat_argv('claude', 'analyst', self.rec['route'], 'pod',
+                                                       projection, session, topic=topic, resume=True)
+                pane['agentIdentity'] = 'claude'
+                return self.desk.reply(send={})
+            raise AssertionError(f'Unexpected terminal send: {words}')
+
+        def reopened(*_args, **_kwargs):
+            if old_path.exists():
+                return old_proc, ['/usr/bin/claude', '--resume', self.session]
+            return self.process, self.argv
+
+        self.desk.before['terminal', 'send'] = send
+        with (patch.object(coord.time, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(coord.time, 'sleep', side_effect=fake_sleep),
+              patch.object(roles, '_reopened_provider', side_effect=reopened),
+              patch.object(roles, '_pane_turn_idle', return_value=True),
+              patch.object(roles, 'require_empty_composer'),
+              patch.object(roles, 'require_idle_shell'),
+              patch.object(coord, '_analyst_current_session_matches', return_value=True)):
+            out = self.resume()
+
+        self.assertEqual(out, {'terminal': 'term_lab', 'workspace': 'id:' + self.rec['workspace_id'],
+                               'confirmed': True, 'relinked': False})
+        self.assertEqual(len(exit_sends), 1)
+        self.assertEqual(len(exec_sends), 1)
+        self.assertEqual(self.words('terminal', 'create'), [])
+        self.assertGreaterEqual(len(sleeps), 1)
+
+    def test_resume_retries_transient_terminal_list_incomplete_in_one_run(self):
+        self.moved()
+        now = [100.0]
+        sleeps = []
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            now[0] += dt
+
+        def flaky_list(_words):
+            self.desk.before.pop(('terminal', 'list'), None)
+            return self.desk.reply(terminals=[], truncated=True, totalCount=1,
+                                   hostScope={'hostIds': ['local'], 'omittedHostIds': []})
+
+        self.desk.before['terminal', 'list'] = flaky_list
+        with (patch.object(coord.time, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(coord.time, 'sleep', side_effect=fake_sleep),
+              patch.object(coord, '_analyst_current_session_matches', return_value=True)):
+            out = self.resume()
+
+        self.assertTrue(out['confirmed'])
+        self.assertEqual(out['terminal'], 'term_moved')
+        self.assertEqual(self.effects(), [])
+        self.assertGreaterEqual(len(sleeps), 1)
+
+    def test_resume_reports_real_start_failure_without_starting_second_session(self):
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        asleep(self.desk.panes['term_lab'])
+        self.desk.before['terminal', 'create'] = lambda _words: self.desk.reply(terminal=dict(handle='term_new'))
+        now = [100.0]
+        sleeps = []
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            now[0] += dt
+
+        with (patch.object(coord.time, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(coord.time, 'sleep', side_effect=fake_sleep),
+              self.assertRaises(coord.Refused) as held):
+            self.resume()
+
+        self.assertEqual(held.exception.code, 'analyst_attempt_pending')
+        self.assertIn('start or exit', held.exception.detail)
+        self.assertIn('repeat the command', held.exception.detail)
+        self.assertEqual(len(self.words('terminal', 'create')), 1)
+        self.assertEqual(self.words('terminal', 'send'), [])
+        self.assertEqual(sleeps, [])
+
+        # A non-waiting refusal (e.g. busy turn or hand-started leftover) fails immediately without sleeping.
+        self.setUp()
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        self.desk.panes['term_lab']['agentWait'] = {'state': 'working'}
+        sleeps.clear()
+        with (patch.object(coord.time, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(coord.time, 'sleep', side_effect=fake_sleep),
+              patch.object(coord, '_analyst_provider', return_value=(self.process, self.session, False)),
+              self.assertRaises(coord.Refused) as busy):
+            self.resume()
+        self.assertEqual(busy.exception.code, 'seat_mid_turn')
+        self.assertEqual(sleeps, [])
+
+        # An exiting session that never finishes within the fixed wait stops after 15s without a second /exit.
+        self.setUp()
+        (self.attempt.parent / 'seat.lock').touch(mode=0o600)
+        stuck_proc = dict(pid=4322, start_ticks='2222')
+        stuck_path = self.alive(4322, 'claude', ticks='2222')
+        (stuck_path / 'fd').mkdir(exist_ok=True)
+        self.rec['process'] = stuck_proc
+        self.base.path.write_text(json.dumps(self.rec))
+        sleeps.clear()
+        exit_sends = []
+        self.desk.before['terminal', 'send'] = lambda words: (exit_sends.append(words), self.desk.reply(send={}))[1]
+        with (patch.object(coord.time, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(coord.time, 'sleep', side_effect=fake_sleep),
+              patch.object(roles, '_reopened_provider', return_value=(stuck_proc, ['/usr/bin/claude', '--resume', self.session])),
+              patch.object(roles, '_pane_turn_idle', return_value=True),
+              patch.object(roles, 'require_empty_composer'),
+              self.assertRaises(coord.Refused) as timed_out):
+            self.resume()
+        self.assertEqual(timed_out.exception.code, 'analyst_attempt_pending')
+        self.assertEqual(len(exit_sends), 1)
+        self.assertEqual(self.words('terminal', 'create'), [])
+        self.assertGreaterEqual(sum(sleeps), 15.0)
 
     def test_close_identifies_a_sleeping_spare_before_any_effect(self):
         (self.attempt.parent / 'seat.lock').touch(mode=0o600)

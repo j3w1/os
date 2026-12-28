@@ -1,6 +1,7 @@
 """Structural validation of the CE-owned nftables table (never Tailscale tables)."""
 import json
-from ce_core import EDGE_LAN, PREVIEW_PORTS
+from ce_core import EDGE_LAN, PREVIEW_PORTS, _DEPLOY
+GATEWAY_ENABLED = bool(_DEPLOY['gateway']['enabled'])
 
 #: The nftables table this kit owns on each role. Tailscale's tables are never touched.
 TABLES = {'dev': 'ce_dev'}
@@ -29,8 +30,9 @@ def expectations(role):
           rule(match(payload('udp','dport'),41641))]
     dhcp6=rule(match(payload('udp','sport'),547),match(payload('udp','dport'),546))
     if role=='dev':
-        base+=[dhcp6,rule(match({'meta':{'key':'iifname'}},'tailscale0'),match(payload('tcp','dport'),{'set':[22,6768]})),
-               rule(match(payload('ip','saddr'),EDGE_LAN),match(payload('tcp','dport'),{'range':list(PREVIEW_PORTS)}))]
+        base+=[dhcp6,rule(match({'meta':{'key':'iifname'}},'tailscale0'),match(payload('tcp','dport'),{'set':[22,6768]}))]
+        if GATEWAY_ENABLED and EDGE_LAN:
+            base.append(rule(match(payload('ip','saddr'),EDGE_LAN),match(payload('tcp','dport'),{'range':list(PREVIEW_PORTS)})))
     else:raise ValueError('Invalid firewall role.')
     required={signature(x) for x in base}
     return required,required|{signature(dhcp6)}
