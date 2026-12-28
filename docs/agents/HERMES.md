@@ -914,23 +914,29 @@ sudo omctl host hermes preserve apply
 
 | Goes | Where |
 |---|---|
-| Persona, memories, your own and edited skills, personal scripts, sanitized settings | Readable files in Git |
-| Hermes and OS skill files you never changed | Not copied: recorded by digest, rebuilt from the installed releases at restore |
-| Session database, messages, lineage, other history stores | One age-encrypted component each, in Git LFS |
-| Codex login, `.env`, `user.env`, any WhatsApp pairing, caches, logs, original media | Never preserved (listed in `manifest.json`) |
+| Persona, memories, all skills, personal scripts, schedules | The encrypted part `personal` |
+| Session database, messages, lineage, every other `.db` file | The encrypted part `databases` |
+| Saved session files | The encrypted part `sessions` |
+| Settings, everything else, and the list of links | The encrypted part `supporting` |
+| Codex login, `.env`, `user.env`, any WhatsApp pairing, caches, logs, original media | Never preserved |
 | The Telegram bot token | Never in the Hermes home: root-only in `/etc/ce-dev/hermes/telegram.env`, or the relay's `/etc/ce-dev/telegram` once the administrator is set up |
 | The running gateway's own bookkeeping (below) | Never preserved: Hermes rebuilds it on its next start |
 | OS's guide, `skills/ce-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
 
 **What `preserve apply` does.** It pauses only Hermes for a consistent capture and resumes it
-before uploading. It scans every personal and edited readable file for credential-shaped text, with
-nothing whitelisted. It commits without force, uploads the encrypted objects and reads them back
+before uploading. Nothing on GitHub is readable: the four parts are age-encrypted, and the manifest,
+the commit and the messages name no file, folder, database or link. It commits without force, uploads the encrypted objects and reads them back
 from a fresh clone. An unchanged state makes no commit. Remote edits, a lost push answer, storage
 over the cap and an incomplete capture all stop safely without advancing `main`.
 
+- **What cannot be read stops it.** A file, a folder or a database that is unreadable, busy or damaged stops the
+  backup before a commit. The message gives the number; the names are in
+  `/var/lib/ce-dev/hermes/preserve-unreadable.txt`, which only root can read and each run replaces.
+- **Checked before the upload.** The restore's own check runs on each archive before it is encrypted, and root
+  uploads only the four files, and only when each starts as an age file does.
 - **Encrypted component reuse.** Preservation records a SHA-256 fingerprint of the public
-  recovery recipient. It reuses a component only when the fingerprint and the component
-  digest both match. A missing or different fingerprint requires a fresh encrypted copy of
+  recovery recipient. It reuses a component only when the fingerprint matches and the
+  unencrypted archive is byte for byte the same. A missing or different fingerprint requires a fresh encrypted copy of
   every component in the new snapshot. Budget for the sum of those new encrypted sizes
   in addition to the stored history. If there is insufficient headroom, the last published
   snapshot stays available. Existing snapshots open with the identities used to encrypt
@@ -953,28 +959,12 @@ over the cap and an incomplete capture all stop safely without advancing `main`.
   | `runtime/active_sessions.json` | Leases of chats open right now |
   | `channel_directory.json` | Rebuilt at every start from the connected platforms, `state.db` and `channel_aliases.json` |
 
-- **Stock skills are rebuilt, not preserved.** A file under `skills/` is left out of the readable
-  tree only when it is byte-for-byte a file an installed release ships at the same path: Hermes's
-  bundled skills (`/opt/ce-hermes/current/src/skills`), its official optional skills
-  (`.../src/optional-skills`), or OS's seed (`/usr/local/lib/ce-dev/templates/hermes-seed/skills`).
-  `manifest.json` lists each under `reconstructible` with its sha256 and source, and root checks
-  every claim against the installed file before publishing. Such upstream files often show how to
-  set an API key, which the scanner would flag, so they are not scanned as your state; an edited
-  copy is your state again, preserved and scanned.
-- **Stock files stay stock when the release moves on.** Hermes stops updating a skill once you edit
-  any of its files, and leaves skills upstream dropped on disk. A file the published preservation
-  proved stock, unchanged since, keeps that standing (`stock_earlier`): its bytes go into their own
-  encrypted component, `skills-earlier`, checked against the published manifest. A file never
-  proven, or changed since, is personal and scanned; a refusal names it.
 - `skills/.bundled_manifest` and `.ce-seed.json` are preserved as they are, so after a restore Hermes
   and OS still know which skills are unmodified, changed or deleted.
-- Readable memories and skills can hold facts from conversations; that is intended. Raw transcripts
-  and titles stay encrypted.
-- **The manifest names only what restore needs.** Excluded folders appear as one rule with a file
-  count, each encrypted archive as a count of files, because names can carry identities. Root scans
-  the manifest text itself before publishing, link targets included.
-- A preservation has `schema_version` 2, the only one `restore` and `recover` read. `recover` walks
-  past an older one, and stops at a newer one and asks you to update OS. The repository's
+- A new preservation has `schema_version` 3; `restore` and `recover` also read version 2, the earlier form with
+  readable files. `recover` walks past an older one, and stops at a newer one and asks you to update OS, as
+  0.6.634 and older do at a version 3 copy. Exporting one needs the current `Export-HermesRestore.ps1` on
+  each workstation. The repository's
   RESTORE.md, rewritten by every publish, carries the import steps.
 
 **The recovery identity never comes to this machine.** You decrypt on your workstation and import the result
@@ -1023,11 +1013,12 @@ next; a further import needs `--import-prepare` and a new export.
 **Replacing the live state:** prepare and export again, then
 `sudo omctl host hermes restore --import ~/hermes-export --target live apply`. It asks
 `RESTORE-HERMES` and keeps a rollback copy in `/home/ce-hermes-preserve/restore-rollback/ID`. It
-rebuilds the unmodified skill files from the installed releases, lays your preserved files over
-them, and leaves Hermes paused (schedules and new Telegram turns) until you run `hermes resume`
+stops before it moves anything when a live file cannot be read. It leaves Hermes paused (schedules and new Telegram turns) until you run `hermes resume`
 inside chat. Sign in and pair again if needed. A failure leaves Hermes stopped and disabled, and
-`sudo omctl host hermes status` shows the hold. The import preview says when the installed
-release no longer holds the recorded bytes:
+`sudo omctl host hermes status` shows the hold.
+
+A version 2 copy left out unmodified skill files; the restore rebuilds them from the installed releases, and
+the import preview says when a release no longer holds the recorded bytes:
 - a Hermes file it ships in another version comes from the installed release, and Hermes treats
   those named skills as yours until `omctl host hermes chat -- skills reset NAME --restore`
   (which also replaces any edit of yours in that skill);
@@ -1045,11 +1036,13 @@ The decrypted candidate is checked before anything is replaced, and the result a
 | Check | Fails when |
 |---|---|
 | Plaintext | A component's digest differs from the manifest; a member is not where, or not as many as, the manifest says; a path repeats; a member is a credential path (`.env`, `auth.json`, …) a restore keeps |
-| Readable tree | A file is missing, extra, or not at its recorded digest |
-| Databases | `integrity_check` fails, or the row digest differs |
+| Links | The list of links names a credential, or the place of another file |
+| Readable tree (version 2) | A file is missing, extra, or not at its recorded digest |
+| Databases | `integrity_check` fails, or in a version 2 copy the row digest differs |
+| Live files | A file or folder of the home being replaced cannot be read |
 | Search | Full-text search does not return each of up to five known messages, spread over the whole history, for its own longest plain word |
 | Lineage | A session names a parent that does not exist, a chain loops, or a message has no session |
-| Result | A restored readable file is not at its digest and mode, `cron/jobs.json` is not the empty store, or the restored `state.db` answers the search and lineage checks differently from the candidate |
+| Result | A restored file differs from the decrypted one or has another mode, `cron/jobs.json` is not the empty store, or the restored `state.db` answers the search and lineage checks differently from the candidate |
 
 The queries come from the data itself, never from a model, and the output is counts, message ids
 and digests, never a message, a title or a session id. If Hermes's own markers say its search index
@@ -1087,7 +1080,7 @@ Keep the private recovery identity on the owner's workstation.
 ### LFS accounting
 
 GitHub keeps every LFS object that arrives, even when the commit naming it never lands, and never
-frees it; each changed history store adds a full new object. Preservation records every object
+frees it; each changed part adds a full new object, so one changed row adds all databases again. Preservation records every object
 before uploading it (`/home/ce-hermes-preserve/lfs-uploads.json`), and the cap check and the plan
 count those (`LFS not referenced`) as well as the ones history references. Uploads from another
 machine are not known here, so after a recovery the count can be low. The cap is a local guard,

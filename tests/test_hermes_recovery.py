@@ -421,10 +421,9 @@ class PlainTests(RecoveryRepoCase):
         after = pr.fetch_revision('j3w1/private-state', revision)
         manifest = json.loads((after / 'manifest.json').read_text())
         self.assertNotEqual(manifest['components']['sessions']['digest'], previous['components']['sessions']['digest'])
-        self.assertEqual(manifest['components']['db-state.db']['digest'], previous['components']['db-state.db']['digest'])
+        self.assertEqual(manifest['components']['databases']['digest'], previous['components']['databases']['digest'])
         self.assertEqual(st.restore_check(after, other)['decrypted'], sorted(manifest['components']))
         self.assertEqual(manifest['recipient_sha256'], hashlib.sha256(recipient.encode('ascii')).hexdigest())
-        # These schema 2 reader paths also run in 80b0d030 and v0.6.630.
         self.assertIsNone(pr.manifest_problem(manifest))
         self.assertEqual(st.restore_check(before, self.owner)['decrypted'], sorted(previous['components']))
         self.assertEqual(self.remote('rev-parse', 'main^').strip(), self.published())
@@ -499,7 +498,7 @@ class PlainTests(RecoveryRepoCase):
         check = st.restore_check(clone, self.owner)
         manifest = json.loads((clone / 'manifest.json').read_text())
         self.assertEqual(check['validated']['components'], len(manifest['components']))
-        self.assertEqual(check['validated']['readable'], len(manifest['readable']))
+        self.assertEqual(check['validated']['files'], sum(entry['files'] for entry in manifest['components'].values()))
         self.assertEqual(check['probe'], st.search_probe(self.home / 'state.db'), 'the candidate answers as the home did')
         self.assertEqual(check['probe']['found'], st.PROBE_SAMPLES)
 
@@ -521,7 +520,7 @@ class PlainTests(RecoveryRepoCase):
     def test_a_credential_in_an_archive_is_refused_even_with_a_matching_manifest(self):
         clone = self.fetched(self.published())
         self.forge(clone, 'sessions', {'sessions/saved/a.json': b'{}', '.env': b'OPENAI_API_KEY=planted\n'})
-        with self.assertRaisesRegex(ValueError, r'holds \.env, a credential path a restore never writes'):
+        with self.assertRaisesRegex(ValueError, 'holds a credential path a restore never writes'):
             st.restore_check(clone, self.owner)
 
     def test_a_count_that_differs_from_the_manifest_is_refused(self):
@@ -535,17 +534,6 @@ class PlainTests(RecoveryRepoCase):
         self.forge(clone, 'sessions', {'SOUL.md': b'You are someone else.\n'})
         with self.assertRaisesRegex(ValueError, 'repeats a path'):
             st.restore_check(clone, self.owner)
-
-    def test_the_readable_tree_is_exactly_the_manifest(self):
-        for name, edit, reason in (
-                ('an extra file', lambda c: (c / 'readable/memories/extra.md').write_text('x\n'), 'not what the manifest'),
-                ('a changed file', lambda c: (c / 'readable/SOUL.md').write_text('changed\n'), 'not what the manifest'),
-                ('a missing file', lambda c: (c / 'readable/memories/MEMORY.md').unlink(), 'are missing')):
-            with self.subTest(name):
-                clone = self.fetched(self.remote('rev-parse', 'main').strip() if name != 'an extra file' else self.published())
-                edit(clone)
-                with self.assertRaisesRegex(ValueError, reason):
-                    st.restore_check(clone, self.owner)
 
 
 class RestoredHomeTests(RecoveryRepoCase):
@@ -572,7 +560,7 @@ class RestoredHomeTests(RecoveryRepoCase):
         self.assertEqual(con.execute('SELECT state FROM deliveries').fetchall(), [('queued',)])
         con.close()
         self.assertEqual(result['verified']['probe'], st.search_probe(self.home / 'state.db'))
-        self.assertGreater(result['verified']['readable'], 2)
+        self.assertGreater(result['verified']['files'], 2)
         for rel in ('.env', '.op.env', 'profiles'):
             self.assertTrue((fresh / rel).exists(), rel + ': env protection can bind it without root creating it')
         self.assertEqual(stat.S_IMODE((fresh / 'SOUL.md').stat().st_mode), 0o600)
@@ -590,7 +578,7 @@ class RestoredHomeTests(RecoveryRepoCase):
             self.restore_into(self.base / 'fresh', search_probe=probe)
         self.assertEqual(len(calls), 2, 'once on the candidate before the replacement, once on the result')
 
-    def test_a_short_copy_of_a_readable_file_fails(self):
+    def test_a_short_copy_of_a_file_fails(self):
         real = shutil.copyfile
 
         def short(src, dst, *a, **kw):
@@ -599,7 +587,7 @@ class RestoredHomeTests(RecoveryRepoCase):
                 pathlib.Path(dst).write_text('cut')
             return out
         with patch.object(shutil, 'copyfile', side_effect=short), \
-             self.assertRaisesRegex(ValueError, 'memories/MEMORY.md does not hold the preserved bytes'):
+             self.assertRaisesRegex(ValueError, 'A restored file differs from the backup'):
             self.restore_into(self.base / 'fresh')
 
 
