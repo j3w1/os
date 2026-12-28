@@ -715,6 +715,92 @@ class GatewayFreePeerAndLinkListTests(unittest.TestCase):
                 self.assertNotIn('edge', state['link_names'])
 
 
+class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
+    """os#2 Piece C: runtime owner/home paths keep exact defaults and fail closed on invalid home."""
+
+    def _load_browser_mcp(self):
+        import importlib.machinery
+        import importlib.util
+        path = support.ROOT / 'kit' / 'bin' / 'om-browser-mcp'
+        loader = importlib.machinery.SourceFileLoader('om_browser_mcp_mod', str(path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def test_present_values_keep_exact_default_paths_and_protected_guards(self):
+        import om_context
+        import om_hold
+        import om_kit
+        from om_browser_ui import server as ui_server, system_view
+
+        self.assertEqual(om_hold._CANONICAL_HOME, Path('/home/j3w1'))
+        self.assertEqual(om_hold._validated_home(), Path('/home/j3w1'))
+        self.assertEqual(ui_server.DOWNLOADS, Path('/home/j3w1/Downloads/om-browser'))
+        self.assertEqual(system_view.HOME_BIND_PATH, Path('/home/j3w1/dev'))
+        self.assertEqual(system_view.HOME_OWN_FS_ROOT, '/j3w1/dev')
+        self.assertEqual(system_view.HOME_ON_ROOT_ROOT, '/home/j3w1/dev')
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('OM_KIT_SOURCE', None)
+            self.assertEqual(om_kit.source_root(), Path('/home/j3w1/dev/os'))
+
+        mcp = self._load_browser_mcp()
+        self.assertEqual(mcp._validated_home(), '/home/j3w1')
+        self.assertEqual(
+            mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/worktrees/os/issue-2', 'displayName': 'issue-2'})['project'],
+            'os',
+        )
+        self.assertEqual(
+            mcp.orca_identity({'title': 'Lead'}, {'path': '/home/j3w1/dev/os', 'displayName': 'os'})['project'],
+            'os',
+        )
+
+        # om_context.inspect keeps exact protected mount list for /home/j3w1 and tracks configured /home/alex.
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            pdir = proc / '42'
+            pdir.mkdir()
+            (pdir / 'status').write_text('Name:\tbash\nNoNewPrivs:\t0\nUid:\t1000\t1000\t1000\t1000\nSeccomp:\t0\n', encoding='utf-8')
+            (pdir / 'cgroup').write_text('0::/user.slice/user-1000.slice/session-1.scope\n', encoding='utf-8')
+            (pdir / 'mountinfo').write_text(
+                '1 0 8:1 / /home/j3w1/.ssh rw - ext4 /dev/sda1 rw\n'
+                '2 0 8:1 / /home/alex/.ssh rw - ext4 /dev/sda1 rw\n',
+                encoding='utf-8',
+            )
+            with patch.object(os, 'readlink', return_value='/'):
+                default_mounts = [m['path'] for m in om_context.inspect(42, proc_root=proc)['mounts']]
+                self.assertEqual(default_mounts, ['/home/j3w1/.ssh'])
+                with patch.object(om_core, 'HOME', Path('/home/alex')), \
+                        patch.object(om_core, 'OWNER', 'alex'):
+                    alex_mounts = [m['path'] for m in om_context.inspect(42, proc_root=proc)['mounts']]
+                    self.assertEqual(alex_mounts, ['/home/alex/.ssh'])
+
+        with patch.object(mcp, 'HOME', Path('/home/alex')):
+            self.assertEqual(
+                mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/alex/worktrees/os/issue-2', 'displayName': 'issue-2'})['project'],
+                'os',
+            )
+            self.assertNotIn(
+                'project',
+                mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/worktrees/os/issue-2', 'displayName': 'issue-2'}),
+            )
+
+    def test_folder_protecting_guards_refuse_empty_relative_or_root_home(self):
+        import om_context
+        import om_hold
+
+        mcp = self._load_browser_mcp()
+        for bad_home in ('', None, '/', '//', 'relative/home', '/home/alex/../other', '/root'):
+            with self.subTest(bad_home=bad_home):
+                with self.assertRaisesRegex(ValueError, r'^home: '):
+                    om_hold._validated_home(bad_home)
+                with self.assertRaisesRegex(ValueError, r'^home: '):
+                    om_context._validated_home(bad_home)
+                with self.assertRaisesRegex(ValueError, r'^home: '):
+                    mcp._validated_home(bad_home)
+                with patch.object(mcp, 'HOME', bad_home), self.assertRaisesRegex(ValueError, r'^home: '):
+                    mcp.orca_identity({'title': 'Coordinator'}, {'path': '/home/j3w1/dev/os', 'displayName': 'os'})
+
 
 if __name__ == '__main__':
     unittest.main()

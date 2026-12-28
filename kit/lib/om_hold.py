@@ -29,7 +29,20 @@ HOLD_ANCESTORS = ('var', 'lib', 'om-hold')
 HOLD_NAME = 'hold'
 HOLD_PATH = HOLD_ROOT.joinpath(*HOLD_ANCESTORS, HOLD_NAME)
 CUSTODY_UID = 0
-_CANONICAL_HOME = HOME
+_UNSET = object()
+
+
+def _validated_home(home=_UNSET) -> pathlib.Path:
+    import om_settings
+    raw = HOME if home is _UNSET else home
+    home_str = str(raw) if raw is not None else ''
+    err = om_settings._check_value(om_settings._BY_SECTION['']['home'], home_str)
+    if err:
+        raise ValueError(err)
+    return pathlib.Path(home_str)
+
+
+_CANONICAL_HOME = _validated_home()
 RECORDS_HOME = _CANONICAL_HOME
 
 _DIR_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
