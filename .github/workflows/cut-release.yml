@@ -1,28 +1,35 @@
 name: Cut release
-# One-button release cut from main:
-# 1. Pick the newest main commit whose full Main run is green, and
-#    compare changed files since the previous release against the single installer
-#    file list in tools/build-release.py.
+# Scheduled evening (19:05 China) or manual release cut from main:
+# 1. Summarize pending changes and pick the commit to cut (`GITHUB_SHA` for real
+#    Cuts; quiet no-op when nothing new merged since the last tag, wait up to 8m
+#    for an in-progress Main run, or quiet superseded exit when a newer push
+#    replaced it), then compare changed files since the previous release against
+#    the single installer file list in tools/build-release.py.
 # 2. Build deterministic os-0.6.N.tar.gz (first N = 630) via `git archive`, with
-#    VERSION, RELEASE.json (full commit + tree), and regenerated SHA256SUMS.
-#    Nothing is committed to main.
-# 3. Run the throwaway Arch Linux + systemd PID 1 container trials (`install.sh dev recovery --yes`):
+#    VERSION, RELEASE.json (full commit + tree), and regenerated SHA256SUMS, and
+#    render plain-word release notes before tagging. Nothing is committed to main.
+# 3. Run the throwaway Arch Linux + systemd PID 1 container trials:
 #    - "Update in a container": runs on every release after the first (installs the
-#      previous release, then updates to the new archive).
-#    - "Recovery install in a container": runs on the first release, when installer
-#      files changed since the previous release, or when the changed-file list cannot
-#      be read (fail-closed).
+#      previous release with its settings.toml untouched, then runs the real
+#      `omctl host update apply --no-pull --yes` updater against a root-owned
+#      protected copy).
+#    - "Recovery install in a container": runs `install.sh dev recovery --yes` on
+#      the first release, when installer files changed since the previous release,
+#      or when the changed-file list cannot be read (fail-closed).
 #    Both jobs read back version, settings, integrity and systemd state, and run a
 #    negative control proving a tampered archive fails and leaves the installed tree intact.
-#    Neither job proves a full `foundation` installation on a real Arch host, full
-#    `dev_configure()` service enablement, Orca/Hermes/browser activation, or server-side
-#    download + attestation verification (full `foundation` comes after the move).
+#    Neither job proves a full `foundation` installation on a real Arch host, real host
+#    hardware services, Orca/Hermes/browser runtime activation, or server-side
+#    download + attestation verification; Recovery install does not run `dev_configure()`.
 # 4. Verify container trial results in a read-only gate job (`failure`, `cancelled`, or
 #    any wrongful `skipped` stops publishing), then attest build provenance and publish
-#    pre-release v0.6.N with one asset (os-0.6.N.tar.gz) on the exact tested commit.
-#    Never overwrites an existing tag or release.
+#    pre-release v0.6.N with one asset (os-0.6.N.tar.gz) and digest-verified release notes
+#    on the exact tested commit. Never overwrites an existing tag or release.
 
 on:
+  schedule:
+    # 19:05 China time (UTC+8) every evening; GitHub schedules run only from main.
+    - cron: '5 11 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -46,11 +53,14 @@ jobs:
   resolve:
     name: Select green main commit and require it to match the dispatch for publication
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
+      outcome: ${{ steps.select.outputs.outcome }}
+      nothing_new: ${{ steps.select.outputs.nothing_new }}
       sha: ${{ steps.select.outputs.sha }}
       tree: ${{ steps.select.outputs.tree }}
       version: ${{ steps.select.outputs.version }}
@@ -82,24 +92,45 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
+      - name: Summarize pending Cut
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 tools/build-release.py cut-preview \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow main.yml \
+            --branch main \
+            --summary-out "$GITHUB_STEP_SUMMARY"
       - name: Select newest green main commit, next 0.6.N, and installer-file diff
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          extra=()
+          if [[ "$DRY_RUN" == true ]]; then
+            extra+=(--dry-run)
+          fi
           python3 tools/build-release.py select-commit \
             --repo "$GITHUB_REPOSITORY" \
             --workflow main.yml \
             --branch main \
             --first-number 630 \
             --require-main-ref \
-            --github-output "$GITHUB_OUTPUT"
+            --target-sha "$GITHUB_SHA" \
+            --allow-noop \
+            --wait-seconds 480 \
+            --summary-out "$GITHUB_STEP_SUMMARY" \
+            --github-output "$GITHUB_OUTPUT" "${extra[@]}"
       # GitHub signs the dispatch commit, regardless of the ref checked out by the build.
       - name: Require the selected commit to match GitHub's build proof
         id: check_provenance
+        if: ${{ steps.select.outputs.outcome == 'cut' }}
         env:
           SELECTED: ${{ steps.select.outputs.sha }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -113,18 +144,22 @@ jobs:
   build:
     name: Build and verify os-0.6.N.tar.gz
     needs: resolve
+    if: ${{ needs.resolve.outputs.outcome == 'cut' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       sha256: ${{ steps.archive.outputs.sha256 }}
       size: ${{ steps.archive.outputs.size }}
+      notes_sha256: ${{ steps.notes.outputs.notes_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -148,17 +183,43 @@ jobs:
             --archive "$out" \
             --expected-version "$VERSION" \
             --expected-commit "$SHA"
+      - name: Render plain release notes
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
+          PREV_SHA: ${{ needs.resolve.outputs.prev_sha }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/notes"
+          python3 tools/build-release.py render-notes \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" \
+            --prev-tag "$PREV_TAG" \
+            --prev-sha "$PREV_SHA" \
+            --commit "$SHA" \
+            --out "$RUNNER_TEMP/notes/release-notes.md" \
+            --github-output "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-archive
           path: ${{ runner.temp }}/release/os-${{ needs.resolve.outputs.version }}.tar.gz
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes/release-notes.md
+          if-no-files-found: error
+          retention-days: 1
 
   trial_update:
     name: Update in a container
     needs: [resolve, build]
-    if: ${{ needs.resolve.outputs.prev_tag != '' }}
+    if: ${{ needs.resolve.outputs.outcome == 'cut' && needs.resolve.outputs.prev_tag != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -237,7 +298,7 @@ jobs:
   trial_recovery:
     name: Recovery install in a container
     needs: [resolve, build]
-    if: ${{ needs.resolve.outputs.recovery_install_required == 'true' }}
+    if: ${{ needs.resolve.outputs.outcome == 'cut' && needs.resolve.outputs.recovery_install_required == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -281,7 +342,7 @@ jobs:
   gate:
     name: Verify container trials before publish
     needs: [resolve, build, trial_update, trial_recovery]
-    if: ${{ always() }}
+    if: ${{ always() && needs.resolve.outputs.outcome != 'nothing_new' && needs.resolve.outputs.outcome != 'superseded' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -318,7 +379,8 @@ jobs:
     name: Attest and publish pre-release v0.6.N
     needs: [resolve, build, trial_update, trial_recovery, gate]
     if: >-
-      ${{ !inputs.dry_run && !cancelled() &&
+      ${{ inputs.dry_run != true && !cancelled() &&
+          needs.resolve.outputs.outcome == 'cut' &&
           needs.gate.result == 'success' &&
           needs.resolve.result == 'success' &&
           needs.build.result == 'success' &&
@@ -356,6 +418,10 @@ jobs:
         with:
           name: release-archive
           path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes
       - name: Verify archive digest before attestation
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
@@ -381,14 +447,10 @@ jobs:
           VERSION: ${{ needs.resolve.outputs.version }}
           TAG: ${{ needs.resolve.outputs.tag }}
           EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
-          RUN_URL: ${{ needs.resolve.outputs.run_url }}
-          UPDATE_RESULT: ${{ needs.trial_update.result }}
-          RECOVERY_RESULT: ${{ needs.trial_recovery.result }}
-          RECOVERY_REASON: ${{ needs.resolve.outputs.recovery_install_reason }}
+          EXPECTED_NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
         run: |
           set -euo pipefail
           tarball="$RUNNER_TEMP/release/os-${VERSION}.tar.gz"
-          notes="Pre-release ${TAG} built from green main commit \`${SHA}\` (${RUN_URL}). Container checks: Update in a container (${UPDATE_RESULT}), Recovery install in a container (${RECOVERY_RESULT}, reason: ${RECOVERY_REASON}). Run the Ship workflow to publish as Latest with full release notes."
           python3 tools/build-release.py publish-prerelease \
             --repo "$GITHUB_REPOSITORY" \
             --tag "$TAG" \
@@ -396,5 +458,6 @@ jobs:
             --sha "$SHA" \
             --archive "$tarball" \
             --expected-sha256 "$EXPECTED_SHA256" \
-            --notes "$notes" \
+            --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
+            --expected-notes-sha256 "$EXPECTED_NOTES_SHA256" \
             --require-main-ref
