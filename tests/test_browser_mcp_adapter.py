@@ -1,5 +1,6 @@
 """kit/bin/om-browser-mcp, the stdio MCP adapter agents start, mocked: a fake controller on a socket in a
 temporary folder, pipes for the agent's stdin and stdout.
+import om_core
 
 What must hold: after the hello the adapter relays MCP lines unchanged both ways, and its hints are labels
 taken from its own environment; when the controller cannot be reached (no socket, refused, gone) it still
@@ -352,7 +353,7 @@ class IdentityTests(unittest.TestCase):
     """Mocked Orca CLI, matching native 1.4.230 records; no live Orca or browser is called."""
 
     HANDLE = 'term_fixture_identity'
-    WORKTREE = '/home/j3w1/worktrees/os/browser-viewer'
+    WORKTREE = f'{om_core.HOME}/worktrees/os/browser-viewer'
     EXPECTED = {'role': 'Coordinator', 'task': 'Browser viewer', 'project': 'os', 'issue': 192,
                 'worktree': 'Browser viewer (#192)', 'source': 'orca'}
 
@@ -602,7 +603,7 @@ else:
                 self.assertEqual(got['project'], 'os')
                 self.assertNotIn(self.HANDLE, json.dumps(got))
                 self.assertNotIn('repo_internal_id', json.dumps(got))
-        for path, project in (('/home/j3w1/dev/demo', 'demo'), ('/tmp/demo/task', None)):
+        for path, project in ((f'{om_core.HOME}/dev/demo', 'demo'), ('/tmp/demo/task', None)):
             got = mcp.orca_identity(self.data['terminal'], dict(self.data['worktree'], path=path))
             self.assertEqual(got.get('project'), project)
 

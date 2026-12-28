@@ -16,6 +16,7 @@ status shows the mode, both origins, the certificates, the units and the name's 
 fixed argv in its own confinement, only the request on stdin, and bounded output and time.
 """
 import contextlib
+import importlib
 import json
 import os
 import pathlib
@@ -38,12 +39,16 @@ from unittest.mock import patch
 import support  # noqa: F401  (kit/lib on the path)
 import om_browser_certs as certs
 import om_browser_viewer as V
+import om_core
 from om_browser_ui import settings as ui_settings
 from omctl.model import Refused
 
-HOST = 'forge.tail0000.ts.net'
-LOGIN = 'owner@example.com'
-NAME = 'dev.example.com'
+HOST = f'{om_core.DEV_HOST}.tail0000.ts.net'
+LOGIN = om_core.TAILSCALE_LOGIN or f'{om_core.OWNER}@{om_core.DOMAIN}'
+NAME = om_core.VIEWER_NAME
+DNS_LABEL = NAME.removesuffix('.' + om_core.DOMAIN)
+EDGE = om_core.EDGE_HOST or 'test-gateway'
+DENIED = f'{om_core.OWNER}@{EDGE}: Permission denied (publickey).'
 OTHER = {'TCP': {'8443': {'HTTPS': True}},
          'Web': {HOST + ':8443': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:3000'}}}}}
 FORWARD = {'TCPForward': '127.0.0.1:443', 'ProxyProtocol': 2}
@@ -182,12 +187,26 @@ OWN = SELF_IPS + ['127.0.0.1', '::1']
 #: The kit's other machine on this tailnet, and the owner's phone, which is never refused.
 EDGE_IPS = ['100.64.0.50', '2001:db8::50']
 PHONE = '100.64.0.52'
-PEERS = {'ce-edge': EDGE_IPS}
+PEERS = {EDGE: EDGE_IPS}
 UNITS = ('om-browser-tls.socket', 'om-browser-tls.service', 'om-browser-tls-renew.timer', 'om-browser-tls-renew.service')
 EDGE_SIGN = V.edge_sign
 CSR = b'-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----\n'
 CHAIN = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n'
 UNKNOWN = 'Signing outcome unknown. The daily renewal tries again. Check the gateway before using --force.'
+
+
+def setUpModule():
+    # Both modules capture the gateway peer list on import. Rebuild it from the test
+    # deployment and restore it after the core patches unwind, including on failure.
+    unittest.addModuleCleanup(importlib.reload, V)
+    unittest.addModuleCleanup(importlib.reload, ui_settings)
+    gateway = dict(om_core._DEPLOY['gateway'], enabled=True, host=EDGE, lan=om_core.EDGE_LAN or '192.0.2.21')
+    unittest.enterModuleContext(patch.object(om_core, '_DEPLOY', dict(om_core._DEPLOY, gateway=gateway)))
+    unittest.enterModuleContext(patch.object(om_core, 'EDGE_HOST', EDGE))
+    unittest.enterModuleContext(patch.object(om_core, 'EDGE_LAN', gateway['lan']))
+    unittest.enterModuleContext(patch.object(om_core, 'HOSTS', dict(om_core.HOSTS, edge=EDGE)))
+    importlib.reload(ui_settings)
+    importlib.reload(V)
 
 
 def signing_request(csr):
@@ -204,7 +223,7 @@ def status_doc(cert_domains=(HOST,), login=LOGIN, user=True, ips=SELF_IPS, edge=
     peers = {'nodekey:phone': {'HostName': "Owner's phone", 'DNSName': 'owners-phone.tail0000.ts.net.', 'UserID': 42,
                                'TailscaleIPs': [PHONE]}}
     if edge:
-        peers['nodekey:edge'] = {'HostName': 'ce-edge', 'DNSName': 'ce-edge.tail0000.ts.net.', 'UserID': 42,
+        peers['nodekey:edge'] = {'HostName': EDGE, 'DNSName': f'{EDGE}.tail0000.ts.net.', 'UserID': 42,
                                  'TailscaleIPs': list(edge)}
     doc = {'Self': {'DNSName': HOST + '.', 'UserID': 42, 'TailscaleIPs': list(ips)},
            'User': {'42': {'LoginName': login, 'DisplayName': 'Owner'}} if user else {},
@@ -407,15 +426,15 @@ class ViewerTests(Base):
         self.assertIn('  Tailscale operator none\n', out)
         self.assertNotIn('operator user', out)
         self.assertIn(['debug', 'prefs'], self.calls())
-        self.state(prefs={'OperatorUser': 'j3w1', 'ControlURL': 'https://S3NT1NEL.example',
+        self.state(prefs={'OperatorUser': om_core.OWNER, 'ControlURL': 'https://S3NT1NEL.example',
                           'Config': {'PrivateNodeKey': 'privkey:S3NT1NEL'}})
         code, out = self.run_main('status')
-        self.assertIn('  Tailscale operator j3w1\n', out)
-        self.assertIn('  ! Tailscale names an operator user (j3w1): any process running as it can change Tailscale '
+        self.assertIn(f'  Tailscale operator {om_core.OWNER}\n', out)
+        self.assertIn(f'  ! Tailscale names an operator user ({om_core.OWNER}): any process running as it can change Tailscale '
                       'Serve and forward raw connections to the UI with a forged owner identity; run sudo tailscale '
                       'set --operator= to remove it', out)
         doc = json.loads(self.run_main('status', '--json')[1])
-        self.assertEqual(doc['operator'], 'j3w1')
+        self.assertEqual(doc['operator'], om_core.OWNER)
         self.assertNotIn('S3NT1NEL', out + json.dumps(doc))
         self.state(prefs='fail')
         code, out = self.run_main('status')
@@ -453,7 +472,7 @@ class ViewerTests(Base):
         self.state(serve=json.loads(json.dumps(OTHER)))
         code, out = self.run_main('enable', 'apply')
         self.assertEqual(code, 0)
-        self.assertEqual(self.hosts, [('forge', True)])
+        self.assertEqual(self.hosts, [(om_core.DEV_HOST, True)])
         self.assertEqual(self.writes(), [['serve', '--bg', '--https=443', 'unix:/run/om-browser-api/ui.sock']])
         self.assertTrue(self.ours())
         self.assertEqual(self.serve()['Web'][HOST + ':8443'], OTHER['Web'][HOST + ':8443'])
@@ -486,9 +505,7 @@ class ViewerTests(Base):
 
     def test_enable_records_the_kits_other_machines_and_never_the_owners_other_devices(self):
         """Enable records ce-edge's addresses beside this machine's, so SSH to edge grants no viewer access."""
-        import om_browser_viewer
-        import om_core
-        self.assertEqual(om_browser_viewer.PEERS, ('ce-edge',))
+        self.assertEqual(V.PEERS, (EDGE,))
         self.assertEqual(ui_settings.KIT_MACHINES, tuple(om_core.HOSTS.values()), 'whois refuses every kit machine')
         self.assertEqual(ui_settings.KIT_PEERS, tuple(h for h in om_core.HOSTS.values() if h != om_core.DEV_HOST),
                          "the UI's own copy of the kit's other machines is om_core's")
@@ -497,10 +514,10 @@ class ViewerTests(Base):
         doc = json.loads(self.settings.read_text())
         self.assertEqual(doc['refused_peers'], PEERS)
         self.assertNotIn(PHONE, json.dumps(doc))
-        self.assertIn('refused_peers ce-edge + ' + ', '.join(EDGE_IPS), out)
+        self.assertIn(f'refused_peers {EDGE} + ' + ', '.join(EDGE_IPS), out)
         code, out = self.run_main('status')
         self.assertEqual(code, 0, out)
-        self.assertIn('Refused peers      ce-edge ' + ', '.join(EDGE_IPS)
+        self.assertIn(f'Refused peers      {EDGE} ' + ', '.join(EDGE_IPS)
                       + " (the kit's other machines, refused too)", out)
 
     def test_a_new_address_of_om_edge_needs_enable_and_an_earlier_one_stays_refused(self):
@@ -508,9 +525,9 @@ class ViewerTests(Base):
         self.state(status_doc(edge=['100.64.0.51']))
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
-        self.assertIn('ce-edge has address(es) 100.64.0.51 not recorded', out)
+        self.assertIn(f'{EDGE} has address(es) 100.64.0.51 not recorded', out)
         self.run_main('enable', 'apply')
-        self.assertEqual(json.loads(self.settings.read_text())['refused_peers']['ce-edge'],
+        self.assertEqual(json.loads(self.settings.read_text())['refused_peers'][EDGE],
                          EDGE_IPS + ['100.64.0.51'])
         self.assertEqual(self.run_main('status')[0], 0)
 
@@ -558,14 +575,14 @@ class ViewerTests(Base):
         self.assertEqual((self.settings.read_text(), self.serve(), len(self.writes())), before)
 
     def test_the_owner_s_own_settings_are_kept(self):
-        self.settings.write_text(json.dumps({'schema_version': 1, 'owner_login': 'chosen@example.com', 'origin': None,
+        self.settings.write_text(json.dumps({'schema_version': 1, 'owner_login': 'chosen@other.test', 'origin': None,
                                              'port': 8444, 'frame_ancestors': ['https://meta.tail0000.ts.net'],
                                              'self_addresses': ['100.64.0.47'], 'refused_peers': {}}))
         os.chmod(self.settings, 0o644)
         self.run_main('enable', 'apply')
         doc = json.loads(self.settings.read_text())
         self.assertEqual((doc['owner_login'], doc['port'], doc['origin'], doc['frame_ancestors'], doc['self_addresses']),
-                         ('chosen@example.com', 8444, 'https://' + HOST + ':8444', ['https://meta.tail0000.ts.net'],
+                         ('chosen@other.test', 8444, 'https://' + HOST + ':8444', ['https://meta.tail0000.ts.net'],
                           ['100.64.0.47'] + OWN), 'an address the owner added stays; this machine\'s are added')
         self.assertEqual(self.writes(), [['serve', '--bg', '--https=8444', 'unix:/run/om-browser-api/ui.sock']])
 
@@ -912,14 +929,14 @@ class InstanceViewerTests(NameBase):
         edge_address = '100.64.0.40'
         status = self.state()['status']
         status['CertDomains'] = None
-        status['Peer']['new-edge-address'] = {'HostName': 'ce-edge', 'TailscaleIPs': [edge_address]}
+        status['Peer']['new-edge-address'] = {'HostName': EDGE, 'TailscaleIPs': [edge_address]}
         self.state(status=status)
 
         code, out = self.run_main('enable', 'apply')
         self.assertEqual(code, 0, out)
         self.assertEqual((self.serve(), self.orders), before)
         for path in (self.settings,):
-            self.assertIn(edge_address, json.loads(path.read_text())['refused_peers']['ce-edge'])
+            self.assertIn(edge_address, json.loads(path.read_text())['refused_peers'][EDGE])
         model = json.loads(self.run_main('status', '--json')[1])
         origin = 'https://' + NAME
         self.assertEqual(model['origins'], [origin])
@@ -929,7 +946,7 @@ class InstanceViewerTests(NameBase):
     def test_retired_names_refuse_before_certificate_or_mapping_effects(self):
         self.configure_name()
         before = self.serve(), list(self.orders)
-        for path, retired in ((self.settings, 'browser.dev.example.com'),):
+        for path, retired in ((self.settings, f'browser.{om_core.PREVIEW_DOMAIN}'),):
             original = path.read_bytes()
             path.write_text(json.dumps(dict(json.loads(original), names=[NAME, retired])))
             for argv in (('enable',), ('enable', 'apply')):
@@ -1130,7 +1147,7 @@ class NameEnableTests(NameBase):
         self.serve_mode()
         self.names()
         before, settings = self.serve(), self.settings.read_text()
-        self.sign_error = V.edge_failure(255, b'j3w1@ce-edge: Permission denied (publickey).')
+        self.sign_error = V.edge_failure(255, DENIED.encode())
         start = self.mark()
         with self.assertRaisesRegex(ValueError, 'the certificate of ' + NAME + ' could not be ensured: dev could not log '
                                     'in to ce-edge with its dedicated key') as e:
@@ -1171,7 +1188,7 @@ class NameEnableTests(NameBase):
         code, out = self.run_main('enable')
         self.assertEqual(code, 0)
         self.assertEqual(self.events(start), [])
-        self.assertEqual((self.hosts[-1:], self.orders), ([('forge', True)], []), 'only the earlier enable')
+        self.assertEqual((self.hosts[-1:], self.orders), ([(om_core.DEV_HOST, True)], []), 'only the earlier enable')
         steps = out.split('Would:')[1]
         expected = ['check public DNS:',
                     'request cert.sign from the gateway, check the chain against the key, and install it in ',
@@ -1349,7 +1366,7 @@ class RenewTests(NameBase):
 
     def test_a_failed_renewal_is_recorded_and_status_says_why(self):
         self.name_mode()
-        self.sign_error = V.edge_failure(255, b'j3w1@ce-edge: Permission denied (publickey).')
+        self.sign_error = V.edge_failure(255, DENIED.encode())
         with self.assertRaisesRegex(ValueError, 'renewal failed: the certificate of ' + NAME + ': dev could not log in'):
             self.run_main('renew', '--force', 'apply')
         renewal = json.loads(V.RECORD.read_text())['renewal']
@@ -1664,7 +1681,6 @@ class LifecycleCorrectionTests(NameBase):
         self.assertEqual(self.orders, [])
 
     def test_holding_the_viewer_lock_refuses_enable_and_every_renew_before_any_mutation(self):
-        import om_core
         self.name_mode()
         before = self.settings.read_text(), self.serve(), V.RECORD.read_text(), self.orders[:]
         start = self.mark()
@@ -2142,7 +2158,7 @@ class NameStatusTests(NameBase):
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
         self.assertIn('  ! ' + NAME + ' must resolve only to this machine\'s tailnet address, and resolves 8.8.8.8 → '
-                      '198.51.100.53; 1.1.1.1 → 198.51.100.53: set A dev → 100.64.0.33 in Namecheap '
+                      f'198.51.100.53; 1.1.1.1 → 198.51.100.53: set A {DNS_LABEL} → 100.64.0.33 in Namecheap '
                       'Advanced DNS, outside your maintenance window', out)
         self.assertEqual(json.loads(self.run_main('status', '--json')[1])['dns'][NAME]['1.1.1.1']['state'], 'public')
 
@@ -2153,11 +2169,11 @@ class NameStatusTests(NameBase):
         self.dns[('1.1.1.1', 'AAAA')] = ('NOERROR', ['2001:db8::1'])
         code, out = self.run_main('status')
         self.assertEqual(code, 1)
-        self.assertIn('resolves 1.1.1.1 → 100.64.0.33, 2001:db8::1: set A dev', out)
+        self.assertIn(f'resolves 1.1.1.1 → 100.64.0.33, 2001:db8::1: set A {DNS_LABEL}', out)
         for server in V.RESOLVERS:
             self.dns[(server, 'A')] = self.dns[(server, 'AAAA')] = ('NXDOMAIN', [])
         code, out = self.run_main('status')
-        self.assertIn('resolves 8.8.8.8 → no address; 1.1.1.1 → no address: set A dev', out)
+        self.assertIn(f'resolves 8.8.8.8 → no address; 1.1.1.1 → no address: set A {DNS_LABEL}', out)
 
     def test_a_failed_resolver_is_unknown_never_fine(self):
         self.name_mode()
@@ -2386,9 +2402,9 @@ class EdgeCallTests(unittest.TestCase):
                '-oStrictHostKeyChecking=yes', '-oIdentitiesOnly=yes', '-oIdentityAgent=none',
                '-oForwardAgent=no', '-oForwardX11=no', '-oClearAllForwardings=yes',
                '-oControlMaster=no', '-oControlPath=none', '-oConnectTimeout=10', 'gateway']
-        owner = ['/usr/bin/setpriv', '--no-new-privs', '--reuid=j3w1', '--regid=j3w1', '--init-groups',
-                 '--inh-caps=-all', '--ambient-caps=-all', '--', '/usr/bin/env', '-i', 'HOME=/home/j3w1', 'USER=j3w1',
-                 'LOGNAME=j3w1', 'PATH=/usr/bin']
+        owner = ['/usr/bin/setpriv', '--no-new-privs', f'--reuid={om_core.OWNER}', f'--regid={om_core.OWNER}', '--init-groups',
+                 '--inh-caps=-all', '--ambient-caps=-all', '--', '/usr/bin/env', '-i', f'HOME={om_core.HOME}',
+                 f'USER={om_core.OWNER}', f'LOGNAME={om_core.OWNER}', 'PATH=/usr/bin']
         head = ['/usr/bin/unshare', '--mount', '--pid', '--fork', '--mount-proc', '--kill-child', '--propagation',
                 'private', '--', '/usr/bin/bash', '-c', V.EDGE_SCRIPT, 'om-viewer-cert']
         self.assertEqual(V.edge_command(), head + owner + ssh)
@@ -2398,8 +2414,8 @@ class EdgeCallTests(unittest.TestCase):
             self.assertIn(text, script)
         self.assertNotIn('.ssh', script, 'ssh needs the dedicated key, its configuration and the pinned host key')
         self.assertEqual(subprocess.run(['bash', '-n', '-c', script]).returncode, 0)
-        as_j3w1 = V.edge_command()[len(head):]
-        self.assertFalse({'/usr/bin/bash', 'bash', 'sh', '/bin/sh', '-c'} & set(as_j3w1), 'no shell runs as j3w1')
+        as_owner = V.edge_command()[len(head):]
+        self.assertFalse({'/usr/bin/bash', 'bash', 'sh', '/bin/sh', '-c'} & set(as_owner), 'no shell runs as the owner')
 
     def test_stdin_carries_only_the_request_and_stderr_keeps_its_end(self):
         script = ('import sys; data = sys.stdin.buffer.read(); sys.stdout.buffer.write(data.upper()); '
@@ -2454,8 +2470,8 @@ class EdgeCallTests(unittest.TestCase):
 
     def test_other_ssh_failures_name_the_protected_configuration_without_remote_text(self):
         sentinel = os.urandom(24).hex()
-        for line in ('Bad owner or permissions on /home/j3w1/.ssh/config',
-                     'ssh: Could not resolve hostname ce-edge: Name or service not known',
+        for line in (f'Bad owner or permissions on {om_core.HOME}/.ssh/config',
+                     f'ssh: Could not resolve hostname {EDGE}: Name or service not known',
                      'kex_exchange_identification: read: Connection reset by peer',
                      'Connection closed by 100.64.0.50 port 22', sentinel):
             with self.subTest(line=line):
@@ -2485,10 +2501,10 @@ class EdgeCallTests(unittest.TestCase):
         sentinel = os.urandom(24).hex()
         cases = (('Host key verification failed.', 'Gateway SSH host-key verification failed.', False),
                  ('WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!', 'Gateway SSH host-key verification failed.', False),
-                 ('ssh: connect to host ce-edge port 22: Connection refused', 'ce-edge is unreachable', False),
-                 ('ssh: connect to host ce-edge port 22: Connection timed out', 'ce-edge is unreachable', False),
-                 ('Timeout, server ce-edge not responding.', 'ce-edge is unreachable', False),
-                 ('j3w1@ce-edge: Permission denied (publickey).', 'dedicated key (permission denied)', True),
+                 (f'ssh: connect to host {EDGE} port 22: Connection refused', 'ce-edge is unreachable', False),
+                 (f'ssh: connect to host {EDGE} port 22: Connection timed out', 'ce-edge is unreachable', False),
+                 (f'Timeout, server {EDGE} not responding.', 'ce-edge is unreachable', False),
+                 (DENIED, 'dedicated key (permission denied)', True),
                  ('Connection closed by remote host', 'Gateway SSH connection failed.', False),
                  ('agent: arbitrary error', 'Gateway SSH connection failed.', False))
         for reason, expected, authentication in cases:
@@ -2501,7 +2517,7 @@ class EdgeCallTests(unittest.TestCase):
                 self.assertNotRegex(message, r'[\x00-\x1f\x7f]')
 
     def test_failures_say_what_to_do(self):
-        cases = ((255, b'j3w1@ce-edge: Permission denied (publickey).', 'dedicated key and host pin'),
+        cases = ((255, DENIED.encode(), 'dedicated key and host pin'),
                  (255, b'ssh: connect to host 100.64.0.50 port 22: Connection timed out',
                   'ce-edge is unreachable over SSH'),
                  (255, b'Host key verification failed.',
