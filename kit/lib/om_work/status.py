@@ -2182,7 +2182,7 @@ def _relay_public_bot():
     return None
 
 
-def _last_digest_sent(receipts, now):
+def _last_digest_receipt(receipts, now):
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     from om_telegram_relay import MAX_CONTROL, NOTICE_TTL, OM_DIGEST_KEY, Relay, telegram_parts
 
@@ -2208,10 +2208,21 @@ def _last_digest_sent(receipts, now):
                     or receipt.get('fingerprint') != Relay._notice_fingerprint(text, False, None)):
                 continue
             if len(messages) == sum(1 + len(files) for _, files in telegram_parts(text)):
-                matched.append(stamp)
+                matched.append((stamp, slot.timestamp()))
         except (ValueError, OverflowError, RecursionError, ZoneInfoNotFoundError):
             continue
-    return dt.datetime.fromtimestamp(max(matched), tz).isoformat(timespec='seconds') if matched else None
+    if not matched:
+        return None
+    stamp, slot_ts = max(matched)
+    return (
+        dt.datetime.fromtimestamp(stamp, tz).isoformat(timespec='seconds'),
+        dt.datetime.fromtimestamp(slot_ts, tz).isoformat(timespec='seconds'),
+    )
+
+
+def _last_digest_sent(receipts, now):
+    pair = _last_digest_receipt(receipts, now)
+    return pair[0] if pair else None
 
 
 def _digest_display(now):
@@ -2230,8 +2241,8 @@ def _digest_display(now):
         pass
     try:
         stored = read_user_env(STATE / 'notices.json', pwd.getpwnam(RELAY_USER).pw_uid, limit=4 * 1024 * 1024)
-        if last := _last_digest_sent(json.loads(stored), now):
-            result['last_sent_at'] = last
+        if last := _last_digest_receipt(json.loads(stored), now):
+            result['last_sent_at'], result['last_slot_at'] = last
     except Exception:
         pass
     return result
@@ -2684,7 +2695,11 @@ def due_digest_steps(steps, version):
             yield step
 
 
-def _digest_window(slot, last_sent_at):
+def _digest_window(slot, last_sent_at, *, last_slot_at=None):
+    if last_slot_at:
+        previous = _record_time(last_slot_at)
+        if previous and previous.timestamp() < slot.timestamp():
+            return previous
     sent = _record_time(last_sent_at)
     if sent and sent.hour in (9, 21) and sent.minute < 10:
         previous = sent.replace(minute=0, second=0, microsecond=0)
@@ -2806,8 +2821,9 @@ def scheduled_digest(admin, slot, now):
     if stale:
         gaps.append('Current Workboard reading unavailable.')
     work = [] if stale else board['work']
-    last_sent = _dict(board.get('digest')).get('last_sent_at')
-    window = _digest_window(slot, last_sent)
+    digest_info = _dict(board.get('digest'))
+    last_sent = digest_info.get('last_sent_at')
+    window = _digest_window(slot, last_sent, last_slot_at=digest_info.get('last_slot_at'))
     if not last_sent:
         gaps.append('Previous digest delivery unverified. Showing events since the previous scheduled slot.')
     read = Sources(admin)
@@ -2837,7 +2853,7 @@ def scheduled_digest(admin, slot, now):
         gaps.append('Current Steps unavailable.')
 
     operations, installs = [], {}
-    start = (slot - dt.timedelta(hours=12)).timestamp()
+    start = slot.timestamp() - 12 * 3600
     window_ts, slot_ts = window.timestamp(), slot.timestamp()
     ops_ok = True
     try:
