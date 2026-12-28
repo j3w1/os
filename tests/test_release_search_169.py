@@ -352,5 +352,23 @@ class WatchTests(test_monitor.MonitorCase):
         self.assertEqual(list(self.path.parent.glob('state.json.unreadable-*')), [])
 
 
+class StoreOwnershipTests(test_monitor.MonitorCase):
+    def test_sweep_only_searches_with_an_anchored_store(self):
+        self.store.update_state(lambda state: state.update(installs={'state': 'on'}))
+        self.assertFalse(self.store.foreign())
+
+        with patch.object(om_kit, 'find_release', return_value=EMPTY) as find:
+            self.sweep()
+            find.assert_called_once_with(EMPTY, self.clock())
+            find.reset_mock()
+
+            # A restored store still returns the saved switch, but its instance differs from the local anchor.
+            self.store.anchor.write_text('0' * 32 + '\n')
+            self.assertTrue(self.store.foreign())
+            self.assertEqual(self.store.state()['installs'], {'state': 'on'})
+            self.sweep()
+            find.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
