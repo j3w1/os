@@ -6,6 +6,7 @@ from contextlib import ExitStack
 import copy
 import hashlib
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -613,6 +614,37 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
             machine={**base, 'home_stat': lambda _: foreign},
         )
 
+    def test_apply_refuses_symlink_home_before_dispatch_staging_or_checkout(self):
+        import om_release_jobs as jobs
+
+        data = self._write_valid()
+        link = self.folder / 'link'
+        link.symlink_to(self.folder)
+        machine = dict(self._valid_machine(data), home_stat=lambda _: link.lstat())
+        self.enterContext(self._fstat_with())
+        self.enterContext(patch.object(settings, '_default_machine', return_value=machine))
+        self.assertEqual(settings.load_core(), data)
+        self.enterContext(patch('omctl.cli.detect_role', return_value='dev'))
+        self.enterContext(patch.object(os, 'geteuid', return_value=0))
+        self.enterContext(patch.object(om_kit, 'source_root', return_value=self.folder))
+        effects = ((jobs, 'start'), (jobs, 'sudo_lead_run'), (om_kit, 'verified_release'),
+                   (om_kit, 'prepare_checkout'), (om_kit, 'reexec_to_checkout'), (release, 'apply'),
+                   (om_machine_update, 'apply_tools'), (om_core, 'require_host'))
+        spies = [self.enterContext(patch.object(module, name)) for module, name in effects]
+        for here, published, flags in (
+            (om_kit.INSTALLED, True, ['--no-pull', '--commit', 'a' * 40, '--yes', '--detach']),
+            (om_kit.INSTALLED, True, ['--commit', 'a' * 40]),
+            (om_kit.INSTALLED, False, []),
+            (self.folder / 'kit', False, []),
+            (om_kit.INSTALLED, False, ['--only', 'codex']),
+        ):
+            with self.subTest(here=here, published=published, flags=flags), \
+                    patch.object(om_kit, 'release_host', return_value=published):
+                with self.assertRaisesRegex(settings.SettingsError, 'home: .*symlink'):
+                    om_kit.update_main(['apply', *flags], here=here)
+                for spy in spies:
+                    spy.assert_not_called()
+
     def test_refuses_machine_disk_and_swap_mismatches_before_host_change(self):
         with_dev = self._valid_settings()
         with_dev['disk']['home_device'] = '/dev/sdb'
@@ -708,13 +740,44 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                 self.assertEqual(result.stdout, '')
                 self.assertEqual(self._snapshot_dir(), before)
 
+    def test_prepare_reserves_binding_and_settlement_before_promotion(self):
+        import om_release_lane as lane
+        from test_release_lane import LaneTests
+
+        fixture = LaneTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        data = self._valid_settings()
+        # Fill the journal to within 200 bytes of the limit before binding.
+        with patch.object(settings, 'core_snapshot', return_value=data), patch.object(lane, 'save'):
+            empty, _ = fixture.prepared()
+        empty['updated_at'] = lane.MAX_TIMESTAMP
+        count = (lane.MAX_RECORD_BYTES - len(lane._json(empty)) - 100) // 83
+        data['projects'] = [str(i).zfill(80) for i in range(count)]
+        self.assertLessEqual(len(lane._json(empty)) + 1, lane.MAX_RECORD_BYTES)
+        self.assertGreater(len(lane._json(dict(empty, candidate=empty['prior']))) + 1, lane.MAX_RECORD_BYTES)
+        self._write_valid(data)
+        self.assertLessEqual(self.path.stat().st_size, settings.MAX_BYTES)
+        with self._fstat_with(), patch.object(settings, '_default_machine', return_value=self._valid_machine(data)), \
+                patch.object(lane, 'save', wraps=lane.save) as save, patch.object(lane, 'bind') as bind:
+            with self.assertRaisesRegex(lane.LaneHold, 'lane_record_bound'):
+                fixture.forward()
+        save.assert_called_once()
+        bind.assert_not_called()
+        record = lane.load()
+        self.assertEqual((record['status'], record['reason']), ('HOLD', 'lane_record_bound'))
+        self.assertNotIn('unit_baseline', record)
+        self.assertNotIn('settings_snapshot', record)
+        self.assertEqual(lane.identity(fixture.installed), record['prior'])
+        self.assertEqual(list(fixture.rollback.iterdir()), [])
+
     def test_failed_update_returns_to_exact_prior_even_if_settings_are_lost(self):
         import om_release_lane as lane
         from test_release_lane import LaneTests, report
 
         self.addCleanup(settings.clear_return_snapshot)
         self.enterContext(patch.object(settings, '_is_installed', return_value=True))
-        for kind in ('broken', 'missing', 'writable'):
+        for kind in ('broken', 'missing', 'writable', 'legacy'):
             with self.subTest(kind=kind), ExitStack() as stack:
                 settings.clear_return_snapshot()
                 data = self._write_valid()
@@ -725,12 +788,20 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                 fixture.setUp()
                 stack.enter_context(patch.object(lane, '_kit_backed_units', fixture.actual_inventory))
                 unit = 'worker@.service'
+                instance = 'worker@active.service'
+                stack.enter_context(patch.object(lane, '_loaded_unit_names', return_value={instance, 'worker@idle.service'}))
+                stack.enter_context(patch.object(lane, '_unit_health', fixture.actual_unit_health))
+                fixture.tx.phases.append({'name': 'example', 'restarted_units': [instance]})
                 docs = {'/etc/systemd/system/' + unit: 'ExecStart=' + str(fixture.installed / 'bin/omctl')}
                 render = stack.enter_context(patch.object(release, 'generated_documents', return_value=docs))
                 record = fixture.forward()  # prepare, promote the candidate, bind the retained prior
                 self.assertEqual(record['settings_snapshot'], data)
                 self.assertEqual(record['unit_baseline']['inventory'], [unit])
-                if kind == 'broken':
+                self.assertEqual(record['unit_baseline']['states'][instance], 'active')
+                if kind == 'legacy':
+                    del record['unit_baseline']['inventory']
+                    lane.save(record)
+                if kind in ('broken', 'legacy'):
                     self.path.write_text('[broken\n')
                 elif kind == 'missing':
                     self.path.unlink()
@@ -751,13 +822,54 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                     settings.clear_return_snapshot()  # the retained runner starts a fresh interpreter
                     return lane.recover(current['transaction_id'], fixture.snapshot)
 
+                source = lane.RETURN_RUNTIME / (fixture.tx.id + '.toml')
+                dropin = fixture.systemd / (instance + '.d') / '90-om-lane-return.conf'
+                commands = []
+
+                def systemctl(argv, **kwargs):
+                    commands.append(argv)
+                    if argv[:2] == ['systemctl', 'show']:
+                        self.assertEqual(argv[-1], instance)
+                        self.assertTrue(dropin.exists())
+                        return subprocess.CompletedProcess(argv, 0, fixture.health_output())
+                    if len(commands) <= 2:
+                        self.assertEqual(list(fixture.systemd.rglob('*.conf')), [dropin])
+                        self.assertEqual(dropin.read_text(),
+                                         f'[Service]\nBindReadOnlyPaths={source}:/etc/om/settings.toml\n')
+                        self.assertEqual(stat.S_IMODE(source.parent.stat().st_mode), 0o755)
+                        self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o644)
+                        self.assertEqual(source.stat().st_uid, lane.ROOT_UID)
+                        # A new service has no in-process snapshot. Read the bind source as a normal file.
+                        with self._fstat_with(path=source):
+                            self.assertEqual(settings.load(source, check_account=True), data)
+                    else:
+                        self.assertFalse(dropin.exists())
+                    return subprocess.CompletedProcess(argv, 0)
+
                 fixture.handoff.side_effect = resume
                 settings.clear_return_snapshot()
                 with patch.object(settings, 'activate_return_snapshot', side_effect=read_journal) as reader, \
                         patch.object(lane, '_restore_units', wraps=lane._restore_units) as units, \
+                        patch.object(lane.subprocess, 'run', side_effect=systemctl), \
                         patch.object(om_core, 'require_host') as host:
                     result = lane.accept('apply')
+                self.assertNotIn('settings_snapshot', json.dumps(result))
+                self.assertEqual(lane.load()['settings_snapshot'], data)
+                self.assertFalse(source.exists())
+                self.assertFalse(dropin.exists())
+                if kind == 'legacy':
+                    self.assertEqual((result['status'], result['code']), ('HOLD', 'unit_inventory_unreadable'))
+                    self.assertEqual(lane.load()['reason'], 'unit_inventory_unreadable')
+                    self.assertEqual(commands, [])
+                    fixture.exchange.assert_not_called()
+                    fixture.handoff.assert_not_called()
+                    continue
                 self.assertEqual(result['status'], 'FAILED_RESTORED')
+                self.assertEqual([cmd[1] for cmd in commands], ['daemon-reload', 'restart', 'show', 'show', 'daemon-reload'])
+                self.assertEqual(commands[1], ['systemctl', 'restart', instance])
+                self.assertEqual(result['record']['restore']['unit_progress'], {instance: 'done'})
+                self.assertEqual(result['record']['restore']['unit_observations'],
+                                 {instance: ['active', 'running', 0, 1000001]})
                 self.assertEqual(lane.identity(fixture.installed), record['prior'])
                 self.assertEqual(result['record']['checks']['host']['status'], 'fail')
                 self.assertEqual(result['record']['restore']['checks']['integrity']['status'], 'pass')
@@ -774,6 +886,42 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                     self.assertEqual(settings.load_core(), data)
                     with self.assertRaises(settings.SettingsError):
                         install.settings_preflight()
+
+    def test_runtime_settings_are_scoped_to_recovery_and_removed_on_failure(self):
+        import om_release_lane as lane
+
+        data = self._write_valid()
+        self.enterContext(self._fstat_with())
+        self.enterContext(patch.object(settings, '_default_machine', return_value=self._valid_machine(data)))
+        self.enterContext(patch.object(lane, 'ROOT_UID', os.getuid()))
+        self.enterContext(patch.object(lane, 'RETURN_RUNTIME', self.folder / 'return'))
+        self.enterContext(patch.object(lane, 'SYSTEMD_RUNTIME', self.folder / 'systemd'))
+        lane.SYSTEMD_RUNTIME.mkdir(mode=0o755)
+        record = dict(transaction_id='1' * 32, settings_snapshot=data, restore={'units': ['worker.service']})
+        source = lane.RETURN_RUNTIME / (record['transaction_id'] + '.toml')
+        dropin = lane.SYSTEMD_RUNTIME / 'worker.service.d/90-om-lane-return.conf'
+        reload_units = self.enterContext(patch.object(lane, '_reload_units'))
+        self.assertFalse(settings.activate_return_snapshot())
+        with lane._unit_return_settings(record):
+            self.assertFalse(lane.RETURN_RUNTIME.exists())
+            self.assertFalse(dropin.exists())
+        reload_units.assert_not_called()
+
+        with patch.object(settings, '_RETURN_SNAPSHOT', data):
+            with self.assertRaisesRegex(RuntimeError, 'restart failed'), lane._unit_return_settings(record):
+                self.assertTrue(source.is_file())
+                self.assertTrue(dropin.is_file())
+                raise RuntimeError('restart failed')
+            self.assertEqual(reload_units.call_count, 2)
+            self.assertFalse(source.exists())
+            self.assertFalse(dropin.exists())
+            original = self.path.read_bytes()
+            source.symlink_to(self.path)
+            with self.assertRaises(OSError), lane._unit_return_settings(record):
+                self.fail('followed a symlink in the runtime directory')
+            self.assertEqual(self.path.read_bytes(), original)
+            self.assertFalse(dropin.exists())
+            self.assertEqual(reload_units.call_count, 2)
 
     def test_return_host_probe_bootstraps_settings_in_its_own_interpreter(self):
         import om_release_lane as lane
@@ -795,12 +943,38 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                 patch.object(settings, '_RETURN_SNAPSHOT', self._valid_settings()):
             self.assertEqual(lane._host_report(), ['anvil', ['host', 'check', '--json', '--full', '--auth']])
 
+    def test_installed_cli_reports_malformed_settings_without_a_traceback(self):
+        self.path.write_text('[broken\n')
+        self.path.chmod(0o644)
+        code = """
+import os, pathlib, runpy, sys
+sys.path.insert(0, sys.argv[1])
+import om_settings
+om_settings.SETTINGS_PATH = pathlib.Path(sys.argv[2])
+om_settings._is_installed = lambda: True
+real_fstat = os.fstat
+def root_owned(fd):
+    info = real_fstat(fd)
+    return os.stat_result((*info[:4], 0, *info[5:]))
+os.fstat = root_owned
+sys.argv = [sys.argv[3], 'host', 'update', 'apply']
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, '-IB', '-c', code, str(support.ROOT / 'kit/lib'),
+                                 str(self.path), str(support.ROOT / 'kit/bin/omctl')],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+        self.assertIn('invalid TOML', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+
     def test_only_accept_can_bootstrap_role_detection_from_a_protected_return_record(self):
         from omctl import cli
 
         self.addCleanup(settings.clear_return_snapshot)
         self.enterContext(patch.object(settings, '_is_installed', return_value=True))
         self.enterContext(patch.dict(os.environ, {'SUDO_UID': ''}))
+        self.enterContext(patch.object(os, 'geteuid', return_value=0))
         self.path.write_text('[bad\n')
         self.path.chmod(0o644)
         self.enterContext(self._fstat_with())
@@ -823,15 +997,35 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                     self.assertEqual(cli.run(['host', 'update', 'accept', action]), 0)
                     self.assertEqual(run.call_args.args[0].handler, 'om_kit:host_update_accept')
                     self.assertEqual(run.call_args.args[1], [] if action == 'plan' else ['apply'])
-            settings.clear_return_snapshot()
-            with patch.object(settings, 'activate_return_snapshot') as activate:
-                with self.assertRaises(settings.SettingsError):
-                    cli.run(['host', 'update', 'apply'])
-                activate.assert_not_called()
+            with patch('om_owner_requests.run_owner_command', return_value=0) as owner:
+                self.assertEqual(cli.run(['--for-request', 'req-123', 'host', 'update', 'accept', 'apply']), 0)
+                self.assertEqual(owner.call_args.args[:2], ('req-123', 'omctl host update accept'))
+                child = owner.call_args.args[2][2:]
+                self.assertEqual(child, ['--owner-child', 'host', 'update', 'accept', 'apply'])
+                self.assertEqual(cli.run(child), 0)
+                self.assertEqual(cli.run(['--json', 'host', 'update', 'accept', 'plan']), 0)
+                self.assertEqual(run.call_args.args[1], ['--json'])
+                self.assertEqual(cli.run(['--json', '--for-request', 'req-123', 'host', 'update', 'accept', 'plan']), 0)
+                self.assertEqual(owner.call_args.args[2][2:], ['--owner-child', 'host', 'update', 'accept', 'plan', '--json'])
+                owner.reset_mock()
+                self.assertIsNone(settings._RETURN_SNAPSHOT)
+                for prefix in ([], ['--for-request', 'req-123'], ['--owner-child']):
+                    with self.subTest(prefix=prefix), patch.object(settings, 'activate_return_snapshot') as activate, \
+                            patch('sys.stderr', new_callable=io.StringIO) as err:
+                        self.assertEqual(cli.run([*prefix, 'host', 'update', 'apply']), 3)
+                        self.assertIn('invalid TOML', err.getvalue())
+                        activate.assert_not_called()
+                owner.assert_not_called()
+            journal.chmod(0o644)
+            with patch('sys.stderr', new_callable=io.StringIO) as err:
+                self.assertEqual(cli.run(['host', 'update', 'accept', 'apply']), 3)
+                self.assertIn('cannot use return record', err.getvalue())
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
 
     def test_return_reader_refuses_unsafe_or_invalid_journals_and_supports_old_records(self):
         self.addCleanup(settings.clear_return_snapshot)
         self.enterContext(patch.object(settings, '_is_installed', return_value=True))
+        self.enterContext(patch.object(os, 'geteuid', return_value=0))
         journal = self.folder / 'release-lane.json'
         old = dict(schema=1, transaction_id='1' * 32, status='RESTORE')
         journal.write_text(json.dumps(old))
@@ -841,6 +1035,8 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
         for path, uid, mode, raw in (
             (link, 0, 0o600, json.dumps(old)),
             (journal, 1000, 0o600, json.dumps(old)),
+            (journal, 0, 0o644, json.dumps(old)),
+            (journal, 0, 0o640, json.dumps(old)),
             (journal, 0, 0o620, json.dumps(old)),
             (journal, 0, 0o602, json.dumps(old)),
             (journal, 0, 0o600, json.dumps(old) + ' ' * 65536),
@@ -856,6 +1052,9 @@ class InstallerRefusalByMistakeKindTests(unittest.TestCase):
                     settings.load_core()
         journal.write_text(json.dumps(old))
         with self._fstat_with(path=journal):
+            with patch.object(os, 'geteuid', return_value=1000), self.assertRaises(settings.SettingsError):
+                settings.activate_return_snapshot(journal)
+            self.assertIsNone(settings._RETURN_SNAPSHOT)
             self.assertTrue(settings.activate_return_snapshot(journal))
             self.assertEqual(settings.load_core(), settings.fallback_values())
 

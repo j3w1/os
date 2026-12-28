@@ -37,6 +37,8 @@ class UpdateHandoverTests(unittest.TestCase):
     """
 
     def setUp(self):
+        self.enterContext(patch.object(om_install, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.object(om_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
 
     def parse(self, *argv):
@@ -182,8 +184,6 @@ class UpdateHandoverTests(unittest.TestCase):
         with patch('omctl.cli.detect_role', return_value='dev'), \
                 patch.object(om_kit, 'reexec_to_checkout', side_effect=AssertionError('handed over')), \
                 patch.object(om_kit, 'prepare_checkout', side_effect=AssertionError('asked about the checkout')), \
-                patch('om_core.require_host'), \
-                patch('om_install.settings_preflight'), \
                 patch.object(om_machine_update, 'apply_tools', return_value=0) as tools:
             for combo in (('--only', 'codex,claude'), ('--system', '--only', 'codex,claude')):
                 with self.subTest(combo):
@@ -202,16 +202,15 @@ class UpdateHandoverTests(unittest.TestCase):
         # CI has no installed release: an unknown commit on both sides must never read as a match.
         for installed in ({'source_commit': None}, {'source_commit': 'b' * 40}):
             with self.subTest(installed=installed), patch('omctl.cli.detect_role', return_value='dev'), \
-                    patch('om_core.require_host'), patch.object(om_kit, 'installed_release', return_value=installed), \
+                    patch.object(om_kit, 'installed_release', return_value=installed), \
                     patch.object(om_machine_update, 'apply_tools', side_effect=AssertionError('ran the tools')), \
                     tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(Refused, 'only from the installed release'):
                 om_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path(d) / 'kit')
-        with patch('omctl.cli.detect_role', return_value='dev'), patch('om_core.require_host'), \
+        with patch('omctl.cli.detect_role', return_value='dev'), \
                 patch.object(om_machine_update, 'apply_tools', side_effect=AssertionError('ran the tools')):
             with self.assertRaisesRegex(Refused, 'takes no --commit'):
                 om_kit.update_main(['apply', '--only', 'vercel', '--commit', 'a' * 40])
-        with patch('omctl.cli.detect_role', return_value='dev'), patch('om_core.require_host'), \
-                patch('om_install.settings_preflight'), \
+        with patch('omctl.cli.detect_role', return_value='dev'), \
                 patch.object(om_kit, 'protected_identity', return_value={'commit': 'b' * 40}), \
                 patch.object(om_kit, 'installed_release', return_value={'source_commit': 'b' * 40}), \
                 patch.object(om_machine_update, 'apply_tools', return_value=0) as tools:
@@ -295,6 +294,8 @@ class CheckoutBeforeHandoverTests(unittest.TestCase):
     """
 
     def setUp(self):
+        self.enterContext(patch.object(om_install, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.object(om_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
 
     def run_update(self, argv, here=None, changes=(), pulled=False, verified=True):
@@ -490,6 +491,8 @@ class UpdateCommandTests(unittest.TestCase):
                 pulled.assert_not_called()
 
     def test_activate_with_the_orca_part_reaches_the_release(self):
+        self.enterContext(patch.object(om_install, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         for scope in ('--orca', '--all'):
             with self.subTest(scope), patch.object(om_install, 'pull_checkout', return_value=False), \
                     patch.object(om_install, 'unreviewed_changes', return_value=[]), \
@@ -687,6 +690,7 @@ class StageDUpdateFenceTests(unittest.TestCase):
             return False
 
         with patch('omctl.cli.detect_role', return_value='dev'), \
+                patch.object(om_install, 'settings_preflight'), patch('om_core.require_host'), \
                 patch.object(om_kit, 'prepare_checkout', side_effect=publish_on_pull), \
                 patch('om_install.verified_source') as verify, \
                 patch.object(rel, 'apply') as rel_apply:
@@ -845,6 +849,8 @@ class DetachedInstallTests(unittest.TestCase):
         import om_release_jobs as jobs
 
         self.jobs = jobs
+        self.enterContext(patch.object(om_install, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(jobs.core, 'VAR', self.root))
         self.enterContext(patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())))

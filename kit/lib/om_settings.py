@@ -416,6 +416,8 @@ def _read_file(path: pathlib.Path, *, allow_missing: bool, owner_uid: int | None
             raise SettingsError(f'{path}: exceeds maximum size of {MAX_BYTES} bytes, remove excess text')
         if owner_uid is not None and info.st_uid != owner_uid:
             raise SettingsError(f'{path}: must be owned by root, use chown root')
+        if check_mode and not public and stat.S_IMODE(info.st_mode) != 0o600:
+            raise SettingsError(f'{path}: private journal requires mode 0600')
         if check_mode and (info.st_mode & 0o022):
             raise SettingsError(f'{path}: must not be writable by group or others, use chmod 0644')
         if check_mode and public and (info.st_mode & 0o444) != 0o444:
@@ -519,6 +521,8 @@ def activate_return_snapshot(record_path: pathlib.Path | None = None) -> bool:
 
     path = RETURN_RECORD if record_path is None else record_path
     try:
+        if os.geteuid() != 0:
+            raise ValueError
         # The private journal shares the settings reader's 64 KiB bound and descriptor checks.
         record = json.loads(_read_file(path, allow_missing=False, owner_uid=0, check_mode=True, public=False))
         if (not isinstance(record, dict) or record.get('schema') != 1
@@ -539,6 +543,27 @@ def clear_return_snapshot() -> None:
     global _RETURN_SNAPSHOT
     _RETURN_SNAPSHOT = None
     _snapshot.cache_clear()
+
+
+def render_return_settings(snapshot: dict[str, Any]) -> str:
+    """Render only the validated journal that bootstrapped this recovery."""
+    data = validate(snapshot)
+    if data != _RETURN_SNAPSHOT:
+        raise SettingsError('Return settings do not match the active journal.')
+    lines = []
+    for section, specs in _BY_SECTION.items():
+        table = data
+        if section:
+            lines.append(f'[{section}]')
+            table = data[section]
+        for key in specs:
+            # The schema uses only strings, integers, booleans and string arrays.
+            value = json.dumps(table[key], ensure_ascii=False, separators=(',', ':'))
+            lines.append(f'{key}={value}')
+    text = '\n'.join(lines) + '\n'
+    if len(text.encode()) > MAX_BYTES or tomllib.loads(text) != data:
+        raise SettingsError('Cannot render return settings.')
+    return text
 
 
 def viewer_name() -> str:

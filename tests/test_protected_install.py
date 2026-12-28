@@ -125,6 +125,8 @@ class ProtectedCase(unittest.TestCase):
 class LyingCheckoutTests(ProtectedCase):
     def setUp(self):
         super().setUp()
+        self.enterContext(patch.object(inst, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.enterContext(patch.object(om_kit, 'installed_release', return_value=dict(state='ok', version='5.0.630')))
 
     def test_a_lying_fsmonitor_and_a_dirty_tree_install_the_commit_not_the_tree(self):
@@ -417,6 +419,8 @@ class ReleaseDownloadTests(unittest.TestCase):
     installed_reader = staticmethod(om_kit.installed_release)
 
     def setUp(self):
+        self.preflight = self.enterContext(patch.object(inst, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         files = {'kit/lib/om_install.py': 'DOCKER_FREE_DEV_KIT = True\n', 'kit/bin/omctl': '# fixture\n',
                  'kit/lib/om_release.py': "LOCKED_RELEASE_BASE = True\nINSTALL_LAYOUT = 'om'\n",
@@ -972,8 +976,7 @@ class ReleaseDownloadTests(unittest.TestCase):
             self.promote(pathlib.Path(record['path']))
         with om_kit.verified_release(persist=True) as current:
             self.installed['manifest_digest'] = 'd' * 64
-            with (patch('om_core.require_host'), patch('om_install.settings_preflight'),
-                  patch.object(om_release, 'transaction_lock') as lock,
+            with (patch.object(om_release, 'transaction_lock') as lock,
                   patch('om_machine_update.apply_tools') as apply, self.assertRaisesRegex(ValueError, 'changed')):
                 om_kit.update_main(['apply', '--only', 'vercel'], here=pathlib.Path(current['path']) / 'kit')
             lock.assert_called_once_with('dev')
@@ -1035,6 +1038,7 @@ class ReleaseDownloadTests(unittest.TestCase):
             self.net.assert_not_called()
             self.assertEqual(cli.public_dispatch(spec, ['--check-only', '--tag', self.tag],
                                                 model.Invocation(role='dev')), 0)
+            self.preflight.assert_not_called()
             confirm.assert_not_called()
             apply.assert_not_called()
         self.assertIn(self.sha, self.stdout.getvalue())
@@ -1204,6 +1208,8 @@ class CheckoutDowngradeGuardTests(ProtectedCase):
 
     def setUp(self):
         super().setUp()
+        self.enterContext(patch.object(inst, 'settings_preflight'))
+        self.enterContext(patch('om_core.require_host'))
         self.dest = self.tmp / 'installed'
         self.dest.mkdir()
         self.enterContext(patch.multiple(om_kit, INSTALLED=self.dest, INSTALLED_OWNER=os.getuid()))
