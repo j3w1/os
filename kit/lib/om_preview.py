@@ -315,7 +315,8 @@ def deploy_main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     require_host(DEV_HOST, root=False)
     if os.geteuid() == 0:
-        raise ValueError('Run omctl preview as j3w1, not through sudo; it invokes the root '
+        import om_settings
+        raise ValueError(f"Run omctl preview as {om_settings.core_snapshot()['linux_user']}, not through sudo; it invokes the root "
                          'helper itself.')
     action = argv[0] if argv else ''
     if action in ('plan', 'apply') and len(argv) == 2:

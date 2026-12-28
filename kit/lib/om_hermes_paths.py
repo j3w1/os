@@ -17,6 +17,7 @@ import subprocess
 
 from om_core import GITHUB_USER, HOME as OWNER_HOME, OWNER
 from om_roles_thin import browser_server_env
+import om_settings
 
 USER = GROUP = 'om-hermes'
 HOME = pathlib.Path('/home/om-hermes')
@@ -328,7 +329,7 @@ CONTROLS = (
     ('A consequence for a destructive command', 'safeguard',
      'A command that looks destructive says what it ends, and OS sends that to the owner before it runs.'),
     ('Orca drain gate', 'safeguard',
-     'Orca restarts only when nothing is busy, or when j3w1\'s verified drain card matches the exact live sessions at the stop.'),
+     f"Orca restarts only when nothing is busy, or when {om_settings.core_snapshot()['owner_name']}'s verified drain card matches the exact live sessions at the stop."),
     ('REPLACE for a hand-edited generated file', 'safeguard',
      'An owner edit is never overwritten until the owner has read the difference.'),
     ('Locks, client_ref and unknown outcomes', 'safeguard',

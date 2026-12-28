@@ -115,7 +115,7 @@ class MonitorOwnerAndEdgeTextTests(unittest.TestCase):
             ok_admin = types.SimpleNamespace(
                 policy={'edge': {'host': 'gate-1'}},
                 request=lambda req, who: {
-                    'result': {'ok': True, 'data': {'checks': {'reboot-pending': 1}}},
+                    'result': {'ok': True, 'data': {'checks': {'kernel': 1}}},
                 },
             )
             reboot = mon.collect_edge(lambda: ok_admin, lambda: {}, now=lambda: NOW)
@@ -155,7 +155,7 @@ class MonitorOwnerAndEdgeTextTests(unittest.TestCase):
             ok_admin = types.SimpleNamespace(
                 policy={'edge': {'host': ''}},
                 request=lambda req, who: {
-                    'result': {'ok': True, 'data': {'checks': {'reboot-pending': 1}}},
+                    'result': {'ok': True, 'data': {'checks': {'kernel': 1}}},
                 },
             )
             reboot = mon.collect_edge(lambda: ok_admin, lambda: {}, now=lambda: NOW)

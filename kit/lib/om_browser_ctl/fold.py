@@ -387,7 +387,8 @@ class FoldPhone(Phone):
 
     @staticmethod
     def pairing_required():
-        return Refused('phone_adb', 'A pairing code from j3w1 is needed to pair the phone. Tell the Director.',
+        import om_settings
+        return Refused('phone_adb', f"A pairing code from {om_settings.core_snapshot()['owner_name']} is needed to pair the phone. Tell the Director.",
                        phase='connect_port', reason='pairing_required')
 
     async def connect_adb(self, session, args, before_dispatch):
@@ -921,9 +922,10 @@ class FoldPhone(Phone):
                 or type(args.get('re_pair', False)) is not bool):
             raise Refused('invalid', 'Choose phone for wireless debugging setup.')
         if self._has_open_setup():
+            import om_settings
             raise pairing_error(
                 'protected_reply', 'setup_in_progress',
-                'A phone setup request for j3w1 is already open. Wait for it to finish before trying again.',
+                f"A phone setup request for {om_settings.core_snapshot()['owner_name']} is already open. Wait for it to finish before trying again.",
             )
         view = self.view_for(session)
         control = self.control
@@ -1043,9 +1045,10 @@ class FoldPhone(Phone):
                 if error.code == 'cancelled':
                     raise pairing_error('protected_reply', 'cancelled', 'The phone setup card was cancelled.') from None
                 if error.code in ('fold_setup_open', 'relay_exists'):
+                    import om_settings
                     raise pairing_error(
                         'protected_reply', 'setup_in_progress',
-                        'A phone setup request for j3w1 is already open. Wait for it to finish before trying again.',
+                        f"A phone setup request for {om_settings.core_snapshot()['owner_name']} is already open. Wait for it to finish before trying again.",
                     ) from None
                 raise pairing_error('protected_reply', 'relay_unavailable', 'The relay could not complete the protected reply.') from None
             except TimeoutError:
