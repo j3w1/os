@@ -999,7 +999,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             'PROFILES.md': ['j3w1 Theme'],
             'roles/analyst.md': ['j3w1 Theme'],
             'roles/coordinator.md': [],
-            'roles/director.md': ['j3w1 Theme', 'j3w1 theme', '#the-workboard-and-j3w1s-steps'],
+            'roles/director.md': ['j3w1 Theme', 'j3w1 theme'],
             'roles/lead.md': ['j3w1 Theme', 'j3w1 theme'],
             'roles/worker.md': [],
         }

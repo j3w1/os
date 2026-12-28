@@ -33,8 +33,8 @@ class GitHubMetadataGuidanceTests(unittest.TestCase):
         "Priority orders free slots and cut order only. It never parks, holds, pauses or "
         "preempts lower-ranked work. Rank 1 = `priority:now`, rank 2 = `priority:next`, "
         "the rest = `priority:later`. A full cap still makes new ordinary work wait for a "
-        "free slot. The Director sets ranks only from j3w1's words, and an \"only X\" relay "
-        "is never a hold unless he says hold."
+        "free slot. The Director sets ranks only from the owner's words, and an \"only X\" relay "
+        "is never a hold unless the owner says hold."
     )
 
     def test_priority_rule_is_verbatim_in_roles(self):
@@ -46,7 +46,7 @@ class GitHubMetadataGuidanceTests(unittest.TestCase):
         rule = (
             "Work that already passed review keeps its pass when a rule changes, unless the rule fixes "
             "a safety, money or data risk. Unfinished work adapts. Old work is only discarded or "
-            "reshaped on j3w1's card."
+            "reshaped on the owner's card."
         )
         guide = (ROOT / 'docs/agents/ROLES.md').read_text()
         section = guide.split('\n## Owner defaults\n\n', 1)[1]
@@ -422,7 +422,8 @@ class PolicyHomeTests(unittest.TestCase):
         for text in (owner, director):
             self.assertNotIn('projects add, rename, remove', text)
             self.assertIn('adding or unregistering a project', text)
-            self.assertRegex(text, r'rename.{0,40}migrate.{0,80}j3w1\'s own commands')
+        self.assertRegex(owner, r'rename.{0,40}migrate.{0,80}the owner\'s own commands')
+        self.assertRegex(director, r'rename.{0,40}migrate.{0,80}j3w1\'s own commands')
         self.assertIn('Confirmation cards cover four classes', owner)
         for action, listed in (('add', True), ('unregister', True), ('rename', False), ('migrate', False)):
             args = {'argv': ['omctl', 'projects', action, 'a-repo', 'apply'], 'as': 'root'}
@@ -473,10 +474,10 @@ class PolicyHomeTests(unittest.TestCase):
             'Consent and yolo': ('Agents can never set, widen or renew the default',
                                  'release-relay or session authority', 'merge_authorization',
                                  'coordinator or lead authorizes the merge for every repository',
-                                 'after an independent review passes under [MODEL-STRATEGY.md](MODEL-STRATEGY.md) and the checks are green. Tell j3w1 after the merge.'),
+                                 'after an independent review passes under [MODEL-STRATEGY.md](MODEL-STRATEGY.md) and the checks are green. Tell the owner after the merge.'),
             'Stop, pause and resume': ('`/om_resume` is removed', 'not implemented by D1'),
             'Names and presentation': ('A name never repeats', 'reserved'),
-            'Owner-facing format': ('Every message to j3w1 from any seat starts with an emoji and a bold headline',
+            'Owner-facing format': ('Every message to the owner from any seat starts with an emoji and a bold headline',
                                     'short parts separated by blank lines', 'one option per line', 'twelve'),
         }
         for heading, phrases in rules.items():
@@ -633,7 +634,7 @@ class PolicyHomeTests(unittest.TestCase):
         defaults = ' '.join(defaults.split())
         for rule in (
             "Keep Pod's one-time cut to the smallest change",
-            'The first time the cap would otherwise need his decision',
+            "The first time the cap would otherwise need the owner's decision",
             'a fix of any size with no send, money, data or security risk',
             'If Pod refuses the automatic round, send the card.',
             "`review_auto_round` preference to be `true` (default `false`)",
@@ -1348,7 +1349,7 @@ class StandingOrdersTests(unittest.TestCase):
     def test_593_unambiguous_standing_rules_have_one_home(self):
         roles = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
         browser = ' '.join((ROOT / 'docs/browser/BROWSER.md').read_text().split())
-        self.assertIn("Other work adapts to Pod; a change to Pod's core commands or behavior needs j3w1, through the pod lead.", roles)
+        self.assertIn("Other work adapts to Pod; a change to Pod's core commands or behavior needs the owner, through the pod lead.", roles)
         self.assertIn('No extra review-automation infrastructure; reviews are Pod-dispatched workers.', (ROOT / 'docs/agents/MODEL-STRATEGY.md').read_text())
         self.assertIn('Public repositories run checks on hosted CI.', (ROOT / 'docs/run/PROJECTS.md').read_text())
         for phrase in ('plans contain no verification phases; the repository’s normal development and release gates still run',
@@ -1358,8 +1359,8 @@ class StandingOrdersTests(unittest.TestCase):
                        'measure the real job on the real host and test the change on live samples',
                        'agents copy it themselves from the specified workstation with `scp`',
                        'For public issues and pull requests, summarize requests',
-                       "Agents may see j3w1's phone number or username in task screenshots, but do not publish them.",
-                       "every Analyst runs in its own non-root native workspace (unique `worktree.id`/`instanceId`, shared ROOT `/home/j3w1/.local/share/ce-dev-analysts` cwd, parented directly under **Lab**, display `<task-slug>`) inside the permanent local Orca folder project **Analysts**"):
+                       "Agents may see the owner's phone number or username in task screenshots, but do not publish them.",
+                       "every Analyst runs in its own non-root native workspace (unique `worktree.id`/`instanceId`, shared ROOT `<home>/.local/share/ce-dev-analysts` cwd, parented directly under **Lab**, display `<task-slug>`) inside the permanent local Orca folder project **Analysts**"):
             self.assertIn(phrase, roles)
             self.assertEqual(roles.count(phrase), 1)
         for phrase in ("Agents perform j3w1's authorized phone tasks across apps and settings themselves",
@@ -1388,7 +1389,7 @@ class StandingOrdersTests(unittest.TestCase):
         rule = ("The Director and the leads do not park or rotate themselves for context size. "
                 "On Claude, OS launches the Director, `os` lead and `pod` lead with "
                 "`--autocompact 330k` (a 330,000-token Claude Code auto-compact window targeting compaction "
-                "near 300k tokens). Other seats and Codex routes stay unchanged, and j3w1 may still compact "
+                "near 300k tokens). Other seats and Codex routes stay unchanged, and the owner may still compact "
                 "any seat manually. The Director keeps its state card (`om_director_card.py`) current. "
                 "Leads have no state card and use checkpoints and current Pod notes instead. "
                 "Compaction can still lose detail.")
@@ -1416,7 +1417,7 @@ class StandingOrdersTests(unittest.TestCase):
     def test_593_director_dispositions_are_grounded(self):
         import om_install
         roles = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
-        for phrase in ("j3w1 sets lead routes; the Director applies j3w1's choices and may recommend, but never changes one on its own.",
+        for phrase in ("The owner sets lead routes; the Director applies the owner's choices and may recommend, but never changes one on its own.",
                        'The Director uses standing delegation for typed Orca updates.',
                        'Never restart Orca while jobs are live.',
                        'A standalone Orca restart, reboot and system maintenance each require a confirmation card.'):
@@ -1620,7 +1621,7 @@ class StandingOrdersTests(unittest.TestCase):
         coord_flat = ' '.join(coord_doc.split())
         self.assertIn('Reviews follow the profile chain in order', roles_flat)
         self.assertIn('Claude-family routes stay last by their position in the chain.', roles_flat)
-        self.assertIn("Manual `Pin` or `--route` for Claude-family review requires j3w1's `--words`.", roles_flat)
+        self.assertIn("Manual `Pin` or `--route` for Claude-family review requires the owner's `--words`.", roles_flat)
         self.assertNotIn('same-family fallback', roles_flat)
         self.assertIn('Reviews follow the profile chain in order', coord_flat)
         self.assertIn('Claude-family routes stay last by their position in the chain.', coord_flat)
@@ -1717,15 +1718,15 @@ class StandingOrdersTests(unittest.TestCase):
         roles = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
         for phrase in ('send design objections to the lead, never an implementer',
                        'Route coordinators through their lead except active-task tweaks',
-                       'j3w1’s exact words and the handover reference',
+                       'the owner’s exact words and the handover reference',
                        'end the session cleanly and continue from its saved handoff',
                        'healthy coordinators keep their route',
                        'checks a struggling seat after 30 minutes',
-                       'never change j3w1’s enabled, Preferred or Pin settings',
+                       'never change the owner’s enabled, Preferred or Pin settings',
                        'correction review only when needed, on corrected paths',
                        'on a route no stronger than the first',
                        'At the cap, tell the lead and do not start a third round until the lead confirms '
-                       'eligibility and the coordinator records the Delegated round, or j3w1 decides.'):
+                       'eligibility and the coordinator records the Delegated round, or the owner decides.'):
             self.assertIn(phrase, roles)
 
     def test_lead_guidance_does_not_request_a_session_handoff(self):
@@ -1850,7 +1851,7 @@ class StandingOrdersTests(unittest.TestCase):
         guide = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
         self.assertIn('In its own tab, while j3w1 is active there, the Director may only clarify what he meant. '
                       'Every choice for j3w1 (yes/no, A/B, approve) goes on a Telegram card, even then.', core)
-        self.assertIn('Only j3w1 may start an interactive session with `OM_OWNER_SESSION=1` to opt out for that session. '
+        self.assertIn('Only the owner may start an interactive session with `OM_OWNER_SESSION=1` to opt out for that session. '
                       'Plain owner CLI sessions bypass. An OS agent outside Orca returns its blocked question '
                       'to its caller in the final result.', guide)
 
@@ -1929,7 +1930,9 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn("or by a host action's confirmation card.", core)
         self.assertIn('Sign-in prompts P1-P6: docs/run/ADMIN.md#ask-the-owner-from-an-orca-agent.', core)
         home = ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split())
-        self.assertIn(exception, home)
+        exception_docs = ('In its own tab, while the owner is active there, the Director may only clarify what the owner meant. '
+                          'Every choice for the owner (yes/no, A/B, approve) goes on a Telegram card, even then.')
+        self.assertIn(exception_docs, home)
         self.assertIn('Never use AskUserQuestion or equivalent UI prompts.', home)
         for role in ('director', 'lead', 'coordinator'):
             text = (ROOT / 'kit/templates/roles' / (role + '.md')).read_text()
@@ -1939,6 +1942,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('never ask j3w1.', (ROOT / 'kit/templates/roles/worker.md').read_text())
         guide = ' '.join((ROOT / 'docs/run/ADMIN.md').read_text().split())
         self.assertNotIn(exception, guide)
+        self.assertNotIn(exception_docs, guide)
         self.assertIn('Never use AskUserQuestion or equivalent UI prompts.', guide)
 
     def missing(self, text):
@@ -2672,7 +2676,10 @@ class AnalystStandardDocTests(unittest.TestCase):
                     guidance,
                 )
                 self.assertIn('The j3w1 theme is dark only and has no light mode.', guidance)
-                self.assertIn('Use another theme only when j3w1 names it.', guidance)
+                expected = ('Use another theme only when the owner names it.'
+                            if label == 'general role contract' else
+                            'Use another theme only when j3w1 names it.')
+                self.assertIn(expected, guidance)
         self.assertIn('This applies to any agent that publishes', roles)
         self.assertIn('/usr/local/lib/om/docs/agents/ROLES.md#names-and-presentation', analyst)
 
@@ -2719,7 +2726,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             self.assertNotIn(gone, analyst)
         # Pinned placement wording in docs/agents/ROLES.md (table, Official Analyst Standard, and Workboard paragraph).
         for phrase in (
-            'Every Analyst runs in its own non-root native workspace (unique `worktree.id`/`instanceId`, shared ROOT `/home/j3w1/.local/share/ce-dev-analysts` cwd, parented directly under **Lab**, display `<task-slug>`) inside the permanent local Orca folder project **Analysts**',
+            'Every Analyst runs in its own non-root native workspace (unique `worktree.id`/`instanceId`, shared ROOT `<home>/.local/share/ce-dev-analysts` cwd, parented directly under **Lab**, display `<task-slug>`) inside the permanent local Orca folder project **Analysts**',
             'sidebar **Analysts → Lab → each Analyst**, with a lightbulb icon',
             'with any Designer and Pod helpers/Challenger inside that same exact workspace',
             'Names and parents follow the [Sidebar rule](ORCA.md#sidebar).',
@@ -3146,7 +3153,7 @@ class AnalystStandardDocTests(unittest.TestCase):
             'A fresh ordinary card reply must match the original message in the owner chat and topic.',
             'The tap asks the original asker to add choices to the same message, in order after the earlier choices.',
             '| Question in a fresh reply to an ordinary card, including after an answer | Exact words to the asking seat\'s Run.',
-            '| Other eligible text reply to an OS bot message, including quotes | Director, with j3w1\'s exact words and quoted text. The Director forwards it to the relevant agent. |',
+            '| Other eligible text reply to an OS bot message, including quotes | Director, with the owner\'s exact words and quoted text. The Director forwards it to the relevant agent. |',
             'Failed Director handover settles with `👎` and stays out of Hermes.',
             'at most three confirmation or ship cards wait at once.',
         ):
@@ -3188,7 +3195,11 @@ class AnalystStandardDocTests(unittest.TestCase):
         self.assertEqual(hermes.count('\n### Telegram text standard\n'), 1)
         section = hermes.split('\n### Telegram text standard\n', 1)[1].split('\n### ', 1)[0]
         with self.subTest(doc='docs/agents/ROLES.md'):
-            self.assertIn(rule, ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split()))
+            rule_docs = (
+                'Every issue, PR or objective number shown to the owner carries a 2-5 word plain name, '
+                'such as #686 (Stop fails safe).'
+            )
+            self.assertIn(rule_docs, ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split()))
         self.assertIn('ROLES.md#owner-facing-format', section)
         self.assertNotIn(rule, ' '.join(section.split()))
         expected_roles = ('analyst.md', 'coordinator.md', 'director.md', 'lead.md', 'worker.md')
@@ -3541,7 +3552,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         strategy = text('docs/agents/MODEL-STRATEGY.md')
         self.assertIn('<a id="second-opinion"></a>', roles)
         self.assertIn('The Director, a lead or an Analyst starts one only when it is needed and one of these is true: '
-                      'j3w1 asked for it; the seat is stuck after two attempts; it is about to recommend something '
+                      'the owner asked for it; the seat is stuck after two attempts; it is about to recommend something '
                       'costly or hard to undo.', roles)
         self.assertIn('No required review or check for money, data, security or delivery falls away through this rule.', roles)
         self.assertIn('The [helper rule](ROLES.md#second-opinion) says when a Challenger runs.', strategy)
@@ -3717,7 +3728,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
 
         five_rules = (
             '1. SOURCE BEFORE STATEMENT. Model and effort come from the seat process (--model/--effort in /proc/PID/cmdline) or Orca agentIdentity, never a tab title, brief or memory. Routes come from PROFILES.md, read at that moment. Times in China time. Say "confirmed" only when nothing contradicts it; otherwise say "likely".',
-            '2. RELAY UNCHANGED, EVERY HOP. j3w1 words first, verbatim. Add only mechanics that OS enforces or a written rule demands, labelled as yours, with its source, at the earliest point it allows (e.g. "next idle turn", never "end of job"). Any other limit, delay or exception, or a clash with a written rule: ask your lead (lead: a card to j3w1). Never choose silently.',
+            '2. RELAY UNCHANGED, EVERY HOP. The owner\'s words first, verbatim. Add only mechanics that OS enforces or a written rule demands, labelled as yours, with its source, at the earliest point it allows (e.g. "next idle turn", never "end of job"). Any other limit, delay or exception, or a clash with a written rule: ask your lead (lead: a card to the owner). Never choose silently.',
             '3. A RULE-END RELAY NAMES THE SEATS. When a rule ends, list each live seat it affects (from the process) and its target, and get an ack that repeats the list.',
             '4. READ BACK. At your next wake after any change to a seat, re-read the primary source and report any difference.',
             '5. LEADS: A STOP HOLDS WATCH. On any stop or finish-only order, put every ready issue with no seat on on-hold:owner in the same step (named exceptions excepted), and lift the holds when the stop ends.',
@@ -3740,7 +3751,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         )
         # Reused existing lines stay single-homed, not duplicated.
         self.assertEqual(
-            roles_flat.count("Compare any proposed fallback and any claim that a fix is complete with j3w1's verbatim request."),
+            roles_flat.count("Compare any proposed fallback and any claim that a fix is complete with the owner's verbatim request."),
             1,
         )
         coordinator_flat = ' '.join((ROOT / 'kit/templates/roles/coordinator.md').read_text().split())
@@ -3759,7 +3770,7 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
         records_section = ' '.join(
             roles.split('\n## Records, questions and results\n', 1)[1].split('\n## ', 1)[0].split()
         )
-        self.assertIn('only j3w1 lifts separate owner holds', records_section)
+        self.assertIn('only the owner lifts separate owner holds', records_section)
         self.assertIn('stop-created hold', records_section)
         self.assertIn('rule 5', records_section)
         self.assertIn('when the stop ends', records_section)
@@ -3805,12 +3816,12 @@ class OwnerRulesOutOfMemoryTests(unittest.TestCase):
             'a permission the standard way needs is a real decision',
             '"Only when I ask" means "get my tap", not "find a way without me".',
             'No detour to another device, account, app, tool or person because it needs no permission.',
-            "A lead's or the Director's yes does not replace j3w1's tap.",
+            "A lead's or the Director's yes does not replace the owner's tap.",
             'Running work keeps its device.',
             'Only exception: a sign-in that has to be confirmed on the phone itself.',
             'No answer is not a yes and no reason for another way.',
             'No card for what is already allowed: connecting to the phone, '
-            "reading OS's own records and logs, steps j3w1 already tapped, clean-up of finished work.",
+            "reading OS's own records and logs, steps the owner already tapped, clean-up of finished work.",
         ):
             with self.subTest(roles_phrase=phrase):
                 self.assertIn(phrase, rule_section)

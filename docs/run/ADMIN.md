@@ -2587,7 +2587,7 @@ verified. A non-Orca owner shell may read Needs you, generated `work.status` and
 Any of these peers reads the Workboard (`board.read`). Its steps are written over this socket (`board.step`)
 only by the Director, verified by the same role-sender check as its typed operations; the owner writes them in process
 with sudo from the owner's SSH login session (the owner principal), never as a
-non-Orca peer, which a Hermes task also is ([the Workboard](../agents/ROLES.md#the-workboard-and-j3w1s-steps)).
+non-Orca peer, which a Hermes task also is ([the Workboard](../agents/ROLES.md#the-workboard-and-the-owners-steps)).
 The private Browser controller uses the same owner-account read socket
 for the Workboard at `/` (`work.status` and `board.read`), behind its existing UI login/session/CSRF checks.
 This is cooperative same-owner attribution: another trusted Orca process running as the configured owner user can copy attribution,
