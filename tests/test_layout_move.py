@@ -1785,7 +1785,7 @@ class MoveTests(unittest.TestCase):
             attempted=['access', 'login', 'stop', 'backup', 'move:' + str(var_old), 'move:' + str(tg_old),
                        'files', 'install', 'enable', 'start'],
             moves=[[str(var_old), str(var_new), *var_id], [str(tg_old), str(tg_new), *tg_id]],
-            accounts=[], branches=[], edits=[], access=[],
+            originals=[], accounts=[], branches=[], edits=[], access=[],
             units=[
                 ['ce-monitor.timer', 'om-monitor.timer'],
                 ['ce-hermes-env.path', 'om-hermes-env.path'],

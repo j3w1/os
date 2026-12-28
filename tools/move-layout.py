@@ -1145,6 +1145,11 @@ def back_preflight(state, attempted):
     require(not errors, 'Rollback preflight refused (nothing changed):\n' + '\n'.join(dict.fromkeys(errors)))
 
 
+def unit_active(unit):
+    out = run('systemctl', 'show', '-p', 'ActiveState', '--value', unit, read=True)
+    return out.strip() if isinstance(out, str) else ''
+
+
 def back(state):
     attempted = set(state.get('reversing', state.get('attempted', ())))
     back_preflight(state, attempted)
@@ -1157,7 +1162,7 @@ def back(state):
                     or any(step.startswith('edit:') for step in attempted))
     # (1) Confirm Orca is inactive before stopping new units or reversing paths.
     if 'install' in attempted or any(s.startswith('move:') for s in attempted):
-        orca_st = (run('systemctl', 'show', '-p', 'ActiveState', '--value', 'orca-serve.service', read=True) or '').strip()
+        orca_st = unit_active('orca-serve.service')
         require(orca_st in ('', 'inactive'), f'Stop orca-serve.service before returning (state: {orca_st}).')
     installed_units = []
     if 'install' in attempted:
@@ -1173,13 +1178,13 @@ def back(state):
             triggers = [u for u in installed_units if u.endswith(('.timer', '.path'))]
             control('stop', triggers)
             sweeps = [u for u in OM_SWEEPS if u in installed_units]
-            busy = [u for u in sweeps if (run('systemctl', 'show', '-p', 'ActiveState', '--value', u, read=True) or '').strip() in ('active', 'activating', 'deactivating')]
+            busy = [u for u in sweeps if unit_active(u) in ('active', 'activating', 'deactivating')]
             if busy:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     subprocess.run(['systemd-run', '--wait', '--collect', '-p', 'After=' + ' '.join(busy),
                                     '/usr/bin/true'], env=ENV, timeout=60, check=True)
             for u in sweeps:
-                st = (run('systemctl', 'show', '-p', 'ActiveState', '--value', u, read=True) or '').strip()
+                st = unit_active(u)
                 require(st in ('', 'inactive'), 'Scheduled job did not finish: ' + u)
             control('stop', [u for u in installed_units if u.endswith('.socket')])
             control('stop', [u for u in installed_units if u.endswith('.service')])
@@ -1187,7 +1192,7 @@ def back(state):
             control('stop', slices)
             for u in installed_units:
                 if not u.endswith('.slice'):
-                    st = (run('systemctl', 'show', '-p', 'ActiveState', '--value', u, read=True) or '').strip()
+                    st = unit_active(u)
                     require(st not in ('active', 'activating', 'deactivating'), f'Unit did not stop: {u} ({st})')
         disable_units = [u for u in installed_units if not u.endswith('.slice')]
         once(state, 'back-stop', stop_ordered)
