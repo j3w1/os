@@ -4839,6 +4839,7 @@ class MoveTests(unittest.TestCase):
             active=[], enabled=[], records={}, backup=bak_sha,
         )
         st3['done'].append('back-move:' + str(sub3 / 'etc/ce-dev'))
+        err3_buf = io.StringIO()
         with patch.object(m, 'boot_id', return_value='boot-2', create=True), \
                 patch.object(m, 'TMPFILES', om_conf.parent, create=True), \
                 patch.object(m, 'PROC', fake_proc3), patch.object(m, 'SSH', sshd3), \
@@ -4848,12 +4849,13 @@ class MoveTests(unittest.TestCase):
                 patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
                 patch.object(m, 'run', return_value='inactive\n'), \
-                patch('sys.stderr', new_callable=io.StringIO):
+                patch('sys.stderr', err3_buf):
             m.back(st3)
         self.assertFalse(empty_leaf.exists(), 'empty om-*.conf leaf should be rmdir-ed after reboot')
         self.assertFalse((sub3 / 'etc/om').exists(), 'empty om parent dir should be rmdir-ed after reboot')
         self.assertFalse(empty_hold.exists(), 'empty om-hold dir should be rmdir-ed after reboot')
         self.assertTrue((nonempty_dir / 'real.txt').is_file(), 'non-empty dir must NEVER be removed')
+        self.assertIn(str(nonempty_dir), err3_buf.getvalue())
 
 
 if __name__ == '__main__':

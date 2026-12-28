@@ -50,6 +50,7 @@ GROUPS = (*USERS, 'admin', 'browser', 'browser-auth', 'dev-phone-client')
 ACCESS = ('/etc/sudoers.d/10-ce-editor', '/etc/sudoers.d/20-ce-owner',
           '/etc/ssh/sshd_config.d/00-ce-dev.conf', '/etc/ssh/sshd_config.d/00-ce-devbox.conf')
 UNITS = Path('/etc/systemd/system')
+TMPFILES = Path('/etc/tmpfiles.d')
 OLD = Path('/etc/ce-dev')
 NEW = Path('/etc/om')
 SSH = Path('/etc/ssh/sshd_config')
@@ -66,6 +67,9 @@ HERMES_BUILD_HOSTS = (
     'pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org',
 )
 LOCK_WAIT = 15.0
+HERMES_INSTALL_UNIT = re.compile(r'om-hermes-(?:build|probe)-[0-9a-f]{12}\.service\Z')
+HERMES_STOP_WAIT = 105.0
+KEEP_ENABLED = ('orca-serve.service',)
 WRITABLE_MAP = {
     '.local/state/ce-dev/reports': '.local/state/om/reports',
     '.local/state/ce-gd': '.local/state/om-gd',
@@ -111,6 +115,50 @@ def exists(path):
     except FileNotFoundError:
         return False
     return True
+
+
+def boot_id():
+    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+def _is_run_path(path):
+    return str(path).startswith('/run/')
+
+def _same_entry(entry_id, dev, ino, parent_dev, boot_changed):
+    return entry_id is not None and entry_id == ((parent_dev, ino) if boot_changed else (dev, ino))
+
+def _etc_needs_update():
+    res = subprocess.run(['systemd-analyze', 'condition', 'ConditionNeedsUpdate=/etc'],
+                         env=ENV, cwd='/', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    require(res.returncode in (0, 1), f'Cannot check ConditionNeedsUpdate=/etc (exit {res.returncode}).')
+    return res.returncode == 0
+
+def _tmpfiles_dirs(conf_paths, roots):
+    dirs, rset = set(), {Path(r) for r in roots}
+    for p in (Path(c) for c in conf_paths if Path(c).parent == TMPFILES and c.endswith('.conf')):
+        if exists(p):
+            for ln in p.read_text(encoding='utf-8', errors='replace').splitlines():
+                c = ln.split()
+                if len(c) >= 2 and c[0] == 'd' and c[1].startswith('/'):
+                    cur = Path(c[1])
+                    dirs.add(cur)
+                    dirs.update(a for a in cur.parents if any(a == r or r in a.parents for r in rset))
+    return sorted(map(str, dirs), key=lambda s: len(Path(s).parts), reverse=True)
+
+def _rmdir_tmpfiles(paths):
+    for raw in sorted(set(paths), key=lambda s: len(Path(s).parts), reverse=True):
+        try:
+            if stat.S_ISDIR(Path(raw).lstat().st_mode):
+                os.rmdir(raw)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            print(f'Left non-empty tmpfiles directory after reboot: {raw}', file=sys.stderr, flush=True)
+
+def _enable_with_kept(units, kept):
+    control('enable', [*units, *kept])
+    for u in kept:
+        require(run('systemctl', 'show', '-p', 'UnitFileState', '--value', u, read=True).strip() == 'enabled',
+                f'Kept unit did not re-enable: {u}')
 
 
 def checked_dir(path):
@@ -224,11 +272,12 @@ def move_aside(path, target_name, aside=None, *, state=None):
     return dest
 
 
-def rename(old, new, dev, ino, *, aside=None, state=None, final_parent=None):
+def rename(old, new, dev, ino, *, aside=None, state=None, final_parent=None, boot_changed=False):
     """An interrupted rename is complete only if the original inode reached the target."""
     require(old.parent == new.parent, 'Move must stay in the same directory.')
     fd = om_manage._open_parent_nofollow(old)
     try:
+        parent_dev = os.fstat(fd).st_dev
         def entry(name):
             try:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -236,9 +285,9 @@ def rename(old, new, dev, ino, *, aside=None, state=None, final_parent=None):
                 return None
             return info.st_dev, info.st_ino
         a, b = entry(old.name), entry(new.name)
-        if a is None and b == (dev, ino):
+        if a is None and _same_entry(b, dev, ino, parent_dev, boot_changed):
             return
-        require(a == (dev, ino), f'Unexpected source (missing or inode changed): {old} -> {new}')
+        require(_same_entry(a, dev, ino, parent_dev, boot_changed), f'Unexpected source (missing or inode changed): {old} -> {new}')
         if b is not None:
             require(aside is not None, f'Occupied target: {new} (moving {old})')
             stamp = datetime.datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%d-%H%M%S') + '-' + str(time.time_ns())
@@ -613,8 +662,9 @@ def preflight(proof):
     om_settings.check_not_invented(settings)
     home = settings['home']
     state = dict(commit=proof['commit'], home=home, owner=settings['linux_user'], done=[],
-                 moves=[], absent_targets=[], accounts=[], access=[], units=[], active=[], enabled=[], edits=[])
-    state['boot'] = Path('/proc/sys/kernel/random/boot_id').read_text()
+                 moves=[], absent_targets=[], accounts=[], access=[], units=[], active=[], enabled=[],
+                 keep_enabled=[], edits=[])
+    state['boot'] = boot_id()
     state['login_after'] = 0
     errors = []
     def check(ok, reason):
@@ -625,10 +675,15 @@ def preflight(proof):
             return action()
         except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
             errors.append(str(exc))
+    check(not inspect(_etc_needs_update),
+          'Pending /etc update (ConditionNeedsUpdate=/etc): reboot once before renaming so systemd-sysusers will not recreate old accounts after a mid-move reboot.')
     state['original_login'] = inspect(lambda: fresh_login(state))
     inspect(lambda: run(BIN, 'host', 'update', 'integrity'))
     check(run('systemctl', 'show', '-p', 'ActiveState', '--value', 'orca-serve.service',
                 read=True).strip() == 'inactive', 'Finish the approved Orca shutdown first.')
+    for unit in KEEP_ENABLED:
+        if run('systemctl', 'show', '-p', 'UnitFileState', '--value', unit, read=True).strip() == 'enabled':
+            state['keep_enabled'].append(unit)
     for old, new in paths(home):
         check(not exists(new), f'Target exists: {new}')
         if exists(old):
@@ -697,6 +752,8 @@ def preflight(proof):
         cols = line.lstrip('● ').split()
         if cols and not (len(cols) >= 4 and cols[1] == 'not-found' and cols[2] == 'inactive' and cols[3] == 'dead'):
             taken.add(cols[0])
+    for unit in sorted(taken):
+        check(not HERMES_INSTALL_UNIT.fullmatch(unit), f'Target unit is already loaded: {unit}')
     for old, new in unit_pairs(home):
         check(not exists(UNITS / new), f'Target unit exists: {new}')
         check(new not in taken, f'Target unit is already loaded: {new}')
@@ -1052,12 +1109,11 @@ def access(state):
                      orig_mode)
     check_access()
     state['login_after'] = time.clock_gettime(time.CLOCK_BOOTTIME)
-    state['boot'] = Path('/proc/sys/kernel/random/boot_id').read_text()
+    state['boot'] = boot_id()
 
 
 def fresh_login(state):
-    require(os.environ.get('SUDO_USER') == state['owner'] and
-            Path('/proc/sys/kernel/random/boot_id').read_text() == state['boot'],
+    require(os.environ.get('SUDO_USER') == state['owner'] and boot_id() == state['boot'],
             'Use sudo from a new owner SSH login after the access check.')
     pid = os.getppid()
     while pid > 1:
@@ -1095,7 +1151,8 @@ def quiesce(state):
     control('stop', [u for u in state['active'] if u not in triggers])
     if 'download_mount' in state:
         require(not os.path.ismount(state['download_mount'][0]), 'Downloads did not unmount.')
-    control('disable', state['enabled'])
+    control('disable', [*state['enabled'], *state.get('keep_enabled', ())])
+    state['boot'] = boot_id()
     state['records'] = records(state['home'], Path('/var/lib/ce-dev'))
     for pair in state['moves']:
         path = Path(pair[0])
@@ -1200,6 +1257,8 @@ def forward(state, proof):
         print('Use a new SSH connection and run the same command with --prove-access.')
         return
     if 'files' not in state['done']:
+        require(not state.get('boot') or boot_id() == state['boot'],
+                'Host rebooted before move started. Return with --back.')
         pid, start = state['original_login']
         try:
             current_start = (PROC / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()[19]
@@ -1250,7 +1309,7 @@ def forward(state, proof):
         once(state, 'records-verify', lambda: require(records(state['home'], DATA) == state['records'],
                                                       'Saved record count or content changed.'))
         units = dict(state['units'])
-        once(state, 'enable', lambda: control('enable', [units[u] for u in state['enabled']]))
+        once(state, 'enable', lambda: _enable_with_kept([units[u] for u in state['enabled']], state.get('keep_enabled', ())))
         to_start = [units[u] for u in state['active']]
         if 'om-hermes.service' in to_start and not exists(Path('/opt/om-hermes/current')):
             to_start.remove('om-hermes.service')
@@ -1534,6 +1593,7 @@ def back_preflight(state, attempted):
         for link, key in ((BIN, 'entry'), (LINK, 'alias')):
             if key in state and exists(link) and not link.is_symlink():
                 errors.append(f'Command path occupied: {link}')
+    boot_changed = bool(state.get('boot')) and boot_id() != state['boot']
     mounted_download = (state['download_mount'][1]
                         if 'download_mount' in state and os.path.ismount(state['download_mount'][1]) else None)
     check_moves = list(reversed(state['moves']))
@@ -1545,8 +1605,8 @@ def back_preflight(state, attempted):
         done_name = 'back-phone-store' if step_name == 'phone-store' else 'back-move:' + a
         if step_name not in attempted or done_name in done or len(ident) != 2:
             continue
-        if b == mounted_download:
-            continue  # stat() sees the mounted filesystem root while mounted; verified after unmount in back()
+        if b == mounted_download or (boot_changed and _is_run_path(a)):
+            continue  # mounted target verified after unmount; /run entries are void after a reboot
         old_p, new_p = Path(b), Path(a)
         if old_p.parent != new_p.parent:
             errors.append(f'Move parent mismatch: {b} -> {a}')
@@ -1557,6 +1617,7 @@ def back_preflight(state, attempted):
             errors.append(f'Cannot inspect move parent for {b} -> {a}: {exc}')
             continue
         try:
+            parent_dev = os.fstat(fd).st_dev
             def stat_pair(name):
                 try:
                     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -1564,7 +1625,8 @@ def back_preflight(state, attempted):
                     return None
                 return info.st_dev, info.st_ino
             src_id, dst_id = stat_pair(old_p.name), stat_pair(new_p.name)
-            if not (src_id is None and dst_id == tuple(ident)) and src_id != tuple(ident):
+            if not (src_id is None and _same_entry(dst_id, ident[0], ident[1], parent_dev, boot_changed)) \
+                    and not _same_entry(src_id, ident[0], ident[1], parent_dev, boot_changed):
                 errors.append(f'Unexpected source (missing or inode changed): {b} -> {a}')
         finally:
             os.close(fd)
@@ -1610,11 +1672,31 @@ def unit_active(unit):
     return out.strip() if isinstance(out, str) else ''
 
 
+def stop_hermes_install_units():
+    out = str(run('systemctl', 'list-units', '--type=service', '--all', '--plain', '--no-legend', '--no-pager',
+                  'om-hermes-build-*.service', 'om-hermes-probe-*.service', read=True) or '')
+    units = sorted({c[0] for ln in out.splitlines() if len(c := ln.lstrip('● ').split()) >= 3
+                    and HERMES_INSTALL_UNIT.fullmatch(c[0]) and c[1] == 'loaded' and c[2] in ('active', 'activating', 'deactivating')})
+    if not units:
+        return
+    run('systemctl', 'stop', '--no-block', *units, check=False)
+    deadline = time.monotonic() + HERMES_STOP_WAIT
+    while stuck := [(u, st) for u in units if (st := unit_active(u)) in ('active', 'activating', 'deactivating')]:
+        require(time.monotonic() < deadline, 'Hermes installer unit did not stop: '
+                + ', '.join(f'{u} ({st})' for u, st in stuck) + f'; stop it with `sudo systemctl stop {stuck[0][0]}` and retry --back.')
+        time.sleep(0.5)
+
 def back(state):
     attempted = set(state.get('reversing', state.get('attempted', ())))
+    boot_changed = bool(state.get('boot')) and boot_id() != state['boot']
     back_preflight(state, attempted)
-    if 'reversing' not in state:
-        state['reversing'] = list(state.get('attempted', ()))
+    om_dirs = (_tmpfiles_dirs(state.get('targets', ()), [b for _, b, *_ in state['moves']] + list(state.get('absent_targets', ())))
+               if 'install' in attempted or 'files' in attempted else [])
+    if om_dirs:
+        state['om_tmpfiles_dirs'] = sorted(set(state.get('om_tmpfiles_dirs', ())) | set(om_dirs),
+                                           key=lambda s: len(Path(s).parts), reverse=True)
+    if 'reversing' not in state or om_dirs:
+        state.setdefault('reversing', list(state.get('attempted', ())))
         save(state, 'back', 'pending')
     attempted = set(state['reversing'])
     aside = state.setdefault('aside', [])
@@ -1655,8 +1737,8 @@ def back(state):
                     st = unit_active(u)
                     require(st not in ('active', 'activating', 'deactivating'), f'Unit did not stop: {u} ({st})')
         disable_units = [u for u in installed_units if not u.endswith('.slice')]
-        once(state, 'back-stop', stop_ordered)
         once(state, 'back-disable', lambda: control('disable', disable_units))
+        once(state, 'back-stop', stop_ordered)
     # (5) Disable mapped .mount before unlink (even on interrupted enable), then unmount/stop it.
     if 'enable' in attempted:
         def disable_new_mount():
@@ -1670,6 +1752,8 @@ def back(state):
             control('stop', mount_units)
             require(not os.path.ismount(state['download_mount'][1]), 'New Downloads mount is still busy.')
         once(state, 'back-mount', stop_new_mount)
+    if 'install' in attempted:
+        stop_hermes_install_units()
     # Check for unknown writers below still-unreversed moved roots and displaced targets before snapshotting records (never kill).
     moved_live = [Path(b) for a, b, *_ in state['moves']
                   if 'move:' + a in attempted and 'back-move:' + a not in state['done'] and exists(Path(b))]
@@ -1717,13 +1801,17 @@ def back(state):
     for folder, old, new in reversed(state['branches']):
         if 'branch:' + folder in attempted:
             once(state, 'back-branch:' + folder, lambda: branch(state, folder, new, old))
+    if boot_changed:
+        _rmdir_tmpfiles(_tmpfiles_dirs(state.get('originals', ()), [a for a, *_ in state['moves']]))
     if 'phone-store' in attempted and len(state.get('phone_store', ())) == 5:
         store_old, om_store, saved_store, dev, ino = state['phone_store']
         once(state, 'back-phone-store', lambda: rename(Path(saved_store), Path(om_store), dev, ino,
-                                                       aside=aside, state=state, final_parent=str(Path(store_old).parent)))
+                                                       aside=aside, state=state, final_parent=str(Path(store_old).parent),
+                                                       boot_changed=boot_changed))
     for a, b, *ident in reversed(state['moves']):
-        if 'move:' + a in attempted:
-            once(state, 'back-move:' + a, lambda a=a, b=b, ident=ident: rename(Path(b), Path(a), *ident, aside=aside, state=state))
+        if 'move:' + a in attempted and not (boot_changed and _is_run_path(a)):
+            once(state, 'back-move:' + a, lambda a=a, b=b, ident=ident: rename(
+                Path(b), Path(a), *ident, aside=aside, state=state, boot_changed=boot_changed))
     for kind, old, new, number in reversed(state['accounts']):
         if kind + ':' + old in attempted:
             once(state, 'back-' + kind + ':' + old, lambda: account_move(kind, new, old, number))
@@ -1772,8 +1860,15 @@ def back(state):
             if reset_units:
                 run('systemctl', 'reset-failed', *reset_units, check=False)
         run(BIN, 'host', 'update', 'integrity')
+    if boot_changed and state.get('om_tmpfiles_dirs'):
+        _rmdir_tmpfiles(state['om_tmpfiles_dirs'])
     if 'stop' in attempted:
-        control('enable', state['enabled'])
+        if boot_changed:
+            ce_tmpf = [p for p in state.get('originals', ())
+                       if Path(p).parent == TMPFILES and p.endswith('.conf') and exists(Path(p))]
+            if ce_tmpf:
+                run('systemd-tmpfiles', '--create', *ce_tmpf)
+        _enable_with_kept(state['enabled'], state.get('keep_enabled', ()))
         control('start', state['active'])
         if 'download_mount' in state:
             require(os.path.ismount(state['download_mount'][0]), 'Original Downloads mount missing.')
