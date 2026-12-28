@@ -30,6 +30,16 @@ class PreviewUnitTests(unittest.TestCase):
         self.assertIn('User=alex\nGroup=alex\n', alternate)
         self.assertEqual(alternate, default.replace('User=j3w1\nGroup=j3w1\n', 'User=alex\nGroup=alex\n'))
 
+    def test_unit_omits_group_for_owner_with_different_primary_group(self):
+        import om_preview
+
+        preview = {'id': 'demo', 'root': '/srv/projects/demo', 'writable_paths': ['cache']}
+        with patch.object(om_preview, 'OWNER', 'alex', create=True):
+            text = om_preview.unit(preview)
+        self.assertIn('User=alex\n', text)
+        self.assertNotIn('Group=alex\n', text)
+        self.assertNotIn('Group=', text)
+
 
 class PreviewCleanupTests(unittest.TestCase):
     def setUp(self):
