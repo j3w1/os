@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import ast
-import pathlib
 import unittest
 
 import support  # noqa: F401
 from support import ROOT
 
 KIT_LIB = ROOT / 'kit/lib'
+_GH_HOSTS_FNS = frozenset({'gh_token', '_gh_hosts_case_mismatch'})
 
 
 def _is_str_const(node: ast.AST) -> bool:
@@ -16,20 +16,32 @@ def _is_str_const(node: ast.AST) -> bool:
 
 
 def _unwrap_str_norm(node: ast.AST) -> ast.AST:
-    """Unwrap .lower() / .casefold() / .strip() calls on an expression."""
-    while (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in ('lower', 'casefold', 'strip')
-        and not node.args
-        and not node.keywords
-    ):
-        node = node.func.value
+    """Unwrap .lower() / .casefold() / .strip() and re.escape(...) around an expression."""
+    while isinstance(node, ast.Call):
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in ('lower', 'casefold', 'strip')
+            and not node.args
+            and not node.keywords
+        ):
+            node = node.func.value
+            continue
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'escape'
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == 're'
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            node = node.args[0]
+            continue
+        break
     return node
 
 
 def _is_owner_expr(node: ast.AST) -> bool:
-    """Return True if node directly references Linux OWNER (or .lower()/.casefold()/.strip() of it)."""
+    """Return True if node directly references Linux OWNER (or .lower()/.casefold()/.strip()/re.escape of it)."""
     inner = _unwrap_str_norm(node)
     if isinstance(inner, ast.Name) and inner.id == 'OWNER':
         return True
@@ -44,12 +56,16 @@ def _flatten_add(node: ast.AST) -> list[ast.AST]:
     return [node]
 
 
+def _is_linux_home_prefix(text: str) -> bool:
+    return text.endswith('/home/') or text == 'home/'
+
+
 def _is_github_login_or_repo_owner(node: ast.AST, *, fn_name: str | None) -> bool:
     inner = _unwrap_str_norm(node)
     if isinstance(inner, ast.Name):
         if inner.id == 'login':
             return True
-        if fn_name == 'gh_token' and inner.id == 'user':
+        if fn_name in _GH_HOSTS_FNS and inner.id == 'user':
             return True
     if (
         isinstance(inner, ast.Call)
@@ -107,28 +123,26 @@ def scan_source(source: str, label: str = '<memory>') -> list[tuple[str, int, st
             vals = node.values
             for idx, part in enumerate(vals):
                 if isinstance(part, ast.FormattedValue) and _is_owner_expr(part.value):
+                    prev_str = vals[idx - 1].value if idx > 0 and _is_str_const(vals[idx - 1]) else ''
                     if idx + 1 < len(vals) and _is_str_const(vals[idx + 1]):
                         nxt = vals[idx + 1].value
-                        if nxt.startswith('/') or nxt.startswith('--'):
+                        if nxt.startswith('--') or (nxt.startswith('/') and not _is_linux_home_prefix(prev_str)):
                             findings.add((label, node.lineno, 'f-string joins Linux OWNER with repo/Pod separator'))
-                    if idx > 0 and _is_str_const(vals[idx - 1]):
-                        prv = vals[idx - 1].value
-                        if prv.endswith('github.com/') or prv.endswith('user:'):
-                            findings.add((label, node.lineno, 'f-string embeds Linux OWNER in GitHub URL/query'))
+                    if prev_str.endswith('github.com/') or prev_str.endswith('user:'):
+                        findings.add((label, node.lineno, 'f-string embeds Linux OWNER in GitHub URL/query'))
 
         # 2. '+' string concatenation joining OWNER with '/', '--', 'github.com/', or 'user:'
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             parts = _flatten_add(node)
             for idx, part in enumerate(parts):
                 if _is_owner_expr(part):
+                    prev_str = parts[idx - 1].value if idx > 0 and _is_str_const(parts[idx - 1]) else ''
                     if idx + 1 < len(parts) and _is_str_const(parts[idx + 1]):
                         nxt = parts[idx + 1].value
-                        if nxt.startswith('/') or nxt.startswith('--'):
+                        if nxt.startswith('--') or (nxt.startswith('/') and not _is_linux_home_prefix(prev_str)):
                             findings.add((label, node.lineno, 'string concat joins Linux OWNER with repo/Pod separator'))
-                    if idx > 0 and _is_str_const(parts[idx - 1]):
-                        prv = parts[idx - 1].value
-                        if prv.endswith('github.com/') or prv.endswith('user:'):
-                            findings.add((label, node.lineno, 'string concat embeds Linux OWNER in GitHub URL/query'))
+                    if prev_str.endswith('github.com/') or prev_str.endswith('user:'):
+                        findings.add((label, node.lineno, 'string concat embeds Linux OWNER in GitHub URL/query'))
 
         # 3. CLI list/tuple passing ['--owner', OWNER] (e.g. gh search issues --owner)
         if isinstance(node, (ast.List, ast.Tuple)):
@@ -137,13 +151,21 @@ def scan_source(source: str, label: str = '<memory>') -> list[tuple[str, int, st
                 if _is_str_const(elts[idx]) and elts[idx].value == '--owner' and _is_owner_expr(elts[idx + 1]):
                     findings.add((label, node.lineno, 'CLI --owner flag uses Linux OWNER instead of GITHUB_USER'))
 
-        # 4. GITHUB_OWNER = OWNER assignment
+        # 4. GITHUB_OWNER = OWNER or GITHUB_OWNER: str = OWNER assignment
         if isinstance(node, ast.Assign) and _is_owner_expr(node.value):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == 'GITHUB_OWNER':
                     findings.add((label, node.lineno, 'GITHUB_OWNER assigned from Linux OWNER'))
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == 'GITHUB_OWNER'
+            and node.value is not None
+            and _is_owner_expr(node.value)
+        ):
+            findings.add((label, node.lineno, 'GITHUB_OWNER assigned from Linux OWNER'))
 
-        # 5. Calls: expected_identity=OWNER, age_waiting(..., owner=OWNER), identity(..., OWNER)
+        # 5. Calls: expected_identity=OWNER, age_waiting(..., owner=OWNER), identity(..., OWNER / owner=OWNER)
         if isinstance(node, ast.Call):
             callee = _call_name(node.func)
             for kw in node.keywords:
@@ -151,10 +173,12 @@ def scan_source(source: str, label: str = '<memory>') -> list[tuple[str, int, st
                     findings.add((label, node.lineno, 'expected_identity uses Linux OWNER'))
                 if callee == 'age_waiting' and kw.arg == 'owner' and _is_owner_expr(kw.value):
                     findings.add((label, node.lineno, 'age_waiting owner uses Linux OWNER'))
+                if callee == 'identity' and kw.arg == 'owner' and _contains_owner_in_boolop(kw.value):
+                    findings.add((label, node.lineno, 'GitHub identity() check uses Linux OWNER'))
             if callee == 'identity' and any(_contains_owner_in_boolop(arg) for arg in node.args):
                 findings.add((label, node.lineno, 'GitHub identity() check uses Linux OWNER'))
 
-        # 6. Comparisons between OWNER and a GitHub login or repo.split('/')[0] (or gh_token user)
+        # 6. Comparisons between OWNER and a GitHub login or repo.split('/')[0] (or gh hosts user)
         if isinstance(node, ast.Compare):
             sides = [node.left, *node.comparators]
             if any(_is_owner_expr(s) for s in sides) and any(
@@ -162,9 +186,9 @@ def scan_source(source: str, label: str = '<memory>') -> list[tuple[str, int, st
             ):
                 findings.add((label, node.lineno, 'GitHub login/owner comparison uses Linux OWNER'))
 
-        # 7. gh_token users - {OWNER}
+        # 7. gh_token / _gh_hosts_case_mismatch users - {OWNER}
         if (
-            fn_name == 'gh_token'
+            fn_name in _GH_HOSTS_FNS
             and isinstance(node, ast.BinOp)
             and isinstance(node.op, ast.Sub)
             and isinstance(node.left, ast.Name)
@@ -194,31 +218,43 @@ class GithubUserStaticGuardTests(unittest.TestCase):
 
     def test_guard_catches_synthetic_github_owner_violations(self):
         bad_snippets = [
-            ("f-string repo slug", "slug = f'{c.OWNER}/os'\n"),
-            ("f-string pod key", "key = f'{c.OWNER.lower()}--os'\n"),
-            ("concat repo slug", "slug = c.OWNER + '/' + project\n"),
-            ("removeprefix owner", "name = repo.removeprefix(c.OWNER + '/')\n"),
-            ("concat pod key", "name = slug.removeprefix(c.OWNER + '--')\n"),
-            ("github url", "url = f'https://github.com/{c.OWNER}/{project}/issues/1'\n"),
-            ("github search query", "q = f'q=user:{c.OWNER} type:issue'\n"),
-            ("gh search --owner", "cmd = ['gh', 'search', 'issues', '--owner', c.OWNER]\n"),
-            ("GITHUB_OWNER alias", "GITHUB_OWNER = OWNER\n"),
-            ("expected_identity kwarg", "Provider('github', expected_identity=OWNER)\n"),
-            ("age_waiting owner kwarg", "age_waiting(repo, row, now, run=run, owner=core.OWNER, admitted=admitted, eligible=elig)\n"),
-            ("login comparison", "bad = value.get('login') != c.OWNER\n"),
-            ("policy login subscript", "bad = owner['login'] != c.OWNER\n"),
-            ("repo split owner", "owned = repo.split('/')[0].casefold() == c.OWNER.casefold()\n"),
-            ("identity fallback", "identity(token, op.get('owner') or om_core.OWNER)\n"),
-            ("gh_token user check", "def gh_token(data):\n    return user != c.OWNER or users - {c.OWNER}\n"),
+            ("f-string repo slug", "slug = f'{c.OWNER}/os'\n", 'f-string joins Linux OWNER'),
+            ("f-string pod key", "key = f'{c.OWNER.lower()}--os'\n", 'f-string joins Linux OWNER'),
+            ("concat repo slug", "slug = c.OWNER + '/' + project\n", 'string concat joins Linux OWNER'),
+            ("regex escaped owner slug", "pat = re.escape(OWNER) + r'/[a-z]+'\n", 'string concat joins Linux OWNER'),
+            ("removeprefix owner", "name = repo.removeprefix(c.OWNER + '/')\n", 'string concat joins Linux OWNER'),
+            ("concat pod key", "name = slug.removeprefix(c.OWNER + '--')\n", 'string concat joins Linux OWNER'),
+            ("github url f-string", "url = f'https://github.com/{c.OWNER}'\n", 'f-string embeds Linux OWNER'),
+            ("github url concat", "url = 'https://github.com/' + c.OWNER\n", 'string concat embeds Linux OWNER'),
+            ("github search query f-string", "q = f'q=user:{c.OWNER} type:issue'\n", 'f-string embeds Linux OWNER'),
+            ("github search query concat", "q = 'q=user:' + c.OWNER\n", 'string concat embeds Linux OWNER'),
+            ("gh search --owner", "cmd = ['gh', 'search', 'issues', '--owner', c.OWNER]\n", 'CLI --owner flag'),
+            ("GITHUB_OWNER alias", "GITHUB_OWNER = OWNER\n", 'GITHUB_OWNER assigned'),
+            ("GITHUB_OWNER annotated alias", "GITHUB_OWNER: str = OWNER\n", 'GITHUB_OWNER assigned'),
+            ("expected_identity kwarg", "Provider('github', expected_identity=OWNER)\n", 'expected_identity'),
+            ("age_waiting owner kwarg", "age_waiting(repo, row, now, run=run, owner=core.OWNER, admitted=admitted, eligible=elig)\n", 'age_waiting owner'),
+            ("login comparison", "bad = value.get('login') != c.OWNER\n", 'GitHub login/owner comparison'),
+            ("policy login subscript", "bad = owner['login'] != c.OWNER\n", 'GitHub login/owner comparison'),
+            ("repo split owner", "owned = repo.split('/')[0].casefold() == c.OWNER.casefold()\n", 'GitHub login/owner comparison'),
+            ("identity positional fallback", "identity(token, op.get('owner') or om_core.OWNER)\n", 'GitHub identity() check'),
+            ("identity keyword fallback", "identity(token, owner=op.get('owner') or om_core.OWNER)\n", 'GitHub identity() check'),
+            ("gh_token user check", "def gh_token(data):\n    return user != c.OWNER\n", 'GitHub login/owner comparison'),
+            ("gh_token users set check", "def gh_token(data):\n    return bool(users - {c.OWNER})\n", 'gh_token users set check'),
+            ("gh_hosts_case_mismatch check", "def _gh_hosts_case_mismatch(data):\n    return user != c.OWNER and user.casefold() == c.OWNER.casefold()\n", 'GitHub login/owner comparison'),
         ]
-        for label, snippet in bad_snippets:
+        for label, snippet, expected_reason in bad_snippets:
             with self.subTest(case=label):
                 hits = scan_source(snippet, label)
-                self.assertTrue(hits, f'Guard failed to catch synthetic violation: {label}: {snippet!r}')
+                self.assertTrue(
+                    any(expected_reason in reason for _, _, reason in hits),
+                    f'Guard failed to catch synthetic violation ({expected_reason}): {label}: {hits!r}',
+                )
 
     def test_guard_allows_legitimate_linux_owner_uses(self):
         good_snippets = [
             ("linux home path", "p = pathlib.Path('/home') / c.OWNER / '.cache'\n"),
+            ("linux home f-string", "p = f'/home/{c.OWNER}/.cache'\n"),
+            ("linux home concat", "p = '/home/' + c.OWNER + '/.cache'\n"),
             ("home relative f-string", "owner_rel = f'home/{c.OWNER}'\n"),
             ("pwd lookup", "uid = pwd.getpwnam(c.OWNER).pw_uid\n"),
             ("systemd uid flag", "args = ['--uid=' + OWNER, '--gid=' + OWNER]\n"),
