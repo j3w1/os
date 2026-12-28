@@ -193,12 +193,13 @@ def inventory(root: pathlib.Path | None = None) -> dict:
         try:
             st = p.lstat()
         except OSError as e:
-            errors.append(rel + ': ' + type(e).__name__)
+            if classify(rel)[0] != 'excluded':       # a file that is never copied is named nowhere
+                errors.append(rel + ': ' + type(e).__name__)
             continue
         cls, why = classify(rel)
         if stat.S_ISSOCK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
             cls, why = 'excluded', 'runtime socket'
-        elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        elif cls != 'excluded' and not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
             errors.append(rel + ': special file')
             continue
         if stat.S_ISLNK(st.st_mode) and cls == 'readable':
@@ -1085,7 +1086,9 @@ def snapshot(previous: dict) -> dict:
         else:
             digest = 'tar:' + hashlib.sha256(tar_bytes([(rel, HERMES_HOME / rel) for rel in rels])).hexdigest()
         parts[name] = {'paths': rels, 'digest': digest}
-    return {'rows': inv['rows'], 'errors': errors, 'parts': parts, 'links': plan['links']}
+    # A file that is never copied is only counted: its name is in no list and no message.
+    rows = [row for row in inv['rows'] if row['class'] != 'excluded']
+    return {'rows': rows, 'excluded': len(inv['rows']) - len(rows), 'errors': errors, 'parts': parts, 'links': plan['links']}
 
 
 def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
@@ -1114,7 +1117,7 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
     for row in inv['rows']:
         rel, cls = row['path'], row['class']
         if cls == 'excluded':
-            excluded.append({'path': rel, 'rule': row['component']})
+            excluded.append({'rule': row['component']})
         elif cls == 'reconstructible':
             rebuilt.append({'path': rel, 'sha256': row['sha256'], 'source': row['component']})
         elif cls == 'readable' and rel not in encrypted:

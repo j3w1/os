@@ -578,7 +578,7 @@ def capture(staging, recipient, previous) -> dict:
             snapshot = json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError):
             raise Refused(unreadable('The list of the Hermes files', rc, out, err)) from None
-        if snapshot.get('error') or snapshot.get('errors') or not all(k in snapshot for k in ('rows', 'parts', 'links')):
+        if snapshot.get('error') or snapshot.get('errors') or not all(k in snapshot for k in ('rows', 'excluded', 'parts', 'links')):
             raise Refused('Capture incomplete; the list of the Hermes files failed and nothing was published: '
                           + cleaned(snapshot.get('error') or snapshot.get('errors'))[:400])
         rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/ce-assist-state'), 'capture',
@@ -731,8 +731,10 @@ def verify_complete(result):
         return Refused('The capture and the separate list of the Hermes files differ (' + what + '); nothing was '
                        'published. Preserve again.')
     listed = result['snapshot']
-    want = {row['path']: row for row in listed['rows'] if row['class'] != 'excluded'}
+    want = {row['path']: row for row in listed['rows']}
     paths, parts = captured_paths(result), listed['parts']
+    if len(result['excluded']) != listed['excluded']:
+        raise differs('the number of files that are never copied')
     if len(paths) != len(set(paths)) or set(paths) != set(want):
         raise differs(str(len(set(want) - set(paths))) + ' missing, ' + str(len(set(paths) - set(want))) + ' unexpected')
     if ({name: (sorted(c['paths']), c.get('digest')) for name, c in result['components'].items()}
@@ -843,7 +845,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
     previous = capture_previous(repo, head)
     # Before any message can hold a name. A file that is never copied (a cache, a login) does not stop the copy for
     # its name: it is only counted, by its rule.
-    refuse_names(captured_paths(result) + [row['path'] for row in result['snapshot']['rows'] if row['class'] != 'excluded']
+    refuse_names(captured_paths(result) + [row['path'] for row in result['snapshot']['rows']]
                  + [row.get('path') for row in result.get('stock_earlier', []) if isinstance(row, dict)])
     readable, rows = {}, []
     for row in result['readable']:
@@ -898,6 +900,7 @@ def publish(repo, branch, head, staging, result, settings) -> int:
         raise Refused('manifest.json would carry credential-shaped text (a link target or a file name); nothing '
                       'was published.')
     # Said before anything is uploaded, so an interruption cannot lose it.
+    echo('  Never copied: ' + str(len(result['excluded'])) + ' file(s) such as logins, pairings, caches and logs.')
     for line in flagged_lines(flagged, result.get('summary_flagged') is True):
         echo(line)
     commit = None

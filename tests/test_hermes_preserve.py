@@ -1142,7 +1142,13 @@ class FlaggedFilesTests(FlaggedCase):
     def test_a_name_in_a_file_that_is_never_copied_neither_stops_the_copy_nor_shows(self):
         name = 'ghp_' + 'C' * 36
         self.put('platforms/pairing/' + name + '.json', '{}')
-        self.assertNotIn(name, self.said())
+        text = self.said()
+        self.assertNotIn(name, text)
+        listed = st.snapshot({})
+        self.assertGreater(listed['excluded'], 0)
+        self.assertIn('Never copied: ' + str(listed['excluded']) + ' file(s)', text)
+        captured = st.capture(self.base / 'st-names', RECIPIENT, {})
+        self.assertNotIn(name, json.dumps([listed, captured]))
         self.assert_never_published(name)
         self.assertNotIn(name, hp.PRESERVATIONS.read_text())
 
@@ -1398,7 +1404,7 @@ class ProvenanceWiringTests(unittest.TestCase):
         with patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
              patch.object(upd, 'running', return_value={'state': 'inactive'}), \
              patch.object(upd, 'as_hermes', side_effect=lambda argv, **kw: seen.append(argv) or (
-                 (0, json.dumps({'rows': [], 'parts': {}, 'links': [], 'errors': []}), '') if argv[3] == 'snapshot'
+                 (0, json.dumps({'rows': [], 'excluded': 0, 'parts': {}, 'links': [], 'errors': []}), '') if argv[3] == 'snapshot'
                  else (1, '', 'x'))), \
              tempfile.TemporaryDirectory() as t, self.assertRaises(pr.Refused):
             pr.capture(pathlib.Path(t) / 's', RECIPIENT, {})
