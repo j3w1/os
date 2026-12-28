@@ -3,6 +3,8 @@ import support
 
 import hashlib
 import json
+import pathlib
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -562,22 +564,24 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                         self.assertEqual(om_admin.notice_label(disruptive_cap), "Update Alex's test target")
 
                         sent_cards = []
-                        store = om_admin_store.Store(root / 'admin-store', anchor=root / 'admin-anchor')
-                        store.init()
-                        op_rec = store.create({
-                            'id': 'op-a1b2c3d4e5f6',
-                            'capability': 'dev.orca.maintain',
-                            'class': 'D',
-                            'state': 'queued',
-                            'args': {},
-                            'created_at': '2026-11-10T01:00:00Z',
-                        })
-                        admin = om_admin.Admin(
-                            store,
-                            registered={},
-                            relay=lambda req: (sent_cards.append(req), {'ok': True, 'message_id': 77})[1],
-                        )
-                        admin._notice(op_rec, disruptive_cap)
+                        with tempfile.TemporaryDirectory() as tmp:
+                            tmp_root = pathlib.Path(tmp)
+                            store = om_admin_store.Store(tmp_root / 'admin-store', anchor=tmp_root / 'admin-anchor')
+                            store.init()
+                            op_rec = store.create({
+                                'id': 'op-a1b2c3d4e5f6',
+                                'capability': 'dev.orca.maintain',
+                                'class': 'D',
+                                'state': 'queued',
+                                'args': {},
+                                'created_at': '2026-11-10T01:00:00Z',
+                            })
+                            admin = om_admin.Admin(
+                                store,
+                                registered={},
+                                relay=lambda req: (sent_cards.append(req), {'ok': True, 'message_id': 77})[1],
+                            )
+                            admin._notice(op_rec, disruptive_cap)
                         self.assertEqual(len(sent_cards), 1)
                         card_html = sent_cards[0]['text_html']
                         self.assertIn('Alex', card_html)
