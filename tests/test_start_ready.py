@@ -4860,7 +4860,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
                 'issue': issue_number,
                 'goal': f'Deliver #{issue_number}',
                 'terminal': {
-                    'handle': f'term_{project}_{issue_number}',
+                    'handle': f'term_{project}-{issue_number}',
                     'incarnationId': f'inc_{project}_{issue_number}',
                     'worktreePath': str(worktree_path),
                     'worktreeId': f'wid_{project}_{issue_number}',
@@ -4920,7 +4920,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
             'boot_id': 'boot-1',
             'started_at': self.now - 100.0,
             'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
-            'terminal_handle': handle or f'term_{project}_{issue_num}',
+            'terminal_handle': handle or f'term_{project}-{issue_num}',
             'incarnation_id': inc,
             'lead_run': self.lead_run,
         }
@@ -5000,7 +5000,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         issue = _gh_issue(2, 'OS ready issue two', ['ready'], repo='j3w1/os')
         path_wt = self.worktrees_root / 'os' / 'issue-2'
         terminal = {
-            'handle': 'term_os_2', 'incarnationId': 'inc_os_2', 'ptyId': 'pty_os_2',
+            'handle': 'term_os-2', 'incarnationId': 'inc_os_2', 'ptyId': 'pty_os_2',
             'worktreePath': str(path_wt), 'worktreeId': 'wid_os_2', 'tabId': 'tab_os_2', 'leafId': 'leaf_os_2',
         }
         env, _, launcher = self._project_env(
@@ -5040,11 +5040,11 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
     def test_255_c2_own_flat_records_stop_duplicate_start_and_settle_only_into_own_folder(self):
         flat_11 = self._write_raw_record(
             self.state_dir / 'issue-11.json',
-            self._valid_record(11, project='os', state='launched', handle='term_os_11', inc='inc_11'),
+            self._valid_record(11, project='os', state='launched', handle='term_os-11', inc='inc_11'),
         )
         flat_12 = self._write_raw_record(
             self.state_dir / 'issue-12.json',
-            self._valid_record(12, project='os', state='unknown', handle='term_os_12', inc='inc_12'),
+            self._valid_record(12, project='os', state='unknown', handle='term_os-12', inc='inc_12'),
         )
         flat_14 = self._write_raw_record(
             self.state_dir / 'issue-14.json',
@@ -5057,13 +5057,13 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         raw_11, raw_12, raw_14 = flat_11.read_bytes(), flat_12.read_bytes(), flat_14.read_bytes()
 
         live_11 = {
-            'handle': 'term_os_11', 'incarnationId': 'inc_11', 'executionHostId': 'local',
+            'handle': 'term_os-11', 'incarnationId': 'inc_11', 'executionHostId': 'local',
             'connected': True, 'orphaned': False,
             'worktreePath': str(self.worktrees_root / 'os' / 'issue-11'),
             'agentIdentity': 'codex',
         }
         live_12 = {
-            'handle': 'term_os_12', 'incarnationId': 'inc_12', 'executionHostId': 'local',
+            'handle': 'term_os-12', 'incarnationId': 'inc_12', 'executionHostId': 'local',
             'connected': True, 'orphaned': False,
             'worktreePath': str(self.worktrees_root / 'os' / 'issue-12'),
             'agentIdentity': 'codex',
@@ -5109,7 +5109,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
     def test_255_c3_damaged_own_or_unidentifiable_flat_record_blocks_only_its_issue_and_reports(self):
         self._write_raw_record(self.state_dir / 'os' / 'issue-21.json', '{not-json')
         bad_schema = self._valid_record(22, project='os', state='launched')
-        bad_schema['state'] = 'bogus'
+        bad_schema['state'] = ['bogus']
         self._write_raw_record(self.state_dir / 'os' / 'issue-22.json', bad_schema)
         self._write_raw_record(self.state_dir / 'issue-23.json', '{truncated-flat')
         self._write_raw_record(self.state_dir / 'issue-24.json', '{corrupt-shadowed-flat')
@@ -5161,7 +5161,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         mon, monitor, _store, mails, deliver = self._watch_fixture(project='os')
         wt_24 = self.worktrees_root / 'os' / 'issue-24'
         term_24 = {
-            'handle': 'term_os_24', 'incarnationId': 'inc_os_24', 'ptyId': 'pty_os_24',
+            'handle': 'term_os-24', 'incarnationId': 'inc_os_24', 'ptyId': 'pty_os_24',
             'worktreePath': str(wt_24), 'worktreeId': 'wid_os_24', 'tabId': 'tab_os_24', 'leafId': 'leaf_os_24',
         }
         env_watch, _, _ = self._project_env(
@@ -5191,14 +5191,58 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
             monitor._watch_start_ready(8)
             self.assertEqual(mails(), [])
 
+    def test_255_c3_damaged_record_working_seat_count(self):
+        self._write_raw_record(self.state_dir / 'os' / 'issue-31.json', '{damaged')
+        issues = [
+            _gh_issue(31, 'Damaged issue 31', ['ready']),
+            _gh_issue(32, 'Healthy issue 32', ['ready']),
+        ]
+        wt_31 = str(self.worktrees_root / 'os' / 'issue-31')
+        live_31 = {
+            'handle': 'term_os-31', 'incarnationId': 'inc_31', 'executionHostId': 'local',
+            'connected': True, 'orphaned': False, 'worktreePath': wt_31, 'agentIdentity': 'codex',
+        }
+
+        # 1. Damaged record with neither live pane nor open objective: 0 working seats, issue still blocked.
+        env_none, _, _ = self._project_env(project='os', gh_issues=issues, live_terminals=[])
+        dry_code, dry_none = start_ready.run_dry_run(env=env_none)
+        self.assertEqual(dry_code, 0, dry_none)
+        self.assertEqual(dry_none['working_coordinators'], 0)
+        self.assertEqual([item['number'] for item in dry_none['eligible']], [32])
+
+        # 2. Damaged record with a live coordinator pane: counts as 1 working seat.
+        env_live, _, _ = self._project_env(project='os', gh_issues=issues, live_terminals=[live_31])
+        dry_code_live, dry_live = start_ready.run_dry_run(env=env_live)
+        self.assertEqual(dry_code_live, 0, dry_live)
+        self.assertEqual(dry_live['working_coordinators'], 1)
+
+        # 3. Damaged record with an open Pod objective (no live pane): counts as 1 working seat, not double-counted.
+        _write_pod_log(self.objectives_dir, 'issue-31', _issue_log_entry('issue-31', 31))
+        env_obj, _, _ = self._project_env(
+            project='os', gh_issues=issues, pod_objectives=[_pod_row('issue-31', worktree=wt_31)], live_terminals=[],
+        )
+        dry_code_obj, dry_obj = start_ready.run_dry_run(env=env_obj)
+        self.assertEqual(dry_code_obj, 0, dry_obj)
+        self.assertEqual(dry_obj['working_coordinators'], 1)
+
+        # 4. Damaged record when panes cannot be read (live_terminals=None): conservatively counts as 1 working seat.
+        damaged_rec = start_ready._read_state_records_readonly(env_none)[0]
+        counts_unreadable = start_ready._count_working_coordinators(
+            [damaged_rec], [], {}, REPO, live_terminals=None,
+        )
+        self.assertEqual(counts_unreadable.working, 1)
+        self.assertEqual(counts_unreadable.working_issues, [31])
+
     def test_255_c4_unsafe_or_unreadable_folder_refuses_everything(self):
         cases = [
             'root_mode_0755',
             'root_symlink',
             'project_symlink',
             'project_mode_0755',
+            'project_mode_0600',
             'project_regular_file',
             'project_max_files',
+            'reserved_project_name',
         ]
         if os.geteuid() != 0:
             cases.append('project_unreadable_0000')
@@ -5208,6 +5252,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
                 case_state = self.root / f'state-{case}'
                 target = self.root / f'target-{case}'
                 target.mkdir(mode=0o700, exist_ok=True)
+                project = 'issue-7.json' if case == 'reserved_project_name' else 'os'
                 if case == 'root_mode_0755':
                     case_state.mkdir(mode=0o755)
                     os.chmod(case_state, 0o755)
@@ -5220,6 +5265,10 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
                     case_state.mkdir(mode=0o700)
                     (case_state / 'os').mkdir(mode=0o755)
                     os.chmod(case_state / 'os', 0o755)
+                elif case == 'project_mode_0600':
+                    case_state.mkdir(mode=0o700)
+                    (case_state / 'os').mkdir(mode=0o700)
+                    os.chmod(case_state / 'os', 0o600)
                 elif case == 'project_regular_file':
                     case_state.mkdir(mode=0o700)
                     (case_state / 'os').write_text('not a dir', encoding='utf-8')
@@ -5236,10 +5285,12 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
                             case_state / 'os' / f'issue-{idx}.json',
                             self._valid_record(idx, project='os', state='failed_no_effect'),
                         )
+                elif case == 'reserved_project_name':
+                    case_state.mkdir(mode=0o700)
 
                 env, _, launcher = self._project_env(
-                    project='os',
-                    gh_issues=[_gh_issue(50, 'Blocked by unsafe folder', ['ready'])],
+                    project=project,
+                    gh_issues=[_gh_issue(50, 'Blocked by unsafe folder', ['ready'], repo=f'j3w1/{project}')],
                 )
                 env.state_dir = case_state
                 patch_ctx = (
@@ -5254,7 +5305,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
                     self.assertEqual((run_code, run_res['code']), (3, 'start_ready_state_unreadable'), run_res)
                     launcher.assert_not_called()
                 finally:
-                    if case == 'project_unreadable_0000':
+                    if case in ('project_unreadable_0000', 'project_mode_0600'):
                         os.chmod(case_state / 'os', 0o700)
 
     def test_255_c5_watch_mails_lead_once_per_refusal_reason_and_per_repository(self):
@@ -5265,7 +5316,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
             project='os',
             gh_issues=[_gh_issue(60, 'Ready issue', ['ready'])],
         )
-        mon, monitor, _store, mails, deliver = self._watch_fixture(project='os')
+        mon, monitor, store, mails, deliver = self._watch_fixture(project='os')
 
         def owner_unit(_code, lead_run, *args, timeout):
             res = start_ready.prepare_watch_start(lead_run, env=env_os)[1]
@@ -5291,19 +5342,28 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
             monitor._watch_start_ready(8)
             self.assertEqual(mails(), [])
 
-        # A different refusal reason sends one new mail, while an ordinary hold sends none.
+        # Same allowlisted refusal with two different exception texts sends no second mail.
         with patch.object(monitor, '_watch_ready_unit',
-                          return_value={'ok': False, 'code': 'pod_unavailable', 'message': 'Pod status failed.'}):
-            monitor._watch_start_ready(8)
-            second = mails()
-            self.assertEqual(len(second), 1)
-            self.assertIn('pod_unavailable', second[0]['subject'] + ' ' + second[0]['body'])
-            deliver()
-
-        with patch.object(monitor, '_watch_ready_unit',
-                          return_value={'ok': False, 'code': 'window_frozen', 'message': 'Watch starts paused.'}):
+                          return_value={'ok': False, 'code': 'start_ready_state_unreadable',
+                                        'message': 'Could not safely open start-ready state directory: [Errno 13] Permission denied'}):
             monitor._watch_start_ready(8)
             self.assertEqual(mails(), [])
+
+        # Even after >8 days when Watch prunes expired seat-blocked marks from seen, an unchanged refusal sends no second mail.
+        self.now += 9 * 86400
+        mon.watch_change(store, lambda w: w['seen'].clear(), self.now)
+        with patch.object(monitor, '_watch_ready_unit',
+                          return_value={'ok': False, 'code': 'start_ready_state_unreadable',
+                                        'message': 'Could not safely open start-ready state directory: [Errno 40] Too many levels'}):
+            monitor._watch_start_ready(8)
+            self.assertEqual(mails(), [])
+
+        # Non-allowlisted transient or per-issue refusals send nothing to the lead.
+        for ignored_code in ('github_unavailable', 'issue_already_seated', 'window_frozen'):
+            with patch.object(monitor, '_watch_ready_unit',
+                              return_value={'ok': False, 'code': ignored_code, 'message': f'{ignored_code} detail'}):
+                monitor._watch_start_ready(8)
+                self.assertEqual(mails(), [], f'{ignored_code} must not mail the lead')
 
         # Another repository's lead receives its own start_ready_state_unreadable notice.
         beta_lead = 'run_betalead123456'

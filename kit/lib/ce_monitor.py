@@ -753,6 +753,29 @@ def _valid_damaged_records(rows):
                     for row in rows))
 
 
+START_READY_REFUSAL_MAIL_CODES = frozenset({'start_ready_state_unreadable'})
+START_READY_ACTIVE_MAX = 64
+
+
+def _clean_start_ready_active(raw):
+    """Sanitize bounded active start-ready refusal/damaged tracking kept outside expiring `seen` marks (#255)."""
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for proj, entries in list(raw.items())[:START_READY_ACTIVE_MAX]:
+        if not isinstance(proj, str) or not proj or not isinstance(entries, dict):
+            continue
+        kept = {
+            rid: mark
+            for rid, mark in list(entries.items())[:START_READY_ACTIVE_MAX]
+            if isinstance(rid, str) and rid.startswith(('refusal:', 'damaged:'))
+            and isinstance(mark, str) and mark.startswith('seat-blocked:')
+        }
+        if kept:
+            cleaned[proj] = kept
+    return cleaned
+
+
 def watch_change(store, mutate, now=None, *, blocking=True, admission=False, before_replace=None):
     """Watch's one small record, `watch.json` in the admin store under its lock, so the service that takes
     `tasks wake` and the sweep both write it: `since`, `rows` (a waiting wake or a mail being sent; a finished row
@@ -827,6 +850,12 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
                 weekly = validate_weekly_counters(watch['weekly_counters'])
                 if weekly is not None:
                     watch['weekly_counters'] = weekly
+            if 'start_ready_active' in watch:
+                active_sr = _clean_start_ready_active(watch['start_ready_active'])
+                if active_sr:
+                    watch['start_ready_active'] = active_sr
+                else:
+                    watch.pop('start_ready_active', None)
             watch.pop('sidebar_placement_scan', None)
             watch.pop('unread_worker_pending_reports', None)
             watch.pop('bad_address_scan', None)
@@ -8152,16 +8181,24 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         )
         damaged = prepared.pop('damaged', None)
         damaged_more = prepared.pop('damaged_more', 0)
-        if _valid_damaged_records(damaged):
+        valid_damaged = damaged if _valid_damaged_records(damaged) else ()
+        if prepared.get('ok') is False:
             self._name_held_restarts(
                 (), (), lead_run, epoch,
-                damaged=damaged,
+                damaged=valid_damaged,
                 damaged_more=damaged_more if _valid_more(damaged_more) else 0,
+                start_refusal=prepared,
                 project=project,
             )
-        if prepared.get('ok') is False:
-            self._name_held_restarts((), (), lead_run, epoch, start_refusal=prepared, project=project)
             return prepared
+        self._name_held_restarts(
+            (), (), lead_run, epoch,
+            damaged=valid_damaged,
+            damaged_more=damaged_more if _valid_more(damaged_more) else 0,
+            clear_start_refusal=True,
+            clear_damaged=True,
+            project=project,
+        )
         if prepared.get('ok') is True and prepared.get('state') == 'none':
             return prepared
         issue, terminal = prepared.get('issue'), prepared.get('terminal')
@@ -8239,6 +8276,13 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if isinstance(result, dict) and result.get('code') in (launch.COORDINATOR_PROMPT_DISTINCT_CODES | PREPARED_REFUSALS)
             else 'watch_launch_unconfirmed'
         )
+        if fail_code in START_READY_REFUSAL_MAIL_CODES:
+            msg = result.get('message') if isinstance(result, dict) else None
+            self._name_held_restarts(
+                (), (), lead_run, epoch,
+                start_refusal={'ok': False, 'code': fail_code, **({'message': msg} if isinstance(msg, str) else {})},
+                project=project,
+            )
         return {'ok': False, 'code': fail_code, 'issue': issue}
 
     def _begin_watch_pass(self, state, now):
@@ -8437,15 +8481,18 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         return answer, stuck
 
     def _name_held_restarts(self, passed, never_started, lead_run, epoch, *, stuck=(), more=0,
-                            damaged=(), damaged_more=0, start_refusal=None, project='os'):
-        """Tell the lead (once in eight days) why a coordinator is not started; the next sweep sends it.
+                            damaged=(), damaged_more=0, start_refusal=None,
+                            clear_start_refusal=False, clear_damaged=False, project='os'):
+        """Tell the lead why a coordinator is not started; the next sweep sends it.
 
-        An old tab is still open, the job has no Run and no launch record that lets Watch start it (#1304),
-        a start-ready record is damaged, or automatic starts are refused (#255)."""
-        mails = []
+        An old tab is still open, or the job has no Run and no launch record that lets Watch start it (#1304, once in
+        eight days). Damaged start-ready records and allowlisted start-ready refusals (#255) are also tracked as active
+        reasons outside the expiring delivery marks so an unchanged reason never repeats after eight days."""
+        persistent_mails: list[tuple[str, tuple[str, ...], str, str]] = []
         for row in damaged:
-            mails.append((
-                ('damaged-record', project, row['record'], row['detail']),
+            persistent_mails.append((
+                f"damaged:{row['record']}",
+                ('damaged-record', project, row['record'], 'damaged_record'),
                 f"issue-{row['issue']} skipped: damaged start-ready record",
                 f"Watch skipped issue-{row['issue']} in {project} because start-ready record "
                 f"{row['record']} is damaged ({row['detail']}). That issue will not be started "
@@ -8453,21 +8500,54 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 + (f" {damaged_more} more damaged start-ready records are not named." if damaged_more else ''),
             ))
         if isinstance(start_refusal, dict) and start_refusal.get('ok') is False:
-            from ce_start_ready import _classify_refusal_non_start
-
             code = start_refusal.get('code')
-            if (isinstance(code, str) and code
-                    and code not in ('watch_inactive', 'maint_drain_hold_active', 'lead_run_unknown',
-                                     'start_ready_busy', 'coordinator_tabs_unseen')
-                    and _classify_refusal_non_start(code) == 'unavailable'):
+            if isinstance(code, str) and code in START_READY_REFUSAL_MAIL_CODES:
                 reason = start_refusal.get('message')
                 reason_text = reason.strip() if isinstance(reason, str) and reason.strip() else code
-                mails.append((
-                    ('start-ready-refused', project, code, reason_text),
+                persistent_mails.append((
+                    f'refusal:{code}',
+                    ('start-ready-refused', project, code, 'state_dir_unreadable'),
                     f'automatic starts stopped for {project}: {code}',
                     f'Watch could not run automatic ready-issue starts for {project} ({code}): '
                     f'{reason_text}. Automatic starts remain refused until this is fixed.',
                 ))
+        if persistent_mails or clear_start_refusal or clear_damaged:
+            def sync_persistent(watch):
+                all_active = _clean_start_ready_active(watch.get('start_ready_active'))
+                proj_active = dict(all_active.get(project) or {})
+                active_ids = {rid for rid, _, _, _ in persistent_mails}
+                if clear_start_refusal:
+                    for rid in [k for k in proj_active if k.startswith('refusal:') and k not in active_ids]:
+                        proj_active.pop(rid, None)
+                if clear_damaged:
+                    for rid in [k for k in proj_active if k.startswith('damaged:') and k not in active_ids]:
+                        proj_active.pop(rid, None)
+                for rid, named, subject, body in persistent_mails:
+                    key = 'seat-blocked:' + st.digest([lead_run, *named])[7:39]
+                    if proj_active.get(rid) == key:
+                        continue
+                    proj_active[rid] = key
+                    _, dropped = _sweep_mail_marks(key, key)
+                    if key not in watch['rows'] and key not in watch['seen'] and dropped not in watch['seen']:
+                        ref = st.digest([key, lead_run])[7:19]
+                        watch['rows'][key] = {
+                            'state': 'sending', 'to': 'run:' + lead_run, 'epoch': epoch, 'ref': ref,
+                            'mark': key, 'wake': True,
+                            'subject': f'OS Watch: {subject} · {ref[:6]}', 'body': body,
+                        }
+                if proj_active:
+                    all_active[project] = dict(list(proj_active.items())[-START_READY_ACTIVE_MAX:])
+                else:
+                    all_active.pop(project, None)
+                if all_active:
+                    watch['start_ready_active'] = dict(list(all_active.items())[-START_READY_ACTIVE_MAX:])
+                else:
+                    watch.pop('start_ready_active', None)
+
+            with contextlib.suppress(OSError, ValueError, TypeError, st.StoreError):
+                watch_change(self.store, sync_persistent, self.clock())
+
+        mails = []
         for row in stuck:
             if not row['tabs'] and not row['made'] and self.clock() - row['since'] < WATCH_UNREAD_SECONDS:
                 continue

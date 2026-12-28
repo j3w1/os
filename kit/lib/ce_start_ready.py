@@ -790,7 +790,12 @@ def _start_ready_lock(env: StartReadyEnv):
 
 
 def _valid_project_name(project: Any) -> str:
-    if not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project):
+    if (
+        not isinstance(project, str)
+        or not PROJECT_NAME_RE.fullmatch(project)
+        or ISSUE_RECORD_FILE_RE.fullmatch(project) is not None
+        or project.startswith(('restart-', 'window-', 'delivery-', 'start-ready'))
+    ):
         raise StartReadyRefused(
             'start_ready_state_unreadable',
             f'start-ready project name {project!r} is invalid.',
@@ -832,7 +837,7 @@ def _open_project_state_dir(
             'start_ready_state_unreadable',
             f'Could not inspect start-ready project directory {name}: {exc}',
         ) from None
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid or (info.st_mode & 0o077):
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid or (info.st_mode & 0o777) != 0o700:
         os.close(proj_fd)
         raise StartReadyRefused(
             'start_ready_state_unreadable',
@@ -909,9 +914,10 @@ def _read_one_state_record(
         or not rec['worktree'].startswith('/')
     ):
         return 'damaged', _damaged_state_record(expected_issue, record_label, 'failed schema validation', env=env)
-    if rec.get('state') == 'sequenced':
+    state = rec.get('state')
+    if state == 'sequenced':
         return 'skip', None
-    if rec.get('state') not in RECORD_STATES:
+    if not isinstance(state, str) or state not in RECORD_STATES:
         return 'damaged', _damaged_state_record(expected_issue, record_label, 'failed schema validation', env=env)
     return 'ok', rec
 
@@ -1591,8 +1597,6 @@ def _count_working_coordinators(
     restart_objectives = covered_objectives.copy()
     restart_worktrees = covered_worktrees.copy()
     for rec in active_records:
-        if rec['state'] == 'damaged':
-            continue
         wt_path = rec.get('worktree')
         norm_wt = os.path.normpath(wt_path) if isinstance(wt_path, str) and wt_path else None
         obj_ids = open_by_issue.get(rec['issue'], [])
@@ -1601,6 +1605,17 @@ def _count_working_coordinators(
             covered_objectives.update(obj_ids)
             if norm_wt is not None:
                 covered_worktrees.add(norm_wt)
+            continue
+        if rec['state'] == 'damaged':
+            if (live_terminals is None
+                    or _worktree_has_live_coordinator_pane(rec.get('worktree'), terminals)
+                    or bool(obj_ids)):
+                if norm_wt is not None:
+                    covered_worktrees.add(norm_wt)
+                covered_objectives.update(obj_ids)
+                working_count += 1
+                working_issues.append(rec['issue'])
+                working_objectives.extend(obj_ids)
             continue
         if rec['state'] in ('reserved', 'unknown'):
             if norm_wt is not None:
@@ -2124,7 +2139,7 @@ PRESSURE_REFUSALS = frozenset({
     'pressure_state_unreadable',
 })
 PREPARED_REFUSALS = MEMORY_REFUSALS | PRESSURE_REFUSALS | {
-    'window_frozen', 'window_unreadable',
+    'window_frozen', 'window_unreadable', 'start_ready_state_unreadable',
     'coordinator_complex_label_required', 'coordinator_tier_conflict',
     'prepared_route_held', 'pod_config_unreadable', 'pod_implement_held', 'restart_already_adopted',
     'coordinator_quota_unreadable',
@@ -2524,7 +2539,7 @@ def _read_working_counts(env, pod_rows, open_by_issue):
     )
     has_unknown_restarts = any(r['state'] == 'unknown' for r in restart_records)
     need_terminals = (
-        any(r['state'] in ('launched', 'unknown') for r in records)
+        any(r['state'] in ('launched', 'unknown', 'damaged') for r in records)
         or has_repo_objectives
         or has_unknown_restarts
     )
@@ -2541,7 +2556,6 @@ def run_dry_run(*, env: StartReadyEnv | None = None) -> tuple[int, dict[str, Any
     """Run the read-only dry-run start list for ready GitHub issues and coordinator counts."""
     env = env if env is not None else StartReadyEnv()
     attempt_box: list[AdmissionAttempt] = []
-    damaged_payload: dict[str, Any] = {}
     try:
         if env.effective_uid() == 0:
             raise StartReadyRefused('root_forbidden', 'omctl tasks start-ready runs as j3w1, never as root.')
@@ -3127,7 +3141,12 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
             attempt.response = {'ok': True, 'issue': issue, 'state': 'started'}
             return attempt.response
     except StartReadyRefused as exc:
-        res = {'ok': False, 'code': exc.code, 'detail': exc.detail} if exc.code in PREPARED_REFUSALS else dict(fail)
+        if exc.code in PREPARED_REFUSALS:
+            res = {'ok': False, 'code': exc.code, 'detail': exc.detail}
+            if exc.code == 'start_ready_state_unreadable':
+                res['message'] = exc.message
+        else:
+            res = dict(fail)
     except (OSError, ValueError, TypeError, KeyError, RecordError,
             launch.Refused, subprocess.SubprocessError):
         res = dict(fail)
@@ -3228,7 +3247,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
             )
             has_unknown_restarts = any(r['state'] == 'unknown' for r in restart_records_map.values())
             need_terminals = (
-                any(r['state'] in ('launched', 'unknown') for r in records)
+                any(r['state'] in ('launched', 'unknown', 'damaged') for r in records)
                 or has_repo_objectives or has_unknown_restarts
             )
             live_terminals = _list_live_local_terminals(env) if need_terminals else {}
