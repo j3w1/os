@@ -5760,7 +5760,7 @@ class Monitor:
             if report is not None:
                 done['release_waits'] = report
                 items = self._stale_waits(native, watch, release_waits, now, epoch)
-                repository = f'{c.OWNER}/os'
+                repository = c.owner_repo('os')
                 items.extend(release_waits.get('unbound_duplicates', ()))
                 if 'installed' in release_waits:
                     items.extend(self._overlap_wait_entries(native, watch, now, repository))
@@ -6124,7 +6124,7 @@ class Monitor:
         from om_release_waits import bound_run_panes
         from om_telegram_relay import format_china_time
 
-        aliases = {repo, f'{c.OWNER}/{project}'}
+        aliases = {repo, c.owner_repo(project)}
         aliases.update(pod.key(r) for r in list(aliases))
         rows = [row for row in jobs if row.repository in aliases]
         records = {(name, run): info for r, name, run, *info in logs['jobs'] if r in aliases}
@@ -6268,7 +6268,7 @@ class Monitor:
                     and not any(role.get(k) for k in ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
                     and isinstance(run, str) and RUN.fullmatch(run)
                     and sum(other.get('run') == run for other in roles) == 1
-                    and SLUG.fullmatch(f'{c.OWNER}/{project}')
+                    and SLUG.fullmatch(c.owner_repo(project))
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 leads[project] = role
         if only is not None:
@@ -6296,7 +6296,7 @@ class Monitor:
             jobs = native.pod_objectives(timeout=POD_LIST_S)
             # A Pod repository name alone does not prove a local project (origins can be renamed).
             if only is None:
-                for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known}:
+                for slug in {row.repository for row in jobs} - {c.owner_repo(p) for p in known}:
                     if (project := _resolve_wake_project(slug)) and project not in leads:
                         result[project] = None, {}, 'missing lead'
             if not leads:
@@ -6326,7 +6326,7 @@ class Monitor:
                             raise ValueError
                         try:
                             from om_pod_reads import key
-                            own = {repo, f'{c.OWNER}/{project}'}
+                            own = {repo, c.owner_repo(project)}
                             own.update(key(slug) for slug in list(own))
                             heads = {head for slug, _, _, closed, _, head, _, last in logs['jobs']
                                      if slug in own and not closed and head and now - last >= 3600}
@@ -7425,7 +7425,7 @@ class Monitor:
         if (not isinstance(labels, list) or result.get('number') != issue
                 or any(not isinstance(label, dict) or not isinstance(label.get('name'), str) for label in labels)):
             return None
-        if isinstance(repository, str) and repository.casefold() == f'{c.OWNER}/os'.casefold():
+        if isinstance(repository, str) and repository.casefold() == c.owner_repo('os').casefold():
             return not hold_or_wait_labels(labels)
         return all(label['name'] != HOLD_LABEL for label in labels)
 
@@ -7552,7 +7552,7 @@ class Monitor:
                 raise ValueError('named commit is unreadable')
             return live
 
-        repo_slug = f'{c.OWNER}/os'
+        repo_slug = c.owner_repo('os')
         dev_repo = pod_reads._in(row, repo_slug)
         release_issue_waits = {
             target for wait in row.waits
@@ -7694,7 +7694,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                                       issue_number, release_target, stale_entries)
         from om_installed_release import _expected_owner_uid
 
-        repository = f'{c.OWNER}/os'
+        repository = c.owner_repo('os')
         repo_key = pod_reads.key(repository)
         rows = [dataclasses.replace(row, repository=repository) if row.repository == repo_key else row
                 for row in context['rows'].values() if row.waits is not None]
@@ -7799,7 +7799,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 identity = ['issue', row.repository, row.objective, waits]
             else:
                 identity = [version, commit, row.objective]
-                if not pod_reads._in(row, f'{c.OWNER}/os'):
+                if not pod_reads._in(row, c.owner_repo('os')):
                     identity.append(row.repository)
             key = 'sweep-wake:' + st.digest(identity)[7:39]
             late = False

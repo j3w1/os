@@ -334,5 +334,59 @@ class AnalystPlanTests(unittest.TestCase):
             self.assertTrue(plan2.read_text(encoding='utf-8').startswith('Workboard: 2 / working\n'))
 
 
+class AnalystPlansGithubUserTests(unittest.TestCase):
+    def test_touches_qualifies_unqualified_repos_with_github_user_not_linux_owner(self):
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            refs, complete = analyst_plans._touches(b'Touches: os#12, app#5, other/lib#9\n')
+        self.assertTrue(complete)
+        self.assertEqual(refs, (('alex-dev/os', 12), ('alex-dev/app', 5), ('other/lib', 9)))
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            refs, complete = analyst_plans._touches(b'Touches: os#12\n')
+        self.assertTrue(complete)
+        self.assertEqual(refs, (('j3w1/os', 12),))
+
+    def test_mixed_case_github_user_touches_roundtrips_through_issue_states_and_close_all(self):
+        import json
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'Alex-Dev'):
+            refs, complete = analyst_plans._touches(b'Touches: os#12\n')
+        self.assertTrue(complete)
+        self.assertEqual(refs, (('Alex-Dev/os', 12),))
+
+        for returned_slug in ('Alex-Dev/os', 'alex-dev/os'):
+            with self.subTest(returned_slug=returned_slug):
+                payload = json.dumps({
+                    'data': {
+                        'r0': {
+                            'nameWithOwner': returned_slug,
+                            'issue': {'number': 12, 'state': 'CLOSED'},
+                        },
+                    },
+                })
+                states = analyst_plans.github_issue_states(refs, lambda *a, **kw: (0, payload, ''))
+                self.assertEqual(states, {('Alex-Dev/os', 12): 'CLOSED'})
+                plan = analyst_plans.OpenPlan(
+                    project='os', slug='done-plan',
+                    touches=refs, touches_complete=True,
+                    unfiled=(), unfiled_complete=True, status_complete=True,
+                )
+                ready = analyst_plans.close_all_plans([plan], states.get)
+                self.assertEqual([p.slug for p in ready], ['done-plan'])
+
+        wrong_owner = json.dumps({
+            'data': {
+                'r0': {
+                    'nameWithOwner': 'alex/os',
+                    'issue': {'number': 12, 'state': 'CLOSED'},
+                },
+            },
+        })
+        self.assertEqual(analyst_plans.github_issue_states(refs, lambda *a, **kw: (0, wrong_owner, '')), {})
+
+
 if __name__ == "__main__":
     unittest.main()
