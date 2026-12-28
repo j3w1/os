@@ -58,6 +58,12 @@ PLANNED_CUT_SCHEDULE = '19:05 China time (11:05 UTC daily)'
 URGENT_LINE_PREFIX = 'Urgent: '
 URGENT_MARKER_RE = re.compile(r'^\s*Urgent:', re.IGNORECASE)
 MAX_URGENT_REASON_LEN = 200
+URGENT_ALLOWED_PUNCT = frozenset(".,;:!?'\"()/#+-")
+URGENT_REASON_RULE = (
+    f"Urgent reason must be one plain line (up to {MAX_URGENT_REASON_LEN} characters) "
+    "using only letters, digits, spaces, and . , ; : ! ? ' \" ( ) / # + -, "
+    "with at least one letter or digit."
+)
 
 # Exact allowed symlink in a release archive (CLAUDE.md -> AGENTS.md).
 ALLOWED_SYMLINKS = {'CLAUDE.md': 'AGENTS.md'}
@@ -576,39 +582,24 @@ def _classify_target_runs(
     return 'missing', None
 
 
+def _is_urgent_letter_or_digit(ch: str) -> bool:
+    cat = unicodedata.category(ch)
+    return cat[0] == 'L' or cat == 'Nd'
+
+
 def clean_urgent_reason(raw: str) -> str:
-    """Validate and normalize a single-line urgent Cut reason, or return '' when empty."""
+    """Validate and normalize a single-line plain-text urgent Cut reason, or return '' when empty."""
     if not isinstance(raw, str):
-        raise ReleaseError('Urgent reason must be a string.')
+        raise ReleaseError(URGENT_REASON_RULE)
     if raw == '':
         return ''
-    if any(
-        ord(ch) < 32
-        or ord(ch) == 127
-        or ch in ('\u2028', '\u2029')
-        or unicodedata.category(ch).startswith(('C', 'Zl', 'Zp'))
-        for ch in raw
+    if len(raw) > MAX_URGENT_REASON_LEN or not all(
+        ch == ' ' or ch in URGENT_ALLOWED_PUNCT or _is_urgent_letter_or_digit(ch) for ch in raw
     ):
-        raise ReleaseError('Urgent reason must be one line without control characters.')
-    if len(raw) > MAX_URGENT_REASON_LEN:
-        raise ReleaseError(f'Urgent reason must be at most {MAX_URGENT_REASON_LEN} characters.')
-    cleaned = ' '.join(raw.split())
-    if not cleaned:
-        raise ReleaseError('Urgent Cut requires a non-blank urgent reason.')
-    for text in (cleaned, f'{URGENT_LINE_PREFIX}{cleaned}'):
-        if found := unclosed_block(text):
-            raise ReleaseError(f'The urgent reason opens {found[0].format(found[1])}.')
-    if '<!--' in cleaned or '-->' in cleaned:
-        raise ReleaseError('Urgent reason must not contain HTML comments.')
-    visible = html.unescape(re.sub(r'<[^>]+>', '', re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', cleaned)))
-    if not any(
-        not ch.isspace()
-        and ord(ch) >= 32
-        and ord(ch) != 127
-        and not unicodedata.category(ch).startswith(('C', 'Z'))
-        for ch in visible
-    ):
-        raise ReleaseError('Urgent reason must contain visible text.')
+        raise ReleaseError(URGENT_REASON_RULE)
+    cleaned = ' '.join(part for part in raw.split(' ') if part)
+    if not cleaned or not any(_is_urgent_letter_or_digit(ch) for ch in cleaned):
+        raise ReleaseError(URGENT_REASON_RULE)
     return cleaned
 
 
@@ -636,16 +627,22 @@ def _intro_lines(body: str) -> list[str]:
 
 
 def _is_urgent_marker_line(line: str) -> bool:
-    return bool(URGENT_MARKER_RE.match(line))
+    if URGENT_MARKER_RE.match(line):
+        return True
+    visible = ''.join(
+        ch for ch in html.unescape(line)
+        if not unicodedata.category(ch).startswith(('C', 'Mn')) and ch not in ('\u2028', '\u2029')
+    )
+    return bool(URGENT_MARKER_RE.match(visible))
 
 
 def extract_urgent_reason(body: Any, *, strict: bool = False) -> str:
     """Return the fixed header 'Urgent: <reason>' text before the first '##' heading, or ''."""
-    if body is None or body == '':
-        return ''
     if not isinstance(body, str):
         if strict:
-            raise ReleaseError('Release notes body is unreadable.')
+            raise ReleaseError('Release notes body is missing or unreadable.')
+        return ''
+    if not body:
         return ''
     found = [line for line in _intro_lines(body) if _is_urgent_marker_line(line)]
     if not found:
