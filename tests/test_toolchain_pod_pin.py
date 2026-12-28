@@ -1,11 +1,12 @@
 """Pod's reviewed upstream is independent of the machine owner's repositories."""
+import support  # noqa: F401
+from support import ROOT
 import json
 import pathlib
 import tempfile
 import unittest
 from unittest.mock import call, patch
 
-from support import ROOT
 import om_core
 import om_machine_update as mu
 import om_toolchain as tc
@@ -105,3 +106,7 @@ class PodUpstreamTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Pod publication identity is malformed'):
                     tc.verify_pod_published(dict(pin, commit=commit))
             command.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
