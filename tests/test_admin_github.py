@@ -1443,7 +1443,7 @@ class AdminCredentialAndReadbackGithubUserTests(unittest.TestCase):
                            merged_by={'login': 'alex-dev'})
         op = {
             'id': OP, 'capability': 'github.pr.merge', 'created_at': '2026-10-03T12:00:00Z',
-            'args': {'repo': repo, 'number': 1, 'sha': HEAD, 'method': 'squash'},
+            'args': {'repo': repo, 'number': 1, 'expected_head_sha': HEAD, 'method': 'squash'},
             'steps': [],
         }
         with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
