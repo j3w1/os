@@ -1772,19 +1772,24 @@ def _is_git_layout_transition(git_dir: pathlib.Path, prev_ref: str, new_ref: str
 
 
 _TRANSITION_SNAPSHOT_SCRIPT = r'''
-import hashlib, json, os, pathlib, stat, subprocess, sys
+import fnmatch, hashlib, json, os, pathlib, stat, subprocess, sys
 
 expect_settings = sys.argv[1] == '1'
+root_prefix = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else pathlib.Path('/')
 
-def tree_digest(root_str: str) -> str:
-    root = pathlib.Path(root_str)
+def p(rel: str) -> pathlib.Path:
+    return root_prefix / rel.lstrip('/')
+
+def tree_digest(root: pathlib.Path) -> str:
     if not root.is_dir() or root.is_symlink():
-        print(f'missing or unsafe directory: {root_str}', file=sys.stderr)
+        print(f'missing or unsafe directory: {root}', file=sys.stderr)
         sys.exit(2)
     entries = []
     root_st = os.lstat(root)
     entries.append(['.', 'dir', stat.S_IMODE(root_st.st_mode), root_st.st_uid, root_st.st_gid, ''])
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    def _walk_err(exc):
+        raise exc
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_walk_err):
         dirnames.sort()
         filenames.sort()
         base = pathlib.Path(dirpath)
@@ -1805,7 +1810,7 @@ def tree_digest(root_str: str) -> str:
     entries.sort(key=lambda item: item[0])
     return hashlib.sha256(json.dumps(entries, separators=(',', ':')).encode('utf-8')).hexdigest()
 
-settings_path = pathlib.Path('/etc/ce-dev/settings.toml')
+settings_path = p('/etc/ce-dev/settings.toml')
 if expect_settings:
     if settings_path.is_symlink() or not settings_path.is_file():
         print('expected /etc/ce-dev/settings.toml to be a regular file', file=sys.stderr)
@@ -1816,25 +1821,48 @@ elif settings_path.exists() or settings_path.is_symlink():
 else:
     settings_sha = None
 
+def _keep_unit_line(line: str) -> bool:
+    parts = line.split()
+    if not parts:
+        return False
+    name = parts[0]
+    return (
+        name.startswith(('ce-', 'om-', 'orca-'))
+        or name in ('ce.slice', 'om.slice')
+        or fnmatch.fnmatchcase(name, 'home-*-Downloads-*.mount')
+    )
+
 unit_files = subprocess.run(
-    ['systemctl', 'list-unit-files', '--no-legend', '--no-pager', 'ce-*', 'om-*', 'orca-*'],
-    capture_output=True, text=True, check=False,
+    ['systemctl', 'list-unit-files', '--no-legend', '--no-pager'],
+    capture_output=True, text=True, check=True,
 )
 units = subprocess.run(
-    ['systemctl', 'list-units', '--all', '--plain', '--no-legend', '--no-pager', 'ce-*', 'om-*', 'orca-*'],
-    capture_output=True, text=True, check=False,
+    ['systemctl', 'list-units', '--all', '--plain', '--no-legend', '--no-pager'],
+    capture_output=True, text=True, check=True,
 )
-release_src = pathlib.Path('/var/lib/ce-dev/release-src')
-release_src_entries = sorted(p.name for p in release_src.iterdir()) if release_src.is_dir() else []
+release_src = p('/var/lib/ce-dev/release-src')
+if release_src.is_symlink():
+    print(f'unexpected symlink at {release_src}', file=sys.stderr)
+    sys.exit(2)
+if release_src.exists():
+    release_src_present = True
+    release_src_digest = tree_digest(release_src)
+    release_src_entries = sorted(e.name for e in release_src.iterdir())
+else:
+    release_src_present = False
+    release_src_digest = None
+    release_src_entries = []
 
 print(json.dumps({
-    'version': pathlib.Path('/usr/local/lib/ce-dev/VERSION').read_text(encoding='utf-8').strip(),
-    'lib_digest': tree_digest('/usr/local/lib/ce-dev'),
-    'etc_digest': tree_digest('/etc/ce-dev'),
+    'version': p('/usr/local/lib/ce-dev/VERSION').read_text(encoding='utf-8').strip(),
+    'lib_digest': tree_digest(p('/usr/local/lib/ce-dev')),
+    'etc_digest': tree_digest(p('/etc/ce-dev')),
     'settings_sha256': settings_sha,
-    'om_paths_absent': (not os.path.lexists('/usr/local/lib/om')) and (not os.path.lexists('/etc/om')),
-    'unit_files': sorted(line.strip() for line in unit_files.stdout.splitlines() if line.strip()),
-    'units': sorted(line.strip() for line in units.stdout.splitlines() if line.strip()),
+    'om_paths_absent': (not os.path.lexists(p('/usr/local/lib/om'))) and (not os.path.lexists(p('/etc/om'))),
+    'unit_files': sorted(line.strip() for line in unit_files.stdout.splitlines() if _keep_unit_line(line)),
+    'units': sorted(line.strip() for line in units.stdout.splitlines() if _keep_unit_line(line)),
+    'release_src_present': release_src_present,
+    'release_src_digest': release_src_digest,
     'release_src_entries': release_src_entries,
 }, sort_keys=True))
 '''
@@ -1913,6 +1941,16 @@ def _parse_transition_snapshot(
     for key in ('unit_files', 'units', 'release_src_entries'):
         if not isinstance(snap.get(key), list):
             raise ReleaseError(f'Layout-transition {label} snapshot missing list field {key}.')
+    rel_present = snap.get('release_src_present')
+    if not isinstance(rel_present, bool):
+        raise ReleaseError(f'Layout-transition {label} snapshot missing boolean release_src_present.')
+    rel_digest = snap.get('release_src_digest')
+    if rel_present:
+        if not SHA256_HEX_RE.fullmatch(str(rel_digest or '')):
+            raise ReleaseError(f'Layout-transition {label} snapshot missing valid release_src_digest.')
+    else:
+        if rel_digest is not None or snap['release_src_entries']:
+            raise ReleaseError(f'Layout-transition {label} snapshot has inconsistent absent release_src fields.')
     return snap
 
 
@@ -3760,14 +3798,14 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         prs = [prs_by_num[n] for n in sorted(prs_by_num)]
 
     layout_transition = bool(args.layout_transition)
-    if not layout_transition and not args.prs_json and prev_ref:
-        has_release_files = any(
-            _git_ref_blob(git_dir, ref, rel) is not None
-            for ref in (prev_ref, end_ref)
-            for rel in ('kit/lib/om_release.py', 'kit/lib/ce_release.py')
+    if not layout_transition and not args.prs_json:
+        layout_prev_ref = (
+            args.trial_prev_sha
+            or (f'refs/tags/{args.trial_prev_tag}' if args.trial_prev_tag else '')
+            or prev_ref
         )
-        if has_release_files:
-            layout_transition = _is_git_layout_transition(git_dir, prev_ref, end_ref)
+        if layout_prev_ref:
+            layout_transition = _is_git_layout_transition(git_dir, layout_prev_ref, end_ref)
 
     notes = render_notes(
         repo=args.repo,
@@ -3920,6 +3958,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_notes.add_argument('--tag', required=True)
     p_notes.add_argument('--prev-tag', default='')
     p_notes.add_argument('--prev-sha', default='')
+    p_notes.add_argument('--trial-prev-tag', default='')
+    p_notes.add_argument('--trial-prev-sha', default='')
     p_notes.add_argument('--commit', default='')
     p_notes.add_argument('--headline', default='')
     p_notes.add_argument('--git-dir', default='.')

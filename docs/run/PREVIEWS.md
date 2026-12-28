@@ -40,7 +40,7 @@ On dev owner SSH:
 ```bash
 sudo omctl projects add ce-preview-smoke
 sudo omctl projects add ce-preview-smoke apply
-cd /home/j3w1/dev/ce-preview-smoke
+cd ~/dev/ce-preview-smoke
 git init -b main
 mkdir -p .ce public
 printf 'forge preview OK\n' > public/index.html
@@ -74,8 +74,8 @@ deployment:
 ```
 
 ```bash
-omctl preview plan /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml
-omctl preview apply /home/j3w1/dev/ce-preview-smoke/.om/deploy.yaml
+omctl preview plan ~/dev/ce-preview-smoke/.om/deploy.yaml
+omctl preview apply ~/dev/ce-preview-smoke/.om/deploy.yaml
 omctl preview list
 ```
 

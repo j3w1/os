@@ -144,7 +144,7 @@ class Machine:
         e(patch.object(X, 'ask_word', side_effect=self.ask_word))
         e(patch.object(X, 'is_root', return_value=True))
         e(patch.object(hp, 'read_settings', side_effect=lambda repos=None: dict(hp.SETTINGS_DEFAULT, **dict(
-            {'state_repo': 'j3w1/private-state', **self.settings}, age_recipient=self.recipient or ''))))
+            {'state_repo': f'{support.c.GITHUB_USER}/private-state', **self.settings}, age_recipient=self.recipient or ''))))
         real_popen, real_run = subprocess.Popen, subprocess.run
 
         def popen(args, *a, **kw):
@@ -463,7 +463,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         with writes() as seen:
             code, out = run_main()
         self.assertEqual(code, 0)
-        for words in ('to j3w1/private-state, branch om-password-manager', 'at generation 1: 3 accounts (prod 2, dev 1), '
+        for words in (f'to {support.c.GITHUB_USER}/private-state, branch om-password-manager', 'at generation 1: 3 accounts (prod 2, dev 1), '
                       '3 passwords', 'never (no verified backup of this store)', 'a new branch', '(private)',
                       'main (OM Hermes) and om-browser are never touched', 'GitHub meters LFS storage',
                       'Run sudo omctl secrets backup apply'):
@@ -506,7 +506,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
         # backup.json, written only after the read-back: the store counts no change.
         backed = self.m.backed()
         self.assertEqual(backed, {'schema_version': 1, 'store_id': self.m.store().load()['store_id'], 'generation': 1,
-                                  'repo': 'j3w1/private-state', 'branch': 'om-password-manager',
+                                  'repo': f'{support.c.GITHUB_USER}/private-state', 'branch': 'om-password-manager',
                                   'at': backed['at'], 'commit': self.ref(X.BRANCH), 'sha256': oid})
         self.assertEqual(stat.S_IMODE((self.m.broker / 'pm/backup.json').stat().st_mode), 0o600)
         self.assertEqual(self.m.store().backup_state(1, self.m.store().load()['store_id'])['pending_changes'], 0)
@@ -555,7 +555,7 @@ class RepositoryTests(hermes_tests.ApplyCase):
     def switch_repository(self):
         self.bare = self.base / 'second.git'
         shutil.copytree(self._bare_template, self.bare)
-        self.m.settings['state_repo'] = 'j3w1/second'
+        self.m.settings['state_repo'] = f'{support.c.GITHUB_USER}/second'
         url = self.bare.as_uri()
         config = pr.lfs_config
         self.stack.enter_context(patch.object(pr, 'remote_url', return_value=url))
@@ -1280,8 +1280,8 @@ class ExportScriptTests(unittest.TestCase):
     script = (support.ROOT / 'machines/windows/Export-BrowserRestore.ps1').read_text()
 
     def test_printed_export_command_names_the_configured_repository(self):
-        command = next(line for line in X.export_steps(repo='j3w1/restore-fixture').splitlines() if 'pwsh -NoProfile' in line)
-        self.assertIn('-Repository j3w1/restore-fixture', command)
+        command = next(line for line in X.export_steps(repo=f'{support.c.GITHUB_USER}/restore-fixture').splitlines() if 'pwsh -NoProfile' in line)
+        self.assertIn(f'-Repository {support.c.GITHUB_USER}/restore-fixture', command)
         for option in ('-Recipient ', '-Identity ', '-Out ', '-Apply'):
             self.assertIn(option, command)
         self.assertIn("-Store password-manager", command)

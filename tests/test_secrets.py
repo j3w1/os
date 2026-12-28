@@ -16,14 +16,19 @@ from unittest.mock import patch, Mock
 
 import om_secrets as s
 import om_context
+import om_vault_api as vault_api
+
+
+FIXED_DOMAINS = ('j3w1', 'providers', 'infrastructure-runtime', 'historical-exposure-review')
 
 
 def catalog():
-    item = dict(domain='example', project_id='00000000-0000-0000-0000-000000000001',
+    main_domain = vault_api.DOMAINS[0]
+    item = dict(domain=main_domain, project_id='00000000-0000-0000-0000-000000000001',
                 environment='dev', path='/', key='FIXTURE', **{'class':'SYNTHETIC_FIXTURE'},
-                admitted=True, purpose='Synthetic test', owner='j3w1', logical_id='fixture', recovery='fixture only')
+                admitted=True, purpose='Synthetic test', owner=support.c.OWNER, logical_id='fixture', recovery='fixture only')
     return {'schema_version':2,'endpoint':'https://app.infisical.com',
-            'domains':{name:'00000000-0000-0000-0000-%012d'%(i+1) for i,name in enumerate(['example','j3w1','providers','infrastructure-runtime','historical-exposure-review'])},
+            'domains':{name:'00000000-0000-0000-0000-%012d'%(i+1) for i,name in enumerate((main_domain, *FIXED_DOMAINS))},
             'owner_recovery_project_id':'00000000-0000-0000-0000-000000000006',
             'aliases':{'fixture':{'secrets':{'FIXTURE':item},'runtime':{'APP_VALUE':'FIXTURE'}}}}
 
@@ -33,12 +38,14 @@ class SecretsTests(unittest.TestCase):
         import om_settings
         import om_vault_api
 
+        alt = 'team-vault' if om_vault_api.DOMAINS[0] != 'team-vault' else 'other-vault'
         data = om_settings.fallback_values()
-        data['secrets']['main_project'] = 'team-vault'
+        data['secrets']['main_project'] = alt
         domains = om_settings.vault_domains(data)
+        self.assertEqual(domains, (alt, *FIXED_DOMAINS))
         doc = catalog()
         doc['aliases'] = {}
-        doc['domains']['team-vault'] = doc['domains'].pop('example')
+        doc['domains'][alt] = doc['domains'].pop(om_vault_api.DOMAINS[0])
         with self.assertRaisesRegex(s.Refusal, 'Invalid domain identity boundary'):
             s.checked_catalog(doc)
         with patch.object(om_vault_api, 'DOMAINS', domains):
@@ -62,7 +69,7 @@ class SecretsTests(unittest.TestCase):
         for mode,nnp in contexts:
             with self.subTest(mode=mode), patch.object(s,'inspect',return_value={'mode':mode,'euid':1000,'no_new_privileges':nnp}), \
                     patch.object(s.os,'getuid',return_value=1000), patch.object(s.os,'geteuid',return_value=1000), \
-                    patch.object(s.pwd,'getpwuid',return_value=Mock(pw_name='j3w1')), \
+                    patch.object(s.pwd,'getpwuid',return_value=Mock(pw_name=support.c.OWNER)), \
                     patch.object(s,'protected_json') as read, patch.object(s,'Client') as client, \
                     patch.dict(os.environ,{'OM_OWNER':'1','OM_ADMIN_AGENT':'0'},clear=True):
                 with self.assertRaises(s.Refusal): s.execute('get','fixture','FIXTURE')
@@ -72,14 +79,14 @@ class SecretsTests(unittest.TestCase):
         actual_mode=om_context.classify('0::/user.slice/user-1000.slice/session-123.scope',0,1000)
         with patch.object(s,'inspect',return_value={'mode':actual_mode,'euid':1000,'no_new_privileges':0}), \
                 patch.object(s.os,'getuid',return_value=1000), patch.object(s.os,'geteuid',return_value=1000), \
-                patch.object(s.pwd,'getpwuid',return_value=Mock(pw_name='j3w1')):
+                patch.object(s.pwd,'getpwuid',return_value=Mock(pw_name=support.c.OWNER)):
             s.owner_shell()
 
     def test_owner_agent_is_an_owner_context_by_kernel_evidence(self):
         # OM Hermes's owner executor (owner.exec): a om-admin unit, NNP 0, running as j3w1.
         agent=om_context.classify('0::/om.slice/om-workloads.slice/om-admin-fixture.service',0,1000)
         self.assertEqual(agent,'CE ADMIN AGENT — FULL OWNER PRIVILEGE')
-        def guard(mode=agent,nnp=0,euid=1000,uid=1000,name='j3w1',error=False):
+        def guard(mode=agent,nnp=0,euid=1000,uid=1000,name=support.c.OWNER,error=False):
             facts={'mode':mode,'euid':euid,'no_new_privileges':nnp}
             if error:facts['error']='synthetic'
             with patch.object(s,'inspect',return_value=facts), \
@@ -110,7 +117,7 @@ class SecretsTests(unittest.TestCase):
     def test_schema_five_status_reports_grants_without_authentication(self):
         import om_vault_api as api
         c=catalog();c['schema_version']=5
-        c['domain_access']={'example':{'environments':['dev'],'writable':True}}
+        c['domain_access']={api.DOMAINS[0]:{'environments':['dev'],'writable':True}}
         c['password_manager']={'project_id':'00000000-0000-0000-0000-000000000007','environments':['prod']}
         with patch.object(s,'protected_json',return_value=c),patch.object(s,'Client') as client,patch('sys.stdout',new_callable=io.StringIO) as out:
             self.assertEqual(s.execute('status'),0);client.assert_not_called()

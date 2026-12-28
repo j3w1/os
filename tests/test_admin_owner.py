@@ -37,7 +37,7 @@ SUCCESS = {'SERVICE_RESULT': 'success', 'EXIT_CODE': 'exited', 'EXIT_STATUS': '0
 FAILURE = {'SERVICE_RESULT': 'exit-code', 'EXIT_CODE': 'exited', 'EXIT_STATUS': '1'}
 FAKE_TOKEN = 'ghp_' + 'Z' * 36
 DESTRUCTIVE = {
-    'rm -rf /home/j3w1/old-builds': 'a recursive delete',
+    f'rm -rf {c.HOME}/old-builds': 'a recursive delete',
     'rm -r ~/dev/unused-checkout': 'a recursive delete',
     'find . -name x; rm --recursive build': 'a recursive delete',
     'git push --force origin main': 'a force push or a remote branch delete',
@@ -46,8 +46,8 @@ DESTRUCTIVE = {
     'git push origin +main': 'a force push or a remote branch delete',
     'git push -f origin agent/x': 'a force push or a remote branch delete',
     'git reset --hard origin/main': 'discarding local Git work',
-    'gh repo delete j3w1/scratch --yes': 'a repository delete, archive, rename or visibility change',
-    'gh repo edit j3w1/x --visibility public': 'a repository delete, archive, rename or visibility change',
+    f'gh repo delete {c.GITHUB_USER}/scratch --yes': 'a repository delete, archive, rename or visibility change',
+    f'gh repo edit {c.GITHUB_USER}/x --visibility public': 'a repository delete, archive, rename or visibility change',
     'gh secret delete NEON_API_KEY': 'deleting a GitHub release, secret, variable, ruleset or label',
     'psql "$DB" -c "DROP TABLE users"': 'dropping database data',
     'psql -c "truncate table events"': 'dropping database data',
@@ -71,7 +71,7 @@ DESTRUCTIVE = {
     'iptables -F': 'flushing the firewall',
     'sudo tailscale down': 'leaving the tailnet',
     'sudo userdel olduser': 'removing or locking an account',
-    'sudo passwd -l j3w1': 'removing or locking an account',
+    f'sudo passwd -l {c.OWNER}': 'removing or locking an account',
     'sudo reboot': 'powering a machine off or rebooting it',
     'doctl compute droplet delete example-droplet': 'deleting a cloud resource',
     'sudo pacman -Rns nodejs': 'removing packages',
@@ -83,30 +83,30 @@ DESTRUCTIVE = {
     'ssh ce-edge sudo shutdown -h now': 'powering a machine off or rebooting it',
     'sudo systemctl kexec': 'powering a machine off or rebooting it',
     # A recursive delete outside scratch, or one that climbs out of it.
-    'rm -rf /tmp/build/../../home/j3w1': 'a recursive delete',
-    'rm -rf /tmp/x /home/j3w1/dev/y': 'a recursive delete',
+    f'rm -rf /tmp/build/../..{c.HOME}': 'a recursive delete',
+    f'rm -rf /tmp/x {c.HOME}/dev/y': 'a recursive delete',
     'rm -rf /tmp': 'a recursive delete',
-    'find /home/j3w1/dev -name "*.o" -delete': 'a recursive delete',
+    f'find {c.HOME}/dev -name "*.o" -delete': 'a recursive delete',
     'find /tmp/../etc -delete': 'a recursive delete',
     'find . | xargs rm -rf': 'a recursive delete',
-    'gh api -X DELETE repos/j3w1/scratch/git/refs/heads/old': 'a GitHub API delete',
-    'gh api --method DELETE repos/j3w1/x/releases/1': 'a GitHub API delete',
-    'gh api --method=DELETE repos/j3w1/x/hooks/2': 'a GitHub API delete',
+    f'gh api -X DELETE repos/{c.GITHUB_USER}/scratch/git/refs/heads/old': 'a GitHub API delete',
+    f'gh api --method DELETE repos/{c.GITHUB_USER}/x/releases/1': 'a GitHub API delete',
+    f'gh api --method=DELETE repos/{c.GITHUB_USER}/x/hooks/2': 'a GitHub API delete',
     'git branch -D agent/old': 'discarding local Git work',
     'git branch --delete --force agent/old': 'discarding local Git work',
     'git push --mirror backup': 'a force push or a remote branch delete',
 }
-ORDINARY = ('bash -c "echo reboot"', 'sudo -u root cat /var/run/reboot-required', 'man shutdown', 'gh issue list', 'ls -la /home/j3w1/dev', 'rm notes.txt', 'git push origin agent/fix-footer', 'git status',
+ORDINARY = ('bash -c "echo reboot"', 'sudo -u root cat /var/run/reboot-required', 'man shutdown', 'gh issue list', f'ls -la {c.HOME}/dev', 'rm notes.txt', 'git push origin agent/fix-footer', 'git status',
             'cat /etc/hosts', 'sudo systemctl restart nginx', 'echo hello', 'git log --oneline -5',
             'tailscale status', 'pacman -Qi nodejs', 'systemctl status sshd', 'sudo service nginx stop',
             # a reboot word that is not a command: a path, an argument, a search
             'test -f /run/reboot-required && echo yes', 'cat /var/run/reboot-required', 'grep shutdown /var/log/syslog',
             'echo halt', 'journalctl -b -1 | grep -i reboot',
             # scratch: a recursive delete under /tmp, /var/tmp, the cache or $TMPDIR is housekeeping
-            'rm -rf /tmp/om-build-1234', 'rm -rf /var/tmp/x', 'rm -r ~/.cache/pip', 'rm -rf /home/j3w1/.cache/uv',
+            'rm -rf /tmp/om-build-1234', 'rm -rf /var/tmp/x', 'rm -r ~/.cache/pip', f'rm -rf {c.HOME}/.cache/uv',
             'rm -rf "$TMPDIR/x"', 'rm -rf ${HOME}/.cache/x', 'find /tmp/old -type f -delete',
             # the safe forms of the new patterns
-            'git branch -d agent/merged', 'gh api repos/j3w1/x/issues', 'gh api -X POST repos/j3w1/x/issues')
+            'git branch -d agent/merged', f'gh api repos/{c.GITHUB_USER}/x/issues', f'gh api -X POST repos/{c.GITHUB_USER}/x/issues')
 
 
 class Systemd:
@@ -196,10 +196,10 @@ class PlanTests(unittest.TestCase):
     def test_owner_exec_takes_exactly_one_of_argv_or_script(self):
         cap = caps.get('owner.exec')
         cap.validate({'argv': ['gh', 'issue', 'list']}, self.CTX)
-        cap.validate({'script': 'echo hi', 'as': 'root', 'cwd': '/home/j3w1/dev', 'timeout_minutes': 5}, self.CTX)
+        cap.validate({'script': 'echo hi', 'as': 'root', 'cwd': f'{c.HOME}/dev', 'timeout_minutes': 5}, self.CTX)
         for args, code in (({}, 'shape'), ({'argv': ['x'], 'script': 'y'}, 'shape'),
                            ({'argv': ['x', 'a\x00b']}, 'format'), ({'argv': ['x'], 'as': 'admin'}, 'choice'),
-                           ({'script': 'x', 'cwd': '/home/j3w1/../etc'}, 'format'),
+                           ({'script': 'x', 'cwd': f'{c.HOME}/../etc'}, 'format'),
                            ({'script': 'x', 'timeout_minutes': 999}, 'range')):
             with self.subTest(args), self.assertRaises(caps.Invalid) as e:
                 cap.validate(args, self.CTX)
@@ -256,10 +256,10 @@ class PlanTests(unittest.TestCase):
 class UnitTests(Case):
     def test_the_unit_is_the_om_admin_agent_unit_as_the_owner(self):
         op = {'id': 'op-0123456789ab', 'capability': 'owner.exec'}
-        argv = fam.unit_argv(self.admin, op, ['gh', 'issue', 'list'], cwd='/home/j3w1/dev', minutes=45)
+        argv = fam.unit_argv(self.admin, op, ['gh', 'issue', 'list'], cwd=f'{c.HOME}/dev', minutes=45)
         unit = 'om-admin-0123456789ab'
-        for flag in ('--no-block', '--collect', '--unit=' + unit, '--uid=j3w1', '--gid=j3w1', '--slice=om-workloads.slice',
-                     '--working-directory=/home/j3w1/dev', '--service-type=exec', '--expand-environment=no',
+        for flag in ('--no-block', '--collect', '--unit=' + unit, f'--uid={c.OWNER}', f'--gid={c.OWNER}', '--slice=om-workloads.slice',
+                     f'--working-directory={c.HOME}/dev', '--service-type=exec', '--expand-environment=no',
                      '--description=CE ADMIN AGENT owner.exec'):
             self.assertIn(flag, argv)
         for interactive in ('--pty', '--wait', '--pipe'):
@@ -279,7 +279,7 @@ class UnitTests(Case):
         self.assertFalse([a for a in argv if a.startswith('--setenv=OM_AGENT_REPO=')], 'it belongs to no project')
         self.assertEqual(command(argv), ['gh', 'issue', 'list'])
         # The same builder `agents admin` uses, so the unit is what om_context recognizes.
-        built = om_agent.unit_argv(unit, 'owner.exec', None, '/home/j3w1/dev', admin=True,
+        built = om_agent.unit_argv(unit, 'owner.exec', None, f'{c.HOME}/dev', admin=True,
                                    options=('--no-block', '--service-type=exec', '--expand-environment=no'),
                                    props=[x for x in p if x not in om_agent.admin_props() and not x.startswith(
                                        ('ExecStartPre=', 'BindPaths=')) and not ('om-owner-pts' in x)],
@@ -299,7 +299,7 @@ class UnitTests(Case):
 
     def test_the_settle_runs_as_root_under_an_empty_environment_with_only_the_unit_results(self):
         op = {'id': 'op-0123456789ab', 'capability': 'owner.exec'}
-        argv = fam.unit_argv(self.admin, op, ['true'], cwd='/home/j3w1', minutes=1)
+        argv = fam.unit_argv(self.admin, op, ['true'], cwd=str(c.HOME), minutes=1)
         [settle] = [x for x in props(argv) if x.startswith('ExecStopPost=+')]
         words = settle[len('ExecStopPost=+'):].split(' ')
         self.assertEqual(words[:3], ['/usr/bin/env', '-i', 'PATH=/usr/bin'])
@@ -315,8 +315,8 @@ class UnitTests(Case):
     def test_env_dash_i_passes_on_only_what_it_names(self):
         expanded = [re.sub(r'\$\{(\w+)\}', lambda m: {'SERVICE_RESULT': 'timeout', 'EXIT_CODE': 'killed',
                                                       'EXIT_STATUS': 'TERM'}[m.group(1)], w) for w in fam.SETTLE_ENV]
-        dirty = {'HOME': '/home/j3w1', 'PATH': '/home/j3w1/.local/bin:/usr/bin', 'XDG_CONFIG_HOME': '/home/j3w1/.config',
-                 'GIT_CONFIG_GLOBAL': '/home/j3w1/.gitconfig', 'CLAUDE_CONFIG_DIR': '/home/j3w1/.local/state/claude'}
+        dirty = {'HOME': str(c.HOME), 'PATH': f'{c.HOME}/.local/bin:/usr/bin', 'XDG_CONFIG_HOME': f'{c.HOME}/.config',
+                 'GIT_CONFIG_GLOBAL': f'{c.HOME}/.gitconfig', 'CLAUDE_CONFIG_DIR': f'{c.HOME}/.local/state/claude'}
         out = subprocess.run(expanded + ['/usr/bin/env'], env=dirty, capture_output=True, text=True, timeout=10).stdout
         self.assertEqual(dict(line.split('=', 1) for line in out.splitlines()),
                          {'PATH': '/usr/bin', 'LANG': 'C.UTF-8', 'SERVICE_RESULT': 'timeout', 'EXIT_CODE': 'killed',
@@ -414,7 +414,7 @@ class LaunchTests(Case):
                 order.append(('notice', len(self.launches())))
             return relay_(req)
         with patch.object(self.admin, 'relay', watching):
-            reply = self.run_owner({'script': 'rm -rf /home/j3w1/old-builds', 'consequence': 'The old builds are deleted.'})
+            reply = self.run_owner({'script': f'rm -rf {c.HOME}/old-builds', 'consequence': 'The old builds are deleted.'})
         self.assertEqual(order, [('notice', 0)])
         [notice] = self.relay.notices()
         self.assertEqual(notice['dedupe_key'], 'op:' + reply['op']['id'])

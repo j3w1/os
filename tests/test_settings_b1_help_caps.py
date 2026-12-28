@@ -518,7 +518,8 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                                 public_defaults=True,
                             )
                         )
-                        self.assertIn('/home/j3w1/worktrees', pub_data)
+                        self.assertIn('/home/alex/worktrees', pub_data)
+                        self.assertNotIn('/home/j3w1/worktrees', pub_data)
 
                         # Public help_data (afk operations, catalog, group) and rendered COMMANDS.md
                         # must keep public defaults and never leak the configured second owner.
@@ -531,7 +532,8 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                             )
                         )
                         self.assertNotIn('Alex', pub_afk)
-                        self.assertIn('j3w1', pub_afk)
+                        self.assertNotIn('j3w1', pub_afk)
+                        self.assertIn('until the owner ends it', pub_afk)
                         pub_catalog = json.dumps(cli.help_data((), None, registry.DEV, public_defaults=True))
                         self.assertNotIn('Alex', pub_catalog)
                         pub_group = json.dumps(cli.help_data(('tasks',), None, registry.DEV, public_defaults=True))
@@ -618,10 +620,14 @@ class GroupB1HelpAndCapabilitiesTests(unittest.TestCase):
                         for token in registry.HELP_PLACEHOLDERS:
                             self.assertNotIn(token, card_html, f'leftover {token} in Telegram notice card')
 
-                        # Public-defaults rendering still returns j3w1 even under second-owner settings.
+                        # Public-defaults rendering uses owner wording even under second-owner settings.
                         pub_cap = caps.get('dev.config.replace').describe(public_defaults=True)
-                        self.assertIn("j3w1's verified REPLACE", pub_cap['summary'])
-                        self.assertIn("j3w1's verified REPLACE", caps.get('dev.config.replace').rendered('summary', public_defaults=True))
+                        self.assertIn("the owner's verified REPLACE", pub_cap['summary'])
+                        self.assertNotIn('j3w1', pub_cap['summary'])
+                        self.assertIn(
+                            "the owner's verified REPLACE",
+                            caps.get('dev.config.replace').rendered('summary', public_defaults=True),
+                        )
 
                     cap_rows = caps.table()
                     for row in cap_rows:

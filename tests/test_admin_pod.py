@@ -27,7 +27,7 @@ POD_022 = pathlib.Path(__file__).resolve().parent / 'fixtures/pod-022'
 
 RUN = 'run_00000000beef'
 FAKE_KEY = 'sk-' + 'A' * 40
-OWNER = {'login': 'j3w1', 'github_id': 1000001}
+OWNER = {'login': adm.c.OWNER, 'github_id': 1000001}
 #: What the relay answers for ingress.get: the owner's latest Telegram message (no text, its digest).
 MESSAGE = {'update_id': 900, 'message_id': 77, 'date': 1790000000, 'text_sha256': 'a' * 64, 'reply_to': None}
 
@@ -409,7 +409,7 @@ class FakeNative:
         self.reports[self.run_id] = {'schema': 'pod-cli/v4', 'status': 'observed', 'run': self.run_id,
                              'objective': self.objective_name, 'selected_worktree': {'path': where}, 'blocker': None,
                              'next_safe_action': 'wait for the exact outstanding assignment result',
-                             'preferences': {'path': '/home/j3w1/.config/pod/config.yaml'}}
+                             'preferences': {'path': f'{adm.c.HOME}/.config/pod/config.yaml'}}
 
     def record_unplaced_pod(self, closed=False):
         """Pod 0.9's answer to CE, a non-owner reader, as observed live: no checkpoint worktree when the

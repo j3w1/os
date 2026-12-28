@@ -1579,7 +1579,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
             'PROFILES.md': [f'{DEFAULT_OWNER} Theme'],
             'roles/analyst.md': [f'{DEFAULT_OWNER} Theme'],
             'roles/coordinator.md': [],
-            'roles/director.md': [f'{DEFAULT_OWNER} Theme', f'{DEFAULT_OWNER} theme', f'#the-workboard-and-{DEFAULT_OWNER}s-steps'],
+            'roles/director.md': [f'{DEFAULT_OWNER} Theme', f'{DEFAULT_OWNER} theme'],
             'roles/lead.md': [f'{DEFAULT_OWNER} Theme', f'{DEFAULT_OWNER} theme'],
             'roles/worker.md': [],
         }

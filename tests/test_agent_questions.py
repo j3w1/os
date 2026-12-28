@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pathlib
+import stat
 import subprocess
 import shlex
 import runpy
@@ -352,8 +353,45 @@ class QuestionHookInstallTests(unittest.TestCase):
     def configure(self, home):
         with patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'), \
                 patch.object(inst, 'uidgid', return_value=(1000, 1000)), \
-                patch.object(inst.os, 'chown'):
+                patch.object(inst.os, 'chown'), patch.object(inst.os, 'fchown'):
             return inst.agent_question_policy()
+
+    def test_agent_question_policy_uses_real_fchown_and_fchmod_before_replace(self):
+        uid, gid = os.getuid(), os.getgid()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            claude = home / '.local/state/claude/settings.json'
+            codex = home / '.local/state/codex/AGENTS.md'
+            events = []
+            real_fchown = os.fchown
+            real_fchmod = os.fchmod
+            real_replace = os.replace
+            def spy_fchown(fd, u, g):
+                events.append(('fchown', fd, u, g))
+                return real_fchown(fd, u, g)
+            def spy_fchmod(fd, mode):
+                events.append(('fchmod', fd, mode))
+                return real_fchmod(fd, mode)
+            def spy_replace(src, dst):
+                events.append(('replace', pathlib.Path(dst)))
+                return real_replace(src, dst)
+            with patch.object(inst, 'HOME', home), patch.object(inst, 'DEST', ROOT / 'kit'), \
+                    patch.object(inst, 'uidgid', return_value=(uid, gid)), \
+                    patch.object(inst.os, 'chown') as post_chown, \
+                    patch.object(inst.os, 'fchown', side_effect=spy_fchown), \
+                    patch.object(inst.os, 'fchmod', side_effect=spy_fchmod), \
+                    patch.object(inst.os, 'replace', side_effect=spy_replace):
+                inst.agent_question_policy()
+            post_chown.assert_not_called()
+            prev_idx = -1
+            for target in (claude, codex):
+                rep_idx = next(i for i, ev in enumerate(events) if i > prev_idx and ev == ('replace', target))
+                window = events[prev_idx + 1:rep_idx]
+                self.assertTrue(any(ev[0] == 'fchown' and ev[2:] == (uid, gid) for ev in window), window)
+                self.assertTrue(any(ev[0] == 'fchmod' and ev[2] == 0o600 for ev in window), window)
+                st = target.lstat()
+                self.assertEqual((st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)), (uid, gid, 0o600))
+                prev_idx = rep_idx
 
     def test_install_puts_claude_scratch_on_disk_and_keeps_another_choice(self):
         # #1281: /tmp is memory. Only the Claude setting moves; TMPDIR would break tests (long socket paths).
