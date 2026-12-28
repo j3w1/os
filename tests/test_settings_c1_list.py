@@ -5,8 +5,12 @@ Mocked: no network or live host state; inspects repository files and git HEAD~1.
 import support  # noqa: F401  (kit/lib on sys.path; owner guard)
 
 import ast
+import os
+import pathlib
 import re
 import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -183,6 +187,54 @@ class C1SecondSettingsListTests(unittest.TestCase):
         # A skip present only under second settings (absent from normal baseline) fails and names it.
         with self.assertRaisesRegex(SystemExit, 'test_a.T.test_setup_skipped'):
             GROUPS.verify_test_coverage(planned, started, skips, baseline_skipped=set())
+
+    def test_sitecustomize_keeps_second_settings_for_ordinary_modules_and_fails_loudly_when_broken(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            (tmp / 'sitecustomize.py').write_text(C1._SITECUSTOMIZE, encoding='utf-8')
+            settings_path = tmp / 'settings.toml'
+            settings_path.write_text(C1.render_settings('no-gateway'), encoding='utf-8')
+            os.chmod(settings_path, 0o600)
+
+            env = dict(os.environ)
+            env['OM_C1_SETTINGS_FILE'] = str(settings_path)
+            env['OM_C1_REPO_ROOT'] = str(ROOT)
+            env['PYTHONPATH'] = str(tmp)
+
+            # 1) Ordinary module sees owner_name == 'alex'; patching SETTINGS_PATH delegates to _real_load_core;
+            #    corrupting _path while SETTINGS_PATH == _path fails loudly with SettingsError (no fallback).
+            probe = (
+                'import pathlib, om_settings\n'
+                'assert om_settings.core_snapshot()["owner_name"] == "alex"\n'
+                'assert om_settings.load_core()["owner_name"] == "alex"\n'
+                'orig = om_settings.SETTINGS_PATH\n'
+                'om_settings.SETTINGS_PATH = orig.parent / "missing.toml"\n'
+                'delegated = om_settings.load_core()\n'
+                'assert delegated["owner_name"] != "alex"\n'
+                'assert om_settings._REAL_SETTINGS_READ is True\n'
+                'om_settings.SETTINGS_PATH = orig\n'
+                'orig.write_text("not = [valid toml", encoding="utf-8")\n'
+                'try:\n'
+                '    om_settings.load_core()\n'
+                'except om_settings.SettingsError:\n'
+                '    print("OK")\n'
+                'else:\n'
+                '    raise SystemExit("expected SettingsError for broken second settings file")\n'
+            )
+            proc = subprocess.run([sys.executable, '-c', probe], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, f'stdout={proc.stdout!r} stderr={proc.stderr!r}')
+            self.assertEqual(proc.stdout.strip(), 'OK')
+
+            # 2) Startup with a broken OM_C1_SETTINGS_FILE exits 97 immediately rather than falling back.
+            broken = subprocess.run(
+                [sys.executable, '-c', 'print("should-not-run")'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(broken.returncode, 97, f'stdout={broken.stdout!r} stderr={broken.stderr!r}')
+            self.assertNotIn('should-not-run', broken.stdout)
 
 
 if __name__ == '__main__':
