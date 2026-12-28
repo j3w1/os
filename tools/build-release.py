@@ -498,21 +498,22 @@ def _incomplete_release_fault(
     if any(not rel.get('draft') for rel in matching):
         return (
             f'Version {tag} ({sha[:12]}) is half-finished: release is missing archive {expected_asset}. '
-            f'Never delete a published release; upload {expected_asset} to {tag} at {sha[:12]} '
+            f'Never delete a published release; verify and upload {expected_asset} to {tag} at {sha[:12]} '
             'or cut the next version from a newer commit.'
         )
     if matching:
         return (
-            f'Version {tag} ({sha[:12]}) is half-finished: tag exists with an unpublished draft release. '
-            f'Finish uploading {expected_asset} to the {tag} draft on GitHub Releases, or (only because it '
-            f'was never published) have the OS lead remove the unpublished draft and tag {tag} by hand '
-            'and re-run Cut release.'
+            f'Version {tag} ({sha[:12]}) is half-finished: tag exists with a draft release. '
+            f'Verify the original attested archive {expected_asset} and tag {tag} at {sha[:12]} '
+            f'(finishing the upload if needed) and complete publication on GitHub Releases, or — only if '
+            f'the OS lead independently confirms {tag} was never published or downloadable — remove the '
+            f'draft and tag {tag} by hand and re-run Cut release.'
         )
     return (
         f'Version {tag} ({sha[:12]}) is half-finished: tag exists without a GitHub release. '
-        f'Finish creating the {tag} release with {expected_asset} at {sha[:12]} on GitHub Releases, or '
-        f'(only because nothing was published) have the OS lead remove the unused tag {tag} by hand '
-        'and re-run Cut release.'
+        f'Verify the original attested archive {expected_asset} and finish creating the {tag} release '
+        f'at {sha[:12]} on GitHub Releases, or — only if the OS lead independently confirms {tag} '
+        f'was never published or downloadable — remove the tag {tag} by hand and re-run Cut release.'
     )
 
 
@@ -799,17 +800,24 @@ def build_cut_preview(
     main_head: str,
     main_status: str,
     main_run_url: str,
-    merged_commits: list[tuple[str, str]],
+    merged_commits: list[tuple[str, str]] | None,
     open_prs: list[dict] | None,
     checkout_branch: str | None = None,
+    release_baseline_unavailable: bool = False,
     schedule: str = PLANNED_CUT_SCHEDULE,
 ) -> str:
     """Render a plain-word pre-Cut summary: what is in, what is open, and planned Cut time."""
+    if release_baseline_unavailable:
+        prev_text = 'unavailable'
+    elif latest_tag:
+        prev_text = f'{latest_tag} (`{latest_sha[:12]}`)'
+    else:
+        prev_text = 'none yet'
     lines = [
         '## Planned Cut preview',
         '',
         f'- **Planned Cut:** {schedule}',
-        f"- **Previous release:** {latest_tag + f' (`{latest_sha[:12]}`)' if latest_tag else 'none yet'}",
+        f'- **Previous release:** {prev_text}',
     ]
     status_detail = f' ({main_run_url})' if main_run_url else ''
     if checkout_branch and checkout_branch != branch:
@@ -818,7 +826,9 @@ def build_cut_preview(
         head_label = f'Current `{branch}`'
     lines.append(f'- **{head_label}:** `{main_head[:12]}` — Main checks: **{main_status}**{status_detail}')
     lines.extend(['', '### Merged since last release', ''])
-    if merged_commits:
+    if merged_commits is None:
+        lines.append('- Commit list unavailable without the GitHub release baseline.')
+    elif merged_commits:
         for sha, subject in merged_commits:
             lines.append(f'- `{sha[:12]}` {subject}')
     else:
@@ -2782,7 +2792,13 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
                 f'Could not verify whether {older[:12]} is still on {args.branch} via GitHub (HTTP {status}); '
                 'nothing published.'
             )
-        return data.get('status') in ('ahead', 'identical')
+        compare_status = data.get('status')
+        if compare_status not in ('ahead', 'identical', 'behind', 'diverged'):
+            raise ReleaseError(
+                f'GitHub returned an unreadable compare status for {older[:12]} on {args.branch}; '
+                'nothing published.'
+            )
+        return compare_status in ('ahead', 'identical')
 
     if args.target_sha:
         try:
@@ -2884,20 +2900,24 @@ def _cmd_cut_preview(args: argparse.Namespace) -> int:
     if checkout_branch == 'HEAD' and os.environ.get('GITHUB_REF') == f'refs/heads/{args.branch}':
         checkout_branch = args.branch
     existing_tags = _read_existing_tags(git_dir)
+    release_baseline_unavailable = False
+    latest_tag, latest_sha = '', ''
     try:
         releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100')
         latest_tag, _, latest_sha = _latest_complete_release(existing_tags, releases)
     except ReleaseError:
-        latest_tag, latest_sha = _highest_versioned_tag(existing_tags)
-    rev_range = f'{latest_sha}..{main_head}' if latest_sha else main_head
-    log_proc = _git(git_dir, 'log', '--first-parent', '--format=%H%x09%s', '-n', str(args.limit), rev_range)
-    if log_proc.returncode != 0:
-        raise ReleaseError(f'git log failed for {rev_range}: {log_proc.stderr.strip()}')
-    merged_commits: list[tuple[str, str]] = []
-    for line in log_proc.stdout.splitlines():
-        if '\t' in line:
-            sha, subject = line.split('\t', 1)
-            merged_commits.append((sha.strip(), subject.strip()))
+        release_baseline_unavailable = True
+    merged_commits: list[tuple[str, str]] | None = None
+    if not release_baseline_unavailable:
+        rev_range = f'{latest_sha}..{main_head}' if latest_sha else main_head
+        log_proc = _git(git_dir, 'log', '--first-parent', '--format=%H%x09%s', '-n', str(args.limit), rev_range)
+        if log_proc.returncode != 0:
+            raise ReleaseError(f'git log failed for {rev_range}: {log_proc.stderr.strip()}')
+        merged_commits = []
+        for line in log_proc.stdout.splitlines():
+            if '\t' in line:
+                sha, subject = line.split('\t', 1)
+                merged_commits.append((sha.strip(), subject.strip()))
 
     main_status = 'unknown'
     main_run_url = ''
@@ -2940,6 +2960,7 @@ def _cmd_cut_preview(args: argparse.Namespace) -> int:
         merged_commits=merged_commits,
         open_prs=open_prs,
         checkout_branch=checkout_branch,
+        release_baseline_unavailable=release_baseline_unavailable,
     )
     _append_summary(args.summary_out, text)
     sys.stdout.write(text)

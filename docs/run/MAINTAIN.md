@@ -1285,9 +1285,10 @@ Before selecting a commit, Cut writes a summary listing what merged since the la
 (`python3 tools/build-release.py cut-preview` prints the same list locally).
 
 - **Nothing new:** when `main` has no commits after the latest complete `v0.6.N` release, Cut ends
-  quietly (exit 0) without building, running container trials, or publishing. If the latest `v0.6.N`
-  tag has no complete non-draft release with its archive, Cut stops red and reports the safe repair
-  step instead of silently reporting nothing new.
+  quietly (exit 0) without building, running container trials, or publishing. If `main` is still at
+  or behind a `v0.6.N` tag that has no complete non-draft release with its archive, Cut stops red
+  and reports the safe repair step instead of silently reporting nothing new (a newer eligible commit
+  can still cut the next version without reusing that tag).
 - **In-progress `main` checks:** Cut waits up to 8 minutes for the running `Main` workflow on
   the workflow's `GITHUB_SHA`. Once all ten jobs pass, Cut verifies live `main` membership (stopping
   before reserving any tag if GitHub does not answer) and publishes that exact `GITHUB_SHA`

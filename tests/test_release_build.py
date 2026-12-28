@@ -2467,10 +2467,11 @@ class PlannedCutTests(unittest.TestCase):
         self.assertIn('half-finished', msg_missing)
         self.assertIn('without a GitHub release', msg_missing)
         self.assertIn('os-0.6.633.tar.gz', msg_missing)
-        self.assertIn('OS lead', msg_missing)
+        self.assertIn('independently confirms v0.6.633 was never published', msg_missing)
+        self.assertNotIn('only because nothing was published', msg_missing)
 
-        # Tag reserved with an unpublished draft release -> fault naming upload first and safe hand cleanup.
-        draft_rel = [{'tag_name': 'v0.6.633', 'draft': True, 'prerelease': True, 'assets': []}]
+        # Tag reserved with a draft release -> verify archive/finish upload first and require independent confirmation before deleting.
+        draft_rel = [{'tag_name': 'v0.6.633', 'draft': True, 'prerelease': True, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}]
         with self.assertRaises(build_release.ReleaseError) as ctx_draft:
             build_release.resolve_cut_commit(
                 target_sha=SHA_A,
@@ -2485,8 +2486,11 @@ class PlannedCutTests(unittest.TestCase):
             )
         msg_draft = str(ctx_draft.exception)
         self.assertIn('v0.6.633', msg_draft)
-        self.assertIn('unpublished draft', msg_draft)
-        self.assertIn('Finish uploading os-0.6.633.tar.gz', msg_draft)
+        self.assertIn('draft release', msg_draft)
+        self.assertIn('Verify the original attested archive os-0.6.633.tar.gz', msg_draft)
+        self.assertIn('finishing the upload if needed', msg_draft)
+        self.assertIn('independently confirms v0.6.633 was never published', msg_draft)
+        self.assertNotIn('only because it was never published', msg_draft)
 
         # Published non-draft release missing its archive -> fault warning NEVER to delete a published release.
         pub_missing_asset = [{'tag_name': 'v0.6.633', 'draft': False, 'prerelease': True, 'assets': []}]
@@ -2614,6 +2618,52 @@ class PlannedCutTests(unittest.TestCase):
             self.assertIn('HTTP 502', out2)
             self.assertEqual([c for c in api_calls2 if c[1] == 'POST'], [])
 
+            # Case 3: Malformed HTTP 200 on live main ref stops with plain message and zero POST.
+            api_calls3: list[tuple[str, str]] = []
+
+            def fake_api_bad_ref_200(path, method='GET', **kwargs):
+                api_calls3.append((path, method))
+                return 200, {'object': {'sha': 'not-a-40-hex-sha'}}
+
+            summary3 = pathlib.Path(tmp) / 'summary3.md'
+            err3 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=fake_paginated), \
+                 patch.object(build_release, '_gh_api_request', side_effect=fake_api_bad_ref_200), \
+                 redirect_stderr(err3):
+                rc3 = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo),
+                    '--require-main-ref', '--target-sha', second, '--allow-noop',
+                    '--wait-seconds', '0', '--summary-out', str(summary3),
+                ])
+            self.assertEqual(rc3, 1)
+            self.assertIn('unreadable main branch head', summary3.read_text(encoding='utf-8'))
+            self.assertEqual([c for c in api_calls3 if c[1] == 'POST'], [])
+
+            # Case 4: Malformed HTTP 200 compare status stops with plain message and zero POST.
+            api_calls4: list[tuple[str, str]] = []
+
+            def fake_api_bad_compare_200(path, method='GET', **kwargs):
+                api_calls4.append((path, method))
+                if 'git/ref/heads/main' in path:
+                    return 200, {'object': {'sha': SHA_C}}
+                return 200, {'status': 'unexpected'}
+
+            summary4 = pathlib.Path(tmp) / 'summary4.md'
+            err4 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=fake_paginated), \
+                 patch.object(build_release, '_gh_api_request', side_effect=fake_api_bad_compare_200), \
+                 redirect_stderr(err4):
+                rc4 = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo),
+                    '--require-main-ref', '--target-sha', second, '--allow-noop',
+                    '--wait-seconds', '0', '--summary-out', str(summary4),
+                ])
+            self.assertEqual(rc4, 1)
+            self.assertIn('unreadable compare status', summary4.read_text(encoding='utf-8'))
+            self.assertEqual([c for c in api_calls4 if c[1] == 'POST'], [])
+
     def test_cut_preview_labels_real_branch_for_non_main_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp) / 'repo'
@@ -2720,6 +2770,29 @@ class PlannedCutTests(unittest.TestCase):
             self.assertEqual(notes_step['env']['PREV_SHA'], '${{ needs.resolve.outputs.notes_prev_sha }}')
             trial_update = wf['jobs']['trial_update']
             self.assertIn('needs.resolve.outputs.prev_tag', trial_update['if'])
+
+    def test_cut_preview_api_failure_does_not_fall_back_to_unverified_local_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'unreleased commit with reserved tag')
+            _git(repo, 'tag', 'v0.6.633')
+            summary = pathlib.Path(tmp) / 'preview.md'
+            buf = io.StringIO()
+            with patch.object(build_release, '_gh_paginated_list', side_effect=build_release.ReleaseError('api down')), \
+                 redirect_stdout(buf):
+                rc = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary),
+                ])
+            self.assertEqual(rc, 0)
+            out = summary.read_text(encoding='utf-8')
+            self.assertIn('**Previous release:** unavailable', out)
+            self.assertIn('- Commit list unavailable without the GitHub release baseline.', out)
+            self.assertNotIn('v0.6.633', out)
+            self.assertNotIn('Nothing new merged since the last release.', out)
 
 
 if __name__ == '__main__':
