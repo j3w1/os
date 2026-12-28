@@ -32,17 +32,89 @@ function Remove-AnswerQuotes([string]$Value) {
     return $Value
 }
 
-function Invoke-Server([string]$Command) {
-    # Plain words only, nothing on ssh's input: no text encoding of this PC reaches the server.
-    # What the server or ssh complains about may name files of the backup: it is never shown.
-    $Lines=@(& $Ssh @KeepAlive -T $Server $Command 2>$null)
-    if ($LASTEXITCODE -eq 255) {Stop-Step 'ssh could not reach the server or log in.'}
-    if ($LASTEXITCODE -ne 0) {Stop-Step 'The server refused this step. Run it on the server to see why.'}
-    return $Lines
+function Invoke-Transport([string]$Program,[string[]]$Words,[int]$Seconds) {
+    # A child can keep a pipe open after ssh exits. On Windows put a waiting launcher
+    # in a private job BEFORE it can start ssh/scp, so even such a child is stoppable.
+    $Start=[Diagnostics.ProcessStartInfo]::new($Program)
+    $Start.UseShellExecute=$false
+    $Start.WorkingDirectory=$PWD.ProviderPath
+    $Start.RedirectStandardInput=$Start.RedirectStandardOutput=$Start.RedirectStandardError=$true
+    $Start.CreateNoWindow=$true
+    $Job=[IntPtr]::Zero
+    $Process=$null
+    try {
+        if ($IsWindows) {
+            if (-not ('HermesTransferJob' -as [type])) {
+                Add-Type -Name HermesTransferJob -Namespace '' -MemberDefinition @'
+[DllImport("kernel32.dll", EntryPoint="CreateJobObjectW")]
+public static extern IntPtr CreateJob(IntPtr attributes, IntPtr name);
+[DllImport("kernel32.dll")]
+public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+[DllImport("kernel32.dll")]
+public static extern bool TerminateJobObject(IntPtr job, uint code);
+[DllImport("kernel32.dll")]
+public static extern bool CloseHandle(IntPtr handle);
+'@
+            }
+            $Start.FileName=Join-Path $PSHOME 'pwsh.exe'
+            foreach ($Option in '-NoLogo','-NoProfile','-NonInteractive','-Command') {$Start.ArgumentList.Add($Option)}
+            # No interpolation of paths or remote commands into PowerShell source.
+            $Start.ArgumentList.Add(@'
+$ErrorActionPreference='Stop'
+if ([Console]::ReadLine() -ne 'go') {exit 1}
+$request=$env:HERMES_TRANSPORT | ConvertFrom-Json
+Remove-Item Env:HERMES_TRANSPORT
+$words=$request.words
+& $request.program @words
+exit $LASTEXITCODE
+'@)
+            $Start.Environment['HERMES_TRANSPORT']=ConvertTo-Json -Compress -InputObject @{program=$Program;words=$Words}
+            $Job=[HermesTransferJob]::CreateJob([IntPtr]::Zero,[IntPtr]::Zero)
+            if ($Job -eq [IntPtr]::Zero) {throw 'Could not create the transfer job.'}
+        } else {
+            foreach ($Word in $Words) {$Start.ArgumentList.Add($Word)}
+        }
+        $Process=[Diagnostics.Process]::Start($Start)
+        if ($IsWindows) {
+            if (-not [HermesTransferJob]::AssignProcessToJobObject($Job,$Process.Handle)) {
+                $Process.Kill()
+                throw 'Could not isolate the transfer.'
+            }
+            $Process.StandardInput.WriteLine('go')
+        }
+        $Process.StandardInput.Close()
+        $Output=$Process.StandardOutput.ReadToEndAsync()
+        # Never forward server errors. Drain both streams concurrently under the same deadline.
+        $Discard=$Process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $Tasks=[Threading.Tasks.Task[]]@($Output,$Discard,$Process.WaitForExitAsync())
+        if (-not [Threading.Tasks.Task]::WaitAll($Tasks, [TimeSpan]::FromSeconds($Seconds))) {
+            return @{Code=-1;TimedOut=$true}
+        }
+        return @{Code=$Process.ExitCode;Text=$Output.Result}
+    }
+    finally {
+        if ($Job -ne [IntPtr]::Zero) {
+            [void][HermesTransferJob]::TerminateJobObject($Job,1)
+            [void][HermesTransferJob]::CloseHandle($Job)
+        }
+        if ($Process) {
+            try {if (-not $Process.HasExited) {$Process.Kill($true)}}
+            finally {$Process.Dispose()}
+        }
+    }
+}
+
+function Invoke-Server([string]$Command,[int]$Seconds=60) {
+    $Result=Invoke-Transport $Ssh ($KeepAlive + @('-T',$Server,$Command)) $Seconds
+    if ($Result.TimedOut) {Stop-Step "The server connection timed out after $Seconds seconds."}
+    if ($Result.Code -eq 255) {Stop-Step 'ssh could not reach the server or log in.'}
+    if ($Result.Code -ne 0) {Stop-Step 'The server refused this step. Run it on the server to see why.'}
+    return $Result.Text -split '\r?\n'
 }
 
 function Invoke-ReadBack {
     $script:Step='checking what was entered'
+    Write-Host 'Checking the answers and the programs on this PC.'
     if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {Stop-Step 'Repository must be the backup repository, OWNER/REPO.'}
     if ($Server -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._@-]*$') {Stop-Step 'Server must be the name you use with ssh.'}
     if (-not (Test-Path -LiteralPath $Identity -PathType Leaf)) {Stop-Step 'There is no recovery identity file at that path.'}
@@ -50,16 +122,19 @@ function Invoke-ReadBack {
     $script:Ssh=(Get-Command ssh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $Scp=(Get-Command scp -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $script:Step='finding the newest backup'
+    Write-Host 'Finding the newest backup.'
     $Heads=@(& git ls-remote $Source refs/heads/main 2>$null)
     if ($LASTEXITCODE -ne 0 -or $Heads.Count -ne 1 -or $Heads[0] -cnotmatch '^([0-9a-f]{40})\s+refs/heads/main$') {
         Stop-Step 'The backup repository did not name one newest backup on main.'
     }
     $Newest=$Matches[1]
     $script:Step='asking the server for a one-time key'
+    Write-Host 'Asking the server for a one-time key.'
     $Keys=@(Invoke-Server 'sudo -n omctl host hermes restore --import-prepare' |
         ForEach-Object {if ($_ -cmatch '^\s*(age1[02-9ac-hj-np-z]{58})\s*$') {$Matches[1]}})
     if ($Keys.Count -ne 1) {Stop-Step 'The server did not give one key.'}
     $script:Step='exporting on this PC'
+    Write-Host 'Downloading and preparing the encrypted copy on this PC.'
     try {
         & $PSCommandPath -Revision $Newest -Recipient $Keys[0] -Identity $Identity -Out $Local -Repository $Repository -Url $Source -OnlyVersion3 -Apply 6>$null
     }
@@ -71,9 +146,11 @@ function Invoke-ReadBack {
     $Names=@('EXPORT.json')+@(Get-ChildItem -LiteralPath (Join-Path $Local 'payload') -File | ForEach-Object {'payload/'+$_.Name})
     if (@($Names | Where-Object {$_ -cnotmatch '^(EXPORT\.json|payload/[A-Za-z0-9._-]+\.tar\.zst\.age)$'}).Count) {Stop-Step 'The export holds an unexpected file.'}
     $script:Step='copying to the server'
+    Write-Host 'Making a folder on the server.'
     $Made=@(Invoke-Server 'umask 077; mktemp -d /tmp/hermes-read-back.XXXXXXXXXX')
     if ($Made.Count -ne 1 -or $Made[0] -cnotmatch '^/tmp/hermes-read-back\.[A-Za-z0-9]{10}$') {Stop-Step 'The server did not make the folder that was asked for.'}
     $script:Folder=$Made[0]
+    Write-Host 'Making the folder for the encrypted files.'
     Invoke-Server "mkdir $Folder/payload" | Out-Null
     $script:Below="rmdir $Folder/payload; "
     Push-Location -LiteralPath $Local
@@ -82,12 +159,15 @@ function Invoke-ReadBack {
         foreach ($Name in $Names) {
             $Index++
             $Size=(Get-Item -LiteralPath $Name).Length
+            # One minute for setup plus transfer time at 32 KiB/s, per attempt.
+            $Seconds=60+[Math]::Ceiling($Size/32KB)
             Write-Host "Copying $Index of $($Names.Count) ($Size bytes)"
             # Track the destination before the first attempt so cleanup includes a partial file.
             $script:Copied+="$Folder/$Name"
             for ($Attempt=1; $Attempt -le 3; $Attempt++) {
-                & $Scp @KeepAlive -q $Name "${Server}:$Folder/$Name" 2>$null
-                if ($LASTEXITCODE -eq 0) {break}
+                $Result=Invoke-Transport $Scp ($KeepAlive + @('-q',$Name,"${Server}:$Folder/$Name")) $Seconds
+                if ($Result.Code -eq 0) {break}
+                if ($Result.TimedOut) {Write-Host "File $Index timed out after $Seconds seconds."}
                 if ($Attempt -eq 3) {Stop-Step "File $Index could not be copied to the server after 3 attempts."}
                 $Delay=if ($Attempt -eq 1) {5} else {15}
                 Write-Host "Copy failed. Trying file $Index again in $Delay seconds."
@@ -97,8 +177,9 @@ function Invoke-ReadBack {
     }
     finally {Pop-Location}
     $script:Step='reading back on the server'
+    Write-Host 'The server is comparing the files. This can take several minutes.'
     # Without apply the server reads the copy into a private folder, compares every file and removes the folder.
-    $Lines=@(Invoke-Server "sudo -n omctl host hermes restore --import $Folder --target scratch")
+    $Lines=@(Invoke-Server "sudo -n omctl host hermes restore --import $Folder --target scratch" -Seconds 1800)
     # Whole lines only: a name inside another line can never stand for the server's own record.
     $Read=@($Lines | ForEach-Object {if ($_ -cmatch '^  Export SHA-256 {7}([0-9a-f]{64}) \(compare with what Export-HermesRestore\.ps1 printed\)$') {$Matches[1]}})
     if ($Read.Count -ne 1 -or $Read[0] -cne $Digest) {Stop-Step 'The server read another export than this PC made.'}
@@ -122,10 +203,14 @@ if ($ReadBack) {
     finally {
         # Each cleanup stands alone: one that fails stops neither the other nor the result.
         if ($Folder) {
+            [Console]::WriteLine('Removing the temporary copy on the server.')
             $Gone=$false
             # Only what this run copied, by name; a folder that holds anything else stays.
-            try {& $Ssh @KeepAlive -T $Server "rm -f $($Copied -join ' '); ${Below}rmdir $Folder" 2>$null | Out-Null;$Gone=$LASTEXITCODE -eq 0} catch {$Gone=$false}
-            if (-not $Gone) {[Console]::WriteLine("Left on the server, encrypted: $Folder. Please look at it before you remove it.")}
+            try {
+                $Remove="rm -f $($Copied -join ' '); ${Below}rmdir $Folder"
+                $Gone=(Invoke-Transport $Ssh ($KeepAlive + @('-T',$Server,$Remove)) 60).Code -eq 0
+            } catch {$Gone=$false}
+            if (-not $Gone) {[Console]::WriteLine("Left on the server, encrypted: $Folder. Could not confirm removal. Check the folder before removing it.")}
         }
         try {if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}}
         catch {[Console]::WriteLine("Left on this PC, encrypted: $Local. You can delete it.")}

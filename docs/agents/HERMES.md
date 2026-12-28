@@ -1052,6 +1052,13 @@ workstation. The server reads every file into a private folder, compares it and 
 `PASSED: 1,157 files read back and compared` (with your number) or `FAILED at:` and the step; no key and no file name
 of the backup is shown, so a failure gives only its step and a general reason. A backup in the older form is refused.
 
+You can paste each answer with surrounding spaces and one pair of quotes. The window names each step and shows
+the size of each file before copying it. If a copy fails, it retries only that file after 5 seconds and then after
+15 seconds, for three attempts in total. Each attempt gets a minute plus enough time for 32 KiB per second.
+Short SSH commands, including cleanup, get one minute each. The server comparison gets 30 minutes. These limits
+cover the local SSH and SCP processes and their output, not a sleeping PC or the Git download. A timeout can
+leave a command running on the server. Check any reported folder before removing it.
+
 After a run, a failure or Ctrl+C the script tries to remove its own files on both machines. It uses two transfer
 folders, one on the server and one on your workstation. When it cannot remove one of them, for example because the
 connection is gone, it tries to name it; what lies there is encrypted.
@@ -1073,8 +1080,8 @@ which replaces the key of a manual export you have not imported yet: that export
   password; the script never asks for one.
 - If Windows says that `pwsh` is not recognized, install PowerShell 7 with `winget install --id Microsoft.PowerShell`
   and open a new window.
-- The hosted tests run the script on Linux with an invented key and stand-ins for `ssh` and `scp`. Only your own run
-  proves Windows, the real key and the real size.
+- Hosted Linux tests use an invented key and stand-ins for `ssh` and `scp`. Hosted Windows tests simulate a stalled
+  connection, an input wait and a child holding a pipe open. Only your own run proves the real backup and connection.
 
 ### Put a restored copy in place
 
