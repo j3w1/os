@@ -747,6 +747,140 @@ class ProvenanceReviewTests(SkillCase):
         self.assertFalse((fresh / 'skills/media').exists())
 
 
+class CopyFormatTests(PreserveRepoCase):
+    """os#263: copies written by hand in format version 2, so a change of the writing side cannot hide that an older
+    copy no longer opens. The real check and restore run; only age and the search probe are replaced."""
+
+    def file(self, root, rel, text, mode=0o644):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        os.chmod(path, mode)
+
+    def archive(self, members):
+        """A plain tar of (name, bytes, executable) files and (name, target) links."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w', format=tarfile.GNU_FORMAT) as tar:
+            for member in members:
+                info = tarfile.TarInfo(member[0])
+                if len(member) == 2:
+                    info.type, info.linkname = tarfile.SYMTYPE, member[1]
+                    tar.addfile(info)
+                else:
+                    info.size, info.mode = len(member[1]), 0o755 if member[2] else 0o644
+                    tar.addfile(info, io.BytesIO(member[1]))
+        return buf.getvalue()
+
+    def copy(self, name, parts, readable=(), **lists):
+        """A fetched copy with the session database, the encrypted `parts` and the readable files."""
+        payload = self.base / name
+        (payload / 'payload').mkdir(parents=True)
+        database = self.home / 'state.db'
+        plain = {'db-state.db': self.archive([('state.db', database.read_bytes(), False)]),
+                 **{part: self.archive(members) for part, members in parts.items()}}
+        components = {}
+        for part, data in plain.items():
+            rel = 'payload/' + part + '.tar.zst.age'
+            sealed = b'FAKE-AGE\n' + os.urandom(32)
+            self.sealed[sealed] = data
+            (payload / rel).write_bytes(sealed)
+            components[part] = dict({'file': rel, 'bytes': len(sealed), 'digest': 'tar:' + hashlib.sha256(data).hexdigest()},
+                                    **({'paths': ['state.db'], 'digest': 'rows:' + st.db_digest(database)}
+                                       if part.startswith('db-') else {'files': len(parts[part])}))
+        rows = []
+        for rel, text, executable in readable:
+            self.file(payload / 'readable', rel, text)
+            rows.append(dict({'path': rel, 'sha256': sha(text), 'bytes': len(text)},
+                             **({'executable': True} if executable else {})))
+        manifest = dict({'schema_version': 2, 'layout': 'readable/ + payload/*.tar.zst.age (Git LFS)',
+                         'recipient_sha256': hp.recipient_sha256(RECIPIENT), 'readable': rows, 'reconstructible': [],
+                         'stock_earlier': [], 'components': components, 'excluded': [{'rule': '.env', 'files': 1}],
+                         'links': [], 'missing_media_files': 0}, **lists)
+        (payload / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        self.assertIsNone(pr.manifest_problem(manifest))
+        return payload
+
+    def setUp(self):
+        super().setUp()
+        self.sealed = {}
+
+    def bring_back(self, payload):
+        """(home, result) of a restore into a home that keeps its own login and loses its other files."""
+        home = self.base / ('restored-' + payload.name)
+        self.file(home, 'auth.json', 'the login of this machine')
+        self.file(home, 'memories/MEMORY.md', 'newer text')
+        with patch.object(st, 'HERMES_HOME', home), patch.object(st, 'RESTORE_TMP', self.base / 'restore-tmp'), \
+             patch.object(st, 'search_probe', return_value={'messages': 1}), \
+             patch.object(st, '_decrypt', side_effect=lambda blob, identity, name: self.sealed[blob.read_bytes()]):
+            result = st.restore_apply(payload, 'AGE-SECRET-KEY-1X', self.base / ('rollback-' + payload.name))
+        return home, result
+
+    def assert_home(self, home, files):
+        for rel, (text, mode) in files.items():
+            with self.subTest(rel):
+                self.assertEqual((home / rel).read_text(), text)
+                self.assertEqual(stat.S_IMODE((home / rel).stat().st_mode), mode)
+        self.assertEqual((home / 'auth.json').read_text(), 'the login of this machine', 'a login is never replaced')
+        con = sqlite3.connect(home / 'state.db')
+        try:
+            self.assertEqual(con.execute('select body from messages').fetchall(), [('CE-SENTINEL-TRANSCRIPT-4',)])
+        finally:
+            con.close()
+
+    def test_an_older_copy_with_readable_shipped_and_linked_files_still_restores(self):
+        self.file(self.sources['hermes'], 'a/SKILL.md', 'shipped\n')
+        self.file(self.sources['hermes'], 'b/SKILL.md', 'shipped, newer\n')
+        self.file(self.sources['ce'], 'c/SKILL.md', 'seed\n')
+        payload = self.copy('older', {
+            'sessions': [('sessions/saved/a.json', b'{"title": "x"}', False)],
+            'supporting': [('config.yaml', b'model: x\n', False), ('kanban/board.json', b'{}', False)],
+            'skills-earlier': [('skills/dropped/SKILL.md', b'shipped once\n', False)]},
+            readable=[('SOUL.md', 'You are OM Hermes.\n', False), ('memories/MEMORY.md', 'Short answers.\n', False),
+                      ('scripts/run.sh', '#!/bin/sh\n', True), ('config.yaml.sanitized', 'model: x\n', False)],
+            reconstructible=[{'path': 'skills/a/SKILL.md', 'sha256': sha('shipped\n'), 'source': 'hermes'},
+                             {'path': 'skills/b/SKILL.md', 'sha256': sha('shipped\n'), 'source': 'hermes'},
+                             {'path': 'skills/c/SKILL.md', 'sha256': sha('seed\n'), 'source': 'ce'}],
+            stock_earlier=[{'path': 'skills/dropped/SKILL.md', 'sha256': sha('shipped once\n'), 'source': 'hermes'}],
+            links=[{'path': 'scripts/again.sh', 'target': 'run.sh'}])
+        home, result = self.bring_back(payload)
+        self.assert_home(home, {
+            'SOUL.md': ('You are OM Hermes.\n', 0o600), 'memories/MEMORY.md': ('Short answers.\n', 0o600),
+            'scripts/run.sh': ('#!/bin/sh\n', 0o700), 'config.yaml': ('model: x\n', 0o600),
+            'kanban/board.json': ('{}', 0o600), 'sessions/saved/a.json': ('{"title": "x"}', 0o600),
+            'skills/a/SKILL.md': ('shipped\n', 0o644), 'skills/b/SKILL.md': ('shipped, newer\n', 0o644),
+            'skills/c/SKILL.md': ('seed\n', 0o644), 'skills/dropped/SKILL.md': ('shipped once\n', 0o600)})
+        self.assertEqual(os.readlink(home / 'scripts/again.sh'), 'run.sh')
+        self.assertFalse((home / 'config.yaml.sanitized').exists(), 'the settings summary is no file of the home')
+        self.assertEqual((result['rebuild']['exact'], result['rebuild']['newer']), (2, ['skills/b/SKILL.md']))
+
+    def test_a_copy_with_nothing_readable_restores_every_file_and_link(self):
+        payload = self.copy('encrypted', {
+            'sessions': [('sessions/saved/a.json', b'{"title": "x"}', False)],
+            'supporting': [('config.yaml', b'model: x\n', False)],
+            'personal': [('SOUL.md', b'You are OM Hermes.\n', False), ('memories/MEMORY.md', b'Short answers.\n', False),
+                         ('scripts/run.sh', b'#!/bin/sh\n', True), ('skills/a/SKILL.md', b'shipped\n', False),
+                         ('scripts/again.sh', 'run.sh'), ('scripts/notes', '../memories')]})
+        self.assertFalse((payload / 'readable').exists())
+        home, result = self.bring_back(payload)
+        self.assert_home(home, {
+            'SOUL.md': ('You are OM Hermes.\n', 0o600), 'memories/MEMORY.md': ('Short answers.\n', 0o600),
+            'scripts/run.sh': ('#!/bin/sh\n', 0o700), 'skills/a/SKILL.md': ('shipped\n', 0o600),
+            'config.yaml': ('model: x\n', 0o600), 'sessions/saved/a.json': ('{"title": "x"}', 0o600)})
+        self.assertEqual(os.readlink(home / 'scripts/again.sh'), 'run.sh')
+        self.assertEqual((home / 'scripts/notes/MEMORY.md').read_text(), 'Short answers.\n')
+        self.assertEqual((result['validated']['readable'], result['rebuild']['exact']), (0, 0))
+
+    def test_an_encrypted_link_that_leaves_the_home_is_refused_before_anything_changes(self):
+        for number, target in enumerate(('/etc/hostname', '../../outside')):
+            with self.subTest(target):
+                payload = self.copy('link-' + str(number), {'personal': [('scripts/out', target)]})
+                with self.assertRaises(tarfile.FilterError):
+                    self.bring_back(payload)
+                home = self.base / ('restored-' + payload.name)
+                self.assertEqual((home / 'memories/MEMORY.md').read_text(), 'newer text')
+                self.assertFalse(os.path.lexists(home / 'scripts/out'))
+
+
 class ProvenanceRecheckTests(unittest.TestCase):
     """The re-check of the review corrections."""
 
