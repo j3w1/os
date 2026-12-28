@@ -72,7 +72,7 @@ ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
 
 
 def run(*args, read=False, check=True):
-    return subprocess.run(args, env=ENV, check=check, text=True, stdout=subprocess.PIPE if read else None).stdout
+    return subprocess.run(args, env=ENV, cwd='/', check=check, text=True, stdout=subprocess.PIPE if read else None).stdout
 
 
 def require(condition, message):
@@ -346,8 +346,11 @@ def preflight(proof):
             any(a.endswith('-owner') for a, b in state['access']), 'Missing managed SSH or sudo policy.')
     check(om_kit._owned(SSH, False) and SSH.read_text().splitlines().count('Include /etc/ssh/sshd_config.d/*.conf') == 1,
             'Unexpected SSH include. Review before moving.')
-    taken = set(run('systemctl', 'list-unit-files', '--no-legend', '--no-pager', read=True).split())
-    taken.update(run('systemctl', 'list-units', '--all', '--no-legend', '--no-pager', read=True).split())
+    taken = {line.split()[0] for line in run('systemctl', 'list-unit-files', '--no-legend', '--no-pager', read=True).splitlines() if line.split()}
+    for line in run('systemctl', 'list-units', '--all', '--no-legend', '--no-pager', read=True).splitlines():
+        cols = line.lstrip('● ').split()
+        if cols and not (len(cols) >= 4 and cols[1] == 'not-found' and cols[2] == 'inactive' and cols[3] == 'dead'):
+            taken.add(cols[0])
     for old, new in unit_pairs(home):
         check(not exists(UNITS / new), f'Target unit exists: {new}')
         check(new not in taken, f'Target unit is already loaded: {new}')
@@ -436,12 +439,14 @@ def plan_files(state, check):
     for old, new in state['access']:
         paths.add(Path(old))
         targets.add(Path(new))
-    if exists(OLD / 'browser-download-cap.json'):
+    has_cap = exists(OLD / 'browser-download-cap.json')
+    if has_cap or any(old.endswith('.mount') for old, _ in state['units']):
         import om_browser_download_cap as cap
         for dest in [cap.UDEV_RULE_PATH, *cap.DROPIN_PATHS]:
             original = Path(str(dest).replace('om-', 'ce-'))
-            check(om_kit._owned(original, False) and not exists(dest), 'Unexpected download mount policy.')
-            paths.add(original)
+            check((not has_cap or om_kit._owned(original, False)) and not exists(dest), 'Unexpected download mount policy.')
+            if has_cap:
+                paths.add(original)
             targets.add(dest)
     state['originals'] = sorted(map(str, paths))
     state['targets'] = sorted(map(str, targets))
@@ -630,7 +635,7 @@ def run_logged(log_path, *args):
     with os.fdopen(fd, 'ab') as log:
         log.write(f'\n=== {args!r} ===\n'.encode())
         log.flush()
-        res = subprocess.run(args, env=ENV, stdout=log, stderr=subprocess.STDOUT)
+        res = subprocess.run(args, env=ENV, cwd='/', stdout=log, stderr=subprocess.STDOUT)
         os.fsync(log.fileno())
     if res.returncode != 0:
         raise ValueError(f'{Path(args[0]).name} failed (exit {res.returncode}); full log: {log_path}')
@@ -1086,10 +1091,11 @@ def back(state):
             new for _, new in (*state['units'], *unit_pairs(state['home']))
             if '@.' not in new and not new.endswith('.mount') and exists(UNITS / new)
         })
-        if installed_units and 'back-stop' not in state['done']:
+        stop_units = [*installed_units, *(['om.slice'] if str(run('systemctl', 'show', '-p', 'LoadState', '--value', 'om.slice', read=True) or '').strip() == 'loaded' else [])]
+        if stop_units and 'back-stop' not in state['done']:
             run('systemctl', 'daemon-reload')
         disable_units = [u for u in installed_units if not u.endswith('.slice')]
-        once(state, 'back-stop', lambda: control('stop', installed_units))
+        once(state, 'back-stop', lambda: control('stop', stop_units))
         once(state, 'back-disable', lambda: control('disable', disable_units))
         for active, prefix in ((Path('/usr/local/lib/om'), '.os-return-'),
                                (Path('/opt/om-hermes'), '.os-return-hermes-')):
@@ -1135,6 +1141,8 @@ def back(state):
             once(state, 'back-' + kind + ':' + old, lambda: account_move(kind, new, old, number))
     if 'files' in attempted or 'install' in attempted or any(step.startswith('edit:') for step in attempted):
         once(state, 'back-restore', lambda: restore(state))
+        if 'install' in attempted and exists(Path('/var/lib/ce-dev/rollback')):
+            print('Note: new entries added under /var/lib/ce-dev/rollback during the move were kept; the next ordinary release prunes them.', file=sys.stderr, flush=True)
     agent_issues = []
     if 'agents' in attempted and 'back-agents' not in state['done']:
         state.setdefault('attempted', []).append('back-agents')
@@ -1159,6 +1167,9 @@ def back(state):
             if exists(path):
                 require(om_kit._owned(path, False), 'Unsafe new configuration during reversal.')
                 path.unlink()
+                if path.parent.parent == UNITS and path.parent.name.endswith('.d'):
+                    with contextlib.suppress(OSError):
+                        path.parent.rmdir()
         check_access()
         run('systemctl', 'daemon-reload')
         if 'install' in attempted or 'files' in attempted:
@@ -1194,6 +1205,7 @@ def main():
     option.add_argument('--continue', dest='resume', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
+    os.chdir('/')
     proof = identity()
     with contextlib.ExitStack() as stack:
         lock = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW)

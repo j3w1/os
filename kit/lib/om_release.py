@@ -1819,6 +1819,30 @@ def _incomplete_rollback_holds(retention) -> list:
     return [dict(i) for i in blocked if isinstance(i, dict) and i.get('incomplete') and i.get('path')] if isinstance(blocked, list) else []
 
 
+_LAYOUT_MOVE_BASE = pathlib.Path('/var/lib/os-move')
+
+
+def _in_layout_move(base: pathlib.Path | None = None, *, owner_uid: int = 0) -> bool:
+    """True only while move-layout.py's root-private journal is inside its install step."""
+    root = _LAYOUT_MOVE_BASE if base is None else base
+    journal = root / 'move.json'
+    try:
+        if owner_uid == 0:
+            for folder in root.parents:
+                fi = folder.lstat()
+                if not (stat.S_ISDIR(fi.st_mode) and fi.st_uid == 0 and not fi.st_mode & 0o022):
+                    return False
+        bi = root.lstat()
+        if not (stat.S_ISDIR(bi.st_mode) and bi.st_uid == owner_uid and not bi.st_mode & 0o077):
+            return False
+        ji = journal.lstat()
+        if not (stat.S_ISREG(ji.st_mode) and ji.st_uid == owner_uid and not ji.st_mode & 0o077):
+            return False
+        return json.loads(journal.read_bytes()).get('last') == ['install', 'pending']
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def record_rollback_retention(tx, installed, rollback):
     """Post-acceptance cleanup under the caller's release lock."""
     import om_retention
@@ -3313,7 +3337,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
             tx.save()
         if maintenance:
             echo(maintenance_done_line(tx))
-        if code == 0 and not tx.pending_activation_unknown and lane_prepared is None:
+        if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
             record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
         if (code == 0 and role == 'dev' and tx.status == 'complete' and not tx.pending_activation_unknown
                 and tx.source_commit):

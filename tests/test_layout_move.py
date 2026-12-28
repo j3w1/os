@@ -1548,6 +1548,171 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(len(aside_dirs), 1)
         self.assertEqual((aside_dirs[0] / 'new-db.sql').read_text(), 'fresh-om-store')
 
+    def test_main_and_run_use_root_cwd_from_unreadable_directory(self):
+        import json
+        import os
+        m = self.move
+        restricted = self.root / 'root-only'
+        restricted.mkdir(mode=0o700)
+        log_path = self.root / 'cwd.log'
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(restricted)
+            got = m.run(sys.executable, '-c', 'import os; print(os.getcwd())', read=True).strip()
+            self.assertEqual(got, '/')
+            m.run_logged(log_path, sys.executable, '-c', 'import os; print(os.getcwd())')
+            self.assertIn('\n/\n', log_path.read_text())
+            m.JOURNAL.write_text(json.dumps({'commit': 'a' * 40}))
+            with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                    patch.object(m, 'identity', return_value={'commit': 'a' * 40}), \
+                    patch.object(m, 'hold'), patch.object(m, 'back'):
+                m.main()
+            self.assertEqual(os.getcwd(), '/')
+        finally:
+            os.chdir(orig_cwd)
+
+    def test_layout_move_skips_rollback_retention_only_during_install_step(self):
+        import json
+        import os
+        import om_release
+        uid = os.getuid()
+        move_dir = self.root / 'os-move'
+        move_dir.mkdir(mode=0o700)
+        journal = move_dir / 'move.json'
+        self.assertFalse(om_release._in_layout_move(move_dir, owner_uid=uid))
+        journal.write_text(json.dumps({'last': ['install', 'pending']}))
+        journal.chmod(0o600)
+        self.assertTrue(om_release._in_layout_move(move_dir, owner_uid=uid))
+        for other in (['install', 'done'], ['forward', 'done'], ['back', 'pending']):
+            journal.write_text(json.dumps({'last': other}))
+            self.assertFalse(om_release._in_layout_move(move_dir, owner_uid=uid))
+        journal.write_text(json.dumps({'last': ['install', 'pending']}))
+        journal.chmod(0o644)
+        self.assertFalse(om_release._in_layout_move(move_dir, owner_uid=uid))
+        journal.unlink()
+        real = self.root / 'real.json'
+        real.write_text(json.dumps({'last': ['install', 'pending']}))
+        real.chmod(0o600)
+        journal.symlink_to(real)
+        self.assertFalse(om_release._in_layout_move(move_dir, owner_uid=uid))
+        src = (ROOT / 'kit/lib/om_release.py').read_text()
+        self.assertIn('and not _in_layout_move():\n            record_rollback_retention(', src)
+
+    def test_back_stops_loaded_om_slice_removes_mount_dropins_and_ignores_not_found_dead_stubs(self):
+        import hashlib
+        import io
+        import json
+        import om_browser_download_cap as cap
+        m = self.move
+        # 1) back() stops om.slice iff LoadState == 'loaded', cleans drop-ins + empty unit .d dirs (not udev rules.d),
+        #    and prints the /var/lib/ce-dev/rollback note.
+        units_dir = self.root / 'systemd'
+        drop_dir = units_dir / 'om-browser.service.d'
+        drop_dir.mkdir(parents=True)
+        drop_file = drop_dir / 'om-download-cap.conf'
+        drop_file.write_text('[Unit]\nRequires=test.mount\n')
+        udev_dir = self.root / 'udev/rules.d'
+        udev_dir.mkdir(parents=True)
+        udev_file = udev_dir / '90-om-browser-download-cap.rules'
+        udev_file.write_text('# rule\n')
+        (units_dir / 'om-workloads.slice').write_text('[Slice]\n')
+        (self.root / 'before.tar').write_bytes(b'bak')
+        for om_slice_state, expect_slice in (('loaded', True), ('not-found', False)):
+            drop_dir.mkdir(parents=True, exist_ok=True)
+            drop_file.write_text('[Unit]\nRequires=test.mount\n')
+            udev_file.write_text('# rule\n')
+            (units_dir / 'om-workloads.slice').write_text('[Slice]\n')
+            (self.root / 'before.tar').write_bytes(b'bak')
+            bstate = dict(
+                commit='a' * 40, home=str(self.root),
+                done=['access', 'login', 'stop', 'backup', 'files', 'install'],
+                attempted=['access', 'login', 'stop', 'backup', 'files', 'install'],
+                moves=[], accounts=[], branches=[], edits=[], access=[],
+                units=[], targets=[str(drop_file), str(udev_file)],
+                active=[], enabled=[], records={},
+                backup=hashlib.sha256(b'bak').hexdigest(),
+            )
+            ctl = []
+            def fake_run(*args, **kw):
+                if list(args) == ['systemctl', 'show', '-p', 'LoadState', '--value', 'om.slice']:
+                    return om_slice_state + '\n'
+                return ''
+            with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
+                    patch.object(m, 'control', side_effect=lambda act, u: ctl.append((act, list(u)))), \
+                    patch.object(m, 'restore'), patch.object(m, 'check_access'), \
+                    patch.object(m, 'run', side_effect=fake_run), \
+                    patch.object(m, 'exists', side_effect=lambda p: p == pathlib.Path('/var/lib/ce-dev/rollback') or (p.is_relative_to(self.root) and p.exists())), \
+                    patch('sys.stderr', new_callable=io.StringIO) as err:
+                m.back(bstate)
+            stopped = [u for act, us in ctl if act == 'stop' for u in us]
+            disabled = [u for act, us in ctl if act == 'disable' for u in us]
+            if expect_slice:
+                self.assertIn('om.slice', stopped)
+            else:
+                self.assertNotIn('om.slice', stopped)
+            self.assertNotIn('om.slice', disabled)
+            self.assertFalse(drop_file.exists())
+            self.assertFalse(drop_dir.exists())
+            self.assertFalse(udev_file.exists())
+            self.assertTrue(udev_dir.is_dir())
+            self.assertIn('/var/lib/ce-dev/rollback', err.getvalue())
+        # 2) plan_files() adds download-cap udev rule + drop-ins to targets whenever a .mount unit is planned,
+        #    even when browser-download-cap.json is absent.
+        old_etc = self.root / 'etc/ce-dev'
+        old_etc.mkdir(parents=True)
+        fake_udev = self.root / 'fake-udev/90-om-browser-download-cap.rules'
+        fake_drop = self.root / 'fake-systemd/om-browser.service.d/om-download-cap.conf'
+        pstate = dict(
+            home=str(self.root), access=[], active=[], enabled=[],
+            units=[['home-u-Downloads-ce\\x2dbrowser.mount', 'home-u-Downloads-om\\x2dbrowser.mount']],
+        )
+        errs = []
+        with patch.object(m, 'OLD', old_etc), patch.object(m, 'UNITS', units_dir), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(cap, 'UDEV_RULE_PATH', fake_udev), \
+                patch.object(cap, 'DROPIN_PATHS', (fake_drop,)), \
+                patch.object(m, 'run', return_value='inactive\n'), \
+                patch.object(pathlib.Path, 'read_bytes', return_value=b'{}'):
+            m.plan_files(pstate, lambda ok, msg: None if ok else errs.append(msg))
+        self.assertEqual(errs, [])
+        self.assertIn(str(fake_udev), pstate['targets'])
+        self.assertIn(str(fake_drop), pstate['targets'])
+        # 3) preflight() ignores not-found inactive dead stubs in list-units --all, but refuses loaded or failed targets.
+        old_etc2 = self.root / 'etc2/ce-dev'
+        old_etc2.mkdir(parents=True)
+        sshd = self.root / 'sshd_config'
+        sshd.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        def run_preflight(list_units_text):
+            def pf_run(*args, **kw):
+                if args[:2] == ('systemctl', 'list-unit-files'):
+                    return ''
+                if args[:2] == ('systemctl', 'list-units'):
+                    return list_units_text
+                if args[:2] == ('systemctl', 'show'):
+                    return 'inactive\n'
+                return ''
+            with patch.object(m, 'hold'), patch.object(m, 'checked_dir'), patch.object(m, 'OLD', old_etc2), \
+                    patch.object(m, 'SSH', sshd), patch.object(m, 'UNITS', units_dir), \
+                    patch.object(m, 'fresh_login', return_value=[1, '1']), \
+                    patch.object(m, 'plan_files'), patch.object(m, 'role_plan'), \
+                    patch.object(m, 'unit_pairs', return_value=[('ce.slice', 'om.slice'), ('ce-monitor.service', 'om-monitor.service')]), \
+                    patch.object(m, 'run', side_effect=pf_run), \
+                    patch.object(m.om_settings, 'load', return_value={'home': str(self.root), 'linux_user': 'root'}), \
+                    patch.object(m.om_settings, 'check_not_invented'), \
+                    patch.object(m.om_kit, '_owned', return_value=True), \
+                    patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.634', 'source_commit': 'b' * 40}), \
+                    patch.object(m, 'exists', return_value=False), \
+                    patch.object(m.move_agents, 'main'):
+                with self.assertRaises(ValueError) as ctx:
+                    m.preflight({'commit': 'a' * 40})
+                return str(ctx.exception)
+        dead_stub_err = run_preflight('  om.slice not-found inactive dead om.slice\n')
+        self.assertNotIn('Target unit is already loaded: om.slice', dead_stub_err)
+        loaded_err = run_preflight('  om.slice loaded active active Slice /om\n')
+        self.assertIn('Target unit is already loaded: om.slice', loaded_err)
+        failed_err = run_preflight('● om-monitor.service not-found failed failed om-monitor.service\n')
+        self.assertIn('Target unit is already loaded: om-monitor.service', failed_err)
+
 
 if __name__ == '__main__':
     unittest.main()
