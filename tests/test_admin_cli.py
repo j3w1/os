@@ -843,7 +843,7 @@ class PhraseTests(unittest.TestCase):
 
 
 class AdminOwnerScratchAndProbeHomeTests(unittest.TestCase):
-    """os#2: ce_admin_fam_owner.SCRATCH and ce_admin_probe embed validated configured HOME/OWNER."""
+    """os#2: ce_admin_fam_owner._scratch_prefixes and ce_admin_probe embed validated configured HOME/OWNER."""
 
     def test_scratch_allows_only_configured_home_cache_and_rejects_invalid_home(self):
         import ce_admin_fam_owner as fam_owner
@@ -910,6 +910,30 @@ class AdminOwnerScratchAndProbeHomeTests(unittest.TestCase):
         with patch.object(ce_core, 'HOME', pathlib.Path('/home/j3w1')):
             self.assertIn("not os.path.exists('/home/j3w1') and not os.path.exists('/home/ce-hermes')",
                           probe_mod.target_script())
+
+    def test_ce_admin_fam_owner_isolated_mode_entrypoint_imports_cleanly(self):
+        import subprocess
+        import sys
+
+        script = str(ROOT / 'kit/lib/ce_admin_fam_owner.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            log = pathlib.Path(tmp) / 'raw.log'
+            log.write_text('hello isolated world\n', encoding='utf-8')
+            res = subprocess.run(
+                [sys.executable, '-I', script, 'redact-output', str(log), '1024'],
+                capture_output=True, text=True, check=False, timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            header, _, body = res.stdout.partition('\n')
+            self.assertEqual(json.loads(header), {'omitted_bytes': 0})
+            self.assertEqual(body, 'hello isolated world\n')
+
+        usage = subprocess.run(
+            [sys.executable, '-I', script, 'settle'],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        self.assertEqual(usage.returncode, 2, usage.stderr)
+        self.assertIn('usage: ce_admin_fam_owner.py settle OP N', usage.stderr)
 
 
 if __name__ == '__main__':
