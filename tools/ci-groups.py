@@ -44,7 +44,8 @@ GROUPS = {
         test_afk test_agent test_agent_questions test_agents_survive_step2a_1325 test_analyst_plans
         test_analysts_return_1304 test_claude_link test_closed_tab_1370 test_codex_clipboard
         test_codex_gemini_analysts_1305 test_coordinator_launch test_coordinator_recovery_1166
-        test_coordinators_return_1304 test_fallback_drill test_gemini_return_1304 test_lead_tasks test_monitor
+        test_coordinators_return_1304 test_fallback_drill test_former_coordinator_mail_199
+        test_gemini_return_1304 test_lead_tasks test_monitor
         test_neighbour_restart test_one_coordinator_tab_1304 test_one_run_one_seat_1304 test_one_tap_1303
         test_one_way_back_1304
         test_orca test_orca_agents_survive_1325 test_orca_maintenance test_orca_names test_orca_projects

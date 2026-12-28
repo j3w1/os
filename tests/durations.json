@@ -104,6 +104,7 @@
  "test_doctor": 0.7,
  "test_evidence": 1.5,
  "test_fallback_drill": 0.2,
+ "test_former_coordinator_mail_199": 1.0,
  "test_gemini_return_1304": 0.9,
  "test_hermes": 11.1,
  "test_hermes_boundary": 0.2,
