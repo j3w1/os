@@ -12,6 +12,7 @@ only when MODULES equals the full set of tests/test_*.py modules.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pathlib
 import subprocess
@@ -287,9 +288,26 @@ def run_variant(variant: str, jobs: int, timings_out: str | None) -> int:
         env['OM_C1_SETTINGS_FILE'] = str(settings_file)
         env['OM_C1_REPO_ROOT'] = str(ROOT)
 
-        argv = ['--only', ','.join(MODULES), '--jobs', str(jobs)]
-        if timings_out:
-            argv += ['--timings-out', timings_out]
+        expected_gw = variant == 'with-gateway'
+        expected_edge = 'gate-1' if expected_gw else ''
+        prove = (
+            'import sys, om_core, om_settings\n'
+            'snap = om_settings.core_snapshot()\n'
+            f'assert om_core.OWNER == "alex", om_core.OWNER\n'
+            f'assert om_core.GITHUB_USER == "alex-dev", om_core.GITHUB_USER\n'
+            f'assert om_core.DEV_HOST == "anvil", om_core.DEV_HOST\n'
+            f'assert om_core.EDGE_HOST == {expected_edge!r}, om_core.EDGE_HOST\n'
+            'gw = snap["gateway"]["enabled"]\n'
+            f'assert gw is {expected_gw!r}, snap["gateway"]\n'
+            'print(f"PROVED c1 settings: owner={om_core.OWNER} github={om_core.GITHUB_USER} '
+            'machine={om_core.DEV_HOST} gateway={gw}")\n'
+        )
+        proof = subprocess.run([sys.executable, '-c', prove], cwd=ROOT, env=env)
+        if proof.returncode != 0:
+            return proof.returncode
+
+        report_path = pathlib.Path(timings_out) if timings_out else (tmp_path / f'c1-{variant}.json')
+        argv = ['--only', ','.join(MODULES), '--jobs', str(jobs), '--timings-out', str(report_path)]
 
         driver = (
             'import importlib, sys\n'
@@ -301,7 +319,37 @@ def run_variant(variant: str, jobs: int, timings_out: str | None) -> int:
             'sys.exit(runner.main(sys.argv[1:]))\n'
         )
         proc = subprocess.run([sys.executable, '-c', driver, *argv], cwd=ROOT, env=env)
-        return proc.returncode
+        if proc.returncode != 0:
+            return proc.returncode
+
+        data = json.loads(report_path.read_text(encoding='utf-8'))
+        ran_mods = {unit.split('[')[0] for unit in data.get('modules', {})}
+        expected_mods = set(MODULES)
+        missing_mods = sorted(expected_mods - ran_mods)
+        planned = len(data.get('planned_tests', []))
+        ran = int(data.get('ran', 0))
+        failed_tests = data.get('failed_tests', {})
+        failed_units = data.get('failed_units', [])
+        if (
+            not data.get('ok')
+            or missing_mods
+            or failed_tests
+            or failed_units
+            or planned < len(MODULES)
+            or ran != planned
+        ):
+            print(
+                f'FAIL c1 verification ({variant}): ok={data.get("ok")} ran={ran} planned={planned} '
+                f'missing_mods={missing_mods} failed_units={failed_units}',
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f'PASS c1 second-settings ({variant}): owner=alex github=alex-dev '
+            f'gateway={expected_gw} modules={len(ran_mods)} ran={ran}/{planned} '
+            f'skipped={len(data.get("skipped_tests", []))}'
+        )
+        return 0
 
 
 def main(argv: list[str] | None = None) -> int:
