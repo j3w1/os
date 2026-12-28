@@ -42,7 +42,7 @@ def render() -> str:
              'Edit the registry, not this block._', '']
     lines += ['### Owner SSH invocation', '',
               f'`sudo omctl {registry.FOR_REQUEST_USAGE} COMMAND [ARGS]`', '',
-              registry.FOR_REQUEST_HELP, '']
+              registry.render_help_text(registry.FOR_REQUEST_HELP, example_domain=domain, public_defaults=True), '']
     for role in registry.ROLES:
         lines += ['### ' + ('Development host' if role == 'dev' else 'Gateway') + ' commands', '']
         groups = registry.groups(role)
@@ -51,7 +51,7 @@ def render() -> str:
             lines += ['#### ' + group, '', '| Command | Purpose | Options | Runs as |', '|---|---|---|---|']
             for spec in specs:
                 options = ', '.join('`' + cell(o) + '`' for o in registry.HELP_OPTIONS[spec.path]) or '—'
-                who = 'sudo' if spec.root is True else 'j3w1' if spec.root is False else 'either'
+                who = 'sudo' if spec.root is True else 'owner' if spec.root is False else 'either'
                 marks = []
                 if spec.internal:
                     marks.append('internal')
@@ -125,12 +125,12 @@ def render() -> str:
         f'(default `{om_coordinator_launch.DESIGNER_PROFILE}`). Pod must resolve an allowed default Designer route '
         '(`codex/gpt-6.3-astra/high`, direct Claude, or `antigravity/claude-*`) '
         'unless the caller supplies `--route` with `--reason`. '
-        '| `' + cell(designer_usage) + '` | j3w1 |',
+        '| `' + cell(designer_usage) + '` | owner |',
         '| `om-coordinator-launch resume` | Resume an idle, restored, or refused coordinator on the same Pod '
         'objective and Run, or (for the verified live repository lead) switch an idle coordinator to a '
         'Pod-enabled `--route` with `--owner-card oq-...` or `--words` evidence for out-of-chain routes; '
         '`--whole-seat` moves a job-seat holder with every objective on its Run. '
-        '| `' + cell(resume_usage) + '` | j3w1 |',
+        '| `' + cell(resume_usage) + '` | owner |',
         '',
     ]
     lines += ['', END]
@@ -200,7 +200,9 @@ def render_tree() -> str:
     for group, specs in groups.items():
         noun = 'command' if len(specs) == 1 else 'commands'
         title = f'<b>omctl {group}</b> · {len(specs)} {noun}'
-        summary = cli._group_summary(group)
+        summary = registry.render_help_text(
+            cli._group_summary(group), example_domain=public_example_domain(), public_defaults=True
+        )
         if summary:
             title += ' · ' + escape(summary, quote=False)
         lines.extend(_command_fold(title, specs, registry.ROLES))
@@ -211,8 +213,9 @@ def render_tree() -> str:
 
 
 def render_svg() -> str:
-    from omctl import cli
+    from omctl import cli, registry
 
+    domain = public_example_domain()
     groups, _ = _command_groups()
     columns = 3
     rows = (len(groups) + columns - 1) // columns
@@ -232,7 +235,11 @@ def render_svg() -> str:
             f'<text x="{x + 392}" y="{y + 36}" fill="#f73f35" font-size="22" font-weight="700" '
             f'text-anchor="end">{len(specs)}</text>',
         ]
-        summary = (cli._group_summary(group) or specs[0].summary).rstrip('.')
+        group_summary = cli._group_summary(group)
+        summary = (
+            registry.render_help_text(group_summary, example_domain=domain, public_defaults=True)
+            if group_summary else specs[0].rendered('summary', example_domain=domain, public_defaults=True)
+        ).rstrip('.')
         wrapped = textwrap.wrap(summary, width=40)
         if len(wrapped) > 2:
             wrapped[1] += ' …'
@@ -310,4 +317,6 @@ def main():
 
 
 if __name__ == '__main__':
+    import om_settings
+    om_settings.pin_public_defaults()
     sys.exit(main())

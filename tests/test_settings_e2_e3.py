@@ -434,8 +434,7 @@ class FixedNameStaticCheckTests(unittest.TestCase):
             ('kit/templates/hermes-managed.yaml', 'j3w1', 1, 'Hermes skin name j3w1'),
             ('kit/templates/hermes-seed/skins/j3w1.yaml', 'j3w1', 2, 'Hermes skin file j3w1'),
             ('tools/gen-theme.py', 'j3w1', 8, 'upstream j3w1/theme generator'),
-            ('tools/render-command-reference.py', 'j3w1', 3, 'public COMMANDS.md generator'),
-            ('tools/render-model-strategy.py', 'j3w1', 3, 'public MODEL-STRATEGY.md generator'),
+            ('tools/render-model-strategy.py', 'j3w1', 2, 'upstream j3w1/pod#452 link and PROFILES.md template line rendered from settings at install (proven by test_settings_step2a.py:199-201)'),
             # Step-1 fallback defaults (removed in final Step-1 lift PR after live dev readback)
             ('kit/lib/om_settings.py', '/home/j3w1', 1, 'temporary Step-1 fallback default'),
             ('kit/lib/om_settings.py', 'ce-edge', 6, 'temporary Step-1 fallback default'),
