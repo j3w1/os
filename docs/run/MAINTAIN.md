@@ -1406,8 +1406,8 @@ Before selecting a commit, Cut writes a summary listing what merged since the la
   any published `0.6.N` release of that China day without an `Urgent:` header counts as the routine
   one, no matter which run, retry, or hand finished it (including late post-midnight releases), and
   an unreadable release list stops red. There is no daily limit on the server. A manual Cut requires
-  a public `urgent_reason` (single line, ≤200 characters, visible text with no control characters,
-  HTML comments, or unclosed Markdown) that is written as an `Urgent:` header on the release page
+  a public `urgent_reason` (one plain line, up to 200 characters of letters, digits, spaces, and
+  basic punctuation) that is written as a fixed `Urgent:` header line on the release page
   (no mark in `RELEASE.json`), stays across **Ship as Latest**, and does not use up the evening Cut.
   Dry runs remain free without a reason.
 

@@ -684,26 +684,24 @@ def _cut_run_url(repo: str, run_id: str) -> str:
     return f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
 
 
+def _append_cut_failure_summary(summary_path: str, heading: str, exc: ReleaseError, repo: str) -> None:
+    run_url = _cut_run_url(repo, os.environ.get('GITHUB_RUN_ID', ''))
+    tail = f'\n\nRun: {run_url}' if run_url else ''
+    _append_summary(summary_path, f'### {heading}\n\n{exc}{tail}')
+
+
 def _routine_release_today(
     *,
     existing_releases: list[dict],
     today_china: datetime.date,
 ) -> tuple[str, datetime.datetime] | None:
-    """Return (tag, published_china) if any published v0.6.N on today_china has no Urgent: mark."""
-    if not isinstance(existing_releases, list):
-        raise ReleaseError('Could not read GitHub release list; nothing published.')
+    """Return (tag, published_china) if any published v0.6.N on today_china has no fixed Urgent: header."""
+    validated = _validate_live_release_rows(existing_releases, context='release list')
     matched: list[tuple[int, str, datetime.datetime]] = []
-    for rel in existing_releases:
-        if not isinstance(rel, dict):
-            raise ReleaseError('GitHub returned an unreadable release entry; nothing published.')
-        draft = rel.get('draft')
-        if not isinstance(draft, bool):
-            raise ReleaseError('GitHub returned a release entry with an unreadable draft flag; nothing published.')
-        if draft:
+    for rel in validated:
+        if rel['draft']:
             continue
-        tag = rel.get('tag_name')
-        if not isinstance(tag, str) or not tag.strip():
-            raise ReleaseError('GitHub returned a published release with an unreadable tag_name; nothing published.')
+        tag = rel['tag_name']
         num = parse_tag_number(tag)
         if num is None:
             continue
@@ -713,7 +711,7 @@ def _routine_release_today(
         body = rel.get('body')
         if not isinstance(body, str) or not body.strip():
             raise ReleaseError(f'Release {tag} has an unreadable release page; nothing published.')
-        if extract_urgent_reason(body, strict=True):
+        if extract_urgent_reason(body, strict=False):
             continue
         matched.append((num, tag, published))
     if not matched:
@@ -2875,11 +2873,7 @@ def publish_prerelease(
     def _require_no_routine_today(stage_note: str) -> None:
         if not enforce_daily_limit:
             return
-        live_releases = (
-            list_releases()
-            if list_releases is not None
-            else _gh_paginated_list(f'repos/{repo}/releases?per_page=100', strict_items=True)
-        )
+        live_releases = list_releases() if list_releases is not None else _gh_paginated_releases_strict(repo)
         current_utc = now() if now is not None else datetime.datetime.now(datetime.timezone.utc)
         if current_utc.tzinfo is None or current_utc.utcoffset() is None:
             raise ReleaseError('Current clock time must be timezone-aware.')
@@ -3644,7 +3638,6 @@ def _read_existing_tags(git_dir: pathlib.Path) -> dict[str, str]:
 
 
 def _cmd_select_commit(args: argparse.Namespace) -> int:
-    current_run_id = os.environ.get('GITHUB_RUN_ID', '')
     try:
         if args.require_main_ref and os.environ.get('GITHUB_REF') != 'refs/heads/main':
             raise ReleaseError(
@@ -3802,9 +3795,7 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
             )
         return 0
     except ReleaseError as exc:
-        run_url = _cut_run_url(args.repo, current_run_id)
-        tail = f'\n\nRun: {run_url}' if run_url else ''
-        _append_summary(args.summary_out, f'### Cut stopped\n\n{exc}{tail}')
+        _append_cut_failure_summary(args.summary_out, 'Cut stopped', exc, args.repo)
         raise
 
 
@@ -3901,9 +3892,9 @@ def _cmd_check_publish_gate(args: argparse.Namespace) -> int:
         )
     except ReleaseError as exc:
         if args.resolve_result != 'failure':
-            run_url = _cut_run_url(os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_RUN_ID', ''))
-            tail = f'\n\nRun: {run_url}' if run_url else ''
-            _append_summary(os.environ.get('GITHUB_STEP_SUMMARY', ''), f'### Cut failed\n\n{exc}{tail}')
+            _append_cut_failure_summary(
+                os.environ.get('GITHUB_STEP_SUMMARY', ''), 'Cut failed', exc, os.environ.get('GITHUB_REPOSITORY', '')
+            )
         raise
     print(json.dumps(verdict, sort_keys=True))
     return 0
@@ -4034,9 +4025,7 @@ def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except ReleaseError as exc:
-        run_url = _cut_run_url(args.repo, os.environ.get('GITHUB_RUN_ID', ''))
-        tail = f'\n\nRun: {run_url}' if run_url else ''
-        _append_summary(os.environ.get('GITHUB_STEP_SUMMARY', ''), f'### Cut publish failed\n\n{exc}{tail}')
+        _append_cut_failure_summary(os.environ.get('GITHUB_STEP_SUMMARY', ''), 'Cut publish failed', exc, args.repo)
         raise
 
 
