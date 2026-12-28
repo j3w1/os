@@ -3526,7 +3526,7 @@ class _RoleLifecycleNative:
     def apply_sidebar_name(self, row, *, status='in-progress', comment=''):
         return []
 
-    def apply_lead_parent(self, row):
+    def apply_lead_parent(self, row, **_kw):
         return 'kept'
 
 

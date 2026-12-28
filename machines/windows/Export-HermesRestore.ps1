@@ -88,7 +88,7 @@ try {
     if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {throw "$Revision holds no manifest.json: not an OM Hermes preservation."}
     $ManifestBytes=[IO.File]::ReadAllBytes($ManifestPath)
     $Manifest=[Text.UTF8Encoding]::new($false,$true).GetString($ManifestBytes) | ConvertFrom-Json -AsHashtable
-    if ($Manifest['schema_version'] -notin @(1,2)) {throw "Unknown schema_version $($Manifest['schema_version']): update this script from the OS release."}
+    if ($Manifest['schema_version'] -notin @(1,2,3)) {throw "Unknown schema_version $($Manifest['schema_version']): update this script from the OS release."}
     $Sha=[Security.Cryptography.SHA256]::Create()
     $ManifestSha=([BitConverter]::ToString($Sha.ComputeHash($ManifestBytes)) -replace '-','').ToLowerInvariant()
     if ($CreatedOut) {New-Item -ItemType Directory -Path $OutFull | Out-Null}

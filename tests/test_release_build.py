@@ -1357,6 +1357,19 @@ class PublishAndPromoteTests(unittest.TestCase):
                             return 404, {'message': 'Not Found'}
                         return pre_latest_status, {'id': 100, 'tag_name': pre_latest_tag}
                     return 200, {'id': latest_id, 'tag_name': latest_tag}
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases?per_page=100&page=1'):
+                    rows = []
+                    if pre_latest_status != 404:
+                        rows.append({
+                            'id': 100, 'tag_name': pre_latest_tag, 'draft': False,
+                            'prerelease': False, 'assets': [],
+                        })
+                    rows.append({
+                        'id': 101, 'tag_name': 'v0.6.631', 'draft': False,
+                        'prerelease': not state['done'],
+                        'assets': [{'id': asset_id, 'name': 'os-0.6.631.tar.gz', 'digest': asset_digest}],
+                    })
+                    return 200, rows
                 if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/101'):
                     self.assertFalse(body['prerelease'])
                     self.assertEqual(body['make_latest'], 'true')
@@ -1459,6 +1472,226 @@ class PublishAndPromoteTests(unittest.TestCase):
                 asset_name='os-0.6.631.tar.gz', asset_sha256=digest, commit=SHA_B,
                 notes='notes', prev_tag='v0.6.630', api_request=api_lat,
             )
+
+    def test_promote_ship_release_rechecks_live_release_list_before_patch(self):
+        """#322: promote_ship_release re-reads the paginated live release list before the final ref check."""
+        digest = hashlib.sha256(b'payload-632').hexdigest()
+
+        def rel_row(rid, tag, *, prerelease=False, asset_id=None, asset_name=None, asset_digest=None):
+            assets = []
+            if asset_id is not None:
+                assets.append({'id': asset_id, 'name': asset_name, 'digest': asset_digest})
+            return {
+                'id': rid, 'tag_name': tag, 'draft': False,
+                'prerelease': prerelease, 'body': '', 'assets': assets,
+            }
+
+        def make_api(*, pages, pre_latest_status=200, pre_latest_tag='v0.6.630',
+                     fail_first_ref=False, list_status_by_page=None):
+            state = {'done': False, 'patch_called': False, 'calls': [], 'ref_attempts': 0}
+            status_map = dict(list_status_by_page or {})
+
+            def fake_api(endpoint, *, method='GET', body=None, **kwargs):
+                state['calls'].append((method, endpoint))
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/102'):
+                    return 200, rel_row(
+                        102, 'v0.6.632', prerelease=not state['done'],
+                        asset_id=202, asset_name='os-0.6.632.tar.gz',
+                        asset_digest=f'sha256:{digest}',
+                    )
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/latest'):
+                    if not state['done']:
+                        if pre_latest_status == 404:
+                            return 404, {'message': 'Not Found'}
+                        return pre_latest_status, {'id': 100, 'tag_name': pre_latest_tag}
+                    return 200, {'id': 102, 'tag_name': 'v0.6.632'}
+                if method == 'GET' and endpoint.startswith('repos/j3w1/os/releases?per_page=100&page='):
+                    page_num = int(endpoint.rsplit('page=', 1)[1])
+                    if page_num in status_map:
+                        return status_map[page_num]
+                    if 1 <= page_num <= len(pages):
+                        return 200, pages[page_num - 1]
+                    return 200, []
+                if (method, endpoint) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.632'):
+                    state['ref_attempts'] += 1
+                    if fail_first_ref and state['ref_attempts'] == 1:
+                        return 500, {'message': 'transient error'}
+                    return 200, {'object': {'type': 'commit', 'sha': SHA_B}}
+                if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/102'):
+                    state['patch_called'] = True
+                    state['done'] = True
+                    return 200, {'id': 102}
+                raise AssertionError(f'Unexpected API call: {method} {endpoint}')
+
+            return fake_api, state
+
+        rel_630 = rel_row(100, 'v0.6.630', prerelease=False)
+        rel_632_pre = rel_row(
+            102, 'v0.6.632', prerelease=True,
+            asset_id=202, asset_name='os-0.6.632.tar.gz', asset_digest=f'sha256:{digest}',
+        )
+
+        # 1. Normal Ship: v0.6.632 prepared over v0.6.630 succeeds and checks release list before tag ref & PATCH.
+        api_ok, st_ok = make_api(pages=[[rel_630, rel_632_pre]])
+        res = build_release.promote_ship_release(
+            repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+            asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+            notes='notes', prev_tag='v0.6.630', api_request=api_ok,
+        )
+        self.assertTrue(res['latest_confirmed'])
+        self.assertTrue(st_ok['patch_called'])
+        list_idx = st_ok['calls'].index(('GET', 'repos/j3w1/os/releases?per_page=100&page=1'))
+        ref_idx = st_ok['calls'].index(('GET', 'repos/j3w1/os/git/ref/tags/v0.6.632'))
+        patch_idx = st_ok['calls'].index(('PATCH', 'repos/j3w1/os/releases/102'))
+        self.assertLess(list_idx, ref_idx)
+        self.assertLess(ref_idx, patch_idx)
+
+        # 2. Honest repetition: first attempt fails before PATCH, nothing shipped in between, retry succeeds.
+        api_retry, st_retry = make_api(pages=[[rel_630, rel_632_pre]], fail_first_ref=True)
+        with self.assertRaisesRegex(build_release.ReleaseError, 'Could not read tag ref'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_retry,
+            )
+        self.assertFalse(st_retry['patch_called'])
+        res_retry = build_release.promote_ship_release(
+            repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+            asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+            notes='notes', prev_tag='v0.6.630', api_request=api_retry,
+        )
+        self.assertTrue(res_retry['latest_confirmed'])
+        self.assertTrue(st_retry['patch_called'])
+
+        # 3. 632 prepared over 630, then 631 shipped while Latest still says 630 -> refuse before PATCH.
+        rel_631 = rel_row(101, 'v0.6.631', prerelease=False)
+        api_631, st_631 = make_api(pages=[[rel_630, rel_631, rel_632_pre]])
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.631.*prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_631,
+            )
+        self.assertFalse(st_631['patch_called'])
+
+        # 4. 632 prepared over 630, then 633 shipped while Latest still says 630 -> refuse downgrade before PATCH.
+        rel_633 = rel_row(103, 'v0.6.633', prerelease=False)
+        api_633, st_633 = make_api(pages=[[rel_630, rel_633, rel_632_pre]])
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.633.*prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_633,
+            )
+        self.assertFalse(st_633['patch_called'])
+
+        # 5. Paginated list: intervening shipped release on page 2 still stops promotion before PATCH.
+        filler = [rel_row(1000 + i, f'v0.6.{i}', prerelease=False) for i in range(1, 99)]
+        page1 = [rel_630, rel_632_pre, *filler]
+        self.assertEqual(len(page1), 100)
+        api_paged, st_paged = make_api(pages=[page1, [rel_633]])
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.633.*prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_paged,
+            )
+        self.assertFalse(st_paged['patch_called'])
+        self.assertIn(('GET', 'repos/j3w1/os/releases?per_page=100&page=2'), st_paged['calls'])
+
+        # 6. First release (prev_tag='') prepared, then 631 shipped while Latest still 404 -> refuse before PATCH.
+        api_first_race, st_first_race = make_api(pages=[[rel_631, rel_632_pre]], pre_latest_status=404)
+        with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.631.*prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='', api_request=api_first_race,
+            )
+        self.assertFalse(st_first_race['patch_called'])
+
+        # 7. Release list API failure (page 1 or page 2) fails closed before PATCH with recovery guidance.
+        for case_name, pages_in, err_map in (
+            ('page 1', [], {1: (500, {'message': 'boom'})}),
+            ('page 2', [page1], {2: (500, {'message': 'boom'})}),
+        ):
+            with self.subTest(case_name):
+                api_err, st_err = make_api(pages=pages_in, list_status_by_page=err_map)
+                with self.assertRaisesRegex(build_release.ReleaseError, 'HTTP 500.*prepare again'):
+                    build_release.promote_ship_release(
+                        repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                        asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                        notes='notes', prev_tag='v0.6.630', api_request=api_err,
+                    )
+                self.assertFalse(st_err['patch_called'])
+
+        # 8. Release identity drift in live list refuses before PATCH.
+        rel_632_swapped = rel_row(
+            999, 'v0.6.632', prerelease=True,
+            asset_id=202, asset_name='os-0.6.632.tar.gz', asset_digest=f'sha256:{digest}',
+        )
+        api_swap, st_swap = make_api(pages=[[rel_630, rel_632_swapped]])
+        with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+            build_release.promote_ship_release(
+                repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                notes='notes', prev_tag='v0.6.630', api_request=api_swap,
+            )
+        self.assertFalse(st_swap['patch_called'])
+
+        # 9. Malformed release rows alongside valid 630/632 rows must stop before PATCH with prepare-again guidance.
+        for case_name, bad_row in (
+            ('missing tag_name', {'id': 103, 'draft': False, 'prerelease': False, 'assets': []}),
+            ('blank tag_name', {'id': 103, 'tag_name': '   ', 'draft': False, 'prerelease': False, 'assets': []}),
+            ('string prerelease', {'id': 103, 'tag_name': 'v0.6.633', 'draft': False, 'prerelease': 'false', 'assets': []}),
+            ('string draft', {'id': 103, 'tag_name': 'v0.6.633', 'draft': 'false', 'prerelease': False, 'assets': []}),
+            ('non-dict entry', 'not-a-dict'),
+        ):
+            with self.subTest(f'malformed:{case_name}'):
+                api_bad, st_bad = make_api(pages=[[rel_630, rel_632_pre, bad_row]])
+                with self.assertRaisesRegex(build_release.ReleaseError, 'prepare again'):
+                    build_release.promote_ship_release(
+                        repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                        asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                        notes='notes', prev_tag='v0.6.630', api_request=api_bad,
+                    )
+                self.assertFalse(st_bad['patch_called'])
+
+        # 10. Exhausting the page cap fails closed before PATCH with prepare-again guidance.
+        page2_full = [rel_row(2000 + i, f'v0.6.{100 + i}', prerelease=False) for i in range(100)]
+        self.assertEqual(len(page2_full), 100)
+        api_cap, st_cap = make_api(pages=[page1, page2_full])
+        with patch.object(build_release, 'SHIP_RELEASE_LIST_MAX_PAGES', 2):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'exceeded 2 pages.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630', api_request=api_cap,
+                )
+        self.assertFalse(st_cap['patch_called'])
+
+        # 11. Live default path uses gh api --paginate --slurp (Link headers), handling short multi-page lists and errors.
+        api_live, st_live = make_api(pages=[])
+        with patch.object(build_release, '_gh_api_request', side_effect=api_live), \
+             patch.object(build_release, '_gh_api_json', return_value=[[rel_630, rel_632_pre], [rel_633]]) as mock_json:
+            with self.assertRaisesRegex(build_release.ReleaseError, 'v0.6.633.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630',
+                )
+        self.assertFalse(st_live['patch_called'])
+        mock_json.assert_called_once_with('repos/j3w1/os/releases?per_page=100', paginate=True)
+
+        api_live_err, st_live_err = make_api(pages=[])
+        with patch.object(build_release, '_gh_api_request', side_effect=api_live_err), \
+             patch.object(build_release, '_gh_api_json', side_effect=build_release.ReleaseError('api boom')):
+            with self.assertRaisesRegex(build_release.ReleaseError, 'api boom.*prepare again'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=102, asset_id=202, tag='v0.6.632',
+                    asset_name='os-0.6.632.tar.gz', asset_sha256=digest, commit=SHA_B,
+                    notes='notes', prev_tag='v0.6.630',
+                )
+        self.assertFalse(st_live_err['patch_called'])
 
 
 class InstallerFilesAndPublishGateTests(unittest.TestCase):
@@ -3597,6 +3830,13 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             ('Fix & run', None),
             ('Fix\\lock', None),
             ('~tilde~', None),
+            ('\u3164', None),
+            ('\u115f', None),
+            ('\u1160', None),
+            ('\uffa0', None),
+            ('\U00013441', None),
+            ('\U00013442', None),
+            ('Fix \u3164 lock', None),
         )
         for raw, expected in reason_table:
             with self.subTest(reason=raw):
@@ -3612,57 +3852,92 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[], urgent_reason='Other fix')
         routine_notes = build_release.render_notes(
             repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[])
+        first_urgent = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.630', prev_tag='', commit=SHA_B, prs=[], urgent_reason='First urgent fix')
+        first_routine = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.630', prev_tag='', commit=SHA_B, prs=[])
+        transition_urgent = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[],
+            layout_transition=True, urgent_reason='Fix transition')
+        transition_routine = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[], layout_transition=True)
+        prev0 = f'Previous release: [v0.6.630](https://github.com/j3w1/os/releases/tag/v0.6.630) · Commit `{SHA_B}`'
+        first0 = f'First public release of OS · Commit `{SHA_B}`'
 
-        fenced_smuggle = '```md\n## Heading inside fence\n```\n\nUrgent: fake'
-        # Table of (body, expected_or_None_for_error) for strict Urgent: extraction.
+        # Roundtrip render_notes -> extract_urgent_reason (with/without reason, first release, layout_transition, CRLF)
+        # plus every a1-a3 example: always '' or strict refusal, never a wrong reason.
         extract_table = (
-            (urgent_notes, 'Fix lock'),
-            (routine_notes, ''),
-            ('', ''),
-            ('Previous\n\n```md\nUrgent: example\n```\n\n## Pull requests', ''),
-            (f'Previous\n\n{fenced_smuggle}\n\n## Pull requests', 'fake'),
-            (None, None),
-            (123, None),
-            ('Previous\n\n Urgent: fake\n\n## Pull requests', None),
-            ('Previous\n\n Urgent:\tfake\n\n## Pull requests', None),
-            ('Previous\n\nUrgent:Fix lock\n\n## Pull requests', None),
-            ('Previous\n\nUrgent:\u200b fix\n\n## Pull requests', None),
-            ('Previous\n\nUrgent&#58; Repair\n\n## Pull requests', None),
-            ('Previous\n\nUrgent&#x3a; Repair\n\n## Pull requests', None),
-            ('Previous\n\n\u200bUrgent: Repair\n\n## Pull requests', None),
-            ('Previous\n\nUrgent\u200b: Repair\n\n## Pull requests', None),
-            ('Previous\n\nUrgent\ufe0f: Repair\n\n## Pull requests', None),
-            ('Previous\n\nUrgent: **&nbsp;**\n\n## Pull requests', None),
-            ('Previous\n\nUrgent: one\n Urgent:\ttwo\n\n## Pull requests', None),
-            ('Previous\n\nUrgent: one\nUrgent: two\n\n## Pull requests', None),
+            (urgent_notes, 'Fix lock', 'Fix lock'),
+            (urgent_notes.replace('\n', '\r\n'), 'Fix lock', 'Fix lock'),
+            (routine_notes, '', ''),
+            (routine_notes.replace('\n', '\r\n'), '', ''),
+            (first_urgent, 'First urgent fix', 'First urgent fix'),
+            (first_urgent.replace('\n', '\r\n'), 'First urgent fix', 'First urgent fix'),
+            (first_routine, '', ''),
+            (transition_urgent, 'Fix transition', 'Fix transition'),
+            (transition_routine, '', ''),
+            ('', '', ''),
+            # Not in fixed slot (wrong line 0, comment in line 0, non-empty line 1, or Urgent: later in body) -> ''.
+            (f'Custom intro\n\nUrgent: fake\n\n## Pull requests', '', ''),
+            (f'{prev0} <!-- note -->\n\nUrgent: fake\n\n## Pull requests', '', ''),
+            (f'{first0} <!-- note -->\n\nUrgent: fake\n\n## Pull requests', '', ''),
+            (f'{prev0}\nUrgent: fake\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\nNormal headline\n\nUrgent: fake in body\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\n```md\n## Heading\n```\n\nUrgent: fake\n\n## Pull requests', '', ''),
+            # a1.1, a2.1, a3.1 rendered/hidden forms on line 2 -> just text, never urgent ('' in both modes).
+            (f'{prev0}\n\nUrgent&#58; Repair\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\nUrgent&#x3a; Repair\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\nUrgent\\: Repair\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\nUr<!--x-->gent: Repair\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\nUr<!--\nUrgent: Old\n-->gent: New\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\nUr<!--\nUrgent: Same\n-->gent: Same\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\n**Urgent:** Repair\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\n[Urgent](https://example.com): Repair\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\n\u200bUrgent: Repair\n\n## Pull requests', '', ''),
+            (f'{prev0}\n\n Urgent: fake\n\n## Pull requests', '', ''),
+            # Missing/non-string body (a1.3) -> strict refuses, non-strict ''.
+            (None, None, ''),
+            (123, None, ''),
+            # Line 2 starts with Urgent: (any case) but fails fixed format or clean_urgent_reason (a1.2, a2.2) ->
+            # strict refuses, non-strict ''.
+            (f'{prev0}\n\nUrgent: Fix lock', None, ''),
+            (f'{prev0}\n\nUrgent: Fix lock\nNot empty line 3\n', None, ''),
+            (f'{prev0}\n\nurgent: Fix lock\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent:Fix lock\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent:\tFix lock\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent:  Fix lock\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent: **&nbsp;**\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent: \u3164\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent: \u115f\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent: \u1160\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent: \uffa0\n\n## Pull requests', None, ''),
+            (f'{prev0}\n\nUrgent: \U00013441\n\n## Pull requests', None, ''),
         )
-        for body_in, expected in extract_table:
+        for body_in, strict_expected, loose_expected in extract_table:
             with self.subTest(extract_body=body_in):
-                if expected is None:
+                if strict_expected is None:
                     with self.assertRaises(build_release.ReleaseError):
                         build_release.extract_urgent_reason(body_in, strict=True)
                 else:
-                    self.assertEqual(build_release.extract_urgent_reason(body_in, strict=True), expected)
+                    self.assertEqual(build_release.extract_urgent_reason(body_in, strict=True), strict_expected)
+                self.assertEqual(build_release.extract_urgent_reason(body_in, strict=False), loose_expected)
 
-        forged_lines = (
-            'Urgent: fake',
-            'Urgent:\tfake',
-            'Urgent:Fix lock',
-            'Urgent:\u200b fix',
-            'Urgent&#58; Repair',
-            'Urgent&#x3a; Repair',
-            '\u200bUrgent: Repair',
-            'Urgent\u200b: Repair',
-            'Urgent\ufe0f: Repair',
-        )
-        for forged in forged_lines:
-            with self.subTest(forged_headline=forged), self.assertRaises(build_release.ReleaseError):
-                build_release.render_notes(repo='j3w1/os', tag='v0.6.631', commit=SHA_B, prs=[], headline=forged)
-            with self.subTest(forged_text=forged), self.assertRaises(build_release.ReleaseError):
-                build_release.render_notes(repo='j3w1/os', tag='v0.6.631', commit=SHA_B, prs=[], release_text=f'Summary\n\n{forged}')
-        for smuggle in (fenced_smuggle, '## Section\n\nUrgent: fake', '## Section\n\nUrgent&#58; Repair'):
-            with self.subTest(smuggle=smuggle), self.assertRaises(build_release.ReleaseError):
-                build_release.render_notes(repo='j3w1/os', tag='v0.6.631', commit=SHA_B, prs=[], release_text=smuggle)
+        for bad_headline in ('Urgent: fake', 'urgent: fake', 'URGENT:Fix lock', '  Urgent: fake'):
+            with self.subTest(bad_headline=bad_headline), self.assertRaises(build_release.ReleaseError):
+                build_release.render_notes(repo='j3w1/os', tag='v0.6.631', commit=SHA_B, prs=[], headline=bad_headline)
+
+        # Free release_text cannot reach line 2, so an Urgent: line in release_text stays routine text.
+        body_with_urgent_text = build_release.render_notes(
+            repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[],
+            headline='Normal headline', release_text='Urgent: note in body')
+        self.assertEqual(build_release.extract_urgent_reason(body_with_urgent_text, strict=True), '')
+
+        for harmless in ('Urgently needed fix', 'Urgent repairs in installer', 'Not urgent: minor cleanup'):
+            with self.subTest(harmless=harmless):
+                rendered = build_release.render_notes(
+                    repo='j3w1/os', tag='v0.6.631', prev_tag='v0.6.630', commit=SHA_B, prs=[],
+                    headline=harmless, release_text=harmless)
+                self.assertEqual(build_release.extract_urgent_reason(rendered, strict=True), '')
 
         digest = 'a' * 64
         with tempfile.TemporaryDirectory() as tmp:
@@ -3716,13 +3991,10 @@ class ShipUrgentPreservationTests(unittest.TestCase):
 
             for cli_env, cli_extra in (
                 ({}, ['--headline', 'Urgent: forged']),
+                ({}, ['--headline', 'urgent: forged']),
                 ({}, ['--headline', 'Urgent:Fix lock']),
-                ({}, ['--headline', 'Urgent&#58; Repair']),
-                ({}, ['--headline', '\u200bUrgent: Repair']),
-                ({'OS_RELEASE_TEXT': 'Summary\n\n Urgent: forged'}, ['--headline', 'Normal']),
-                ({'OS_RELEASE_TEXT': fenced_smuggle}, ['--headline', 'Normal']),
-                ({'OS_RELEASE_TEXT': 'Summary\n\nUrgent&#58; Repair'}, ['--headline', 'Normal']),
-                ({'OS_RELEASE_TEXT': 'Summary\n\n\u200bUrgent: Repair'}, ['--headline', 'Normal']),
+                ({'OS_URGENT_REASON': '\u3164'}, ['--headline', 'Normal']),
+                ({'OS_URGENT_REASON': '\u115f'}, ['--headline', 'Normal']),
             ):
                 with self.subTest(cli_forged=(cli_env, cli_extra)), \
                      patch.dict(os.environ, cli_env, clear=False), \
@@ -3733,6 +4005,16 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                         '--prs-json', str(prs_file), *cli_extra,
                     ]), 1)
 
+            harmless_out = root / 'harmless-notes.md'
+            with patch.dict(os.environ, {'OS_RELEASE_TEXT': 'Urgent: note in body\n\nUrgent repairs in installer'}, clear=False), \
+                 patch.object(build_release, 'site_pages_reminder', return_value='ok'), \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(build_release.main([
+                    'render-notes', '--tag', 'v0.6.631', '--prev-tag', 'v0.6.630', '--commit', tag_sha,
+                    '--prs-json', str(prs_file), '--headline', 'Not urgent: minor cleanup', '--out', str(harmless_out),
+                ]), 0)
+            self.assertEqual(build_release.extract_urgent_reason(harmless_out.read_text(encoding='utf-8'), strict=True), '')
+
             patch_body = {}
             def ok_ship_api(ep, *, method='GET', body=None, **kw):
                 if (method, ep) == ('GET', 'repos/j3w1/os/releases/101'):
@@ -3741,6 +4023,13 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                                  'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{digest}'}]}
                 if (method, ep) == ('GET', 'repos/j3w1/os/releases/latest'):
                     return (200, {'id': 101, 'tag_name': 'v0.6.631'}) if patch_body else (200, {'id': 100, 'tag_name': 'v0.6.630'})
+                if (method, ep) == ('GET', 'repos/j3w1/os/releases?per_page=100&page=1'):
+                    return 200, [
+                        {'id': 101, 'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True, 'body': urgent_notes,
+                         'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{digest}'}]},
+                        {'id': 100, 'tag_name': 'v0.6.630', 'draft': False, 'prerelease': False, 'body': routine_notes,
+                         'assets': [{'id': 200, 'name': 'os-0.6.630.tar.gz', 'digest': f'sha256:{"b" * 64}'}]},
+                    ]
                 if (method, ep) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.631'):
                     return 200, {'object': {'type': 'commit', 'sha': tag_sha}}
                 if (method, ep) == ('PATCH', 'repos/j3w1/os/releases/101'):
@@ -3753,16 +4042,12 @@ class ShipUrgentPreservationTests(unittest.TestCase):
             self.assertTrue(res['latest_confirmed'])
             self.assertEqual(build_release.extract_urgent_reason(patch_body['body'], strict=True), 'Fix lock')
 
-            tab_forged = routine_notes.replace('\nOS 0.6.631', '\n Urgent:\tfake\n\nOS 0.6.631')
             for live_body, new_notes, err_re in (
                 (urgent_notes, routine_notes, 'urgent header.*prepare again'),
                 (routine_notes, urgent_notes, 'urgent header.*prepare again'),
                 (urgent_notes, other_urgent, 'urgent header.*prepare again'),
-                (routine_notes, tab_forged, 'malformed "Urgent:"'),
-                (urgent_notes, urgent_notes.replace('\nOS 0.6.631', '\n Urgent:\ttwo\n\nOS 0.6.631'), 'multiple "Urgent: "'),
                 (routine_notes.replace('\nOS 0.6.631', '\nUrgent:Fix lock\n\nOS 0.6.631'), routine_notes, 'malformed "Urgent:"'),
-                (routine_notes.replace('\nOS 0.6.631', '\nUrgent&#58; Repair\n\nOS 0.6.631'), routine_notes, 'malformed "Urgent:"'),
-                (routine_notes, routine_notes.replace('\nOS 0.6.631', f'\n{fenced_smuggle}\n\nOS 0.6.631'), 'urgent header.*prepare again'),
+                (routine_notes.replace('\nOS 0.6.631', '\nUrgent: \u3164\n\nOS 0.6.631'), routine_notes, 'Urgent reason must be one plain line'),
                 (None, routine_notes, 'missing or unreadable'),
                 (123, routine_notes, 'missing or unreadable'),
             ):
@@ -3781,7 +4066,42 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                         asset_sha256=digest, commit=SHA_B, notes=new_notes, prev_tag='v0.6.630', api_request=bad_ship_api)
                 self.assertEqual(patched, [])
 
-            for post_body, err_re in ((other_urgent, 'Post-ship release 101 urgent header'), (None, 'missing or unreadable')):
+            # a3.2: if the selected row in the later live release list carries a conflicting/null body, refuse before PATCH.
+            for list_body, err_re in (
+                (other_urgent, 'urgent header.*prepare again'),
+                (routine_notes, 'urgent header.*prepare again'),
+                (None, 'missing or unreadable'),
+            ):
+                patched = []
+                def list_drift_api(ep, *, method='GET', body=None, **kw):
+                    if (method, ep) == ('GET', 'repos/j3w1/os/releases/101'):
+                        return 200, {'id': 101, 'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True,
+                                     'body': urgent_notes,
+                                     'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{digest}'}]}
+                    if (method, ep) == ('GET', 'repos/j3w1/os/releases/latest'):
+                        return 200, {'id': 100, 'tag_name': 'v0.6.630'}
+                    if (method, ep) == ('GET', 'repos/j3w1/os/releases?per_page=100&page=1'):
+                        return 200, [
+                            {'id': 101, 'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True, 'body': list_body,
+                             'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{digest}'}]},
+                            {'id': 100, 'tag_name': 'v0.6.630', 'draft': False, 'prerelease': False, 'body': routine_notes,
+                             'assets': [{'id': 200, 'name': 'os-0.6.630.tar.gz', 'digest': f'sha256:{"b" * 64}'}]},
+                        ]
+                    if method == 'PATCH':
+                        patched.append(ep)
+                    raise AssertionError(f'Unexpected call: {method} {ep}')
+                with self.subTest(list_body=list_body), self.assertRaisesRegex(build_release.ReleaseError, err_re):
+                    build_release.promote_ship_release(
+                        repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631', asset_name='os-0.6.631.tar.gz',
+                        asset_sha256=digest, commit=tag_sha, notes=ship_notes, prev_tag='v0.6.630',
+                        api_request=list_drift_api)
+                self.assertEqual(patched, [])
+
+            for post_body, err_re in (
+                (other_urgent, 'Post-ship release 101 urgent header'),
+                (routine_notes.replace('\nOS 0.6.631', '\nUrgent:Fix lock\n\nOS 0.6.631'), 'malformed "Urgent:"'),
+                (None, 'missing or unreadable'),
+            ):
                 mutated_post = {'done': False}
                 def post_mismatch_api(ep, *, method='GET', body=None, **kw):
                     if (method, ep) == ('GET', 'repos/j3w1/os/releases/101'):
@@ -3791,6 +4111,13 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                                      'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{digest}'}]}
                     if (method, ep) == ('GET', 'repos/j3w1/os/releases/latest'):
                         return 200, {'id': 100, 'tag_name': 'v0.6.630'}
+                    if (method, ep) == ('GET', 'repos/j3w1/os/releases?per_page=100&page=1'):
+                        return 200, [
+                            {'id': 101, 'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True, 'body': urgent_notes,
+                             'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{digest}'}]},
+                            {'id': 100, 'tag_name': 'v0.6.630', 'draft': False, 'prerelease': False, 'body': routine_notes,
+                             'assets': [{'id': 200, 'name': 'os-0.6.630.tar.gz', 'digest': f'sha256:{"b" * 64}'}]},
+                        ]
                     if (method, ep) == ('GET', 'repos/j3w1/os/git/ref/tags/v0.6.631'):
                         return 200, {'object': {'type': 'commit', 'sha': tag_sha}}
                     if (method, ep) == ('PATCH', 'repos/j3w1/os/releases/101'):

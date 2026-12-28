@@ -423,6 +423,7 @@ def sidebar_placement(trees, repos, *, home=None, worker_parents=None, worker_co
     from om_admin_fam_pod import clean
     from om_coordinator_launch import ANALYSTS_ROOT_REL
     from om_orca_names import lead_label
+    from om_roles_thin import resolve_lead_parent
 
     home = pathlib.Path(home) if home is not None else c.HOME
     root = home / 'worktrees'
@@ -446,6 +447,7 @@ def sidebar_placement(trees, repos, *, home=None, worker_parents=None, worker_co
         if isinstance(rid, str) and rid:
             by_id[rid] = row
 
+    reported_director_problems = set()
     for row in local:
         if row.get('isMainWorktree') is not False or not isinstance(row.get('path'), str):
             continue
@@ -457,12 +459,29 @@ def sidebar_placement(trees, repos, *, home=None, worker_parents=None, worker_co
         parent_path = worker_parents.get(wid)
         ordinary_task = False
         if lead:
-            expected, label = director, '★ Director'
+            info = resolve_lead_parent(repo, home=home, trees=local, repos=repos)
+            if info['problem']:
+                if repo not in reported_director_problems:
+                    reported_director_problems.add(repo)
+                    display = ' '.join(clean(row.get('displayName'), 160).split()) or clean(path.name, 160)
+                    yield finding('sidebar', WARN, f"{display}: {info['problem']} Lead was not moved.", str(path))
+                continue
+            expected = pathlib.Path(info['path'])
+            label = '★ Director' if info['scope'] == 'global' else f'{repo} Director'
         elif parent_path and path != pathlib.Path(parent_path):
             expected, label = pathlib.Path(parent_path), 'its Pod coordinator'
         elif path == director:
             if parent:
                 yield finding('sidebar', WARN, '★ Director has an Orca parent; expected a top-level row.', str(path))
+            continue
+        elif path.parent.parent == root and repo in repos and path.name == 'director':
+            info = resolve_lead_parent(repo, home=home, trees=local, repos=repos)
+            if info['problem']:
+                if repo not in reported_director_problems:
+                    reported_director_problems.add(repo)
+                    yield finding('sidebar', WARN, f"{info['problem']} Lead was not moved.", str(path))
+            elif parent:
+                yield finding('sidebar', WARN, f'{repo} Director has an Orca parent; expected a top-level row.', str(path))
             continue
         elif lab == path or lab in path.parents:
             expected, label = lab, 'Lab'

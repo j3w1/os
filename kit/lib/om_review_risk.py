@@ -1,4 +1,9 @@
-"""Check a committed candidate against the installed review-cap risk paths."""
+"""Check a committed candidate against the installed review-cap risk paths.
+
+With --pod it is the project's review_risk command: it answers which review Pod's gate demands. Pod runs the copy
+of the target base, which holds the rule itself, so a change never judges itself:
+    python3 -I -c "$(git --no-replace-objects cat-file blob "$POD_BASE^{commit}:kit/lib/om_review_risk.py")" --pod
+"""
 
 import argparse
 from fnmatch import fnmatchcase
@@ -10,9 +15,28 @@ import subprocess
 import sys
 
 
-POLICY = Path(__file__).resolve().parents[1] / 'docs/agents/ROLES.md'
 FAST_CHECK_PYTHON = '/usr/bin/python3'
 FAST_CHECKER = '/usr/local/lib/om/lib/om_review_risk.py'
+# Read from Git and run with -c, this program has no file of its own.
+POLICY = Path(globals().get('__file__', FAST_CHECKER)).resolve().parents[1] / 'docs/agents/ROLES.md'
+# Every change needs the deep review, except one that touches only these texts, tests and pictures (#169). No program
+# is named here, and a new folder is deep until it is named. A * also matches across folders. A picture or page that
+# can hold script (svg, html, js) is program, and so is a guide that agents follow (all other folders of docs).
+LIGHT = ('README.md', 'SHA256SUMS', 'docs/build/*.md', 'docs/reference/*.md', 'docs/images/*.png',
+         'kit/browser/ui/static/*.css', 'kit/browser/ui/static/*.woff2', 'site/*.css', 'site/*.woff2',
+         'tests/test_*.py', 'tests/ui/*.mjs')
+# Tests that decide something: those that check a release, an install or a review or that decide what the others
+# report, and every test file such a test takes helpers from.
+NEVER_LIGHT = (
+    'tests/test_ci_*', 'tests/test_deep_review_*', 'tests/test_docs.py', 'tests/test_inventory.py', 'tests/test_tools.py',
+    'tests/test_release_*', 'tests/test_*install*', 'tests/test_*update.py', 'tests/test_protected_*',
+    'tests/test_*guard.py', 'tests/test_ver*', 'tests/test_browser_engine_suite.py', 'tests/test_claude_link.py',
+    'tests/test_confirm_cards.py', 'tests/test_coordinator_launch.py', 'tests/test_orca_maintenance.py',
+    'tests/test_retention.py', 'tests/test_admin.py', 'tests/test_admin_callers.py', 'tests/test_admin_edge.py',
+    'tests/test_roles_thin.py', 'tests/test_seat_report.py',
+    'tests/ui/harness.mjs', 'tests/ui/board-fixture.mjs', 'tests/ui/*check*', 'tests/ui/compact-layout.mjs',
+    'tests/ui/live-alignment.mjs')
+COMMIT = re.compile(r'[0-9a-f]{40}')
 
 
 def risk_paths(policy):
@@ -74,7 +98,30 @@ def first_review_profile(base, candidate, *, issue_tier=None):
     return 'review-deep' if len(paths) >= 10 or matching_paths(paths, patterns) else 'review-fast'
 
 
+def is_light(path):
+    return bool(matching_paths([path], LIGHT)) and not matching_paths([path], NEVER_LIGHT)
+
+
+def pod_answer(base, candidate):
+    """review-fast only for fewer than ten plain files, all light, each new or changed in place."""
+    try:
+        if not COMMIT.fullmatch(base) or not COMMIT.fullmatch(candidate):
+            raise ValueError('Pod names both commits in full')
+        git('merge-base', '--is-ancestor', base, candidate)
+        # --raw also shows the kind of file. Without rename detection a rename is a deletion and a new file.
+        parts = os.fsdecode(git('diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--no-relative',
+                                '--ignore-submodules=none', base, candidate, '--')).split('\0')[:-1]
+        light = [new == '100644' and old in (':000000', ':100644') and is_light(path)
+                 for (old, new, *_), path in zip(map(str.split, parts[::2]), parts[1::2], strict=True)]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 'review-deep'
+    return 'review-fast' if 0 < len(light) < 10 and all(light) else 'review-deep'
+
+
 def main():
+    if sys.argv[1:] == ['--pod']:
+        print(pod_answer(os.environ.get('POD_BASE', ''), os.environ.get('POD_COMMIT', '')))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', help='target base commit')
     parser.add_argument('candidate', help='candidate commit')

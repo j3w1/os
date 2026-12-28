@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
+import urllib.request
 from zoneinfo import ZoneInfo
 
 TREE = Path(__file__).resolve().parents[1]
@@ -60,6 +62,12 @@ ROLES = Path('/var/lib/ce-dev/admin/roles')
 PROC = Path('/proc')
 SWEEPS = ('ce-monitor.service', 'ce-om-projection.service', 'ce-om-projection-inputs.service')
 OM_SWEEPS = ('om-monitor.service', 'om-projection.service', 'om-projection-inputs.service')
+HERMES_BUILD_HOSTS = (
+    'github.com', 'objects.githubusercontent.com', 'pypi.org',
+    'files.pythonhosted.org', 'registry.npmjs.org',
+)
+BACKUP_RESTART_WAIT = 20.0
+MOVE_STOP_WAIT = 60.0
 WRITABLE_MAP = {
     '.local/state/ce-dev/reports': '.local/state/om/reports',
     '.local/state/ce-gd': '.local/state/om-gd',
@@ -416,6 +424,23 @@ def check_open_ops(var=Path('/var/lib/ce-dev')):
     return errors
 
 
+def check_hermes_build_network(*, hermes_opt=Path('/opt/ce-hermes'), timeout=5):
+    """Read-only reachability check of Hermes build hosts before move; any HTTP status counts as reachable."""
+    if not exists(hermes_opt):
+        return []
+    errors = []
+    for host in HERMES_BUILD_HOSTS:
+        req = urllib.request.Request(f'https://{host}/', method='HEAD')
+        try:
+            with urllib.request.urlopen(req, timeout=timeout):
+                pass
+        except urllib.error.HTTPError:
+            pass
+        except (urllib.error.URLError, OSError) as exc:
+            errors.append(f'Hermes build host unreachable ({host}): {exc}')
+    return errors
+
+
 SETTINGS_OLD_RE = re.compile(
     r'/(?:usr/local/lib|etc|var/lib|opt|home)/ce-(?:dev(?:box)?|telegram|hermes)\b'
     r'|/usr/local/bin/ce-devctl\b|ce-(?:pod-verifier|browser-mcp)\b'
@@ -605,6 +630,8 @@ def preflight(proof):
         check(False, set_err)
     for sp_err in check_backup_space(home):
         check(False, sp_err)
+    for net_err in check_hermes_build_network():
+        check(False, net_err)
     previous = om_kit.installed_release(Path('/usr/local/lib/ce-dev'))
     check(previous['state'] == 'ok' and re.fullmatch(r'0\.6\.\d+', previous['version']) and
             int(previous['version'].split('.')[-1]) >= 632, 'Unrecognized starting release.')
@@ -1167,6 +1194,9 @@ def forward(state, proof):
         except (FileNotFoundError, ProcessLookupError, IndexError):
             current_start = None
         require(current_start == start, 'Original SSH connection lost. Return with --back.')
+    if 'stop' not in state['done']:
+        net_errs = check_hermes_build_network()
+        require(not net_errs, 'Hermes build network precheck failed:\n' + '\n'.join(net_errs))
     once(state, 'stop', lambda: quiesce(state))
     try:
         once(state, 'backup', lambda: backup(state))
@@ -1193,8 +1223,14 @@ def forward(state, proof):
                             control('start', [unit])
                         except Exception as restart_exc:
                             restart_failed.append(f'start {unit}: {restart_exc}')
+            deadline = time.monotonic() + BACKUP_RESTART_WAIT
+            while True:
+                states = {unit: unit_active(unit) for unit in active}
+                if not any(st == 'activating' for st in states.values()) or time.monotonic() >= deadline:
+                    break
+                time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
             for unit in active:
-                st = unit_active(unit)
+                st = states[unit]
                 if st != 'active':
                     if not any(f'start {unit}:' in item for item in restart_failed):
                         restart_failed.append(f'start {unit}: state={st}')
@@ -1770,28 +1806,54 @@ def today():
     return datetime.datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
 
 
+def _stop_live_move():
+    if unit_active('os-layout-move.service') not in ('active', 'activating', 'deactivating'):
+        return
+    control('stop', ['os-layout-move.service'])
+    deadline = time.monotonic() + MOVE_STOP_WAIT
+    while unit_active('os-layout-move.service') in ('active', 'activating', 'deactivating'):
+        if time.monotonic() >= deadline:
+            raise ValueError('The rename service did not stop in time; nothing was changed.')
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     option = parser.add_mutually_exclusive_group()
     option.add_argument('--back', action='store_true')
+    option.add_argument('--back-run', action='store_true', help=argparse.SUPPRESS)
     option.add_argument('--prove-access', action='store_true')
     option.add_argument('--continue', dest='resume', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
     os.chdir('/')
     proof = identity()
+    if args.back:
+        require(unit_active('os-layout-back.service') not in ('active', 'activating', 'deactivating'),
+                'Undo of the rename is already running; follow with: journalctl -u os-layout-back -f')
+        _stop_live_move()
     with contextlib.ExitStack() as stack:
         lock = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, lock)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('Another rename or undo operation is already running; nothing was changed.') from None
         hold()
         if exists(JOURNAL):
             state = json.loads(JOURNAL.read_bytes())
             require(state['commit'] == proof['commit'], 'Finish the original move with its original checked copy.')
         else:
-            require(not (args.back or args.prove_access or args.resume), 'No move in progress.')
+            require(not (args.back or args.back_run or args.prove_access or args.resume), 'No move in progress.')
             state = preflight(proof)
         if args.back:
+            back_preflight(state, set(state.get('reversing', state.get('attempted', ()))))
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            run('systemd-run', '--collect', '--unit=os-layout-back', '--property=Type=exec',
+                '/usr/bin/python3', '-IB', TREE / 'tools/move-layout.py', '--back-run')
+            print('Undo of the rename started in os-layout-back.service; follow with: journalctl -u os-layout-back -f')
+            return
+        if args.back_run:
             back(state)
             return
         require('reversing' not in state, 'Finish --back first.')
@@ -1816,6 +1878,11 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_UN)
         run('systemd-run', '--collect', '--unit=os-layout-move', '--property=Type=exec',
             '/usr/bin/python3', '-IB', TREE / 'tools/move-layout.py', '--continue')
+        if args.prove_access or 'login' in state['done']:
+            print('Rename started in os-layout-move.service; follow with: journalctl -u os-layout-move -f')
+        else:
+            print('Access check started in os-layout-move.service; follow with: journalctl -u os-layout-move -f '
+                  '(then open a second SSH window and repeat with --prove-access).')
 
 
 if __name__ == '__main__':

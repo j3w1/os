@@ -20,7 +20,6 @@ import argparse
 import datetime
 import gzip
 import hashlib
-import html
 import io
 import json
 import os
@@ -63,9 +62,13 @@ ISO8601_TIMESTAMP_RE = re.compile(
     r'(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z'
 )
 URGENT_LINE_PREFIX = 'Urgent: '
-URGENT_MARKER_RE = re.compile(r'^\s*Urgent:', re.IGNORECASE)
+PREV_RELEASE_LINE_PREFIX = 'Previous release: '
+FIRST_RELEASE_LINE_PREFIX = 'First public release of OS '
+RELEASE_NOTES_LINE0_PREFIXES = (PREV_RELEASE_LINE_PREFIX, FIRST_RELEASE_LINE_PREFIX)
 MAX_URGENT_REASON_LEN = 200
 URGENT_ALLOWED_PUNCT = frozenset(".,;:!?'\"()/#+-")
+# Unicode Default_Ignorable_Code_Point letters and blank hieroglyph Lo code points.
+URGENT_IGNORABLE_LETTERS = frozenset('\u115f\u1160\u3164\uffa0\U00013441\U00013442')
 URGENT_REASON_RULE = (
     f"Urgent reason must be one plain line (up to {MAX_URGENT_REASON_LEN} characters) "
     "using only letters, digits, spaces, and . , ; : ! ? ' \" ( ) / # + -, "
@@ -601,6 +604,8 @@ def _classify_target_runs(
 
 
 def _is_urgent_letter_or_digit(ch: str) -> bool:
+    if ch in URGENT_IGNORABLE_LETTERS:
+        return False
     cat = unicodedata.category(ch)
     return cat[0] == 'L' or cat == 'Nd'
 
@@ -621,67 +626,41 @@ def clean_urgent_reason(raw: str) -> str:
     return cleaned
 
 
-def _intro_lines(body: str) -> list[str]:
-    lines: list[str] = []
-    fence_char = ''
-    fence_len = 0
-    for line in re.split(r'\r\n|\r|\n', body):
-        if fence_char:
-            if re.match(rf'^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$', line):
-                fence_char = ''
-                fence_len = 0
-            continue
-        m = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
-        if m:
-            marker = m.group(1)
-            if marker[0] == '~' or '`' not in line[m.end():]:
-                fence_char = marker[0]
-                fence_len = len(marker)
-                continue
-        if re.match(r'^ {0,3}## ', line):
-            break
-        lines.append(line)
-    return lines
-
-
-def _is_urgent_marker_line(line: str) -> bool:
-    if URGENT_MARKER_RE.match(line):
-        return True
-    visible = ''.join(
-        ch for ch in html.unescape(line)
-        if not unicodedata.category(ch).startswith(('C', 'Mn')) and ch not in ('\u2028', '\u2029')
-    )
-    return bool(URGENT_MARKER_RE.match(visible))
-
-
 def extract_urgent_reason(body: Any, *, strict: bool = False) -> str:
-    """Return the fixed header 'Urgent: <reason>' text before the first '##' heading, or ''."""
+    """Return the fixed header 'Urgent: <reason>' at line 2 of render_notes output, or ''."""
     if not isinstance(body, str):
         if strict:
             raise ReleaseError('Release notes body is missing or unreadable.')
         return ''
     if not body:
         return ''
-    found = [line for line in _intro_lines(body) if _is_urgent_marker_line(line)]
-    if not found:
+    lines = body.replace('\r\n', '\n').split('\n')
+    if (
+        len(lines) < 3
+        or not lines[0].startswith(RELEASE_NOTES_LINE0_PREFIXES)
+        or '<!--' in lines[0]
+        or lines[1] != ''
+    ):
         return ''
-    if strict:
-        if len(found) > 1:
-            raise ReleaseError('Release notes contain multiple "Urgent: " header lines before the first heading.')
-        raw_line = found[0]
-        if not raw_line.startswith(URGENT_LINE_PREFIX):
+    line2 = lines[2]
+    if not line2.casefold().startswith('urgent:'):
+        return ''
+    if len(lines) < 4 or lines[3] != '' or not line2.startswith(URGENT_LINE_PREFIX):
+        if strict:
             raise ReleaseError('Release notes contain a malformed "Urgent:" header line.')
-        tail = raw_line[len(URGENT_LINE_PREFIX):]
+        return ''
+    tail = line2[len(URGENT_LINE_PREFIX):]
+    try:
         cleaned = clean_urgent_reason(tail)
-        if not cleaned or tail != cleaned:
+    except ReleaseError:
+        if strict:
+            raise
+        return ''
+    if not cleaned or tail != cleaned:
+        if strict:
             raise ReleaseError('Release notes contain a malformed "Urgent:" header line.')
-        return cleaned
-    for raw_line in found:
-        if raw_line.startswith(URGENT_LINE_PREFIX):
-            reason = ' '.join(raw_line[len(URGENT_LINE_PREFIX):].strip().split())
-            if reason:
-                return reason
-    return ''
+        return ''
+    return cleaned
 
 
 def _parse_china_time(raw: Any, label: str) -> datetime.datetime:
@@ -3088,6 +3067,62 @@ def publish_prerelease(
     }
 
 
+SHIP_RELEASE_LIST_MAX_PAGES = 200
+
+
+def _validate_live_release_rows(rows: Any, *, context: str) -> list[dict]:
+    """Validate that a live GitHub release page is a list of well-formed release dicts."""
+    if not isinstance(rows, list):
+        raise ReleaseError(f'Unexpected release list payload ({context}).')
+    validated: list[dict] = []
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or type(row.get('draft')) is not bool
+            or type(row.get('prerelease')) is not bool
+        ):
+            raise ReleaseError(f'Unexpected release entry ({context}).')
+        tag_name = row.get('tag_name')
+        if not row['draft']:
+            if not isinstance(tag_name, str) or not tag_name.strip() or tag_name != tag_name.strip():
+                raise ReleaseError(f'Release entry is missing a valid tag_name ({context}).')
+        elif tag_name is not None and not isinstance(tag_name, str):
+            raise ReleaseError(f'Draft release entry has an invalid tag_name ({context}).')
+        validated.append(row)
+    return validated
+
+
+def _gh_paginated_releases_strict(repo: str) -> list[dict]:
+    """Fetch every release page via `gh api --paginate --slurp` (honoring Link headers) with strict row validation."""
+    endpoint = f'repos/{repo}/releases?per_page=100'
+    pages = _gh_api_json(endpoint, paginate=True)
+    if not isinstance(pages, list):
+        raise ReleaseError(f'Unexpected paginated GitHub API payload for {endpoint}.')
+    items: list[dict] = []
+    for idx, page in enumerate(pages, 1):
+        items.extend(_validate_live_release_rows(page, context=f'page {idx}'))
+    return items
+
+
+def _list_live_releases(
+    repo: str,
+    api_request: Callable[..., tuple[int, Any]],
+    *,
+    max_pages: int | None = None,
+) -> list[dict]:
+    """Read the complete paginated GitHub releases list via `api_request`, failing closed on errors or truncation."""
+    limit = SHIP_RELEASE_LIST_MAX_PAGES if max_pages is None else max_pages
+    items: list[dict] = []
+    for page in range(1, limit + 1):
+        status, data = api_request(f'repos/{repo}/releases?per_page=100&page={page}', method='GET')
+        if status != 200 or not isinstance(data, list):
+            raise ReleaseError(f'Could not read release list page {page} (HTTP {status}).')
+        items.extend(_validate_live_release_rows(data, context=f'page {page}'))
+        if len(data) < 100:
+            return items
+    raise ReleaseError(f'Release list exceeded {limit} pages; refusing incomplete Ship check.')
+
+
 def promote_ship_release(
     *,
     repo: str,
@@ -3099,12 +3134,16 @@ def promote_ship_release(
     commit: str,
     notes: str,
     prev_tag: str = '',
-    api_request: Callable[..., tuple[int, Any]] = _gh_api_request,
+    api_request: Callable[..., tuple[int, Any]] | None = None,
+    list_releases: Callable[[str], list[dict]] | None = None,
 ) -> dict[str, Any]:
-    """Re-verify the exact pre-release, single asset digest, Latest==prev_tag, and tag commit, then promote by ID.
+    """Re-verify the exact pre-release, single asset digest, Latest==prev_tag, full release list, and tag commit, then promote by ID.
 
-    Reads back the release by ID, `releases/latest` (never unsupported `isLatest`), and the public tag ref.
+    Reads back the release by ID, `releases/latest` (never unsupported `isLatest`), the paginated release list, and the public tag ref.
     """
+    use_default_api = api_request is None
+    if api_request is None:
+        api_request = _gh_api_request
     if parse_tag_number(tag) is None:
         raise ReleaseError(f'Invalid tag {tag!r}.')
     if prev_tag and parse_tag_number(prev_tag) is None:
@@ -3147,12 +3186,44 @@ def promote_ship_release(
             got = lat_data.get('tag_name') if isinstance(lat_data, dict) and lat_status == 200 else f'HTTP {lat_status}'
             raise ReleaseError(f'Latest release is {got!r}, expected {prev_tag!r}; prepare again.')
 
-    # 3. Directly before PATCH: re-verify live tag still resolves to the exact checked commit.
+    # 3. Directly before the final ref check: re-read the complete live release list and re-run selection.
+    try:
+        if list_releases is not None:
+            live_releases = _validate_live_release_rows(
+                list_releases(f'repos/{repo}/releases?per_page=100'),
+                context='release list',
+            )
+        elif use_default_api:
+            live_releases = _gh_paginated_releases_strict(repo)
+        else:
+            live_releases = _list_live_releases(repo, api_request)
+        selected = select_ship_release(live_releases, requested_tag=tag)
+    except ReleaseError as exc:
+        msg = str(exc).rstrip('.')
+        if 'prepare again' not in msg.lower():
+            msg = f'{msg}; prepare again'
+        raise ReleaseError(f'{msg}.') from None
+    if (
+        selected['release_id'] != str(release_id)
+        or selected['asset_id'] != str(asset_id)
+        or selected['asset'] != asset_name
+    ):
+        raise ReleaseError(f'Release {tag} selection changed since prepare; prepare again.')
+    if selected['prev_tag'] != prev_tag:
+        raise ReleaseError(
+            f"Previous shipped release is {selected['prev_tag']!r}, expected {prev_tag!r}; prepare again."
+        )
+    selected_live = next((r for r in live_releases if str(r.get('id')) == str(release_id)), None)
+    if selected_live is not None and 'body' in selected_live:
+        if extract_urgent_reason(selected_live.get('body'), strict=True) != expected_urgent:
+            raise ReleaseError(f'Release {tag} urgent header changed between prepare and ship; prepare again.')
+
+    # 4. Directly before PATCH: re-verify live tag still resolves to the exact checked commit.
     live_commit = _resolve_live_tag_commit(repo, tag, api_request)
     if live_commit != commit:
         raise ReleaseError(f'Tag {tag} moved from {commit} to {live_commit}; refusing to ship.')
 
-    # 4. Promote by exact release_id.
+    # 5. Promote by exact release_id.
     edit_status, _ = api_request(
         f'repos/{repo}/releases/{release_id}',
         method='PATCH',
@@ -3161,7 +3232,7 @@ def promote_ship_release(
     if edit_status != 200:
         raise ReleaseError(f'Failed to promote release {release_id} (HTTP {edit_status}).')
 
-    # 5. Verified post-ship readback: release by ID, releases/latest, and public tag ref.
+    # 6. Verified post-ship readback: release by ID, releases/latest, and public tag ref.
     post_status, post_rel = api_request(f'repos/{repo}/releases/{release_id}', method='GET')
     if post_status != 200 or not isinstance(post_rel, dict):
         raise ReleaseError(f'Post-ship readback failed for release {release_id} (HTTP {post_status}).')
@@ -3367,24 +3438,22 @@ def render_notes(
 
     if prev_tag:
         prev_line = (
-            f'Previous release: [{prev_tag}](https://github.com/{repo}/releases/tag/{prev_tag}) · '
+            f'{PREV_RELEASE_LINE_PREFIX}[{prev_tag}](https://github.com/{repo}/releases/tag/{prev_tag}) · '
             f'[Full diff](https://github.com/{repo}/compare/{prev_tag}...{tag}) · '
             f'Commit `{commit}`'
         )
     else:
-        prev_line = f'First public release of OS · Commit `{commit}`'
+        prev_line = f'{FIRST_RELEASE_LINE_PREFIX}· Commit `{commit}`'
 
     clean_headline = ' '.join(headline.strip().split())
-    if _is_urgent_marker_line(clean_headline):
-        raise ReleaseError('Headline must not start with "Urgent: "; use Cut urgent_reason for urgent releases.')
+    if clean_headline.casefold().startswith('urgent:'):
+        raise ReleaseError('Headline must not start with "Urgent:"; use Cut urgent_reason for urgent releases.')
     if not clean_headline:
         count = len(ordered_prs)
         noun = 'pull request' if count == 1 else 'pull requests'
         clean_headline = f'OS {version} bundles {count} merged {noun}.'
 
     release_text = release_text.strip()
-    if any(_is_urgent_marker_line(line) for line in re.split(r'\r\n|\r|\n', release_text)):
-        raise ReleaseError('Release text must not contain an "Urgent: " header line; use Cut urgent_reason.')
 
     lines = [prev_line, '']
     if cleaned_urgent:
@@ -4040,14 +4109,12 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
     if len(release_text) > 3000:
         raise ReleaseError('Release text must be at most 3000 characters.')
     clean_headline = ' '.join(args.headline.split())
-    if _is_urgent_marker_line(clean_headline):
-        raise ReleaseError('Headline must not start with "Urgent: "; use Cut urgent_reason for urgent releases.')
-    if any(_is_urgent_marker_line(line) for line in re.split(r'\r\n|\r|\n', release_text)):
-        raise ReleaseError('Release text must not contain an "Urgent: " header line; use Cut urgent_reason.')
     for name, text, offset in (('headline', clean_headline, 0),
                                ('release text', release_text, len(re.findall(r'\r\n|\r|\n', skipped)))):
         if found := unclosed_block(text):
             raise ReleaseError(f'The {name} opens {found[0].format(found[1] + offset)}.')
+    if clean_headline.casefold().startswith('urgent:'):
+        raise ReleaseError('Headline must not start with "Urgent:"; use Cut urgent_reason for urgent releases.')
 
     git_dir = pathlib.Path(args.git_dir)
     if args.prs_json:

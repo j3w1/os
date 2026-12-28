@@ -37,6 +37,7 @@ import argparse
 import contextlib
 import errno
 import hashlib
+import html
 import io
 import json
 import os
@@ -57,7 +58,8 @@ import om_browser as browser
 import om_browser_instances as instances
 import om_browser_launch as launch
 from om_browser_ui import settings as ui_settings
-from om_core import (DEV_HOST, OWNER, WORKSTATIONS, capture, preserve_om_version, preserve_destroy_transport, preserve_open_import,
+from om_core import (DEV_HOST, OWNER, WORKSTATIONS, capture, preserve_om_version, preserve_destroy_transport,
+                     preserve_headroom, preserve_headroom_text, preserve_open_import,
                      preserve_read_transport, preserve_room_line, preserve_root_dir, preserve_state_settings,
                      preserve_tool_env, require_host, run, uidgid)
 from omctl import model
@@ -225,16 +227,27 @@ def record(row: dict):
         f.write(json.dumps(row, sort_keys=True) + '\n')
 
 
-def last_record(kind: str) -> dict | None:
+def _records_newest_first(kind: str):
     try:
-        lines = records().read_text().splitlines()
+        lines = records().read_bytes().splitlines()
     except OSError:
-        return None
+        return
     for line in reversed(lines):
         with contextlib.suppress(ValueError):
             row = json.loads(line)
             if isinstance(row, dict) and row.get('kind') == kind:
-                return row
+                yield row
+
+
+def last_record(kind: str) -> dict | None:
+    return next(_records_newest_first(kind), None)
+
+
+def last_backup_bytes() -> int | None:
+    for row in _records_newest_first('backup'):
+        size = row.get('bytes')
+        if row.get('result') == 'published' and type(size) is int and size > 0:
+            return size
     return None
 
 
@@ -678,7 +691,7 @@ def state_settings() -> dict:
 
 def repo_preflight(settings, lane=None) -> dict:
     """What publishing needs before anything is captured: a known LFS budget, the deploy key, a private
-    repository, and the branch's head."""
+    repository, the backup branch's head and, for browser plans, the current Hermes head."""
     lane = lane or browser_lane()
     import om_hermes_paths as hp
     import om_hermes_preserve as pr
@@ -697,27 +710,99 @@ def repo_preflight(settings, lane=None) -> dict:
         if not out['private']:
             problems.append(repo + ' is visible to anonymous API calls; it must be private.')
         out['head'] = pr.remote_head(repo, lane.branch)
+        if lane is browser_lane():
+            out['hermes_head'] = pr.remote_head(repo, settings['branch'])
     except pr.Refused as e:
         problems.append(str(e))
     return out
 
 
-def lfs_room(repo, settings, folder, staged=None) -> dict:
+# An omitted head means use local refs. An explicit None means the remote branch does not exist.
+_LOCAL_REFS = object()
+
+
+def _hermes_payload(repo, branch, folder, head) -> int | None:
+    """Use the exact published commit for a plan, or the largest local payload after a fetch."""
+    import om_hermes_paths as hp
+    import om_hermes_preserve as pr
+    if head is None:
+        return 0
+    refs = ('refs/remotes/origin/' + branch, 'refs/heads/' + branch) if head is _LOCAL_REFS else (head,)
+    sizes = {}
+    for checkout in (folder, hp.PRESERVE / 'repo'):
+        if checkout != folder:
+            if not (checkout / '.git').is_dir():
+                continue
+            try:
+                pr.verify_origin(repo, checkout)
+            except (pr.Refused, OSError):
+                continue
+        for ref in refs:
+            result = pr.git(repo, checkout, 'rev-parse', '--verify', '-q', ref + '^{commit}', check=False)
+            if result.returncode:
+                continue
+            commit = result.stdout.strip()
+            if head is not _LOCAL_REFS:
+                if commit == head:
+                    return sum(pr.commit_objects(repo, commit, checkout).values())
+            elif commit not in sizes:
+                sizes[commit] = sum(pr.commit_objects(repo, commit, checkout).values())
+    return max(sizes.values(), default=0) if head is _LOCAL_REFS else None
+
+
+def lfs_room(repo, settings, folder, staged=None, *, hermes_head=_LOCAL_REFS) -> dict:
     """The repository's LFS storage (every lane, every branch, uploads no commit names) and what OM Browser
     may use of lfs_cap_bytes: the cap less a reserve of twice OM Hermes's payload on its branch, or
     HERMES_FLOOR before Hermes has published, so a Hermes preservation always fits."""
     import om_hermes_preserve as pr
     usage = pr.lfs_usage(repo, staged, folder)
-    ref = 'refs/remotes/origin/' + settings['branch']
-    known = pr.git(repo, folder, 'rev-parse', '--verify', '-q', ref, check=False).returncode == 0
-    hermes = sum(pr.commit_objects(repo, ref, folder).values()) if known else 0
-    reserve = 2 * hermes if hermes else HERMES_FLOOR
+    hermes = _hermes_payload(repo, settings['branch'], folder, hermes_head)
     cap = settings['lfs_cap_bytes']
+    if hermes is None:
+        return dict(usage, hermes=None, reserve=None, cap=cap, allowed=None, hermes_stale=True)
+    reserve = 2 * hermes if hermes else HERMES_FLOOR
     return dict(usage, hermes=hermes, reserve=reserve, cap=cap, allowed=None if cap is None else cap - reserve)
 
 
 def room_line(room) -> str:
+    if room.get('hermes_stale'):
+        cap = launch.mib(room['cap']) if room['cap'] is not None else 'not set'
+        return f"  LFS storage        {launch.mib(room['total'])} used of lfs_cap_bytes {cap} (OM Hermes reserve unknown)"
     return preserve_room_line(room, launch.mib, label='browser backups')
+
+
+def headroom_line(room, last_bytes) -> str:
+    if room.get('hermes_stale'):
+        return '  Headroom           unknown (Hermes branch moved on remote). Run backup apply to refresh the reserve.'
+    return '  Headroom           ' + preserve_headroom_text(room, last_bytes, launch.mib,
+                                                           label='browser backups', singular='browser backup')
+
+
+def warn_low_headroom(repo: str, room: dict, last_bytes: int | None) -> list[str]:
+    fits = preserve_headroom(room, last_bytes)
+    if fits is None or fits >= 2:
+        return []
+    forecast = ('only 1 more browser backup of the last size fits' if fits else
+                'no more browser backups of the last size fit')
+    lines = [f'  Warning            In {repo}, {forecast}.',
+             '    1. Raise lfs_cap_bytes in /etc/om/hermes.json only if it stays well below the GitHub plan limit.',
+             '       OS never raises it automatically.',
+             '    2. Switch state_repo to a new, empty private repository.']
+    cap = room['cap']
+    last = last_record('headroom_notice') or {}
+    if (last.get('repo'), last.get('cap'), last.get('fits')) != (repo, cap, fits):
+        import om_telegram_relay
+        try:
+            reply = om_telegram_relay.control({
+                'v': 1, 'op': 'notice.send', 'text_html': html.escape('\n'.join(lines)),
+                'dedupe_key': f'browser-backup-headroom:{repo}:{cap}:{fits}',
+            })
+            if isinstance(reply, dict) and reply.get('ok') is True:
+                record({'kind': 'headroom_notice', 'repo': repo, 'cap': cap, 'fits': fits})
+        except (OSError, ValueError, RuntimeError):
+            # A failed notice or receipt write leaves the same key available for retry.
+            pass
+    return lines
 
 
 def publish_main(settings, recipient, do_apply) -> int:
@@ -728,23 +813,27 @@ def publish_main(settings, recipient, do_apply) -> int:
     with hermes_refusals():
         pre = repo_preflight(settings)
         room = None
-        if (folder / '.git').is_dir():
+        if 'hermes_head' in pre and (folder / '.git').is_dir():
             with contextlib.suppress(pr.Refused, OSError):
                 pr.verify_origin(repo, folder)
-                room = lfs_room(repo, settings, folder)
+                room = lfs_room(repo, settings, folder, hermes_head=pre['hermes_head'])
     lines = [instances.prose('OM Browser BACKUP PLAN (to ') + repo + ', branch ' + paths().BRANCH + ')', ''] + capture_lines(facts, recipient, running)
     lines += ['  Publishes          ' + paths().PAYLOADS + '/<UTC time>.tar.zst.age (Git LFS) and its record, on ' + paths().BRANCH + ' at '
               + (str(pre['head'])[:12] if pre['head'] else 'a new branch') + ' (' + ('private' if pre['private'] else
                                                                                    'privacy NOT_TESTED' if pre['private'] is None
                                                                                    else 'PUBLIC') + '); '
               + settings['branch'] + ', OM Hermes\'s branch, is never touched',
-              room_line(room) if room else '  LFS storage        unknown until the first backup apply fetches the repository',
-              '  Cost               GitHub meters LFS storage and bandwidth and never frees storage: this backup adds its '
-              'whole encrypted size for good; its size is shown, and the cap checked, before anything is pushed']
+              room_line(room) if room else '  LFS storage        unknown until the first backup apply fetches the repository']
+    if room:
+        last_bytes = last_backup_bytes()
+        lines.append(headroom_line(room, last_bytes))
+        lines += warn_low_headroom(repo, room, last_bytes)
+    lines.append('  Cost               GitHub meters LFS storage and bandwidth and never frees storage: this backup adds its '
+                 'whole encrypted size for good; its size is shown, and the cap checked, before anything is pushed')
     lines += ['  ✕ ' + problem for problem in pre['problems']]
     echo('\n'.join(lines))
     if not do_apply:
-        echo('\nNo changes made. ' + ('Resolve the items above, then run ' if pre['problems'] else 'Run ')
+        echo('\nNo backup made. ' + ('Resolve the items above, then run ' if pre['problems'] else 'Run ')
              + instances.prose('sudo omctl host browser backup apply'))
         return 1 if pre['problems'] else 0
     if not hp.DEPLOY_KEY.is_file():
@@ -808,6 +897,9 @@ def publish_apply(settings, recipient, running, facts) -> int:
          + made['sha256'] + '; commit and object read back.')
     echo('  LFS storage now about ' + launch.mib(room['total']) + ' of ' + launch.mib(room['cap']) + ' (' + launch.mib(room['reserve'])
          + ' kept for OM Hermes). Restore: docs/browser/BROWSER.md, "Preservation and restore".')
+    echo(headroom_line(room, made['size']))
+    for line in warn_low_headroom(repo, room, made['size']):
+        echo(line)
     return 0
 
 
@@ -932,6 +1024,12 @@ def verify_published(repo, folder, commit, names, row, lane=None):
     except pr.Refused as e:
         raise Unverified(lane.branch + ' holds ' + commit[:12] + ', but reading it back failed (' + str(e)[:200] + '): it is '
                          'not reported as a verified backup. The next backup apply reads it back first.') from None
+    if lane is browser_lane() and 'bytes' not in row and names:
+        # Recovery has no capture result. Read the pointer from the same commit just verified.
+        with contextlib.suppress(OSError, ValueError):
+            pointer = pr.git(repo, folder, 'show', commit + ':' + lane.payloads + '/' + names[-1]).stdout
+            if match := pr.POINTER.fullmatch(pointer):
+                row = dict(row, bytes=int(match[2]))
     lane.record(dict({'kind': 'backup', 'target': 'repository', 'result': 'published', 'commit': commit,
                       'repo': repo, 'branch': lane.branch, 'payloads': names}, **row))
     if lane.verified:

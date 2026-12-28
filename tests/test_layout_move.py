@@ -100,7 +100,7 @@ EXTERNAL = {'ce-edge', 'ce-preview-smoke',
 # remote backups, Infisical encodings, Pod holds, cookies, and workstation rules survive cutover.
 STORED_VALUES = frozenset("""
 ce-password-manager-store ce-password-manager ce-password-manager-backup ce-password-manager-backup-record
-ce-enc ce_version ce-browser ce-op ce-operator ce-operator-notes ce-jobs-reviewed
+ce-enc ce_version ce-browser ce-op ce-operator ce-operator-notes ce-jobs-reviewed ce-links
 ce_newer ce_patch ce-patches ce_delivery_absent ce_delivery_present ce_delivery_binds_record
 ce_explanation ce-om-digest ce-monitor ce-watch ce-derived ce-lead ce-recover ce-replace-
 ce_phase ce_wait_s ce_request_message_id ce_context_steer_ids ce_admin_session_record ce_unknown
@@ -1640,7 +1640,7 @@ class MoveTests(unittest.TestCase):
             m.run_logged(log_path, sys.executable, '-c', 'import os; print(os.getcwd())')
             self.assertIn('\n/\n', log_path.read_text())
             m.JOURNAL.write_text(json.dumps({'commit': 'a' * 40}))
-            with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+            with patch.object(sys, 'argv', ['move-layout.py', '--back-run']), \
                     patch.object(m, 'identity', return_value={'commit': 'a' * 40}), \
                     patch.object(m, 'hold'), patch.object(m, 'back'):
                 m.main()
@@ -3869,6 +3869,349 @@ class MoveTests(unittest.TestCase):
             self.assertEqual(store.open_ops(strict=True), [])
             admin.reconcile()
             self.assertEqual(store.read(finished_id)['state'], 'succeeded')
+
+    def test_hermes_build_network_precheck_head_http_ok_and_connection_error_refuses(self):
+        import io
+        import os
+        import ssl
+        import urllib.error
+        m = self.move
+        self.assertEqual(
+            m.HERMES_BUILD_HOSTS,
+            ('github.com', 'objects.githubusercontent.com', 'pypi.org',
+             'files.pythonhosted.org', 'registry.npmjs.org'),
+        )
+        missing_opt = self.root / 'no-hermes-opt'
+        with patch.object(m.urllib.request, 'urlopen', side_effect=AssertionError('must not probe')):
+            self.assertEqual(m.check_hermes_build_network(hermes_opt=missing_opt), [])
+
+        hermes_opt = self.root / 'ce-hermes-opt'
+        hermes_opt.mkdir()
+        seen = []
+
+        class _OkResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen_ok(req, timeout=None):
+            seen.append((req.full_url, req.get_method(), timeout))
+            if 'pypi.org' in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 403, 'Forbidden', {}, io.BytesIO(b''))
+            if 'registry.npmjs.org' in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, io.BytesIO(b''))
+            return _OkResp()
+
+        with patch.object(m.urllib.request, 'urlopen', side_effect=fake_urlopen_ok):
+            self.assertEqual(m.check_hermes_build_network(hermes_opt=hermes_opt), [])
+        self.assertEqual([url for url, _, _ in seen], [f'https://{h}/' for h in m.HERMES_BUILD_HOSTS])
+        self.assertTrue(all(method == 'HEAD' for _, method, _ in seen))
+
+        def fake_urlopen_fail(req, timeout=None):
+            if 'files.pythonhosted.org' in req.full_url:
+                raise urllib.error.URLError('Temporary failure in name resolution')
+            if 'github.com' in req.full_url:
+                raise ssl.SSLCertVerificationError('certificate verify failed')
+            return _OkResp()
+
+        with patch.object(m.urllib.request, 'urlopen', side_effect=fake_urlopen_fail):
+            errs = m.check_hermes_build_network(hermes_opt=hermes_opt)
+        self.assertEqual(len(errs), 2)
+        self.assertTrue(any('github.com' in e for e in errs), errs)
+        self.assertTrue(any('files.pythonhosted.org' in e for e in errs), errs)
+
+        # forward() must call check_hermes_build_network() BEFORE quiesce() when stop is not done.
+        state = dict(
+            commit='a' * 40, home=str(self.root), owner='demo',
+            done=['access', 'login'], attempted=['access', 'login'],
+            original_login=[os.getpid(), (pathlib.Path('/proc') / str(os.getpid()) / 'stat').read_text().rsplit(')', 1)[1].split()[19]],
+            enabled=[], active=[], units=[], moves=[], accounts=[], branches=[], edits=[], access=[], targets=[],
+        )
+        with patch.object(m, 'check_hermes_build_network', return_value=['Hermes build host unreachable (pypi.org): offline']), \
+                patch.object(m, 'quiesce', side_effect=AssertionError('quiesce must not run when network check fails')):
+            with self.assertRaisesRegex(ValueError, r'pypi\.org'):
+                m.forward(state, {'commit': 'a' * 40})
+
+    def test_backup_failure_waits_bounded_for_activating_units(self):
+        import io
+        import os
+        m = self.move
+        self.assertLessEqual(m.BACKUP_RESTART_WAIT, 20.0)
+        self.assertGreater(m.BACKUP_RESTART_WAIT, 0.0)
+        orig_login = [os.getpid(), (pathlib.Path('/proc') / str(os.getpid()) / 'stat').read_text().rsplit(')', 1)[1].split()[19]]
+
+        # Case 1: unit reports 'activating' twice, then 'active' within the 20 s bound -> clean recovery.
+        seq = iter(['activating', 'activating', 'active'])
+        clock = [100.0]
+        sleeps = []
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            clock[0] += dt
+
+        state1 = dict(
+            commit='a' * 40, home=str(self.root), owner='demo',
+            done=['access', 'login'], attempted=['access', 'login'],
+            original_login=orig_login, enabled=['ce-monitor.timer'], active=['ce-monitor.timer'],
+            units=[['ce-monitor.timer', 'om-monitor.timer']],
+            moves=[], accounts=[], branches=[], edits=[], access=[], targets=[],
+        )
+        err1 = io.StringIO()
+        with patch.object(m, 'quiesce'), \
+                patch.object(m, 'check_hermes_build_network', return_value=[]), \
+                patch.object(m, 'backup', side_effect=ValueError('disk full')), \
+                patch.object(m, 'control'), \
+                patch.object(m, 'unit_active', side_effect=lambda _u: next(seq)), \
+                patch.object(m.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(m.time, 'sleep', side_effect=fake_sleep), \
+                patch.object(m, 'save'), patch('sys.stderr', err1):
+            with self.assertRaisesRegex(ValueError, r'disk full'):
+                m.forward(state1, {'commit': 'a' * 40})
+        self.assertEqual(len(sleeps), 2)
+        self.assertNotIn('stop', state1['done'])
+        self.assertEqual(err1.getvalue(), '')
+
+        # Case 2: unit stays 'activating' past the 20 s bound -> bounded wait ends, logs stderr, keeps 'stop'.
+        clock2 = [200.0]
+        sleeps2 = []
+
+        def fake_sleep2(dt):
+            sleeps2.append(dt)
+            clock2[0] += max(dt, 5.0)
+
+        state2 = dict(state1, done=['access', 'login'], attempted=['access', 'login'])
+        err2 = io.StringIO()
+        with patch.object(m, 'quiesce'), \
+                patch.object(m, 'check_hermes_build_network', return_value=[]), \
+                patch.object(m, 'backup', side_effect=ValueError('disk full')), \
+                patch.object(m, 'control'), \
+                patch.object(m, 'unit_active', return_value='activating'), \
+                patch.object(m.time, 'monotonic', side_effect=lambda: clock2[0]), \
+                patch.object(m.time, 'sleep', side_effect=fake_sleep2), \
+                patch.object(m, 'save'), patch('sys.stderr', err2):
+            with self.assertRaisesRegex(ValueError, r'disk full'):
+                m.forward(state2, {'commit': 'a' * 40})
+        self.assertGreater(len(sleeps2), 0)
+        self.assertLessEqual(clock2[0] - 200.0, m.BACKUP_RESTART_WAIT + 5.0)
+        self.assertIn('stop', state2['done'])
+        self.assertIn('state=activating', err2.getvalue())
+
+    def test_back_runs_as_systemd_service_from_tree_refuses_duplicate_and_continues_after_interruption(self):
+        import io
+        import json
+        import sys
+        m = self.move
+        commit = 'b' * 40
+        journal_state = dict(
+            commit=commit, home=str(self.root), owner='demo',
+            done=['access', 'login', 'stop', 'backup', 'install'],
+            attempted=['access', 'login', 'stop', 'backup', 'install'],
+            moves=[], accounts=[], branches=[], edits=[], access=[], targets=[], units=[],
+            active=[], enabled=[],
+        )
+        m.JOURNAL.write_text(json.dumps(journal_state))
+
+        # 1) --back runs back_preflight synchronously, dispatches os-layout-back.service from TREE,
+        #    prints journalctl -u os-layout-back -f, and returns without running back() synchronously.
+        calls = []
+        out = io.StringIO()
+        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), \
+                patch.object(m, 'unit_active', return_value='inactive'), \
+                patch.object(m, 'back_preflight') as pre, \
+                patch.object(m, 'back', side_effect=AssertionError('must dispatch service, not run inline')), \
+                patch.object(m, 'run', side_effect=lambda *a, **kw: calls.append(a) or ''), \
+                patch('sys.stdout', out):
+            m.main()
+        pre.assert_called_once()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(
+            calls[0],
+            ('systemd-run', '--collect', '--unit=os-layout-back', '--property=Type=exec',
+             '/usr/bin/python3', '-IB', m.TREE / 'tools/move-layout.py', '--back-run'),
+        )
+        self.assertNotIn('/usr/local/lib/om', str(calls[0]))
+        self.assertIn('journalctl -u os-layout-back -f', out.getvalue())
+
+        # 2) Second --back while os-layout-back.service is running refuses in one sentence, changing nothing.
+        for busy_state in ('active', 'activating', 'deactivating'):
+            with self.subTest(busy_state=busy_state):
+                with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                        patch.object(m, 'identity', return_value={'commit': commit}), \
+                        patch.object(m, 'unit_active', side_effect=lambda u: busy_state if u == 'os-layout-back.service' else 'inactive'), \
+                        patch.object(m, 'run', side_effect=AssertionError('must not start second service')):
+                    with self.assertRaises(ValueError) as ctx:
+                        m.main()
+                msg = str(ctx.exception)
+                self.assertNotIn('\n', msg)
+                self.assertIn('os-layout-back', msg)
+
+        # 3) Repeating --back after an interruption (reversing + partial back-* done) continues cleanly,
+        #    and --back-run executes back(state) even when /usr/local/lib/om is missing or damaged.
+        interrupted = dict(journal_state, reversing=['access', 'login', 'stop', 'backup', 'install'],
+                           done=['access', 'login', 'stop', 'backup', 'install', 'back-stop', 'back-disable'])
+        m.JOURNAL.write_text(json.dumps(interrupted))
+        self.assertFalse((self.root / 'usr/local/lib/om').exists())
+        calls2 = []
+        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), \
+                patch.object(m, 'unit_active', return_value='inactive'), \
+                patch.object(m, 'back_preflight') as pre2, \
+                patch.object(m, 'run', side_effect=lambda *a, **kw: calls2.append(a) or ''):
+            m.main()
+        pre2.assert_called_once()
+        self.assertEqual(len(calls2), 1)
+        ran_state = []
+        with patch.object(sys, 'argv', ['move-layout.py', '--back-run']), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), \
+                patch.object(m, 'back', side_effect=lambda s: ran_state.append(s)):
+            m.main()
+        self.assertEqual(len(ran_state), 1)
+        self.assertIn('back-stop', ran_state[0]['done'])
+
+    def test_back_stops_live_move_service_mid_folder_and_mid_install_or_refuses_on_timeout(self):
+        import json
+        import os
+        import sys
+        m = self.move
+        commit = 'c' * 40
+        src = self.root / 'ce-dev'
+        dst = self.root / 'om'
+        src.mkdir()
+        info = src.lstat()
+
+        # Case 1: os-layout-move.service running mid-folder -> --back stops it, waits until ended,
+        # reloads post-stop move.json (where folder was renamed just before stopping), runs back_preflight,
+        # and dispatches os-layout-back.service.
+        m.JOURNAL.write_text(json.dumps({'commit': commit, 'done': ['access'], 'attempted': ['access']}))
+        move_states = iter(['active', 'deactivating', 'inactive'])
+        stopped = []
+        dispatched = []
+
+        def fake_control(action, units):
+            stopped.append((action, list(units)))
+            # Simulate move finishing the rename and updating move.json just before ending.
+            src.rename(dst)
+            m.JOURNAL.write_text(json.dumps({
+                'commit': commit, 'home': str(self.root), 'owner': 'demo',
+                'done': ['access', 'login', 'stop', 'backup'],
+                'attempted': ['access', 'login', 'stop', 'backup', f'move:{src}'],
+                'moves': [[str(src), str(dst), info.st_dev, info.st_ino]],
+                'accounts': [], 'branches': [], 'edits': [], 'access': [], 'targets': [], 'units': [],
+                'active': [], 'enabled': [],
+            }))
+
+        def fake_unit_active(u):
+            if u == 'os-layout-back.service':
+                return 'inactive'
+            if u == 'os-layout-move.service':
+                return next(move_states)
+            return 'inactive'
+
+        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), \
+                patch.object(m, 'unit_active', side_effect=fake_unit_active), \
+                patch.object(m, 'control', side_effect=fake_control), \
+                patch.object(m.time, 'sleep'), \
+                patch.object(m, 'run', side_effect=lambda *a, **kw: dispatched.append(a) or ''):
+            m.main()
+        self.assertEqual(stopped, [('stop', ['os-layout-move.service'])])
+        self.assertEqual(len(dispatched), 1)
+        self.assertIn('--unit=os-layout-back', dispatched[0])
+
+        # Case 2: os-layout-move.service running mid-install -> stops it, reloads move.json, dispatches back.
+        move_states2 = iter(['active', 'inactive'])
+        stopped2 = []
+        dispatched2 = []
+        fake_tar = self.root / 'before.tar'
+        fake_tar.write_bytes(b'backup')
+        import hashlib
+        tar_sha = hashlib.sha256(b'backup').hexdigest()
+
+        def fake_control2(action, units):
+            stopped2.append((action, list(units)))
+            m.JOURNAL.write_text(json.dumps({
+                'commit': commit, 'home': str(self.root), 'owner': 'demo',
+                'backup': tar_sha,
+                'done': ['access', 'login', 'stop', 'backup', 'files'],
+                'attempted': ['access', 'login', 'stop', 'backup', 'files', 'install'],
+                'moves': [], 'accounts': [], 'branches': [], 'edits': [], 'access': [], 'targets': [], 'units': [],
+                'active': [], 'enabled': [],
+            }))
+
+        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), \
+                patch.object(m, 'unit_active', side_effect=lambda u: next(move_states2) if u == 'os-layout-move.service' else 'inactive'), \
+                patch.object(m, 'control', side_effect=fake_control2), \
+                patch.object(m, 'checked_dir'), \
+                patch.object(m.time, 'sleep'), \
+                patch.object(m, 'run', side_effect=lambda *a, **kw: dispatched2.append(a) or ''):
+            m.main()
+        self.assertEqual(stopped2, [('stop', ['os-layout-move.service'])])
+        self.assertEqual(len(dispatched2), 1)
+
+        # Case 3: os-layout-move.service does not stop within MOVE_STOP_WAIT -> refuses in one sentence, changing nothing.
+        clock = [500.0]
+
+        def advance_sleep(dt):
+            clock[0] += max(dt, 30.0)
+
+        before_journal = m.JOURNAL.read_text()
+        with patch.object(sys, 'argv', ['move-layout.py', '--back']), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'unit_active', side_effect=lambda u: 'deactivating' if u == 'os-layout-move.service' else 'inactive'), \
+                patch.object(m, 'control'), \
+                patch.object(m.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(m.time, 'sleep', side_effect=advance_sleep), \
+                patch.object(m, 'run', side_effect=AssertionError('must not dispatch back on timeout')):
+            with self.assertRaises(ValueError) as ctx:
+                m.main()
+        self.assertNotIn('\n', str(ctx.exception))
+        self.assertEqual(m.JOURNAL.read_text(), before_journal)
+
+    def test_main_prints_clear_next_step_after_systemd_run(self):
+        import io
+        import json
+        import os
+        import sys
+        m = self.move
+        commit = 'd' * 40
+        today_str = m.today()
+
+        # First run (before --prove-access): prints journalctl + --prove-access hint.
+        state1 = {'commit': commit, 'owner': 'demo', 'approved': today_str, 'done': [], 'attempted': []}
+        m.JOURNAL.write_text(json.dumps(state1))
+        out1 = io.StringIO()
+        with patch.object(sys, 'argv', ['move-layout.py']), \
+                patch.dict(os.environ, {'SUDO_USER': 'demo'}), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), patch.object(m, 'save'), patch.object(m, 'run'), \
+                patch('sys.stdout', out1):
+            m.main()
+        self.assertIn('journalctl -u os-layout-move -f', out1.getvalue())
+        self.assertIn('--prove-access', out1.getvalue())
+
+        # Second run (--prove-access): prints journalctl without asking for --prove-access again.
+        state2 = {'commit': commit, 'owner': 'demo', 'approved': today_str,
+                  'done': ['access'], 'attempted': ['access'], 'original_login': [1, '10']}
+        m.JOURNAL.write_text(json.dumps(state2))
+        out2 = io.StringIO()
+        with patch.object(sys, 'argv', ['move-layout.py', '--prove-access']), \
+                patch.dict(os.environ, {'SUDO_USER': 'demo'}), \
+                patch.object(m, 'identity', return_value={'commit': commit}), \
+                patch.object(m, 'hold'), patch.object(m, 'fresh_login', return_value=[2, '20']), \
+                patch.object(m, 'save'), patch.object(m, 'run'), \
+                patch('sys.stdout', out2):
+            m.main()
+        self.assertIn('journalctl -u os-layout-move -f', out2.getvalue())
+        self.assertNotIn('--prove-access', out2.getvalue())
 
 
 if __name__ == '__main__':
