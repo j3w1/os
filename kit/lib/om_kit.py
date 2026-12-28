@@ -720,7 +720,7 @@ def _select_github_release(tag=None, commit=None):
             or assets[0].get('name') != name or assets[0].get('state') != 'uploaded'):
         raise ValueError('Expected exactly one uploaded archive named ' + name)
     digest = assets[0].get('digest')
-    if not isinstance(digest, str) or not ASSET_DIGEST_RE.fullmatch(digest):
+    if not ASSET_DIGEST_RE.fullmatch(str(digest)):
         raise ValueError('Missing or invalid release SHA-256 for ' + name)
     return _release(tag, commit or release_ref('tags/' + tag), digest.removeprefix('sha256:'))
 
@@ -793,9 +793,8 @@ def find_release(note, now) -> dict:
             try:
                 kept, skip = _select_github_release(tag, tags[tag]), 0
                 break
-            except (ValueError, RecursionError) as exc:
+            except ValueError as exc:
                 error = error or f'{tag}: {exc}'[:300]
-                kept = None if kept and kept['tag'] == tag else kept
         else:
             skip = skip + LOOK_TAGS - 1 if skip + LOOK_TAGS < len(above) else 0
     except ValueError as exc:
