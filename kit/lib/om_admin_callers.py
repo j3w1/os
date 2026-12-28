@@ -471,7 +471,7 @@ def _project(admin, cap, args):
     """Repository operations keep their native selector; a referenced op is re-read."""
     project = args.get('project')
     if 'repo' in args:
-        project = args['repo'].removeprefix(c.OWNER + '/')
+        project = c.strip_owner_repo(args['repo'])
     selected = args.get('resume') or args.get('op')
     if selected:
         old = admin.store.read(selected)

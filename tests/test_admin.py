@@ -8024,5 +8024,48 @@ class SettleMountNamespaceTests(unittest.TestCase):
         self.assertNotIn('unlabelled-value', mod._format_error('om-admin-settle', err))
 
 
+class AdminGithubUserIdentityTests(unittest.TestCase):
+    def test_validate_policy_requires_exact_github_user_not_linux_owner(self):
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            ok = adm.validate_policy({'owner': {'login': 'alex-dev', 'github_id': 42}}, ['app'])
+            self.assertEqual(ok['owner'], {'login': 'alex-dev', 'github_id': 42})
+            for bad_login in ('alex', 'Alex-Dev', 'other-dev', ''):
+                with self.subTest(login=bad_login), self.assertRaises(adm.Refusal) as err:
+                    adm.validate_policy({'owner': {'login': bad_login, 'github_id': 42}}, ['app'])
+                self.assertEqual(err.exception.code, 'policy')
+                self.assertIn('alex-dev', str(err.exception))
+            for bad_id in (True, '42', 0, -1, None):
+                with self.subTest(github_id=bad_id), self.assertRaises(adm.Refusal) as err:
+                    adm.validate_policy({'owner': {'login': 'alex-dev', 'github_id': bad_id}}, ['app'])
+                self.assertEqual(err.exception.code, 'policy')
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            ok = adm.validate_policy({'owner': {'login': 'j3w1', 'github_id': 42}}, ['app'])
+            self.assertEqual(ok['owner']['login'], 'j3w1')
+
+    def test_label_card_scope_and_operation_project_strip_only_github_user(self):
+        import om_core as c
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store = st.Store(root / 'admin', root / 'anchor/instance')
+            store.init()
+            admin = adm.Admin(store, registered=['app'], relay=lambda _r: {'ok': True})
+            with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+                admin.github_label_card_scope({'repo': 'alex-dev/app'})
+                for bad_repo in ('alex/app', 'Alex-Dev/app', 'other/app'):
+                    with self.subTest(repo=bad_repo), self.assertRaises(adm.Refusal) as err:
+                        admin.github_label_card_scope({'repo': bad_repo})
+                    self.assertEqual(err.exception.code, 'card_scope')
+                self.assertEqual(adm.operation_project({'args': {'repo': 'alex-dev/app'}}), 'app')
+                self.assertEqual(adm.operation_project({'args': {'repo': 'alex/app'}}), 'alex/app')
+
+            with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+                admin.github_label_card_scope({'repo': 'j3w1/app'})
+                self.assertEqual(adm.operation_project({'args': {'repo': 'j3w1/app'}}), 'app')
+
+
 if __name__ == '__main__':
     unittest.main()

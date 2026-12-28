@@ -20,7 +20,7 @@ import pathlib
 import re
 import subprocess
 
-from om_core import HOME, OWNER, _DEPLOY, as_owner
+from om_core import GITHUB_USER, HOME, OWNER, _DEPLOY, as_owner
 
 # ---------- states: one finite vocabulary for JSON, CLI and the console ----------
 AUTHENTICATED = 'AUTHENTICATED'      # the provider answered and the identity is the expected one
@@ -54,7 +54,7 @@ GIT_CREDENTIAL_SETUP = 'git_credential_setup'  # non-interactive; preserves the 
 REPAIR_KINDS = (DEVICE_OAUTH, OOB_OAUTH, TOKEN_PROMPT, API_KEY_PROMPT, OWNER_PROCEDURE, NONE,
                 GIT_CREDENTIAL_SETUP)
 
-GITHUB_OWNER = OWNER
+GITHUB_OWNER = GITHUB_USER
 DOCTL_CONTEXT = _DEPLOY['accounts']['doctl_context']
 
 CHECK_SCHEMA = 'ce-auth-check/v1'

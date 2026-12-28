@@ -564,5 +564,27 @@ class PreserveHelpersTests(unittest.TestCase):
                     self.assertNotEqual(node.module, 'om_hermes_paths', rel)
 
 
+class OwnerRepoHelperTests(unittest.TestCase):
+    def test_owner_repo_uses_github_user_not_linux_owner(self):
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertEqual(c.owner_repo('os'), 'alex-dev/os')
+            self.assertEqual(c.owner_repo('app'), 'alex-dev/app')
+            self.assertEqual(c.owner_repo('os#12'), 'alex-dev/os#12')
+
+    def test_strip_owner_repo_strips_only_exact_github_user_prefix(self):
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertEqual(c.strip_owner_repo('alex-dev/app'), 'app')
+            self.assertEqual(c.strip_owner_repo('alex/app'), 'alex/app')
+            self.assertEqual(c.strip_owner_repo('Alex-Dev/app'), 'Alex-Dev/app')
+            self.assertEqual(c.strip_owner_repo('alex-dev-extra/app'), 'alex-dev-extra/app')
+            self.assertEqual(c.strip_owner_repo('other/app'), 'other/app')
+            self.assertEqual(c.strip_owner_repo('app'), 'app')
+
+    def test_owner_repo_parity_when_linux_and_github_names_match(self):
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(c.owner_repo('os'), 'j3w1/os')
+            self.assertEqual(c.strip_owner_repo('j3w1/os'), 'os')
+
+
 if __name__ == '__main__':
     unittest.main()

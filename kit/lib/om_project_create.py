@@ -85,7 +85,7 @@ def root_of(repo):
 
 
 def remote_name(repo):
-    return GITHUB_OWNER+'/'+repo
+    return c.owner_repo(repo)
 
 
 def _url(repo):

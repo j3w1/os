@@ -1367,5 +1367,99 @@ class WrittenAtTests(unittest.TestCase):
         self.assertEqual(gh.attribution_of(comment, 1, c.OWNER)['written_at'], '2026-10-05T00:00:00Z')
 
 
+class AdminCredentialAndReadbackGithubUserTests(unittest.TestCase):
+    def _hosts(self, user, extra_users=()):
+        lines = ['github.com:', f'    oauth_token: {FAKE_GH}', f'    user: {user}', '    git_protocol: https']
+        if extra_users:
+            lines.append('    users:')
+            for u in extra_users:
+                lines.append(f'        {u}:')
+                lines.append(f'            oauth_token: {FAKE_GH}')
+        return ('\n'.join(lines) + '\n').encode()
+
+    def test_gh_token_requires_exact_github_user_not_linux_owner(self):
+        import om_core as c
+
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            self.assertEqual(cred.gh_token(self._hosts('alex-dev', ('alex-dev',))), FAKE_GH.encode())
+            for bad_bytes in (
+                self._hosts('alex'),
+                self._hosts('Alex-Dev'),
+                self._hosts('other-dev'),
+                self._hosts('alex-dev', ('alex-dev', 'alex')),
+            ):
+                with self.subTest(bad_bytes=bad_bytes), self.assertRaises(cred.Refused):
+                    cred.gh_token(bad_bytes)
+
+        with patch.object(c, 'OWNER', 'j3w1'), patch.object(c, 'GITHUB_USER', 'j3w1'):
+            self.assertEqual(cred.gh_token(self._hosts('j3w1', ('j3w1',))), FAKE_GH.encode())
+
+    def test_deliver_step_and_readback_emit_github_user_and_owner_id(self):
+        import om_admin_store as st
+        import om_core as c
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store = st.Store(root / 'admin', root / 'anchor/instance')
+            store.init()
+            store.update_state(lambda s: s.update(setup={'release': '0.6.634'}, mode='normal'))
+            op = store.create({
+                'capability': 'github.pr.merge', 'class': 'R',
+                'args': {'repo': 'alex-dev/os', 'number': 1, 'sha': HEAD, 'method': 'squash'},
+                'plan': {'facts': {}}, 'plan_digest': '0' * 64,
+                'state': 'requested', 'epoch': store.state()['epoch'], 'initiator': {'kind': 'hermes'},
+                'steps': [],
+            })
+            op_id = op['id']
+            unit1 = adm.GOVX + op_id[3:] + '-1.service'
+            unit2 = adm.GOVX + op_id[3:] + '-2.service'
+            store.update(op_id, lambda o: o.update(state='planned'))
+            store.update(op_id, lambda o: (
+                o['steps'].append({'n': 1, 'unit': unit1, 'state': 'starting', 'credentials': ['github-native'],
+                                   'delivered': []}),
+                o.update(state='starting'),
+            ))
+            with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                    patch.object(c, 'config', return_value={'repos': ['os']}), \
+                    patch.object(cred, 'owner_github_id', return_value=9001), \
+                    patch.object(adm.Admin, 'effect_binding', return_value=None):
+                step1 = json.loads(cred.deliver(unit1, 'step', store))
+            self.assertEqual(step1['owner'], 'alex-dev')
+            self.assertEqual(step1['owner_id'], 9001)
+
+            store.update(op_id, lambda o: (
+                o.__setitem__('state', 'unknown'),
+                o['steps'].append({'n': 2, 'unit': unit2, 'kind': 'readback', 'state': 'starting',
+                                   'credentials': ['github-native'], 'delivered': []}),
+            ))
+            with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                    patch.object(cred, 'owner_github_id', return_value=9001):
+                step2 = json.loads(cred.deliver(unit2, 'step', store))
+            self.assertEqual(step2['owner'], 'alex-dev')
+            self.assertEqual(step2['op_view']['owner'], 'alex-dev')
+            self.assertEqual(step2['owner_id'], 9001)
+
+    def test_readback_fallback_owner_uses_github_user_not_linux_owner(self):
+        import om_core as c
+
+        repo = 'alex-dev/os'
+        pull_route = ('GET', f'/repos/{repo}/pulls/1')
+        merged_pr = a_pull(merged=True, state='closed', head_repo=repo, login='alex-dev',
+                           base={'ref': 'main', 'repo': {'full_name': repo}},
+                           merged_by={'login': 'alex-dev'})
+        op = {
+            'id': OP, 'capability': 'github.pr.merge', 'created_at': '2026-10-03T12:00:00Z',
+            'args': {'repo': repo, 'number': 1, 'expected_head_sha': HEAD, 'method': 'squash'},
+            'steps': [],
+        }
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            ok_gh = GitHub({pull_route: (200, merged_pr)}, login='alex-dev')
+            self.assertEqual(fam.READBACK['github.pr.merge'](op, token=FAKE_GH.encode(), open_=ok_gh), 'succeeded')
+            for bad_login in ('alex', 'Alex-Dev', 'other-dev'):
+                with self.subTest(login=bad_login):
+                    bad_gh = GitHub({pull_route: (200, merged_pr)}, login=bad_login)
+                    self.assertIsNone(fam.READBACK['github.pr.merge'](op, token=FAKE_GH.encode(), open_=bad_gh))
+
+
 if __name__ == '__main__':
     unittest.main()
