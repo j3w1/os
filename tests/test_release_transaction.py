@@ -4286,6 +4286,31 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
                 self.assertFalse(rep['ok'])
                 self.assertTrue(any('seat' in c.lower() for c in rep['conflicts']))
 
+            # Unreadable source/dropin during incomplete Orca update refuses cleanly (no traceback)
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch('om_orca_update.incomplete', return_value=True))
+                stack.enter_context(patch.object(rel, 'source_changes', side_effect=OSError(errno.EIO, 'unreadable kit')))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertTrue(any('policy' in c.lower() and 'unreadable kit' in c.lower() for c in rep['conflicts']))
+
+            # Non-root PermissionError from lifecycle_guard is named in unverified; root still refuses
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(os, 'geteuid', return_value=os.getuid() or 65534))
+                stack.enter_context(patch('om_orca_update.lifecycle_guard', side_effect=PermissionError(13, 'denied')))
+                rep = rel.preflight_apply('dev')
+                self.assertTrue(rep['ok'], rep)
+                self.assertIn('Orca maintenance', rep['unverified'])
+            with contextlib.ExitStack() as stack:
+                self._preflight_ctx(stack, kit, dest, rollback, record)
+                stack.enter_context(patch.object(os, 'geteuid', return_value=0))
+                stack.enter_context(patch('om_orca_update.lifecycle_guard', side_effect=PermissionError(13, 'denied')))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'])
+                self.assertTrue(any('permission denied' in c.lower() for c in rep['conflicts']))
+
     def test_hold_set_between_standalone_preflight_and_promotion_still_stops_apply(self):
         with tempfile.TemporaryDirectory() as d, Harness(a_plan([SOURCE_CHANGE])) as h:
             base = pathlib.Path(d)

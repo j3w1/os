@@ -3117,7 +3117,7 @@ def _preflight_hand_edits(role: str) -> tuple[list[str], list[str]]:
 
 def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=False) -> dict:
     """Read-only check before any install change: layout, peak space per disk, hand edits, migrations and conflicts."""
-    refusals, conflicts, space = [], [], {}
+    refusals, conflicts, unverified, space = [], [], [], {}
     if candidate_layout is not None and candidate_layout != INSTALL_LAYOUT:
         refusals.append(f'Release layout {candidate_layout!r} does not match this host layout {INSTALL_LAYOUT!r}; use a matching migration release instead.')
     try:
@@ -3155,7 +3155,11 @@ def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=Fal
             orca_incomplete = False
             conflicts.append(f'Could not read Orca update state ({error}); inspect Orca maintenance before installing.')
         if orca_incomplete:
-            policy_touched = bool(scope) or any(c.cls == RUNTIME_POLICY for c in source_changes()) or inst.dropins_drifted(inst.dev_config_document())
+            try:
+                policy_touched = bool(scope) or any(c.cls == RUNTIME_POLICY for c in source_changes()) or inst.dropins_drifted(inst.dev_config_document())
+            except Exception as error:
+                policy_touched = False
+                conflicts.append(f'Could not inspect Orca policy changes ({error}); inspect Orca maintenance before installing.')
             if policy_touched:
                 conflicts.append('An Orca update is incomplete and this release touches Orca policy; run sudo omctl host orca update-recover apply first.')
         elif not hold_active:
@@ -3164,6 +3168,8 @@ def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=Fal
             except PermissionError:
                 if os.geteuid() == 0:
                     conflicts.append('Conflicting Orca maintenance is unreadable (permission denied); inspect Orca before installing.')
+                else:
+                    unverified.append('Orca maintenance')
             except Exception as error:
                 conflicts.append(f'Conflicting Orca maintenance is active ({error}); wait for it to finish before installing.')
         try:
@@ -3178,7 +3184,7 @@ def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=Fal
             else:
                 conflicts.append(f'Orca seat recovery is still in progress ({seat_gap}); wait for it to finish before installing.')
         refusals.extend(conflicts)
-    report = {'ok': not refusals, 'refusals': refusals, 'space': space, 'hand_edits': hand_edits, 'conflicts': conflicts}
+    report = {'ok': not refusals, 'refusals': refusals, 'space': space, 'hand_edits': hand_edits, 'conflicts': conflicts, 'unverified': unverified}
     if check and refusals:
         raise ValueError(refusals[0])
     return report
