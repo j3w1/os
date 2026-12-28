@@ -4239,6 +4239,94 @@ class DrainCardTests(CardCase):
             relay.tick_owner_requests(deliver=False, force=True)
         return sent, self.requests.get(card_id)
 
+    def test_orca_only_claim_measures_restart_facts_before_publishing_drain_list(self):
+        import ce_orca_maintenance as om
+        import ce_owner_requests as owner_requests
+        import ce_telegram_relay as telegram
+
+        facts = {'current_version': '1.4.250', 'target_version': '1.4.251', 'measured_minutes': 4}
+        args = {'action': 'update', 'drain': True, 'target': 'reviewed'}
+
+        def make_near_limit_card(tag):
+            # Build a name list that sits just under _DRAIN_FOLD_LIMIT without restart_facts,
+            # then crosses _DRAIN_FOLD_LIMIT once version + duration lines are attached.
+            names = [f'Claude in worktree-tab-{i:03d} (issue-{3100 + i} drain row ' + 'a' * 30 + ')' for i in range(1, 50)]
+            probe_census = self._census_for_names(names, runtime='rt-' + tag + '-probe')
+            with patch.object(om, 'drain_census', return_value=probe_census):
+                probe = self.propose('dev.orca.maintain', args, reason='Near limit ' + tag + '.',
+                                     client_ref='drain-probe-' + tag)
+            probe_row = self.requests.get(probe['card'])
+            base_len = telegram._utf16_len(
+                telegram._TelegramHTML(telegram.Relay._update_restart_card_html(probe_row, include_names_fold=True)).text
+            )
+            self.requests.retire(probe['card'], 'closed')
+            pad = max(0, om._DRAIN_FOLD_LIMIT - base_len - 10)
+            names[-1] = names[-1][:-1] + ('p' * pad) + ')'
+            census = self._census_for_names(names, runtime='rt-' + tag)
+            with patch.object(om, 'drain_census', return_value=census):
+                prop = self.propose('dev.orca.maintain', args, reason='Near limit ' + tag + '.',
+                                    client_ref='drain-near-' + tag)
+            row = self.requests.get(prop['card'])
+            self.assertFalse(om.drain_names_need_workboard(row))
+            self.assertTrue(om.drain_names_need_workboard({**row, 'restart_facts': facts}))
+            return prop['card'], names, census
+
+        # Part 1: publish_drain_list runs BEFORE claim_card returns, using the exact measured facts snapshot.
+        card1, names1, census1 = make_near_limit_card('ok')
+        order = []
+        orig_publish = om.publish_drain_list
+        orig_claim = self.requests.claim_card
+
+        def tracked_publish(*pargs, **pkwargs):
+            order.append('publish')
+            return orig_publish(*pargs, **pkwargs)
+
+        def tracked_claim(*cargs, **ckwargs):
+            result = orig_claim(*cargs, **ckwargs)
+            order.append('claim_returned')
+            return result
+
+        fact_calls = [0]
+
+        def once_facts(*fargs, **fkwargs):
+            fact_calls[0] += 1
+            if fact_calls[0] > 1:
+                raise AssertionError('restart_card_facts called more than once during claim')
+            return dict(facts)
+
+        with (patch.object(om, 'restart_card_facts', side_effect=once_facts),
+              patch.object(om, 'publish_drain_list', side_effect=tracked_publish),
+              patch.object(self.requests, 'claim_card', side_effect=tracked_claim)):
+            sent1, _ = self._deliver_card_via_relay(card1)
+        self.assertEqual(fact_calls[0], 1)
+        self.assertEqual(order, ['publish', 'claim_returned'])
+        self.assertEqual(len(sent1), 1)
+        self.assertIn('All names: Workboard', sent1[0]['body'])
+        self.assertIn('1.4.250', sent1[0]['body'])
+        self.assertIn('1.4.251', sent1[0]['body'])
+        loaded = om.read_drain_list(owner_requests.workboard_card_id(card1), directory=self.drain_list_dir)
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded['names'], names1)
+        self.assertEqual(loaded['digest'], census1['digest'])
+
+        # Part 2: if publishing the drain list fails, claim refuses/closes the card and sends nothing.
+        card2, _, _ = make_near_limit_card('fail')
+        with (patch.object(om, 'restart_card_facts', return_value=dict(facts)),
+              patch.object(om, 'publish_drain_list', side_effect=OSError('disk full'))):
+            sent2, row2 = self._deliver_card_via_relay(card2)
+        self.assertEqual(sent2, [])
+        self.assertEqual(row2['state'], 'closed')
+        self.assertEqual(row2['card']['status'], 'refused')
+
+        # Part 3: unreadable restart_facts does not stop the card; it is measured and sent without them.
+        card3, _, _ = make_near_limit_card('unreadable')
+        with patch.object(om, 'restart_card_facts', side_effect=OSError('facts unreadable')):
+            sent3, _ = self._deliver_card_via_relay(card3)
+        self.assertEqual(len(sent3), 1)
+        self.assertIn('<blockquote expandable>', sent3[0]['body'])
+        self.assertNotIn('All names: Workboard', sent3[0]['body'])
+        self.assertIsNone(om.read_drain_list(owner_requests.workboard_card_id(card3), directory=self.drain_list_dir))
+
     def test_drain_card_pages_complete_list_for_23_and_80_plus_rows_and_refuses_drift(self):
         import ce_orca_maintenance as om
         import ce_owner_requests as owner_requests
