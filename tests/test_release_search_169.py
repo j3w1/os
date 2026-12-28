@@ -2,7 +2,9 @@
 
 GitHub, the installed release and the clock are supplied. Nothing here uses the network."""
 import json
+import pathlib
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -24,11 +26,15 @@ class TagLookupTests(unittest.TestCase):
     def test_only_numbered_release_tags_count_and_the_newest_comes_first(self):
         rows = ('refs/tags/v0.6.99', 'refs/tags/v0.6.100', 'refs/tags/v0.6.100^{}', 'refs/tags/v0.6.101-rc1',
                 'refs/tags/v0.6.0101', 'refs/tags/v0.6.x')
-        self.assertEqual(self.tags(''.join('a' * 40 + '\t' + ref + '\n' for ref in rows)), ['v0.6.100', 'v0.6.99'])
+        found = self.tags(''.join(f'{n:040x}\t{ref}\n' for n, ref in enumerate(rows)))
+        # The second line of an annotated tag names its commit.
+        self.assertEqual(list(found.items()), [('v0.6.100', f'{2:040x}'), ('v0.6.99', f'{0:040x}')])
 
     def test_an_unusable_answer_is_an_error_never_no_release(self):
         for out, code in (('', 0), ('', 2), ('a' * 40 + '\trefs/tags/v0.6.1\n', 128), ('nonsense\n', 0),
-                          ('HEAD\trefs/tags/v0.6.1\n', 0)):
+                          ('HEAD\trefs/tags/v0.6.1\n', 0), ('a' * 40 + '\trefs/tags/v0.6.1\textra\n', 0),
+                          ('a' * 40 + '\trefs/tags/v0.6.1 \n', 0), ('a' * 40 + ' refs/tags/v0.6.1\n', 0),
+                          ('a' * 40 + '\trefs/heads/v0.6.1\n', 0), ('a' * 40 + '\trefs/tags/v0.6.1\nbroken\n', 0)):
             with self.subTest(out=out, code=code), self.assertRaises(ValueError):
                 self.tags(out, code)
 
@@ -39,56 +45,85 @@ class TagLookupTests(unittest.TestCase):
 
 
 class ReleaseSearchTests(unittest.TestCase):
+    """The real search against a GitHub that records every command it is asked."""
+
     def setUp(self):
         self.installed = dict(state='ok', version='0.6.10')
-        self.tags = self.enterContext(patch.object(om_kit, 'release_tags', return_value=['v0.6.10', 'v0.6.9']))
-        self.select = self.enterContext(patch.object(om_kit, '_select_github_release', side_effect=self.published))
+        self.numbers, self.missing, self.offline, self.asked = [10, 9], set(), False, []
         self.enterContext(patch.object(om_kit, 'installed_release', side_effect=lambda: dict(self.installed)))
-        self.catalog = self.enterContext(patch.object(om_kit, 'release_catalog', side_effect=AssertionError('all pages')))
-        self.missing = set()
+        self.enterContext(patch.object(om_kit, '_reader_root', return_value=False))
+        self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=self.github))
 
-    def published(self, tag):
-        if tag in self.missing:
-            raise ValueError('GitHub release lookup failed (exit 22). Nothing installed.')
-        return release(int(tag.rsplit('.', 1)[1]))
+    def github(self, argv, data=b'', timeout=600):
+        if 'ls-remote' in argv:
+            self.assertEqual((argv, timeout), (om_kit.github_argv(False, om_kit.RELEASE_TAGS), 90))
+            self.asked.append('tags')
+            out = ''.join(f'{n:040x}\trefs/tags/v0.6.{n}\n' for n in self.numbers)
+            return subprocess.CompletedProcess(argv, 128 if self.offline else 0, out.encode(), b'')
+        number = int(argv[-1].rpartition('.')[2])
+        self.assertEqual(argv[-1], f'https://api.github.com/repos/{om_kit.RELEASE_REPO}/releases/tags/v0.6.{number}')
+        self.assertEqual(timeout, 10)
+        self.asked.append(number)
+        if number in self.missing:
+            return subprocess.CompletedProcess(argv, 22, b'', b'')
+        found = release(number)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(dict(
+            draft=False, prerelease=True, tag_name=found['tag'], assets=[dict(
+                name=found['archive_name'], state='uploaded', digest='sha256:' + found['archive_sha256'])])).encode(), b'')
 
     def look(self, seen=None, now=1000):
         # Watch keeps the answer in its JSON state file.
-        return json.loads(json.dumps(om_kit.find_release(seen, now)))
+        self.asked.clear()
+        return json.loads(om_monitor.st.canonical(om_kit.find_release(seen, now)))
 
     def test_nothing_newer_costs_one_look_and_offers_nothing(self):
-        for tags in (['v0.6.10'], ['v0.6.9']):
-            self.tags.return_value = tags
+        for numbers in ([10], [9]):
+            self.numbers = numbers
             self.assertIsNone(self.look()['release'])
-        self.select.assert_not_called()
+            self.assertEqual(self.asked, ['tags'])
 
     def test_a_newer_release_is_offered_and_read_only_once(self):
-        self.tags.return_value = ['v0.6.12', 'v0.6.11', 'v0.6.10']
+        self.numbers = [10, 12, 11]
         seen = self.look()
-        self.assertEqual(seen['release'], release(12))
-        self.assertEqual(self.look(seen, 1300)['release'], release(12))
-        self.select.assert_called_once_with('v0.6.12')
-        self.catalog.assert_not_called()
+        self.assertEqual((seen['release'], self.asked), (release(12), ['tags', 12]))
+        self.assertEqual((self.look(seen, 1300)['release'], self.asked), (release(12), ['tags']))
 
     def test_a_tag_before_its_release_keeps_the_finished_one_on_offer(self):
-        self.missing.add('v0.6.12')
-        self.tags.return_value = ['v0.6.12', 'v0.6.11', 'v0.6.10']
+        self.missing.add(12)
+        self.numbers = [12, 11, 10]
         seen = self.look()
         self.assertEqual(seen['release'], release(11))
         self.assertIn('v0.6.12', seen['error'])
         self.missing.clear()
         seen = self.look(seen, seen['next_look'])
-        self.assertEqual(seen['release'], release(12))
+        self.assertEqual((seen['release'], self.asked), (release(12), ['tags', 12]))
         self.assertEqual((seen['failures'], seen['error'], seen['failing_since']), (0, None, None))
 
-    def test_a_long_row_of_unfinished_tags_is_not_read_to_the_end(self):
-        self.tags.return_value = [f'v0.6.{n}' for n in range(40, 9, -1)]
-        self.missing.update(self.tags.return_value)
-        self.assertIsNone(self.look()['release'])
-        self.assertLessEqual(self.select.call_count, 3)
+    def test_a_finished_release_below_many_unfinished_tags_is_found_in_the_end(self):
+        self.numbers, self.missing = list(range(20, 9, -1)), set(range(12, 21))
+        seen, now = None, 1000
+        for _ in range(6):
+            seen = self.look(seen, now)
+            now = seen['next_look']
+            self.assertLessEqual(len(self.asked), 4)
+            self.assertEqual(self.asked[:2], ['tags', 20])          # the newest one is asked for every time
+            if seen['release']:
+                break
+        self.assertEqual(seen['release'], release(11))
+        self.missing.discard(15)                                    # finished later, and newer than the one on offer
+        for _ in range(6):
+            seen = self.look(seen, now)
+            now = seen['next_look']
+        self.assertEqual(seen['release'], release(15))
+
+    def test_a_moved_tag_is_read_again(self):
+        self.numbers = [11]
+        seen = self.look()
+        seen['release']['commit'] = 'f' * 40
+        self.assertEqual((self.look(seen, 1300)['release'], self.asked), (release(11), ['tags', 11]))
 
     def test_errors_wait_longer_each_time_and_never_more_than_an_hour(self):
-        self.tags.side_effect = ValueError('GitHub gave no usable answer (exit 128)')
+        self.offline = True
         seen, now, waits = None, 1000, []
         for _ in range(8):
             seen = self.look(seen, now)
@@ -98,41 +133,55 @@ class ReleaseSearchTests(unittest.TestCase):
         self.assertEqual(waits, sorted(waits))
         self.assertEqual(waits[-1], 3600)
         self.assertEqual((seen['failing_since'], seen['failures']), (1000, 8))
-        calls = self.tags.call_count
-        self.assertEqual(self.look(seen, now - 1), seen)
-        self.assertEqual(self.tags.call_count, calls)
+        self.assertEqual((self.look(seen, now - 1), self.asked), (seen, []))
 
     def test_an_error_keeps_what_was_found_until_it_is_installed(self):
-        self.tags.return_value = ['v0.6.11']
+        self.numbers = [11]
         seen = self.look()
-        self.tags.side_effect = ValueError('offline')
+        self.offline = True
         seen = self.look(seen, 1300)
         self.assertEqual(seen['release'], release(11))
         self.installed['version'] = '0.6.11'
         self.assertIsNone(self.look(seen, 1301)['release'])
 
     def test_a_clock_set_back_or_a_damaged_note_never_stops_the_search(self):
-        self.tags.return_value = ['v0.6.11']
+        self.numbers = [11]
         late = dict(release=None, error='x', failures=3, failing_since=9000, next_look=99000)
         damaged = ('text', [], {'next_look': 'soon'}, {'release': 'v9'}, {'release': {'version': 7}}, {'failures': -1},
-                   {'failures': True}, {'next_look': float('inf')})
+                   {'failures': True}, {'next_look': float('inf')}, {'skip': 'x'}, {'skip': -1}, {'skip': 10 ** 9},
+                   *({'release': {**release(11), field: value}} for field, value in (
+                       ('commit', 'x'), ('archive_name', 'other'), ('archive_sha256', None), ('tag', 11), ('more', 'x'))),
+                   {'release': {'tag': 'v0.6.11', 'version': '0.6.11'}})
         for seen in (late, *damaged):
             with self.subTest(seen=seen):
-                self.assertEqual(om_kit.find_release(seen, 1000)['release'], release(11))
+                self.assertEqual(self.look(seen)['release'], release(11))
+
+    def test_damaged_counters_never_make_a_note_that_cannot_be_saved(self):
+        self.offline = True
+        for failures, since in ((int('9' * 4300), 5), (3, [1]), (3, 'x'), (3, 99999), (10 ** 6, None)):
+            with self.subTest(failures=str(failures)[:9], since=since):
+                seen = self.look(dict(release=None, failures=failures, failing_since=since))
+                self.assertLess(seen['failures'], 10 ** 5)
+                self.assertEqual(seen['failing_since'], 5 if since == 5 and seen['failures'] > 1 else 1000)
+
+    def test_an_incomplete_release_is_not_offered_while_waiting_either(self):
+        seen = dict(release={'tag': 'v0.6.11', 'version': '0.6.11'}, failures=3, failing_since=1, next_look=1500)
+        self.assertEqual((self.look(seen)['release'], self.asked), (None, []))
 
     def test_an_unknown_installed_version_offers_nothing(self):
-        self.tags.return_value = ['v0.6.11']
+        self.numbers = [11]
         for installed in (dict(state='malformed', version=None), dict(state='ok', version='unknown')):
             self.installed = installed
             seen = self.look()
             self.assertIsNone(seen['release'])
             self.assertIn('installed', seen['error'])
-        self.tags.assert_not_called()
+            self.assertEqual(self.asked, [])
 
 
 class WatchTests(unittest.TestCase):
     def test_watch_looks_only_while_installs_are_on(self):
-        for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'}):
+        for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'},
+                      {'state': 'on', 'off': True}):
             state = {'found_release': {'release': release(9)}}
             with self.subTest(value=value), patch.object(om_kit, 'find_release') as find:
                 om_monitor.look_for_release({'installs': value}, state, 5)
@@ -142,7 +191,7 @@ class WatchTests(unittest.TestCase):
         with patch.object(om_kit, 'find_release', return_value={'release': None}) as find:
             om_monitor.look_for_release({}, state, 5)
             find.assert_not_called()
-            om_monitor.look_for_release({'installs': {'state': 'on'}}, state, 5)
+            om_monitor.look_for_release({'installs': {'state': 'on', 'since': 1, 'by': 'x'}}, state, 5)
             find.assert_called_once_with(None, 5)
         self.assertEqual(state, {'found_release': {'release': None}})
 
@@ -151,6 +200,18 @@ class WatchTests(unittest.TestCase):
         with patch.object(om_kit, 'find_release', side_effect=RuntimeError('unexpected')):
             om_monitor.look_for_release({'installs': {'state': 'on'}}, state, 5)
         self.assertEqual(state, {'found_release': {'release': None}})
+
+    def test_a_note_that_cannot_be_saved_is_dropped_when_the_state_is_loaded(self):
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        monitor = om_monitor.Monitor.__new__(om_monitor.Monitor)
+        monitor.root, monitor.state_path = folder, folder / 'state.json'
+        for note, kept in (('{"error": "\\ud800"}', False), ('{"error": "x"}', True)):
+            with self.subTest(note):
+                monitor.state_path.write_text('{"schema": %s, "history": [1], "found_release": %s}' % (
+                    json.dumps(om_monitor.SCHEMA), note))
+                state = monitor.load()
+                self.assertEqual(('found_release' in state, state['history']), (kept, [1]))
+                monitor.save(state)
 
     def test_the_round_itself_makes_the_look(self):
         source = (support.ROOT / 'kit/lib/om_monitor.py').read_text()
