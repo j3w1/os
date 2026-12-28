@@ -511,10 +511,11 @@ class MoveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.write(path, info, raw, '{"other":true}')
         self.assertEqual(path.read_text(), '{"new": true}')
-        path.write_text('{"custom":"/usr/local/lib/ce-dev/unknown"}')
+        path.write_text('{"custom":"/usr/local/lib/ce-dev/secret-leaf-marker"}')
         with self.assertRaisesRegex(ValueError, 'Agent fields') as error:
             a.main(dict(home=str(self.root), uid=os.getuid()), 'plan')
-        self.assertNotIn('unknown', str(error.exception))
+        self.assertNotIn('secret-leaf-marker', str(error.exception))
+        self.assertNotIn('/usr/local/lib/ce-dev', str(error.exception))
 
     def test_agent_plugin_migrates_reverts_and_refuses_edits(self):
         import os
