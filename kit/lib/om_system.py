@@ -49,9 +49,13 @@ def _rollback_authorized_keys(home=None) -> tuple[pathlib.Path, pathlib.Path]:
     try:
         rel = h.relative_to('/home')
     except ValueError:
-        raise ValueError(f'Configured home {h} is not under /home; inspect {ROLLBACK} manually.') from None
+        raise ValueError(
+            f'Configured home {h} is not under /home; {ROLLBACK} stays because the finalizer only retires backups from a /home data-disk move.'
+        ) from None
     if rel == pathlib.Path('.'):
-        raise ValueError(f'Configured home {h} is not under /home; inspect {ROLLBACK} manually.')
+        raise ValueError(
+            f'Configured home {h} is not under /home; {ROLLBACK} stays because the finalizer only retires backups from a /home data-disk move.'
+        )
     return ROLLBACK / rel / '.ssh/authorized_keys', h / '.ssh/authorized_keys'
 
 
