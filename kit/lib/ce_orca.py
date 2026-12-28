@@ -275,6 +275,18 @@ def maintenance_hold():
             +'. Ask the Director to "resume Orca automations" with fresh approval; the monitor never resumes these holds.'}
 
 
+def seat_recovery_status():
+    """Live seat recovery progress or gap for the current Orca start (root-readable)."""
+    if os.geteuid() != 0:
+        return {'status': None, 'line': ''}
+    try:
+        import ce_admin_store, ce_orca_restart
+        text = ce_orca_restart.recovery_status(ce_admin_store.Store())
+    except Exception as e:
+        return {'status': None, 'line': 'Seats after the Orca start: not readable (' + type(e).__name__ + ')'}
+    return {'status': text, 'line': ('Seats after the Orca start: ' + text) if text else ''}
+
+
 def default_root_reachable(data):
     """True when Orca could still resolve some worktree onto a configured default root.
 
@@ -1181,6 +1193,9 @@ def main(argv=None):
                          'use the registered workspace convention.')
         d['maintenance']=maintenance_hold()
         lines.append(d['maintenance']['line'])
+        d['seat_recovery']=seat_recovery_status()
+        if d['seat_recovery']['line']:
+            lines.append(d['seat_recovery']['line'])
         if a.json:print(json.dumps(d,indent=2))
         else:echo('\n'.join(lines+[d['scope']]))
         return 2 if d['errors'] else (1 if not d['inspected'] else 0)

@@ -531,7 +531,9 @@ sudo omctl host orca update-recover apply      # only after an interrupted updat
 3. After `DRAINED` it backs up the profile and Orca's data, switches the release, rewrites the
    service settings and waits up to 60 seconds for this run's ready message, the command channel,
    the TCP 6768 listener, the trusted-owner checks and matching version markers.
-4. A failure restores the previous release and profile. A profile path the failed run changed is
+4. A failure restores the previous release and profile. An Orca that does not stop within
+   its 60 seconds, so that systemd ends it by force, counts as a failure too: the previous release starts again
+   and, under `KillMode=process`, agents keep running. A profile path the failed run changed is
    kept, not deleted, under `~/.local/state/ce-dev/orca-update/<transaction>/`; one it left as
    backed up is kept nowhere, since there is nothing to keep. Nothing lands in your home folder. Journal and
    backups are under `/var/lib/ce-dev/orca-update/`, root-only. The release a rolled-back update
@@ -549,7 +551,7 @@ sudo omctl host orca update-recover apply      # only after an interrupted updat
    any maintenance, waits for the recovery. Through OM Hermes, "update Orca" recovers the
    interrupted update first: a stopped Orca has nothing busy in it, so nothing is waited for.
 7. After an Orca update is accepted, the lead goes through
-   #670 (Upstream Orca adoption checklist) and
+   #171 (Orca: what OS waits for, and what to check at every release) and
    starts every item the installed version covers.
 
 Reconnecting every registered workstation and phone is not tested by the command; check it yourself. The kit's pin moves only
