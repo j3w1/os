@@ -67,14 +67,17 @@ class DigestTests(unittest.TestCase):
 
     def test_digest_reports_since_the_last_confirmed_slot_and_shows_plan_and_host_rows(self):
         import datetime as dt
+        from zoneinfo import ZoneInfo
+        import om_settings
         from fake_telegram import render
 
-        slot = dt.datetime.fromisoformat('2026-12-02T09:00:00+08:00')
-        start = status._digest_window(slot, '2026-12-01T09:04:00+08:00')
+        tz = ZoneInfo(om_settings.core_snapshot()['time_zone'])
+        slot = dt.datetime(2026, 12, 2, 9, 0, tzinfo=tz)
+        start = status._digest_window(slot, dt.datetime(2026, 12, 1, 9, 4, tzinfo=tz).isoformat())
         rows = [{'id': 'fixture#12', 'kind': 'issue', 'item': 'Finish release check', 'stage': 'done',
-                 'status': 'Done', 'closed_at': '2026-12-01T09:02:00+08:00'},
+                 'status': 'Done', 'closed_at': dt.datetime(2026, 12, 1, 9, 2, tzinfo=tz).isoformat()},
                 {'id': 'fixture#13', 'kind': 'issue', 'item': 'Old release check', 'stage': 'done',
-                 'status': 'Done', 'closed_at': '2026-12-01T09:00:00+08:00'}]
+                 'status': 'Done', 'closed_at': dt.datetime(2026, 12, 1, 9, 0, tzinfo=tz).isoformat()}]
         plans = [('Fixture plan', [('fixture#12 (Finish release check)', 'closed'),
                                   ('fixture#14 (Build next release)', 'open'),
                                   ('fixture#15 (title unavailable)', 'unknown')])]
@@ -84,11 +87,11 @@ class DigestTests(unittest.TestCase):
         caller = {'caller': {'role': 'lead', 'target': {'project': 'dev'}}}
         restart = {'id': 'op-000000000010', 'capability': 'dev.hermes.restart', 'state': 'succeeded',
                    'verified_caller': caller,
-                   'history': [{'state': 'succeeded', 'at': '2026-12-02T07:00:00+08:00'}]}
+                   'history': [{'state': 'succeeded', 'at': dt.datetime(2026, 12, 2, 7, 0, tzinfo=tz).isoformat()}]}
         cleanup = dict(restart, id='op-000000000011', capability='dev.projects.cleanup',
                        cleanup={'lead_cleanup': True})
         late = dict(restart, id='op-000000000012', capability='dev.orca.maintain', args={'action': 'restart'},
-                    history=[{'state': 'succeeded', 'at': '2026-12-02T09:01:00+08:00'}])
+                    history=[{'state': 'succeeded', 'at': dt.datetime(2026, 12, 2, 9, 1, tzinfo=tz).isoformat()}])
         host = status._digest_host_items([restart, cleanup, late], start, slot, slot.timestamp(), [])
         output = status.scheduled_html(slot, rows, [], [], {}, [], [{'host': 'dev', 'version': '5.0.261'}], [],
                                        window=start, plans=plans, host_items=host)
@@ -239,10 +242,13 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
     @patch.multiple('om_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
     def test_display_needs_all_digest_parts_and_a_verified_future_hermes_slot(self):
         import datetime as dt
+        from zoneinfo import ZoneInfo
         import om_hermes_broker as broker
+        import om_settings
         from om_telegram_relay import Relay, telegram_parts
 
-        slot = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
+        tz = ZoneInfo(om_settings.core_snapshot()['time_zone'])
+        slot = dt.datetime(2026, 11, 20, 9, 0, tzinfo=tz)
         now = slot.timestamp() + 300
         text = '🗞 <b>OS digest · Fri 09:00</b>\n' + '\n'.join('Line of report ' + 'words ' * 200 for _ in range(20))
         expected_parts = sum(1 + len(files) for _, files in telegram_parts(text))
@@ -250,13 +256,17 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         receipt = {'since': slot.timestamp() + 2, 'layout': 2, 'uncertain': False, 'digest_html': text,
                    'fingerprint': Relay._notice_fingerprint(text, False, None), 'messages': list(range(1, expected_parts + 1))}
         key = 'om-digest:2026-11-20T09:00'
-        self.assertEqual(status._last_digest_sent({key: receipt}, now), '2026-11-20T09:00:02+08:00')
+        self.assertEqual(
+            status._last_digest_sent({key: receipt}, now),
+            support.configured_time(dt.datetime.fromtimestamp(slot.timestamp() + 2, dt.timezone.utc)).iso,
+        )
         for bad in (dict(receipt, uncertain=True), dict(receipt, messages=receipt['messages'][:-1]),
                     dict(receipt, fingerprint='different')):
             self.assertIsNone(status._last_digest_sent({key: bad}, now))
+        next_run = slot.replace(hour=21)
         job = {'id': broker.OM_DIGEST_JOB, 'name': broker.OM_DIGEST_NAME, 'no_agent': True, 'enabled': True,
                'script': broker.OM_DIGEST_SCRIPT, 'state': 'scheduled', 'deliver': 'local',
-               'schedule': {'kind': 'cron', 'expr': '0 9,21 * * *'}, 'next_run_at': '2026-11-20T21:00:00+08:00'}
+               'schedule': {'kind': 'cron', 'expr': '0 9,21 * * *'}, 'next_run_at': next_run.isoformat()}
         with patch.object(broker, '_read_om_digest_jobs', return_value=[job]):
             self.assertEqual(broker.read_next_om_digest(1, now).isoformat(), job['next_run_at'])
             self.assertIsNone(broker.read_next_om_digest(1, now + 86400))
@@ -487,27 +497,67 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
     @patch.multiple('om_hermes_broker', OM_DIGEST_JOB='111111111111', OM_PREVIOUS_DIGEST_JOB='222222222222')
     def test_fixed_job_and_china_slot_are_derived_from_the_installed_schedule(self):
         import datetime as dt
+        from zoneinfo import ZoneInfo
+        import om_settings
         from om_hermes_broker import om_digest_slot
 
-        job = {'id': '111111111111', 'name': 'Daily digest 09:00', 'enabled': True, 'state': 'scheduled',
-               'no_agent': True, 'script': 'om-digest.py', 'deliver': 'local',
-               'schedule': {'kind': 'cron', 'expr': '0 8,20 * * *'},
-               'next_run_at': '2026-11-20T08:00:00-05:00'}
-        earlier = dict(job, id='222222222222', name='Daily digest 21:00', deliver='telegram')
-        morning = dt.datetime.fromisoformat('2026-11-20T09:00:00+08:00')
-        evening = morning.replace(hour=21)
+        def make_job(expr, next_run_at, **extra):
+            return {
+                'id': '111111111111', 'name': 'Daily digest 09:00', 'enabled': True, 'state': 'scheduled',
+                'no_agent': True, 'script': 'om-digest.py', 'deliver': 'local',
+                'schedule': {'kind': 'cron', 'expr': expr},
+                'next_run_at': next_run_at, **extra,
+            }
 
-        for slot in (morning, evening):
-            self.assertEqual(om_digest_slot([job], slot.timestamp()), ('local', slot))
-            self.assertEqual(om_digest_slot([job], slot.timestamp() - 1), ('local', None))
-            self.assertEqual(om_digest_slot([job], slot.timestamp() + 600), ('local', None))
-        self.assertEqual(om_digest_slot([job, earlier], morning.timestamp()), ('unknown', None))
-        self.assertEqual(om_digest_slot([job, dict(job)], morning.timestamp()), ('unknown', None))
-        self.assertEqual(om_digest_slot([dict(job, enabled=False)], morning.timestamp()), ('unknown', None))
-        self.assertEqual(om_digest_slot([dict(job, next_run_at='2026-11-20T09:00:00-05:00')], morning.timestamp()),
-                         ('unknown', None))
-        self.assertEqual(om_digest_slot([dict(job, deliver='telegram',
-                schedule={'kind': 'cron', 'expr': '0 20 * * *'})], morning.timestamp()), ('unknown', None))
+        # Active configured zone (no pinning): 09:00/21:00 in configured zone on a US Eastern (-05:00) server.
+        tz = ZoneInfo(om_settings.core_snapshot()['time_zone'])
+        est = dt.timezone(dt.timedelta(hours=-5))
+        cfg_morning = dt.datetime(2026, 11, 20, 9, 0, tzinfo=tz)
+        cfg_evening = cfg_morning.replace(hour=21)
+        est_hour = cfg_morning.astimezone(est).hour % 12
+        cfg_job = make_job(f'0 {est_hour},{est_hour + 12} * * *', cfg_morning.astimezone(est).isoformat())
+        for slot in (cfg_morning, cfg_evening):
+            self.assertEqual(om_digest_slot([cfg_job], slot.timestamp()), ('local', slot))
+            self.assertEqual(om_digest_slot([cfg_job], slot.timestamp() - 1), ('local', None))
+            self.assertEqual(om_digest_slot([cfg_job], slot.timestamp() + 600), ('local', None))
+
+        # Europe/Berlin on a US Eastern server: 03:00/15:00 EST == 09:00/21:00 Berlin (winter).
+        berlin_tz = ZoneInfo('Europe/Berlin')
+        berlin_morning = dt.datetime(2026, 11, 20, 9, 0, tzinfo=berlin_tz)
+        berlin_evening = berlin_morning.replace(hour=21)
+        berlin_job = make_job('0 3,15 * * *', '2026-11-20T03:00:00-05:00')
+        with patch.object(om_settings, 'core_snapshot',
+                          return_value=dict(om_settings.fallback_values(), time_zone='Europe/Berlin')):
+            for slot in (berlin_morning, berlin_evening):
+                self.assertEqual(om_digest_slot([berlin_job], slot.timestamp()), ('local', slot))
+            self.assertEqual(om_digest_slot([make_job('0 3,16 * * *', '2026-11-20T03:00:00-05:00')],
+                                            berlin_morning.timestamp()), ('unknown', None))
+            self.assertEqual(om_digest_slot([make_job('*/5 * * * *', '2026-11-20T03:00:00-05:00')],
+                                            berlin_morning.timestamp()), ('unknown', None))
+
+        # Open Asia/Shanghai cases (winter 08:00/20:00 EST and summer 09:00/21:00 EDT) plus Berlin mismatch -> unknown.
+        shanghai_tz = ZoneInfo('Asia/Shanghai')
+        job = make_job('0 8,20 * * *', '2026-11-20T08:00:00-05:00')
+        summer_job = make_job('0 9,21 * * *', '2026-07-20T09:00:00-04:00')
+        earlier = dict(job, id='222222222222', name='Daily digest 21:00', deliver='telegram')
+        morning = dt.datetime(2026, 11, 20, 9, 0, tzinfo=shanghai_tz)
+        evening = morning.replace(hour=21)
+        summer_evening = dt.datetime(2026, 7, 20, 21, 0, tzinfo=shanghai_tz)
+        with patch.object(om_settings, 'core_snapshot',
+                          return_value=dict(om_settings.fallback_values(), time_zone='Asia/Shanghai')):
+            for slot in (morning, evening):
+                self.assertEqual(om_digest_slot([job], slot.timestamp()), ('local', slot))
+                self.assertEqual(om_digest_slot([job], slot.timestamp() - 1), ('local', None))
+                self.assertEqual(om_digest_slot([job], slot.timestamp() + 600), ('local', None))
+            self.assertEqual(om_digest_slot([summer_job], summer_evening.timestamp()), ('local', summer_evening))
+            self.assertEqual(om_digest_slot([berlin_job], morning.timestamp()), ('unknown', None))
+            self.assertEqual(om_digest_slot([job, earlier], morning.timestamp()), ('unknown', None))
+            self.assertEqual(om_digest_slot([job, dict(job)], morning.timestamp()), ('unknown', None))
+            self.assertEqual(om_digest_slot([dict(job, enabled=False)], morning.timestamp()), ('unknown', None))
+            self.assertEqual(om_digest_slot([dict(job, next_run_at='2026-11-20T09:00:00-05:00')], morning.timestamp()),
+                             ('unknown', None))
+            self.assertEqual(om_digest_slot([dict(job, deliver='telegram',
+                    schedule={'kind': 'cron', 'expr': '0 20 * * *'})], morning.timestamp()), ('unknown', None))
 
     def test_optional_generated_read_uses_fixed_existing_capability(self):
         cap = caps.get('work.overview')
@@ -682,8 +732,19 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
                 rendered = status.scheduled_digest(admin, slot, now)
                 edge_op['state'] = 'failed'
                 last_attempt = status.scheduled_digest(admin, slot, now)
-            self.assertIn('dev 5.0.121 · edge unknown (last attempt Dec 2 at 08:55 China time)',
+            attempt_t = support.configured_time(dt.datetime.fromisoformat(edge_op['updated_at']))
+            self.assertIn(f'dev 5.0.121 · edge unknown (last attempt {attempt_t.month_day} at {attempt_t.hhmm}{attempt_t.suffix})',
                           render(last_attempt, 'HTML')[0])
+            # Keep literal China-time assertion for the digest area with Asia/Shanghai set openly.
+            import om_settings
+            with patch.object(om_settings, 'core_snapshot',
+                              return_value=dict(om_settings.fallback_values(), time_zone='Asia/Shanghai')), \
+                    patch.object(board_mod, '_cached', return_value=(stale_board, now - 60)), \
+                    patch.object(board_mod, '_view_owner_cards', return_value={'cards': [], 'coverage': 'complete'}), \
+                    patch.object(status.Sources, '__call__', fake_read):
+                cn_last_attempt = status.scheduled_digest(admin, slot, now)
+            self.assertIn('dev 5.0.121 · edge unknown (last attempt Dec 2 at 08:55 China time)',
+                          render(cn_last_attempt, 'HTML')[0])
             visible = render(rendered, 'HTML')[0]
             self.assertIn('dev 5.0.121 · edge 5.0.121', visible)
             self.assertNotIn('5.0.120', visible)
