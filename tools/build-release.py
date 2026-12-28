@@ -407,6 +407,12 @@ def select_green_commit(
     if not SHA40_RE.fullmatch(tree_sha):
         raise ReleaseError(f'Could not resolve tree SHA for {selected_sha}.')
 
+    notes_prev_tag, notes_prev_version, notes_prev_sha = _latest_complete_release(
+        existing_tags, existing_releases
+    )
+    if not notes_prev_tag:
+        notes_prev_tag, notes_prev_version, notes_prev_sha = prev_tag, prev_version, prev_sha
+
     return {
         'sha': selected_sha,
         'tree': tree_sha,
@@ -415,6 +421,9 @@ def select_green_commit(
         'prev_tag': prev_tag,
         'prev_version': prev_version,
         'prev_sha': prev_sha,
+        'notes_prev_tag': notes_prev_tag,
+        'notes_prev_version': notes_prev_version,
+        'notes_prev_sha': notes_prev_sha,
         'run_id': str(selected_run['id']),
         'run_url': str(selected_run.get('html_url') or ''),
     }
@@ -430,6 +439,81 @@ def _highest_versioned_tag(existing_tags: dict[str, str]) -> tuple[str, str]:
         return '', ''
     _, tag_name, tag_sha = max(versioned, key=lambda item: item[0])
     return tag_name, tag_sha
+
+
+def _latest_complete_release(
+    existing_tags: dict[str, str],
+    existing_releases: list[dict],
+) -> tuple[str, str, str]:
+    """Return (tag, version, sha) for the newest complete non-draft v0.6.N release (including pre-releases)."""
+    complete: list[tuple[int, str, str, str]] = []
+    for rel in existing_releases:
+        if not isinstance(rel, dict) or rel.get('draft'):
+            continue
+        tag_name = str(rel.get('tag_name') or '')
+        num = parse_tag_number(tag_name)
+        if num is None:
+            continue
+        version = f'0.6.{num}'
+        tag_sha = str(existing_tags.get(tag_name) or '')
+        if not SHA40_RE.fullmatch(tag_sha):
+            continue
+        expected_asset = f'os-{version}.tar.gz'
+        asset_names = {
+            str(a.get('name') or '')
+            for a in (rel.get('assets') or ())
+            if isinstance(a, dict)
+        }
+        if expected_asset not in asset_names:
+            continue
+        complete.append((num, tag_name, version, tag_sha))
+    if not complete:
+        return '', '', ''
+    _, tag_name, version, tag_sha = max(complete, key=lambda item: item[0])
+    return tag_name, version, tag_sha
+
+
+def _incomplete_release_fault(
+    tag: str,
+    sha: str,
+    existing_releases: list[dict],
+) -> str | None:
+    """Return a fault message with a safe repair step if reserved `tag` lacks a complete non-draft release."""
+    version = tag.removeprefix('v')
+    expected_asset = f'os-{version}.tar.gz'
+    matching = [
+        rel for rel in existing_releases
+        if isinstance(rel, dict) and str(rel.get('tag_name') or '') == tag
+    ]
+    for rel in matching:
+        if rel.get('draft'):
+            continue
+        asset_names = {
+            str(a.get('name') or '')
+            for a in (rel.get('assets') or ())
+            if isinstance(a, dict)
+        }
+        if expected_asset in asset_names:
+            return None
+    if any(not rel.get('draft') for rel in matching):
+        return (
+            f'Version {tag} ({sha[:12]}) is half-finished: release is missing archive {expected_asset}. '
+            f'Never delete a published release; upload {expected_asset} to {tag} at {sha[:12]} '
+            'or cut the next version from a newer commit.'
+        )
+    if matching:
+        return (
+            f'Version {tag} ({sha[:12]}) is half-finished: tag exists with an unpublished draft release. '
+            f'Finish uploading {expected_asset} to the {tag} draft on GitHub Releases, or (only because it '
+            f'was never published) have the OS lead remove the unpublished draft and tag {tag} by hand '
+            'and re-run Cut release.'
+        )
+    return (
+        f'Version {tag} ({sha[:12]}) is half-finished: tag exists without a GitHub release. '
+        f'Finish creating the {tag} release with {expected_asset} at {sha[:12]} on GitHub Releases, or '
+        f'(only because nothing was published) have the OS lead remove the unused tag {tag} by hand '
+        'and re-run Cut release.'
+    )
 
 
 def _classify_target_runs(
@@ -478,7 +562,7 @@ def resolve_cut_commit(
     existing_releases: list[dict],
     is_ancestor: Callable[[str, str], bool],
     tree_for_commit: Callable[[str], str],
-    live_main_sha: Callable[[], str | None] = lambda: None,
+    live_main_sha: Callable[[], str | None] | None = None,
     is_commit_on_main: Callable[[str, str], bool] | None = None,
     branch: str = 'main',
     first_number: int = FIRST_NUMBER,
@@ -501,6 +585,9 @@ def resolve_cut_commit(
         target_sha == highest_sha
         or (SHA40_RE.fullmatch(highest_sha) and is_ancestor(target_sha, highest_sha))
     ):
+        fault = _incomplete_release_fault(highest_tag, highest_sha, existing_releases)
+        if fault is not None:
+            raise ReleaseError(fault)
         if allow_noop:
             return {
                 'outcome': 'nothing_new',
@@ -512,6 +599,9 @@ def resolve_cut_commit(
                 'prev_tag': highest_tag,
                 'prev_version': highest_tag.removeprefix('v'),
                 'prev_sha': highest_sha,
+                'notes_prev_tag': '',
+                'notes_prev_version': '',
+                'notes_prev_sha': '',
                 'run_id': '',
                 'run_url': '',
                 'reason': f'Nothing new merged to {branch} since {highest_tag} ({highest_sha[:12]}).',
@@ -519,6 +609,14 @@ def resolve_cut_commit(
         raise ReleaseError(
             f'Commit {target_sha} is already released as or older than {highest_tag}; nothing new to cut.'
         )
+
+    def _require_live_main_sha() -> str | None:
+        if live_main_sha is None:
+            return None
+        sha = live_main_sha()
+        if not sha or not SHA40_RE.fullmatch(sha):
+            raise ReleaseError(f'Could not read live {branch} branch head from GitHub; nothing published.')
+        return sha
 
     deadline = monotonic() + max(0, wait_seconds)
     missing_deadline = monotonic() + min(60, max(0, wait_seconds))
@@ -537,8 +635,8 @@ def resolve_cut_commit(
         last_state, last_run = state, run
 
         if state == 'green' and run is not None:
-            live_sha = live_main_sha()
-            if live_sha and SHA40_RE.fullmatch(live_sha) and live_sha != target_sha:
+            live_sha = _require_live_main_sha()
+            if live_sha and live_sha != target_sha:
                 on_main = (
                     is_commit_on_main(target_sha, live_sha)
                     if is_commit_on_main is not None
@@ -586,8 +684,8 @@ def resolve_cut_commit(
             }
 
         if state == 'cancelled':
-            live_sha = live_main_sha()
-            if live_sha and SHA40_RE.fullmatch(live_sha) and live_sha != target_sha:
+            live_sha = _require_live_main_sha()
+            if live_sha and live_sha != target_sha:
                 return {
                     'outcome': 'superseded',
                     'nothing_new': 'true',
@@ -598,6 +696,9 @@ def resolve_cut_commit(
                     'prev_tag': highest_tag,
                     'prev_version': highest_tag.removeprefix('v') if highest_tag else '',
                     'prev_sha': highest_sha,
+                    'notes_prev_tag': '',
+                    'notes_prev_version': '',
+                    'notes_prev_sha': '',
                     'run_id': str(run.get('id') or '') if isinstance(run, dict) else '',
                     'run_url': str(run.get('html_url') or '') if isinstance(run, dict) else '',
                     'reason': (
@@ -627,8 +728,8 @@ def resolve_cut_commit(
             )
 
         if state == 'missing':
-            live_sha = live_main_sha()
-            if live_sha and SHA40_RE.fullmatch(live_sha) and live_sha != target_sha:
+            live_sha = _require_live_main_sha()
+            if live_sha and live_sha != target_sha:
                 return {
                     'outcome': 'superseded',
                     'nothing_new': 'true',
@@ -639,6 +740,9 @@ def resolve_cut_commit(
                     'prev_tag': highest_tag,
                     'prev_version': highest_tag.removeprefix('v') if highest_tag else '',
                     'prev_sha': highest_sha,
+                    'notes_prev_tag': '',
+                    'notes_prev_version': '',
+                    'notes_prev_sha': '',
                     'run_id': '',
                     'run_url': '',
                     'reason': (
@@ -697,6 +801,7 @@ def build_cut_preview(
     main_run_url: str,
     merged_commits: list[tuple[str, str]],
     open_prs: list[dict] | None,
+    checkout_branch: str | None = None,
     schedule: str = PLANNED_CUT_SCHEDULE,
 ) -> str:
     """Render a plain-word pre-Cut summary: what is in, what is open, and planned Cut time."""
@@ -707,7 +812,11 @@ def build_cut_preview(
         f"- **Previous release:** {latest_tag + f' (`{latest_sha[:12]}`)' if latest_tag else 'none yet'}",
     ]
     status_detail = f' ({main_run_url})' if main_run_url else ''
-    lines.append(f'- **Current `{branch}`:** `{main_head[:12]}` — Main checks: **{main_status}**{status_detail}')
+    if checkout_branch and checkout_branch != branch:
+        head_label = f'Current checkout (`{checkout_branch}`, not `{branch}`)'
+    else:
+        head_label = f'Current `{branch}`'
+    lines.append(f'- **{head_label}:** `{main_head[:12]}` — Main checks: **{main_status}**{status_detail}')
     lines.extend(['', '### Merged since last release', ''])
     if merged_commits:
         for sha, subject in merged_commits:
@@ -2650,20 +2759,29 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
             raise ReleaseError(f'git rev-parse tree failed for {sha}.')
         return proc.stdout.strip()
 
-    def live_main_sha() -> str | None:
+    def live_main_sha() -> str:
         status, data = _gh_api_request(f'repos/{args.repo}/git/ref/heads/{args.branch}', method='GET')
         if status != 200 or not isinstance(data, dict):
-            return None
+            raise ReleaseError(
+                f'Could not read live {args.branch} branch head from GitHub (HTTP {status}); nothing published.'
+            )
         obj = data.get('object') if isinstance(data.get('object'), dict) else {}
         sha = str(obj.get('sha') or '')
-        return sha if SHA40_RE.fullmatch(sha) else None
+        if not SHA40_RE.fullmatch(sha):
+            raise ReleaseError(
+                f'GitHub returned an unreadable {args.branch} branch head; nothing published.'
+            )
+        return sha
 
     def is_commit_on_main(older: str, newer: str) -> bool:
         if older == newer:
             return True
         status, data = _gh_api_request(f'repos/{args.repo}/compare/{older}...{newer}', method='GET')
         if status != 200 or not isinstance(data, dict):
-            return False
+            raise ReleaseError(
+                f'Could not verify whether {older[:12]} is still on {args.branch} via GitHub (HTTP {status}); '
+                'nothing published.'
+            )
         return data.get('status') in ('ahead', 'identical')
 
     if args.target_sha:
@@ -2761,8 +2879,16 @@ def _cmd_cut_preview(args: argparse.Namespace) -> int:
     if head_proc.returncode != 0 or not SHA40_RE.fullmatch(head_proc.stdout.strip()):
         raise ReleaseError('Could not resolve HEAD commit for cut-preview.')
     main_head = head_proc.stdout.strip()
+    branch_proc = _git(git_dir, 'rev-parse', '--abbrev-ref', 'HEAD')
+    checkout_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 and branch_proc.stdout.strip() else 'HEAD'
+    if checkout_branch == 'HEAD' and os.environ.get('GITHUB_REF') == f'refs/heads/{args.branch}':
+        checkout_branch = args.branch
     existing_tags = _read_existing_tags(git_dir)
-    latest_tag, latest_sha = _highest_versioned_tag(existing_tags)
+    try:
+        releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100')
+        latest_tag, _, latest_sha = _latest_complete_release(existing_tags, releases)
+    except ReleaseError:
+        latest_tag, latest_sha = _highest_versioned_tag(existing_tags)
     rev_range = f'{latest_sha}..{main_head}' if latest_sha else main_head
     log_proc = _git(git_dir, 'log', '--first-parent', '--format=%H%x09%s', '-n', str(args.limit), rev_range)
     if log_proc.returncode != 0:
@@ -2813,6 +2939,7 @@ def _cmd_cut_preview(args: argparse.Namespace) -> int:
         main_run_url=main_run_url,
         merged_commits=merged_commits,
         open_prs=open_prs,
+        checkout_branch=checkout_branch,
     )
     _append_summary(args.summary_out, text)
     sys.stdout.write(text)
