@@ -10617,6 +10617,22 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(replaced[0]['previous']['run'], rec['run'])
         self.assertEqual(replaced[0]['current']['run'], 'run_fresh939')
 
+    def test_364_missing_run_with_occupied_workspace_gives_only_inspection_advice(self):
+        rec, _ = self._make_lead_record_923(state='parked')
+        native, pane = self._restored_native_923(rec)
+        pane['agentIdentity'] = None
+        native.overrides[('orchestration', 'run-show')] = lambda words: {
+            'ok': False, 'code': 'run_not_found', '_meta': {'runtimeId': native.runtime}}
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            for action in ('resume', 'bring-back'):
+                result = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                self.assertEqual((result['outcome'], result['code']), ('held', 'run_not_found'), result)
+                self.assertIn('Inspect', result['message'])
+                self.assertNotIn('reestablish', result['message'])
+                self.assertEqual(native.mutations(), [])
+
     def test_364_parked_lead_never_recommends_taking_another_tabs_run(self):
         rec, _ = self._make_lead_record_923(state='parked')
         native = RunWriterNative(rec)

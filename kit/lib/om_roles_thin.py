@@ -1868,6 +1868,12 @@ def _exact_role_pane(pane, record):
             and pane.get('worktreePath') == record['worktree'] and pane.get('executionHostId') == 'local')
 
 
+def _foreign_run_holder(holder, recorded_handle):
+    if holder is not None and holder != recorded_handle:
+        return f'Another tab ({holder}) holds the retained Run.'
+    return None
+
+
 def _retained_run(adapter, record, *, runtime=None, outgoing=False, replacement=None, bring_back=False,
                   exit_proof=None, vanished_exit=False, allow_forward_generation=False,
                   expected_generation=None, released=False):
@@ -1913,7 +1919,9 @@ def _retained_run(adapter, record, *, runtime=None, outgoing=False, replacement=
                 or (generation < saved_gen if allow_forward_generation or (released and holder is None)
                     else generation != saved_gen)):
             raise RoleProblem('held', 'run_generation_changed', 'The retained Run generation changed.')
-    if holder is not None and (holder != old or not isinstance(record.get('incarnation'), str)
+    if conflict := _foreign_run_holder(holder, old):
+        raise RoleProblem('held', 'run_holder_unverified', conflict)
+    if holder is not None and (not isinstance(record.get('incarnation'), str)
                                or not record['incarnation'] or (pane is not None and not (outgoing or bring_back))):
         raise RoleProblem('held', 'run_holder_unverified', 'Orca did not prove the previous Run holder absent.')
     return observed, binding
@@ -7143,19 +7151,24 @@ def _parked_lead_run_problem(project: str, *, missing: bool) -> RoleProblem:
     )
 
 
-def _diagnose_parked_lead_run(adapter, existing: dict, action: str, reply: dict, runtime: str | None,
+def _diagnose_parked_lead_run(adapter, existing: dict, project: str, action: str, reply: dict, runtime: str | None,
                               *, require_inventory: bool = True, check_live: bool = False) -> None:
     if existing.get('role') != 'lead' or existing.get('state') != 'parked' or not runtime:
         return
     if reply.get('ok') is False and reply.get('code') == 'run_not_found':
         if require_inventory:
-            _rebind_inventory(adapter, runtime)
-        raise _parked_lead_run_problem(existing['project'], missing=True)
+            rows, _ = _rebind_inventory(adapter, runtime)
+            if existing['terminal'] in rows or any(row['worktreePath'] == existing['worktree'] for row in rows.values()):
+                raise RoleProblem('held', 'run_not_found', 'The retained Run is gone. Inspect the tab in Orca.')
+        raise _parked_lead_run_problem(project, missing=True)
     if check_live and action == 'resume' and reply.get('ok') is True:
-        if _role_run_binding(_native_field(reply, 'run'), existing['run']) is None:
+        binding = _role_run_binding(_native_field(reply, 'run'), existing['run'])
+        if binding is None:
             raise RoleProblem('held', 'run_unverified',
                               'Orca did not prove an active Run, its holder and its generation.')
-        raise _parked_lead_run_problem(existing['project'], missing=False)
+        if conflict := _foreign_run_holder(binding[0], existing['terminal']):
+            raise RoleProblem('held', 'run_holder_unverified', conflict)
+        raise _parked_lead_run_problem(project, missing=False)
 
 
 def lifecycle(action: str, role: str, project: str | None = None, *, store=None, native=None,
@@ -7407,7 +7420,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
 
             reply = _local_role_call(adapter, 'orchestration', 'run-show', '--id', existing['run'])
             runtime = _reply_runtime(reply)
-            _diagnose_parked_lead_run(adapter, existing, action, reply, runtime, require_inventory=True)
+            _diagnose_parked_lead_run(adapter, existing, project, action, reply, runtime, require_inventory=True)
             if action == 'bring-back' and not runtime:
                 raise RoleProblem('held', 'run_runtime_unverified', 'Orca did not prove the retained Run runtime.')
             if runtime and runtime != existing.get('orca_runtime'):
@@ -7450,7 +7463,7 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                     allow_forward_generation = True
                     cross_runtime_bring_back = runtime
                 else:
-                    _diagnose_parked_lead_run(adapter, existing, action, reply, runtime,
+                    _diagnose_parked_lead_run(adapter, existing, project, action, reply, runtime,
                                               require_inventory=False, check_live=True)
                     raise _rebind_hold('operator_recovery_required', 'No restored role tab was found. Starting a replacement '
                                        'across Orca runtimes requires explicit operator recovery of the retained Run.')

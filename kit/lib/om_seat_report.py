@@ -367,6 +367,25 @@ def _classify_role(row: dict, terminals, all_handles: set[str], inv_problem: str
     if row.get('retire_close'):
         return _seat(role, seat_id, label, 'HELD', reason='retirement_unverified', handles=all_wt_handles,
                      next_step='Inspect the uncertain retirement before recovering this role.', **common)
+    if role == 'lead' and rec_state == 'parked' and rec_run and run_reader is not None:
+        info = run_reader(rec_run)
+        state, holder = info['state'], info['coordinator_handle']
+        common.update(run_state=state, run_holder=holder, run_generation=info['generation'])
+        if state in ('unreadable', 'mixed_runtime'):
+            reason = info['code'] or 'run_unreadable'
+            return _seat(role, seat_id, label, 'UNKNOWN', reason=reason, handles=all_wt_handles,
+                         detail=f'Retained Run state is unknown ({reason}).',
+                         next_step='Inspect the tabs in Orca.' if wt_connected else None, **common)
+        if state == 'live':
+            common['detail'] = roles._foreign_run_holder(holder, rec_handle) or 'Retained Run exists.'
+        elif state == 'ended' and info['code'] == 'run_not_found':
+            common['detail'] = 'Retained Run is gone (run_not_found).'
+            if not wt_connected:
+                command = f'sudo omctl tasks roles lead {project} reestablish apply --json'
+                common.update(command=command, next_step=f'Run `{command}` to start a fresh session. '
+                              'The old conversation is not continued.')
+        else:
+            common['detail'] = f"Retained Run ended ({info['code'] or 'run_ended'})."
     if rec_state in ('parked', 'retired'):
         if len(agent_tabs) >= 2:
             return _seat(role, seat_id, label, 'DUPLICATE', reason=f'unexpected_tabs_in_{rec_state}_role',
@@ -380,26 +399,6 @@ def _classify_role(row: dict, terminals, all_handles: set[str], inv_problem: str
         if wt_connected:
             return _seat(role, seat_id, label, 'HELD', reason=f'unexpected_tab_in_{rec_state}_role',
                          handles=all_wt_handles, next_step='Inspect unexpected tab in Orca.', **common)
-        if role == 'lead' and rec_state == 'parked' and rec_run and run_reader is not None:
-            run_info = run_reader(rec_run)
-            run_meta = dict(common, run_state=run_info['state'], run_holder=run_info['coordinator_handle'],
-                            run_generation=run_info['generation'])
-            if run_info['state'] == 'ended' and run_info['code'] == 'run_not_found':
-                reestablish_cmd = f'sudo omctl tasks roles lead {project} reestablish apply --json'
-                return _seat(role, seat_id, label, 'HELD', reason='role_parked',
-                             detail='Retained Run is gone (run_not_found).',
-                             command=reestablish_cmd,
-                             next_step=f'Retained Run is gone; run `{reestablish_cmd}` (starts a fresh session; the old conversation is not continued).',
-                             **run_meta)
-            if run_info['state'] == 'live':
-                return _seat(role, seat_id, label, 'HELD', reason='role_parked',
-                             detail='Retained Run exists.', **run_meta)
-            if run_info['state'] in ('unreadable', 'mixed_runtime'):
-                return _seat(role, seat_id, label, 'HELD', reason='role_parked',
-                             detail=f"Retained Run state is unknown ({run_info['code'] or run_info['state']}).",
-                             **run_meta)
-            return _seat(role, seat_id, label, 'HELD', reason='role_parked',
-                         detail=f"Retained Run ended ({run_info['code'] or 'run_ended'}).", **run_meta)
         return _seat(role, seat_id, label, 'HELD', reason=f'role_{rec_state}', **common)
     if not rec_run:
         return _seat(role, seat_id, label, 'UNKNOWN', reason='run_missing_in_record', handles=all_wt_handles, **common)
@@ -1697,9 +1696,12 @@ def format_report(report: dict) -> str:
             parts.append(seat['detail'])
         if seat.get('launch_settings') == 'unknown' and not unproven_back:
             parts.append('launch settings unverified')
+        parked_lead = seat['kind'] == 'lead' and seat.get('record_state') == 'parked'
+        if parked_lead:
+            parts.append('parked')
         if seat.get('detail') and (seat.get('reason') == 'rebind_native_unavailable'
                                    or (seat['status'] == 'UNKNOWN' and seat['kind'] == 'coordinator')
-                                   or (seat['kind'] == 'lead' and seat.get('reason') == 'role_parked')):
+                                   or parked_lead):
             parts.append(f"detail={seat['detail']}")
         if seat.get('next_step'):
             parts.append(f"next: {seat['next_step']}")
