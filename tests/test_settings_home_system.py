@@ -102,3 +102,7 @@ class SystemRollbackHomeTests(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 self._run_finalize_with_home(home_dir, snap=snap, owner_uid=other_uid)
         self.assertIn('not owned by alex', str(ctx.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()
