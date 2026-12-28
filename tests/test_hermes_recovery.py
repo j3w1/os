@@ -25,7 +25,7 @@ from support import ROOT, c
 import om_hermes_paths as hp
 import om_hermes_preserve as pr
 import om_hermes_state as st
-from test_hermes_preserve import NoAdmin, PreserveRepoCase
+from test_hermes_preserve import NoAdmin, PreserveRepoCase, RECIPIENT
 
 AGE = bool(shutil.which('age') and shutil.which('age-keygen') and shutil.which('zstd'))
 REAL_SEAL = st.seal
@@ -292,14 +292,44 @@ class RecoveryRepoCase(PreserveRepoCase):
         con.close()
 
     def setUp(self):
-        super().setUp()
+        self.t = tempfile.TemporaryDirectory()
+        base = pathlib.Path(self.t.name)
+        self.base, self.bare, self.home = base, base / 'remote.git', base / 'hermes'
+        # Every test pushes and may corrupt its remote: copy objects too, never share or hard-link them.
+        shutil.copytree(self._bare_template, self.bare)
+        self.make_home()
+        url = 'file://' + str(self.bare)
+        real_lfs = pr.lfs_config
+        self.stack = contextlib.ExitStack()
         e = self.stack.enter_context
-        lfs_config = pr.lfs_config
-        e(patch.object(pr, 'lfs_config', side_effect=lambda repo: [*lfs_config(repo),
-            '-c', 'maintenance.autoDetach=false', '-c', 'gc.autoDetach=false']))
+        for name, value in (('PRESERVE', base / 'preserve'), ('STATE', base / 'state'),
+                            ('PRESERVATIONS', base / 'state/preservations.jsonl')):
+            e(patch.object(hp, name, value))
+        (base / 'preserve').mkdir()
+        e(patch.object(pr, 'REPO_DIR', base / 'preserve/repo'))
+        e(patch.object(pr, 'STAGING', base / 'preserve/staging'))
+        e(patch.object(pr, 'KNOWN_HOSTS', base / 'preserve/known_hosts'))
+        e(patch.object(pr, 'remote_url', return_value=url))
+        e(patch.object(pr, 'lfs_config', side_effect=lambda repo: [
+            *[w if not w.startswith('lfs.url=') else 'lfs.url=' + url for w in real_lfs(repo)],
+            '-c', 'maintenance.autoDetach=false', '-c', 'gc.autoDetach=false',
+        ]))
+        e(patch.object(st, 'HERMES_HOME', self.home))
+        e(patch.object(st, 'CAPTURE_TMP', base / 'capture-tmp'))
         e(patch.object(st, 'seal', side_effect=REAL_SEAL))
         e(patch.object(st, 'RESTORE_TMP', self.base / 'unit-tmp/om-hermes-restore'))
         (self.base / 'unit-tmp').mkdir()
+        self.sources = {'hermes': base / 'release/src/skills', 'ce': base / 'kit/templates/hermes-seed/skills'}
+        for root in self.sources.values():
+            root.mkdir(parents=True)
+        e(patch.dict(st.SKILL_SOURCES, self.sources, clear=True))
+        e(patch.object(pr, 'skill_sources', return_value=dict(self.sources)))
+        e(contextlib.redirect_stdout(io.StringIO()))
+        self.settings = hp.validate_settings({
+            'state_repo': c.owner_repo('private-state'),
+            'age_recipient': RECIPIENT,
+            'lfs_cap_bytes': 10 * 1024**2,
+        })
         if hasattr(type(self), '_published'):
             for name, target in (('remote.git', self.bare), ('hermes', self.home)):
                 shutil.rmtree(target)
@@ -311,7 +341,22 @@ class RecoveryRepoCase(PreserveRepoCase):
                 subprocess.run(['git', '--git-dir', str(self.bare), 'config', name, 'false'],
                                env=pr.git_env(), check=True, capture_output=True)
             self.owner, recipient = keypair(self.base, 'owner.key')
-            self.settings = dict(self.settings, age_recipient=recipient)
+            self.settings = hp.validate_settings(dict(self.settings, age_recipient=recipient))
+
+    def preserve(self):
+        """One preserve apply using the active owner's state repository."""
+        repo = self.settings['state_repo']
+        head = pr.remote_head(repo, 'main')
+        pr.checkout(repo, 'main')
+        pr.git('r', pr.REPO_DIR, 'checkout', '-q', '-B', 'main', head)
+        pr.git('r', pr.REPO_DIR, 'reset', '-q', '--hard', head)
+        staging = pr.STAGING / os.urandom(4).hex()
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        result = st.capture(staging, self.settings['age_recipient'], pr.capture_previous(repo, head))
+        try:
+            return pr.publish(repo, 'main', head, staging, result, self.settings)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
     def published(self):
         return self._revision
