@@ -10,6 +10,7 @@ from unittest.mock import call, patch
 
 import support
 from support import ROOT, BUS_REFUSAL
+import om_core as c
 import om_orca as orca
 
 
@@ -183,7 +184,7 @@ class OrcaStatusTests(unittest.TestCase):
         self.assertEqual(st['errors'],[])
         self.assertIn('ACTIVATION PENDING',st['limitations'][0])
         self.assertEqual(self.running({'pid':4242,'no_new_privileges':0})['errors'],[])
-        self.assertIn('not j3w1',' '.join(self.running({'pid':4242,'no_new_privileges':0,'euid':0})['errors']))
+        self.assertIn(f'not {c.OWNER}',' '.join(self.running({'pid':4242,'no_new_privileges':0,'euid':0})['errors']))
     def test_lifecycle_gates_fail_closed_on_uninspectable(self):
         text=(ROOT/'kit/lib/om_orca.py').read_text()
         self.assertIn("Cannot verify trusted-owner policy: ",text)
@@ -292,7 +293,7 @@ class NativeMobilePairTests(unittest.TestCase):
     def test_owner_guard_reason_is_specific_and_precedes_the_address_read(self):
         from omctl.model import Refused
         reasons = (
-            ('Run omctl auth heal apply as j3w1, not root and not through sudo.', 'requires j3w1 without sudo'),
+            (f'Run omctl auth heal apply as {c.OWNER}, not root and not through sudo.', f'requires {c.OWNER} without sudo'),
             ('Credential configuration requires the owner shell. Exit the coding sandbox first.', 'requires an ordinary owner login shell outside Orca'),
             ('Authentication repair requires an interactive owner terminal (stdin and stdout).', 'requires interactive stdin and stdout'))
         for guard_reason, expected in reasons:
@@ -512,7 +513,7 @@ class OrcaReposTests(unittest.TestCase):
 
     def test_it_never_runs_as_root_and_a_silent_orca_is_an_error(self):
         import om_orca, types
-        with patch.object(om_orca.os, 'geteuid', return_value=0), self.assertRaisesRegex(ValueError, 'as j3w1'):
+        with patch.object(om_orca.os, 'geteuid', return_value=0), self.assertRaisesRegex(ValueError, f'as {c.OWNER}'):
             om_orca.repos()
         with patch.object(om_orca, 'run', return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='not paired')), \
              self.assertRaisesRegex(ValueError, 'not paired'):
