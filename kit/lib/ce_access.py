@@ -13,7 +13,7 @@ from ce_firewall import table as role_table
 def _validated_owner(owner=None) -> str:
     import ce_settings
     value = OWNER if owner is None else owner
-    err = ce_settings._check_value(ce_settings._BY_KEY['linux_user'], value)
+    err = ce_settings._check_value(ce_settings._BY_SECTION['']['linux_user'], value)
     if err:
         raise ValueError(err)
     return value

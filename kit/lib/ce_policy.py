@@ -132,7 +132,7 @@ def sshd_violations(text, owner=None):
     import ce_settings
     if owner is None:
         owner = _default_owner()
-    err = ce_settings._check_value(ce_settings._BY_KEY['linux_user'], owner)
+    err = ce_settings._check_value(ce_settings._BY_SECTION['']['linux_user'], owner)
     if err:
         return [err]
     values=parse_sshd(text)

@@ -391,7 +391,7 @@ class AccessAndPolicyOwnerTests(unittest.TestCase):
         self.assertEqual(policy.sshd_violations(default_ssh), [])
 
         # Empty, missing, space, star, newline, or root owner refuses via settings rule BEFORE any file is touched.
-        spec = ce_settings._BY_KEY['linux_user']
+        spec = ce_settings._BY_SECTION['']['linux_user']
         with tempfile.TemporaryDirectory() as tmp:
             untouched_state = pathlib.Path(tmp) / 'never-created-state'
             for bad_owner in ('', None, 'j3w1 root', '*', 'j3w1\nPermitRootLogin yes', 'root'):
