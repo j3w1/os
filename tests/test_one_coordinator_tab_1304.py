@@ -19,6 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'kit/lib'))
 import support  # noqa: E402,F401  (the suite's guard comes before any kit module)
 import om_coordinator_launch as cl  # noqa: E402
 import om_core as c  # noqa: E402
+import om_settings  # noqa: E402
 import om_orca_status_prune as saved  # noqa: E402
 import om_roles_thin as roles  # noqa: E402
 import test_coordinator_launch as launches  # noqa: E402
@@ -111,7 +112,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
 
     def route_switch(self):
         return cl.resume_coordinator(self.wt, route='antigravity/gemini-4-neon/medium', wait_ms=0,
-                                     words='j3w1 approved switching coordinator to neon med for #1095', lead_verifier=lambda _project: 'run_lead_dev',
+                                     words=f"{om_settings.core_snapshot()['owner_name']} approved switching coordinator to neon med for #1095", lead_verifier=lambda _project: 'run_lead_dev',
                                      **self.readers())
 
     def other_model(self, **options):

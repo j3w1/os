@@ -747,8 +747,10 @@ class SettingsIssue324Tests(unittest.TestCase):
             old_rec.write_text(json.dumps({'id': 'demo', 'hostname': 'demo.old-previews.north.test'}), encoding='utf-8')
             path = _write_toml(folder, 'settings.toml', data, mode=0o644)
 
+            orig_default_machine = s._default_machine
+
             def _host_machine():
-                base = s._default_machine()
+                base = orig_default_machine()
                 base.update(
                     user_info=lambda u: (1000, data['home']) if u == data['linux_user'] else None,
                     is_dir=lambda p: p == data['home'],

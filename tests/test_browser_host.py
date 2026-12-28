@@ -26,6 +26,7 @@ import om_browser as B
 import om_browser_download_cap as CAP
 import om_browser_instances as I
 import om_browser_launch as L
+import om_core
 import om_machine_update
 from omctl import model
 
@@ -127,9 +128,9 @@ class TemplateTests(unittest.TestCase):
                       service.get('ExecStartPre', []))
         self.assertNotIn('BindsTo', service)
         self.assertEqual(one(service, 'ProtectSystem'), 'strict', '/etc/om/browser-ui.json stays readable')
-        self.assertIn('/home/j3w1/Downloads/om-browser', ' '.join(service['BindPaths']).split(),
+        self.assertIn(f'{om_core.HOME}/Downloads/om-browser', ' '.join(service['BindPaths']).split(),
                       'uploads are written into the mandatory capped downloads mount')
-        self.assertNotIn('-/home/j3w1/Downloads/om-browser', ' '.join(service['BindPaths']).split())
+        self.assertNotIn(f'-{om_core.HOME}/Downloads/om-browser', ' '.join(service['BindPaths']).split())
         self.assertIn('om-browser-ui.socket', B.installable(TEMPLATES))
         self.assertIn('om-browser-ui-tls.socket', B.installable(TEMPLATES))
         for name in B.VIEWER_UNITS:
@@ -137,7 +138,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIn('d /run/om-browser-api 0755 root root -', main_template('om-browser.tmpfiles'))
 
     def test_the_tls_listener_is_socket_activated_privileged_loopback_and_hardened(self):
-        import om_core, om_browser_tls
+        import om_browser_tls
         props = unit('om-browser-tls.socket')
         self.assertEqual(one(props, 'ListenStream'), '%s:%s' % om_core.VIEWER_TLS_ADDRESS)
         for key, value in (('Accept', 'no'), ('NoDelay', 'yes'), ('WantedBy', 'sockets.target')):
@@ -245,7 +246,7 @@ class TemplateTests(unittest.TestCase):
         for name, role in self.SERVICES.items():
             with self.subTest(name):
                 u = unit(name)
-                for key, value in (('User', 'j3w1'), ('Group', 'j3w1'), ('SupplementaryGroups', 'om-browser'),
+                for key, value in (('User', om_core.OWNER), ('Group', om_core.OWNER), ('SupplementaryGroups', 'om-browser'),
                                    ('Slice', 'om-browser.slice'), ('NoNewPrivileges', 'yes'), ('Type', 'notify'),
                                    ('NotifyAccess', 'main'), ('ProtectSystem', 'strict'), ('ProtectHome', 'tmpfs'),
                                    ('PrivateTmp', 'yes'), ('Restart', 'on-failure'), ('UMask', '0077'),
@@ -276,8 +277,8 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(one(u, 'RequiresMountsFor'), '/home')
         self.assertIn('+/usr/bin/python3 -I /usr/local/lib/om/bin/om-browser-launch download-mount-check',
                       u.get('ExecStartPre', []))
-        self.assertIn('-/home/j3w1/dev -/home/j3w1/worktrees', u['BindReadOnlyPaths'])
-        self.assertIn('-/home/j3w1/.local/share/om-browser /home/j3w1/Downloads/om-browser', u['BindPaths'])
+        self.assertIn(f'-{om_core.HOME}/dev -{om_core.HOME}/worktrees', u['BindReadOnlyPaths'])
+        self.assertIn(f'-{om_core.HOME}/.local/share/om-browser {om_core.HOME}/Downloads/om-browser', u['BindPaths'])
 
     def test_the_display_and_session_have_no_network_and_the_session_gets_the_credential(self):
         for name in ('om-browser-display.service', 'om-browser-session.service'):
@@ -328,7 +329,7 @@ class Home:
         self.t = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.t.name)
         names = dict(HOME=self.root / 'home', DATA=self.root / 'home/.local/share/om-browser',
-                     PROFILE=self.root / 'home/.local/share/om-browser/profiles/j3w1',
+                     PROFILE=self.root / 'home/.local/share/om-browser/profiles' / om_core.OWNER,
                      SESSION=self.root / 'home/.local/share/om-browser/session', STATE=self.root / 'home/.local/state/om-browser',
                      DOWNLOADS=self.root / 'home/Downloads/om-browser', SETTINGS=self.root / 'etc/browser.json',
                      CHROMIUM=self.root / 'bin/chromium', XVNC=self.root / 'bin/Xvnc', OPENBOX=self.root / 'bin/openbox',
@@ -381,14 +382,14 @@ class ProfileTests(unittest.TestCase):
     def test_the_seed_names_the_profile_and_sets_the_reviewed_preferences(self):
         docs = {k: json.loads(v) for k, v in B.seed_documents().items()}
         cache = docs['Local State']['profile']
-        self.assertEqual(cache['info_cache']['Default']['name'], 'j3w1')
+        self.assertEqual(cache['info_cache']['Default']['name'], om_core.OWNER)
         self.assertIs(cache['info_cache']['Default']['is_using_default_name'], False)
         self.assertEqual((cache['last_used'], cache['profiles_order']), ('Default', ['Default']))
         prefs = docs['Default/Preferences']
         self.assertIs(prefs['extensions']['ui']['developer_mode'], True)
-        self.assertEqual(prefs['download'], {'default_directory': '/home/j3w1/Downloads/om-browser',
+        self.assertEqual(prefs['download'], {'default_directory': f'{om_core.HOME}/Downloads/om-browser',
                                              'prompt_for_download': False, 'directory_upgrade': True})
-        self.assertEqual(prefs['savefile']['default_directory'], '/home/j3w1/Downloads/om-browser')
+        self.assertEqual(prefs['savefile']['default_directory'], f'{om_core.HOME}/Downloads/om-browser')
         self.assertEqual(prefs['session']['restore_on_startup'], 1, 'continue where you left off')
         self.assertIs(prefs['credentials_enable_service'], False)
         self.assertIs(prefs['credentials_enable_autosignin'], False)
@@ -400,7 +401,7 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(B.profile_state(), 'empty')
             (L.PROFILE / 'Cookies').write_text('')
             self.assertEqual(B.profile_state(), 'foreign')
-            (L.PROFILE / L.MARKER).write_text(json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': 'j3w1'}))
+            (L.PROFILE / L.MARKER).write_text(json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': om_core.OWNER}))
             self.assertEqual(B.profile_state(), 'ce')
         with Home() as h:
             (h.root / 'elsewhere').mkdir()
@@ -646,15 +647,15 @@ class SetupTests(unittest.TestCase):
         with Home() as h:
             h.programs()
             with self.assertRaisesRegex(model.Refused, 'only the OM Browser units.*Nothing was changed'):
-                self.setup_run(h, members=['j3w1'])
+                self.setup_run(h, members=[om_core.OWNER])
             self.assertEqual((self.writes, self.calls, self.registered), ([], [], []))
             self.assertFalse(L.PROFILE.exists())
             self.assertFalse(L.SETTINGS.exists())
 
     def test_the_plan_names_the_members_apply_refuses(self):
         """DELTAB-12 review: the plan shows the members that make apply refuse, never "(no members)" over them."""
-        for members, line in ((['j3w1'], 'Group om-browser   present (members: j3w1; apply refuses until they are '
-                                         'removed)'), ([], 'Group om-browser   present (no members)')):
+        occupied = f'Group om-browser   present (members: {om_core.OWNER}; apply refuses until they are removed)'
+        for members, line in (([om_core.OWNER], occupied), ([], 'Group om-browser   present (no members)')):
             with self.subTest(members=members), Home() as h:
                 h.programs()
                 code, calls, writes = self.setup_run(h, members=members, apply=False)
@@ -687,7 +688,7 @@ class SetupTests(unittest.TestCase):
         with patch.object(B, 'require_host', side_effect=ValueError('Run this command with sudo.')) as rh:
             with self.assertRaisesRegex(ValueError, 'sudo'):
                 B.main(['setup', 'apply'])
-        rh.assert_called_once_with('forge', root=True)
+        rh.assert_called_once_with(om_core.DEV_HOST, root=True)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -868,7 +869,7 @@ class StatusTests(unittest.TestCase):
             (L.PROFILE / 'Last Version').write_text('154.0.8037.97')
             m = self.model(h)
             self.assertEqual(m['attention'], [])
-            self.assertEqual(m['profile']['name'], 'j3w1')
+            self.assertEqual(m['profile']['name'], om_core.OWNER)
             self.assertEqual((m['profile']['installed_chromium'], m['profile']['last_version']),
                              ('154.0.8037.97', '154.0.8037.97'))
             self.assertEqual(set(m['profile']['seeded'].values()), {'kept'})
@@ -885,7 +886,7 @@ class StatusTests(unittest.TestCase):
             (L.PROFILE / 'Last Version').write_text('155.0.0.1')
             units = dict(self.UNITS)
             units['om-browser.service'] = dict(units['om-browser.service'], active='failed', last_exit=L.EXIT_DOWNGRADE)
-            m = self.model(h, units=units, members=['j3w1'])
+            m = self.model(h, units=units, members=[om_core.OWNER])
             text = '\n'.join(m['attention'])
             self.assertIn('older than the profile', text)
             self.assertIn('exit 14: downgrade', text)
@@ -1676,7 +1677,7 @@ class RestartPreStopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             home = root / 'home'
-            user_home = home / 'j3w1'
+            user_home = home / om_core.OWNER
             downloads = user_home / 'Downloads'
             mp = downloads / 'om-browser'
             for folder in (home, user_home, downloads):
@@ -1817,7 +1818,7 @@ class RestartPreStopTests(unittest.TestCase):
 
             # Existing profile doing quiet-point setup activates even when Downloads is empty.
             L.PROFILE.mkdir(parents=True, exist_ok=True)
-            (L.PROFILE / L.MARKER).write_text(json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': 'j3w1'}))
+            (L.PROFILE / L.MARKER).write_text(json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': om_core.OWNER}))
             seen_ensure.clear()
             with patch.object(CAP, 'plan_migration', side_effect=isolated_plan), \
                     patch.object(CAP, 'ensure_migrated', side_effect=fake_ensure), \
@@ -1868,7 +1869,7 @@ class RestartPreStopTests(unittest.TestCase):
                               'restarts': 0, 'last_exit': None, 'started_at_unix': None}
                           for n in B.unit_names()}
             L.PROFILE.mkdir(parents=True)
-            (L.PROFILE / L.MARKER).write_text(json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': 'j3w1'}))
+            (L.PROFILE / L.MARKER).write_text(json.dumps({'schema': 1, 'kind': 'ce-browser-profile', 'profile': om_core.OWNER}))
 
             def run_status(dc_summary, units=None):
                 with patch.object(CAP, 'status_summary', return_value=dc_summary), \

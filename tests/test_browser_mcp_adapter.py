@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import support  # noqa: F401
 from support import ROOT
+import om_core
 
 ADAPTER_PATH = ROOT / 'kit/bin/om-browser-mcp'
 
@@ -352,7 +353,7 @@ class IdentityTests(unittest.TestCase):
     """Mocked Orca CLI, matching native 1.4.230 records; no live Orca or browser is called."""
 
     HANDLE = 'term_fixture_identity'
-    WORKTREE = '/home/j3w1/worktrees/os/browser-viewer'
+    WORKTREE = f'{om_core.HOME}/worktrees/os/browser-viewer'
     EXPECTED = {'role': 'Coordinator', 'task': 'Browser viewer', 'project': 'os', 'issue': 192,
                 'worktree': 'Browser viewer (#192)', 'source': 'orca'}
 
@@ -602,7 +603,7 @@ else:
                 self.assertEqual(got['project'], 'os')
                 self.assertNotIn(self.HANDLE, json.dumps(got))
                 self.assertNotIn('repo_internal_id', json.dumps(got))
-        for path, project in (('/home/j3w1/dev/demo', 'demo'), ('/tmp/demo/task', None)):
+        for path, project in ((f'{om_core.HOME}/dev/demo', 'demo'), ('/tmp/demo/task', None)):
             got = mcp.orca_identity(self.data['terminal'], dict(self.data['worktree'], path=path))
             self.assertEqual(got.get('project'), project)
 
