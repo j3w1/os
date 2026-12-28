@@ -1638,7 +1638,16 @@ class Native:
 
         def parent_state(wt: dict):
             return (wt.get('parentWorktreeId'), wt.get('parentWorktreeInstanceId'),
-                    wt.get('lineage'), wt.get('workspaceLineage'))
+                    wt.get('parentHostId'), wt.get('lineage'), wt.get('workspaceLineage'))
+
+        def path_proved_absent(path: str) -> tuple[bool, str | None]:
+            try:
+                os.lstat(path)
+                return False, None
+            except FileNotFoundError:
+                return True, None
+            except OSError as exc:
+                return False, type(exc).__name__
 
         def saved_parent_id(wt: dict) -> str | None:
             raw_flat, raw_ws = wt.get('lineage'), wt.get('workspaceLineage')
@@ -1683,8 +1692,10 @@ class Native:
             sel = data.get('selector') if isinstance(data, dict) else None
             return sel if isinstance(sel, str) and sel else None
 
-        parent, _ = shown('path:' + parent_path, parent_path)
+        parent, parent_runtime = shown('path:' + parent_path, parent_path)
         child, child_runtime = shown('path:' + child_path, child_path)
+        if parent_runtime and child_runtime and parent_runtime != child_runtime:
+            raise ValueError('Orca runtime changed while reading parent and child worktrees.')
         if ((child_id is not None and child['id'] != child_id)
                 or (child_instance is not None and child['instanceId'] != child_instance)):
             raise ValueError('Orca lists a different worktree at the recorded path.')
@@ -1697,7 +1708,6 @@ class Native:
                 or child.get('lineage') or child.get('workspaceLineage')):
             allowed = False
             if replaceable_parent_paths and cur_lineage is not None and cur_lineage[:2] == (child['id'], child['instanceId']):
-                global_dir = placement('director')['worktree']
                 for old_path in replaceable_parent_paths:
                     old_reply = self.orca('worktree', 'show', '--worktree', 'path:' + old_path)
                     old_wt = (old_reply.get('result') or {}).get('worktree') if isinstance(old_reply, dict) and old_reply.get('ok') is True else None
@@ -1706,31 +1716,41 @@ class Native:
                             and cur_lineage[2:] == (old_wt['id'], old_wt['instanceId'])):
                         allowed = True
                         break
-                    elif (_is_selector_not_found(old_reply)
-                            and old_path != global_dir and not os.path.lexists(old_path)
-                            and isinstance(cur_lineage[2], str) and cur_lineage[2].endswith('::' + old_path)
-                            and isinstance(cur_lineage[3], str) and cur_lineage[3]):
-                        allowed = True
-                        break
-            if not allowed and child_runtime:
-                dead_id = saved_parent_id(child)
-                candidate_path = saved_parent_local_path(dead_id) if dead_id else None
-                if candidate_path and not os.path.lexists(candidate_path):
-                    dead_sel = 'id:' + dead_id
-                    dead_reply = self.orca('worktree', 'show', '--worktree', dead_sel)
-                    if _reply_runtime(dead_reply) == child_runtime and not_found_selector(dead_reply) == dead_sel:
-                        allowed = True
-                        dead_parent_path = candidate_path
             if not allowed:
-                raise ValueError('The worktree has another Orca parent.')
+                dead_id = saved_parent_id(child)
+                if not dead_id:
+                    raise ValueError('The saved Orca parent could not be proved absent (unreadable parent lineage or non-local host).')
+                candidate_path = saved_parent_local_path(dead_id)
+                if not candidate_path:
+                    raise ValueError('The saved Orca parent could not be proved absent (unreadable local parent path).')
+                disk_absent, disk_err = path_proved_absent(candidate_path)
+                if disk_err is not None:
+                    raise ValueError(f'The saved Orca parent could not be proved absent (disk check failed: {disk_err}).')
+                if not disk_absent:
+                    raise ValueError('The worktree has another Orca parent.')
+                if not child_runtime:
+                    raise ValueError('The saved Orca parent could not be proved absent (Orca runtime unverified).')
+                dead_sel = 'id:' + dead_id
+                dead_reply = self.orca('worktree', 'show', '--worktree', dead_sel)
+                if isinstance(dead_reply, dict) and dead_reply.get('ok') is True:
+                    raise ValueError('The worktree has another Orca parent.')
+                if _reply_runtime(dead_reply) != child_runtime:
+                    raise ValueError('The saved Orca parent could not be proved absent (Orca runtime mismatch or unreadable).')
+                if not_found_selector(dead_reply) != dead_sel:
+                    err = dead_reply.get('error') if isinstance(dead_reply, dict) else None
+                    code = err.get('code') if isinstance(err, dict) else (dead_reply.get('code') if isinstance(dead_reply, dict) else None)
+                    raise ValueError(f'The saved Orca parent could not be proved absent ({code or "selector_mismatch"}).')
+                allowed = True
+                dead_parent_path = candidate_path
         if dead_parent_path is not None:
             fresh_child, fresh_runtime = shown('id:' + child['id'], child_path)
             if fresh_child['id'] != child['id'] or fresh_child['instanceId'] != child['instanceId']:
                 raise ValueError('Orca lists a different worktree at the recorded path.')
             if lineage(fresh_child) == expected:
                 return 'kept'
+            still_absent, _ = path_proved_absent(dead_parent_path)
             if (parent_state(fresh_child) != parent_state(child)
-                    or fresh_runtime != child_runtime or os.path.lexists(dead_parent_path)):
+                    or fresh_runtime != child_runtime or not still_absent):
                 raise ValueError('The worktree parent changed before update.')
         reply = self.orca('worktree', 'set', '--worktree', 'id:' + child['id'],
                           '--parent-worktree', 'id:' + parent['id'], write=True)
