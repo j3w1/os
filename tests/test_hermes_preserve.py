@@ -834,6 +834,46 @@ class SmallBackupTests(CopyCase):
                 self.assertEqual((home / rel).read_bytes(), (self.home / rel).read_bytes())
         self.assertFalse((home / 'auth.json').exists(), 'a login is never in a backup')
 
+    def test_no_login_cache_or_log_is_in_any_part_and_nothing_plain_stays_on_the_server(self):
+        secret = 'CE-SENTINEL-LEFT-OUT'
+        for rule in st.EXCLUDED:
+            self.file(self.home, rule + 'x' if rule.endswith('/') else rule, secret)
+        self.assertEqual(self.apply(), 0)
+        held = set()
+        for plain in self.sealed.values():
+            self.assertNotIn(secret.encode(), plain)
+            with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
+                held |= set(tar.getnames())
+        self.assertEqual({rel for rel in held if st.classify(rel)[0] == 'excluded'}, {st.LINKS})
+        self.assertLessEqual({'SOUL.md', 'state.db', 'sessions/saved/a.json'}, held)
+        for root in (hp.PRESERVE, hp.STATE, self.base / 'capture-tmp'):
+            for path in root.rglob('*'):
+                if path.is_file():
+                    self.assertNotIn(b'CE-SENTINEL', path.read_bytes(), str(path))
+
+    def test_a_backup_on_top_of_a_broken_manifest_trusts_nothing(self):
+        self.assertEqual(self.apply(), 0)
+        good = json.loads(self.remote('show', 'main:manifest.json'))
+        for broken in ({}, dict(good, components=[]), dict(good, components={name: None for name in self.PARTS}),
+                       dict(good, recipient_sha256=None)):
+            with self.subTest(list(broken)), patch.object(pr, 'previous_manifest', return_value=broken):
+                before = {name: self.object(name) for name in self.PARTS}
+                self.assertEqual(self.apply(), 0)
+                self.assertEqual([name for name in self.PARTS if self.object(name) == before[name]], [], 'all sealed again')
+
+    def test_a_script_stays_runnable_a_link_a_link_and_no_empty_folder_is_left(self):
+        self.file(self.home, 'scripts/run.sh', '#!/bin/sh\n', 0o700)
+        (self.home / 'scripts/again.sh').symlink_to('run.sh')
+        self.assertEqual(self.apply(), 0)
+        home = self.base / 'back'
+        self.file(home, 'skills/gone/SKILL.md', 'not in the backup\n')
+        rc, result = self.restore(self.fetched(), home)
+        self.assertEqual(rc, 0, result)
+        self.assertEqual(stat.S_IMODE((home / 'scripts/run.sh').stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((home / 'SOUL.md').stat().st_mode), 0o600)
+        self.assertEqual(os.readlink(home / 'scripts/again.sh'), 'run.sh')
+        self.assertFalse((home / 'skills/gone').exists(), 'an empty folder reads to Hermes as a present skill')
+
     def test_a_change_after_a_zero_character_is_in_the_next_backup(self):
         self.database('notes.db', 'ab\0one')
         self.assertEqual(self.apply(), 0)
