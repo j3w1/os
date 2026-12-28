@@ -697,15 +697,8 @@ def _irreversible(tx, *, restarted_units=None):
 
 def _exchange(left, right):
     """Atomic or refused: there is deliberately no two-rename fallback."""
-    library = ctypes.CDLL(None, use_errno=True)
-    try:
-        rename = library.renameat2
-    except AttributeError:
-        raise OSError('atomic_exchange_unavailable') from None
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    if rename(-100, os.fsencode(left), -100, os.fsencode(right), 2):
-        raise OSError(ctypes.get_errno(), 'atomic_exchange_refused')
+    import om_install
+    om_install.exchange_dirs(left, right)
 
 
 def _checkpoint(record, step):

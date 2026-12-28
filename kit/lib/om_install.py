@@ -1,8 +1,8 @@
 """Development host installation. Configuration conflicts are never silent."""
-import argparse,errno,hashlib,json,os,pathlib,pwd,re,shutil,stat,subprocess,sys,tempfile,time,tomllib
+import argparse,ctypes,errno,hashlib,json,os,pathlib,pwd,re,shutil,stat,subprocess,sys,tempfile,time,tomllib
 from om_core import (AUTHORITY,BINDIR,CONFIG,ETC,HOME,HOSTS,INSTALLED,MANIFEST_FILE,
                      ORCA_DROPINS,ORCA_UNIT,OWNER,RELEASE_FILE,REPO,ROLLBACK,
-                     as_owner,atomic,capture,config,env_values,name,object_id,repo_roots,run,uidgid,
+                     as_owner,atomic,capture,config,env_values,fsync_directory,name,object_id,repo_roots,run,uidgid,
                      user_dir,visible_memory_gib)
 from omctl.style import echo
 from om_manage import managed_write,managed_owner_write,confirm,offer
@@ -287,12 +287,128 @@ def _precompile_stage(stage: pathlib.Path, dest: pathlib.Path, *, identity_only:
     return compiled
 
 
+def fsync_tree(root: pathlib.Path) -> None:
+    from om_orca_update import fsync_tree as _fsync_tree
+    _fsync_tree(root)
+
+
+def exchange_dirs(left: pathlib.Path, right: pathlib.Path) -> None:
+    """One atomic same-filesystem directory exchange; never falls back to two renames."""
+    left, right = pathlib.Path(left), pathlib.Path(right)
+    if left.lstat().st_dev != right.lstat().st_dev:
+        raise OSError(errno.EXDEV, 'atomic_exchange_refused')
+    library = ctypes.CDLL(None, use_errno=True)
+    try:
+        rename = library.renameat2
+    except AttributeError:
+        raise OSError('atomic_exchange_unavailable') from None
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(left), -100, os.fsencode(right), 2):
+        raise OSError(ctypes.get_errno(), 'atomic_exchange_refused')
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def verify_kit_manifest(root: pathlib.Path) -> dict:
+    """Verify full non-cache kit inventory against MANIFEST_FILE using an error-propagating walk."""
+    root = pathlib.Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('Kit root must be a real directory.')
+    manifest_path = root / MANIFEST_FILE
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError('Retained prior kit copy requires a manifest.')
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    if not isinstance(manifest, dict) or not manifest:
+        raise ValueError('Retained prior kit copy has an invalid manifest.')
+    if RELEASE_FILE not in manifest or 'VERSION' not in manifest:
+        raise ValueError('Retained prior kit copy manifest missing identity files.')
+    for rel in manifest:
+        p = pathlib.PurePosixPath(rel)
+        if p.is_absolute() or '..' in p.parts or p.as_posix() != rel or rel == MANIFEST_FILE:
+            raise ValueError('Retained prior kit copy has invalid manifest entry: ' + str(rel))
+    actual = set()
+    for current, dirs, files in os.walk(root, onerror=_raise_walk_error, followlinks=False):
+        cur = pathlib.Path(current)
+        for d in dirs:
+            if (cur / d).is_symlink():
+                raise ValueError('Retained prior kit copy contains symlink: ' + d)
+        dirs[:] = [d for d in dirs if d != '__pycache__']
+        for name_ in files:
+            item = cur / name_
+            if not stat.S_ISREG(item.lstat().st_mode):
+                raise ValueError('Retained prior kit copy contains non-regular file: ' + name_)
+            rel = item.relative_to(root).as_posix()
+            if rel != MANIFEST_FILE:
+                actual.add(rel)
+    if actual != set(manifest):
+        raise ValueError('Retained prior kit copy manifest inventory mismatch.')
+    for rel, expected in manifest.items():
+        if hashlib.sha256((root / rel).read_bytes()).hexdigest() != expected:
+            raise ValueError('Retained prior kit copy digest mismatch: ' + rel)
+    return manifest
+
+
+def _verify_retained_copy(source: pathlib.Path, copy: pathlib.Path) -> None:
+    for meta in (RELEASE_FILE, MANIFEST_FILE, 'VERSION'):
+        src_meta, dst_meta = source / meta, copy / meta
+        if (src_meta.is_symlink() or not src_meta.is_file()
+                or dst_meta.is_symlink() or not dst_meta.is_file()
+                or dst_meta.read_bytes() != src_meta.read_bytes()):
+            raise ValueError('Retained prior kit copy failed metadata verification: ' + meta)
+    verify_kit_manifest(copy)
+
+
+def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path | None:
+    """Keep the exchanged-out prior tree in ROLLBACK; flush new parents and verify cross-fs copies before removing retired."""
+    try:
+        verify_kit_manifest(retired)
+    except (OSError, ValueError):
+        return None
+    missing = []
+    cur = backup.parent
+    while not cur.exists():
+        missing.append(cur)
+        cur = cur.parent
+    if missing:
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        for d in reversed(missing):
+            fsync_directory(d.parent)
+    fsync_directory(backup.parent.parent)
+    fsync_directory(backup.parent)
+    if retired.lstat().st_dev == backup.parent.lstat().st_dev:
+        os.rename(retired, backup)
+        fsync_directory(backup.parent)
+        fsync_directory(retired.parent)
+        return backup
+    copy_stage = backup.parent / ('.kit-copy-' + backup.name)
+    try:
+        shutil.copytree(retired, copy_stage, symlinks=True)
+        fsync_tree(copy_stage)
+        _verify_retained_copy(retired, copy_stage)
+        os.rename(copy_stage, backup)
+        fsync_directory(backup.parent)
+    except BaseException:
+        if copy_stage.exists():
+            shutil.rmtree(copy_stage)
+        raise
+    shutil.rmtree(retired)
+    fsync_directory(retired.parent)
+    return backup
+
+
 def _sync_source(role, *, identity_only=False):
     require_docker_free_kit(KIT, role, required=True)
     if KIT==DEST:
         raise ValueError('Install from a verified repository checkout, not from the installed source directory.')
     policies=policy_sources(KIT,required=True)
     if DEST.is_symlink():raise ValueError('Unexpected installed source symlink; inspect before replacing it.')
+    if DEST.exists():
+        if not DEST.is_dir():raise ValueError('Installed source path is not a directory.')
+        if DEST.lstat().st_dev != DEST.parent.lstat().st_dev:
+            raise ValueError('Installed source and its parent directory must be on the same filesystem.')
     if identity_only:
         if (DEST/'docs').is_symlink():
             raise ValueError('Installed source must not contain symlinks.')
@@ -306,8 +422,10 @@ def _sync_source(role, *, identity_only=False):
         confirm('Replace installed kit SOURCE with this reviewed release? Previous source is retained; /etc configuration, credentials and /var/lib runtime data are not deleted.','INSTALL')
     DEST.parent.mkdir(parents=True,exist_ok=True)
     stage=pathlib.Path(tempfile.mkdtemp(prefix='.om-stage-',dir=DEST.parent))
-    retired=DEST.with_name('.om-old-'+str(time.time_ns()))
-    promoted=False
+    stage_st=stage.lstat()
+    stage_ident=(stage_st.st_dev,stage_st.st_ino)
+    exchanged=False
+    backup=None
     try:
         os.chmod(stage,0o755)
         for src in KIT.rglob('*'):
@@ -347,16 +465,27 @@ def _sync_source(role, *, identity_only=False):
         manifest={str(p.relative_to(stage)):hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.rglob('*') if p.is_file()}
         atomic(stage/MANIFEST_FILE,json.dumps(manifest,indent=2)+'\n')
         _precompile_stage(stage, DEST, identity_only=identity_only)
-        if DEST.exists():DEST.rename(retired)
-        try:stage.rename(DEST);promoted=True
-        except BaseException:
-            if retired.exists():retired.rename(DEST)
-            raise
-        if retired.exists():
-            backup=ROLLBACK/('kit-'+str(time.time_ns()))
-            backup.parent.mkdir(parents=True,exist_ok=True);shutil.move(str(retired),str(backup))
+        fsync_tree(stage)
+        if DEST.exists():
+            exchange_dirs(stage, DEST)
+            exchanged = True
+            fsync_directory(DEST.parent)
+            retired = DEST.with_name('.om-old-' + str(time.time_ns()))
+            stage.rename(retired)
+            fsync_directory(DEST.parent)
+            backup = _retain_prior(retired, ROLLBACK / ('kit-' + str(time.time_ns())))
+        else:
+            stage.rename(DEST)
+            exchanged = True
+            fsync_directory(DEST.parent)
     finally:
-        if not promoted and stage.exists():shutil.rmtree(stage)
+        if not exchanged:
+            try:
+                cur = stage.lstat()
+            except OSError:
+                cur = None
+            if cur is not None and (cur.st_dev, cur.st_ino) == stage_ident:
+                shutil.rmtree(stage)
     # Aliases only, never independent executable copies.
     for name_ in ALIASES:
         dest=BINDIR/name_;target=DEST/'bin'/name_
@@ -364,6 +493,7 @@ def _sync_source(role, *, identity_only=False):
         if dest.exists() and not dest.is_symlink():
             confirm('Replace non-symlink command '+str(dest)+' with a managed alias?','REPLACE')
         temp=dest.with_name('.'+name_+'.new');temp.unlink(missing_ok=True);temp.symlink_to(target);os.replace(temp,dest)
+    return backup
 
 
 # omctl is the only installed command. /usr/local/bin holds a
