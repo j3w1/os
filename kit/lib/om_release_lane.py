@@ -93,11 +93,64 @@ def _read_record(path):
     return record
 
 
-def load():
+def read_record(path=None):
+    """Explicit three-way read of the plain JSON lane record: good / missing / unreadable."""
+    target = RECORD if path is None else pathlib.Path(path)
     try:
-        return _read_record(RECORD)
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None
+        return 'good', _read_record(target)
+    except FileNotFoundError:
+        return 'missing', None
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        return 'unreadable', str(error) or type(error).__name__
+
+
+def load():
+    state, data = read_record()
+    return data if state == 'good' else None
+
+
+def _leftover_old_dirs(parent=None) -> list[str]:
+    root = INSTALLED.parent if parent is None else pathlib.Path(parent)
+    try:
+        with os.scandir(root) as entries:
+            return sorted(e.name for e in entries if e.name.startswith('.om-old-'))
+    except FileNotFoundError:
+        return []
+
+
+def _max_version(left: str | None, right: str | None) -> str | None:
+    if not left:
+        return right
+    if not right:
+        return left
+    from om_version_order import version
+    return right if version(right) >= version(left) else left
+
+
+def highest_attempted() -> str | None:
+    """Return the highest version ever attempted across RECORD and archived lane records."""
+    state, data = read_record()
+    if state == 'unreadable':
+        raise LaneHold('previous_lane_unsettled')
+    best = data.get('highest_attempted_version') if state == 'good' else None
+    try:
+        with os.scandir(ROLLBACK) as entries:
+            archives = sorted(pathlib.Path(e.path) for e in entries if e.name.startswith('release-lane-'))
+    except FileNotFoundError:
+        archives = []
+    for path in archives:
+        rec = _read_record(path)
+        best = _max_version(best, rec.get('highest_attempted_version'))
+    return best
+
+
+def version_blocked(candidate_version: str) -> bool:
+    """True when an automatic retry would re-attempt a version <= highest_attempted_version."""
+    best = highest_attempted()
+    if not best or not candidate_version:
+        return False
+    from om_version_order import version
+    return version(candidate_version) <= version(best)
 
 
 def rollback_dependencies(base):
@@ -353,16 +406,24 @@ def _hold(record, reason):
     raise LaneHold(reason)
 
 
+HOLD_CLEAR_GUIDE = (
+    'Verify the host or restore from rollback/kit-*, clear any hold with '
+    'sudo omctl host hold clear (and remove verified .om-old-* leftovers), '
+    'then run sudo omctl host update apply.'
+)
+
+
 def _archive_previous():
-    if not RECORD.exists():
-        return
-    previous = load()
-    if previous is None:
+    state, previous = read_record()
+    if state == 'missing':
+        return None
+    if state == 'unreadable':
         raise LaneHold('previous_lane_unsettled')
     if previous['status'] in ('PREPARE', 'FORWARD', 'ACCEPT'):
         try:
             _transaction(previous)
         except Exception:
+            previous['interrupted'] = True
             _finish(previous, 'HOLD', 'transaction_unknown')
     if previous['status'] not in SETTLED:
         raise LaneHold('previous_lane_unsettled')
@@ -374,6 +435,7 @@ def _archive_previous():
     else:
         os.link(RECORD, archive, follow_symlinks=False)
         _fsync_dir(archive.parent)
+    return previous.get('highest_attempted_version')
 
 
 def check_previous():
@@ -382,13 +444,49 @@ def check_previous():
         _archive_previous()
 
 
-def prepare(tx):
+def reconcile_interrupted(notify=None):
+    """Detect an interrupted or unreadable record or leftover .om-old-* copy; hold and notify."""
+    state, data = read_record()
+    if state == 'unreadable':
+        report = {'status': 'HOLD', 'interrupted': True, 'reason': f'record_unreadable: {data}',
+                  'hold_clear': HOLD_CLEAR_GUIDE}
+        if notify is not None:
+            notify(report)
+        return report
+    if state == 'good':
+        if data['status'] in ('PREPARE', 'FORWARD', 'ACCEPT'):
+            prior_phase = data['status'].lower()
+            data['interrupted'] = True
+            _finish(data, 'HOLD', 'interrupted_' + prior_phase)
+            if notify is not None:
+                notify(data)
+            return data
+        if data['status'] == 'HOLD' or data.get('interrupted'):
+            if notify is not None:
+                notify(data)
+            return data
+    left = _leftover_old_dirs(INSTALLED.parent)
+    if left:
+        report = {'status': 'HOLD', 'interrupted': False,
+                  'reason': 'leftover_old_copy: ' + ', '.join(left[:4]),
+                  'leftover': left, 'hold_clear': HOLD_CLEAR_GUIDE}
+        if notify is not None:
+            notify(report)
+        return report
+    return None
+
+
+def prepare(tx, *, candidate=None):
     """Called only under today's apply lock, before any forward source effect."""
     if not INSTALL_LANE_ENABLED:
         raise LaneHold('lane_disabled')
-    _archive_previous()
+    prev_highest = _archive_previous()
+    left = _leftover_old_dirs(INSTALLED.parent)
+    if left:
+        raise LaneHold('leftover_old_copy: ' + ', '.join(left[:4]))
     record = {'schema': 1, 'transaction_id': tx.id, 'status': 'PREPARE', 'phase': 'PREPARE',
-              'prior': None, 'candidate': None, 'snapshot': None, 'baseline': None,
+              'prior': None, 'candidate': None, 'highest_attempted_version': prev_highest,
+              'interrupted': False, 'snapshot': None, 'baseline': None,
               'checks': {}, 'reason': '', 'restore': None}
     try:
         record['unit_baseline'] = _prepare_units()
@@ -398,6 +496,16 @@ def prepare(tx):
         record['prior'] = identity(INSTALLED)
     except (OSError, ValueError, TypeError, KeyError):
         _hold(record, 'prior_snapshot_unverifiable')
+    if candidate is not None:
+        try:
+            record['candidate'] = identity(candidate)
+        except (OSError, ValueError, TypeError, KeyError):
+            _hold(record, 'candidate_unverifiable')
+    elif tx.to_version:
+        record['candidate'] = {'version': tx.to_version, 'commit': tx.source_commit,
+                               'manifest_sha256': tx.manifest_sha256}
+    cand_ver = (record['candidate'] or {}).get('version') or tx.to_version
+    record['highest_attempted_version'] = _max_version(prev_highest, cand_ver)
     try:
         record['baseline'] = baseline()
     except Exception:

@@ -19,9 +19,6 @@ if __name__ == '__main__':
     lib = pathlib.Path(__file__).resolve().parent
     if lib.name == 'lib':
         sys.path.insert(0, str(lib))
-    else:
-        # Python puts the job archive first, including its frozen completion dependencies.
-        sys.path.append('/usr/local/lib/om/lib')
 
 import om_core as core
 
@@ -31,6 +28,15 @@ COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 JOB = re.compile(r'[0-9a-f]{40}-[0-9a-f]{32}\Z')
 INSTALL = '/usr/local/bin/omctl'
 PROJECT = 'os'
+FROZEN_MODULES = (
+    'om_admin_fam_pod', 'om_admin_store', 'om_agents', 'om_browser_instances',
+    'om_core', 'om_hold', 'om_install', 'om_installed_release', 'om_kit',
+    'om_machine_update', 'om_manage', 'om_orca_update', 'om_owner_pts',
+    'om_owner_requests', 'om_phone_cards', 'om_pod_reads', 'om_policy',
+    'om_project_contract', 'om_redact', 'om_release', 'om_release_lane',
+    'om_roles_thin', 'om_settings', 'om_shared_fmt', 'om_telegram_relay',
+    'om_telegram_relay_inputs', 'om_version_order',
+)
 
 
 class TransactionChanged(ValueError):
@@ -326,7 +332,8 @@ def _snapshot(script):
         try:
             with zipfile.ZipFile(f, 'w', compression=zipfile.ZIP_DEFLATED) as worker:
                 worker.write(__file__, '__main__.py')
-                for name in ('om_core', 'om_settings', 'om_browser_instances', 'om_agents', 'om_admin_fam_pod', 'om_redact'):
+                worker.write(__file__, 'om_release_jobs.py')
+                for name in FROZEN_MODULES:
                     worker.write(source / (name + '.py'), name + '.py')
             f.flush()
             os.fsync(f.fileno())
