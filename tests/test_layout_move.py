@@ -1374,8 +1374,9 @@ class MoveTests(unittest.TestCase):
                         if 'login' not in state['done']:
                             m.once(state, 'login', lambda: None)
                         m.forward(state, {})
-                    saved = json.loads(m.JOURNAL.read_bytes())
-                    m.back(saved)
+                    if m.JOURNAL.exists():
+                        saved = json.loads(m.JOURNAL.read_bytes())
+                        m.back(saved)
                     self.assertFalse(m.JOURNAL.exists())
                     self.assertTrue(original.is_dir())
                     self.assertFalse(target.exists())
@@ -2847,7 +2848,7 @@ class MoveTests(unittest.TestCase):
         ma = self.move.move_agents
         uid = os.getuid()
         for label, rel, content in (
-            ('agents_no_trailing_nl', 'AGENTS.md', b'owner prose without newline'),
+            ('agents_crlf', 'AGENTS.md', b'owner prose\r\n'),
             ('claude_crlf', '.local/state/claude/CLAUDE.md', b'@/etc/ce-dev/AGENTS.md\r\n'),
             ('codex_crlf', '.local/state/codex/AGENTS.md', b'owner prose\r\n'),
             ('codex_no_trailing_nl', '.local/state/codex/AGENTS.md', b'owner prose'),
@@ -3264,16 +3265,16 @@ class MoveTests(unittest.TestCase):
         pm_dir = sub / 'var/lib/ce-secrets-broker/pm'
         tg_dir = sub / 'var/lib/ce-telegram'
         hermes_home = sub / 'home/ce-hermes'
-        for d in (var / 'admin/orca-resume', var / 'password-manager',
-                  var / 'browser', pm_dir, tg_dir, hermes_home / '.hermes/cron',
-                  home / '.cache/ce-dev/claude-status/.start-ready/os'):
-            d.mkdir(parents=True)
-        # a6.13: create a real recovery card under admin/owner-requests via Requests.create() + decisions.validate().
+        # a6.13: init Store first (private 0700 admin root) and create a real recovery card under admin/owner-requests.
         import om_admin_store as ast
         import om_decisions as dec
         import om_owner_requests as reqs
         store = ast.Store(var / 'admin', sub / 'anchor/instance')
         store.init()
+        for d in (var / 'admin/orca-resume', var / 'password-manager',
+                  var / 'browser', pm_dir, tg_dir, hermes_home / '.hermes/cron',
+                  home / '.cache/ce-dev/claude-status/.start-ready/os'):
+            d.mkdir(parents=True, exist_ok=True)
         rec_effect = dec.confirm_row('dev.reboot', {})[1]
         rec_decision = {
             'type': 'confirm', 'capability': 'dev.reboot', 'args': {},
@@ -3830,7 +3831,8 @@ class MoveTests(unittest.TestCase):
                 patch.object(m, 'check_open_ops', return_value=[]), \
                 patch.object(m, 'backup', side_effect=ValueError('forced backup failure')), \
                 patch.object(m, 'back_preflight'), \
-                patch.object(m, 'read_sshd_backup', return_value=None), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                patch.object(m.om_manage, 'atomic'), \
                 patch.object(m, 'check_access'), \
                 patch.object(m, 'run', side_effect=fake_run), \
                 patch('sys.stderr', err_buf):

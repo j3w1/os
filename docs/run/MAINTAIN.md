@@ -156,8 +156,7 @@ first. Keep every other update and configuration writer stopped until verificati
    path and the verified `manifest_digest` of `SHA256SUMS`. Check root ownership and
    contents before executing anything. Confirm the installed release has a clean
    integrity report, the independent backup has been read back, and there are no open
-   protected cards (`ce-devctl tasks needs-you`) and no open operations
-   (`omctl tasks needs-you`) and no open or unknown admin operation
+   protected cards (`omctl tasks needs-you`) and no open or unknown admin operation
    (`sudo omctl host admin ops`) before starting. Pre-move finished operation results
    remain in `/var/lib/private/ce-govx` (not moved; finished operations keep their
    recorded state without needing that folder) and are removed only during
