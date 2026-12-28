@@ -2563,8 +2563,8 @@ class PlannedCutTests(unittest.TestCase):
         self.assertIn('v0.6.633', msg_missing)
         self.assertIn('half-finished', msg_missing)
         self.assertIn('without a GitHub release', msg_missing)
-        self.assertIn('os-0.6.633.tar.gz', msg_missing)
-        self.assertIn('independently confirms v0.6.633 was never published', msg_missing)
+        self.assertIn('Verify the original attested archive os-0.6.633.tar.gz', msg_missing)
+        self.assertIn('only if the OS lead independently confirms v0.6.633 was never published or downloadable', msg_missing)
         self.assertNotIn('only because nothing was published', msg_missing)
 
         # Tag reserved with a draft release -> verify archive/finish upload first and require independent confirmation before deleting.
@@ -2586,7 +2586,7 @@ class PlannedCutTests(unittest.TestCase):
         self.assertIn('draft release', msg_draft)
         self.assertIn('Verify the original attested archive os-0.6.633.tar.gz', msg_draft)
         self.assertIn('finishing the upload if needed', msg_draft)
-        self.assertIn('independently confirms v0.6.633 was never published', msg_draft)
+        self.assertIn('only if the OS lead independently confirms v0.6.633 was never published or downloadable', msg_draft)
         self.assertNotIn('only because it was never published', msg_draft)
 
         # Published non-draft release missing its archive -> fault warning NEVER to delete a published release.
@@ -2867,6 +2867,32 @@ class PlannedCutTests(unittest.TestCase):
             self.assertEqual(notes_step['env']['PREV_SHA'], '${{ needs.resolve.outputs.notes_prev_sha }}')
             trial_update = wf['jobs']['trial_update']
             self.assertIn('needs.resolve.outputs.prev_tag', trial_update['if'])
+
+            # PR #222 unclosed-block guard works together with the shared notes_prev_tag/notes_prev_sha range.
+            notes_out = pathlib.Path(tmp) / 'notes.md'
+            bad_prs = [{
+                'number': 231,
+                'title': 'Fix release note ```unclosed',
+                'body': '## Release note\nOpen comment <!-- never closed\n',
+                'labels': [{'name': 'bug'}],
+                'user': {'login': 'j3w1'},
+                'merged_at': '2026-12-28T00:00:00Z',
+            }]
+            err_notes = io.StringIO()
+            with patch.object(build_release, '_gh_api_json', return_value=bad_prs), \
+                 patch.object(build_release, 'site_pages_reminder', return_value='site: nothing to check'), \
+                 redirect_stderr(err_notes):
+                rc_notes = build_release.main([
+                    'render-notes', '--repo', 'j3w1/os', '--tag', selected['tag'],
+                    '--prev-tag', selected['notes_prev_tag'], '--prev-sha', selected['notes_prev_sha'],
+                    '--commit', c2, '--git-dir', str(repo), '--out', str(notes_out),
+                ])
+            self.assertEqual(rc_notes, 0)
+            rendered = notes_out.read_text(encoding='utf-8')
+            self.assertIn('v0.6.634', rendered)
+            self.assertIn('(text left out)', rendered)
+            self.assertIn('## Pull requests', rendered)
+            self.assertIn('#231', err_notes.getvalue())
 
     def test_cut_preview_api_failure_does_not_fall_back_to_unverified_local_tag(self):
         with tempfile.TemporaryDirectory() as tmp:
