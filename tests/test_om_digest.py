@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import om_admin_capabilities as caps
 import om_telegram_results as family
 import om_admin_store as st
+import om_core as c
 from om_work import status
 import test_admin_mcp_concierge as mcp
 
@@ -435,9 +436,9 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         self.assertLessEqual(len(render(visible, 'HTML')[0].strip().splitlines()), 15)
         self.assertIn('🗞 <b>OS digest · Fri 09:00</b>', visible)
         self.assertNotIn('#row=fixture%238', visible)
-        self.assertIn('https://dev.example.com/steps/fix-15', detail)
-        self.assertIn('https://dev.example.com/steps', visible)
-        self.assertIn('https://dev.example.com/releases', visible)
+        self.assertIn(f'https://{c.VIEWER_NAME}/steps/fix-15', detail)
+        self.assertIn(f'https://{c.VIEWER_NAME}/steps', visible)
+        self.assertIn(f'https://{c.VIEWER_NAME}/releases', visible)
         self.assertIn('Review &lt;changes&gt;', visible)
         self.assertNotIn('Review &lt;changes&gt;', detail)
         self.assertNotIn('Cronjob Response', rendered)
@@ -826,7 +827,7 @@ assert.equal(extractBoardWorkState(board([steps[0], {{...steps[0]}}]), null, now
         self.assertEqual(telegram_parts(digest), [(digest, ())])
         self.assertTrue(fold)
         self.assertIn('Needs you · 1 (+1 more)', visible)
-        self.assertIn('https://dev.example.com/steps', preview)
+        self.assertIn(f'https://{c.VIEWER_NAME}/steps', preview)
         self.assertIn('1. ' + ' '.join(first.split()) + ' · card waiting 5m', visible.splitlines())
         self.assertNotIn('Second release', full)
         self.assertNotIn('Needs you', detail)

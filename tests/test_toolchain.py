@@ -501,7 +501,7 @@ class PodPinTests(unittest.TestCase):
         self.record.parent.mkdir(parents=True)
         self.record.write_text(json.dumps({'schema': 'pod-install/v1', 'status': 'installed',
                                           'target': {'version': '0.8.0', 'digest': self.digest}}))
-        self.pin = {'repo': POD_ORIGIN, 'commit': 'a' * 40,
+        self.pin = {'repo': json.loads((ROOT / 'kit/templates/toolchain.json').read_text())['pod']['repo'], 'commit': 'a' * 40,
                     'version': '0.6.6', 'bundle_digest': 'b' * 64}
 
     def archive(self, files=None, version_link=None, root_version=None):

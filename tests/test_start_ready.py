@@ -4813,7 +4813,7 @@ class StartReadyProjectRecords255Tests(unittest.TestCase):
         launcher_return: dict | None = None,
         lead_run: str | None = None,
     ):
-        repo_slug = f'j3w1/{project}'
+        repo_slug = f'{c.GITHUB_USER}/{project}'
         issues = [_gh_issue(2, f'{project} issue 2', ['ready'], repo=repo_slug)] if gh_issues is None else gh_issues
         objs = [] if pod_objectives is None else pod_objectives
         terms = [] if live_terminals is None else live_terminals

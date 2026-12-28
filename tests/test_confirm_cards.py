@@ -26,6 +26,7 @@ import om_admin as adm
 import om_admin_callers as callers
 import om_admin_capabilities as caps
 import om_admin_store as st
+import om_core as c
 import om_decisions as decisions
 import om_owner_requests as q
 import om_telegram_results as work
@@ -5345,7 +5346,7 @@ class RecoverCardTests(CardCase):
         self.assertIsNotNone(opened['card'])
         html_body = opened['reply_html']
         self.assertLess(html_body.index('<b>Seat report</b>'), html_body.index('Post-boot seat report (Agent Map)'))
-        self.assertIn('https://dev.example.com/agents', html_body)
+        self.assertIn(f'https://{c.VIEWER_NAME}/agents', html_body)
         self.assertIn('<b>Director</b>: OWED', html_body)
         self.assertIn('Seats come back by themselves after an Orca start.', html_body)
         self.assertIn('15-minute confirmation card', html_body)

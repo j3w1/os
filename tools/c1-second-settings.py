@@ -76,12 +76,18 @@ if _cfg:
                 sys.path.insert(0, _lib)
         import om_settings
         _path = pathlib.Path(_cfg)
+        _real_load_core = om_settings.load_core
         om_settings.SETTINGS_PATH = _path
         if hasattr(om_settings, '_check_step1_compatibility'):
-            om_settings._check_step1_compatibility = lambda data: []
-        om_settings.load_core = lambda _p=_path: om_settings.load(
-            _p, owner_uid=os.getuid(), check_mode=True, check_account=False
-        )
+            _real_step1 = om_settings._check_step1_compatibility
+            def _c1_step1(data, _p=_path, _real=_real_step1):
+                return [] if om_settings.SETTINGS_PATH == _p else _real(data)
+            om_settings._check_step1_compatibility = _c1_step1
+        def _c1_load_core(_p=_path, _real=_real_load_core):
+            if om_settings.SETTINGS_PATH != _p:
+                return _real()
+            return om_settings.load(_p, owner_uid=os.getuid(), check_mode=True, check_account=False)
+        om_settings.load_core = _c1_load_core
         om_settings._snapshot.cache_clear()
         # Verify the second settings file loads right away so a broken harness never falls back silently.
         if om_settings.core_snapshot()['owner_name'] != 'alex':

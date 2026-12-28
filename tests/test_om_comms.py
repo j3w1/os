@@ -5212,12 +5212,14 @@ class LinkLatencyD63Tests(unittest.TestCase):
                 now_m[0] += 2.0
                 now_w[0] += 2.0
 
+            import om_core as c
+            ws0, ws1 = c.WORKSTATIONS[0], c.WORKSTATIONS[1]
             self.assertEqual(probed_ips.count('100.64.0.13'), 3)
             self.assertNotIn('100.64.0.36', probed_ips)
             self.assertEqual(tick['status'], 'ok')
-            self.assertEqual(tick['links']['laptop-1']['s'], 'live')
+            self.assertEqual(tick['links'][ws0]['s'], 'live')
             self.assertEqual(tick['links']['fold']['s'], 'warning')
-            self.assertEqual(tick['links']['laptop-2']['s'], 'offline')
+            self.assertEqual(tick['links'][ws1]['s'], 'offline')
             if 'edge' in link_latency.PEER_ORDER:
                 self.assertEqual(tick['links']['edge']['s'], 'live')
             else:
@@ -5231,8 +5233,8 @@ class LinkLatencyD63Tests(unittest.TestCase):
             now_m[0] += 32.0
             now_w[0] += 32.0
             rec = await sampler.sample_once()
-            self.assertEqual(rec['links']['laptop-2']['s'], 'live')
-            self.assertEqual(rec['links']['laptop-2']['m'], 22.0)
+            self.assertEqual(rec['links'][ws1]['s'], 'live')
+            self.assertEqual(rec['links'][ws1]['m'], 22.0)
 
             # Bounded 150-sample history + fixture CPU budget check (< 0.2% of one core across 20 s window).
             cpu_start = time.process_time()
