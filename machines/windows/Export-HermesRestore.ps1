@@ -15,75 +15,97 @@ param(
     [Parameter(Mandatory)][string]$Repository,
     [string]$Url='',
     [Parameter(ParameterSetName='Export')][switch]$Apply,
+    [Parameter(ParameterSetName='Export',DontShow)][switch]$OnlyVersion3,
     [Parameter(Mandatory,ParameterSetName='ReadBack')][switch]$ReadBack,
     [Parameter(Mandatory,ParameterSetName='ReadBack')][string]$Server
 )
 $ErrorActionPreference='Stop'
-if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
-if (-not $Url) {$Url="https://github.com/$Repository.git"}
+$OlderForm='The newest backup is in the older form, which this check does not read. Make a new backup first.'
+
+function Stop-Step([string]$Reason) {$script:Why=$Reason;throw $Reason}
 
 function Invoke-Server([string]$Command) {
     # Plain words only, nothing on ssh's input: no text encoding of this PC reaches the server.
-    $Lines=@(& $Ssh -T $Server $Command)
-    if ($LASTEXITCODE -ne 0) {throw 'The server refused this step or could not be reached.'}
+    # What the server or ssh complains about may name files of the backup: it is never shown.
+    $Lines=@(& $Ssh -T $Server $Command 2>$null)
+    if ($LASTEXITCODE -eq 255) {Stop-Step 'ssh could not reach the server or log in.'}
+    if ($LASTEXITCODE -ne 0) {Stop-Step 'The server refused this step. Run it on the server to see why.'}
     return $Lines
 }
 
 function Invoke-ReadBack {
-    $script:Step='finding the newest backup'
-    if ($Server -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._@-]*$') {throw 'Server must be the name you use with ssh.'}
+    $script:Step='checking what was entered'
+    if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {Stop-Step 'Repository must be the backup repository, OWNER/REPO.'}
+    if ($Server -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._@-]*$') {Stop-Step 'Server must be the name you use with ssh.'}
+    if (-not (Test-Path -LiteralPath $Identity -PathType Leaf)) {Stop-Step 'There is no recovery identity file at that path.'}
+    $Source=if ($Url) {$Url} else {"https://github.com/$Repository.git"}
     $script:Ssh=(Get-Command ssh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $Scp=(Get-Command scp -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $Heads=@(& git ls-remote $Url refs/heads/main)
+    $script:Step='finding the newest backup'
+    $Heads=@(& git ls-remote $Source refs/heads/main 2>$null)
     if ($LASTEXITCODE -ne 0 -or $Heads.Count -ne 1 -or $Heads[0] -cnotmatch '^([0-9a-f]{40})\s+refs/heads/main$') {
-        throw 'The backup repository did not name one newest backup.'
+        Stop-Step 'The backup repository did not name one newest backup on main.'
     }
     $Newest=$Matches[1]
     $script:Step='asking the server for a one-time key'
     $Keys=@(Invoke-Server 'sudo -n omctl host hermes restore --import-prepare' |
         ForEach-Object {if ($_ -cmatch '^\s*(age1[02-9ac-hj-np-z]{58})\s*$') {$Matches[1]}})
-    if ($Keys.Count -ne 1) {throw 'The server did not give one key.'}
+    if ($Keys.Count -ne 1) {Stop-Step 'The server did not give one key.'}
     $script:Step='exporting on this PC'
-    & $PSCommandPath -Revision $Newest -Recipient $Keys[0] -Identity $Identity -Out $Local -Repository $Repository -Url $Url -Apply 6>$null
+    try {
+        & $PSCommandPath -Revision $Newest -Recipient $Keys[0] -Identity $Identity -Out $Local -Repository $Repository -Url $Source -OnlyVersion3 -Apply 6>$null
+    }
+    catch {
+        if ($_.Exception.Message -ceq $OlderForm) {Stop-Step $OlderForm}
+        Stop-Step 'The export did not finish. The same script without -ReadBack shows the details.'
+    }
     $Digest=(Get-FileHash -LiteralPath (Join-Path $Local 'EXPORT.json') -Algorithm SHA256).Hash.ToLowerInvariant()
     $Names=@('EXPORT.json')+@(Get-ChildItem -LiteralPath (Join-Path $Local 'payload') -File | ForEach-Object {'payload/'+$_.Name})
-    if (@($Names | Where-Object {$_ -cnotmatch '^(EXPORT\.json|payload/[A-Za-z0-9._-]+\.tar\.zst\.age)$'}).Count) {throw 'The export holds an unexpected file.'}
+    if (@($Names | Where-Object {$_ -cnotmatch '^(EXPORT\.json|payload/[A-Za-z0-9._-]+\.tar\.zst\.age)$'}).Count) {Stop-Step 'The export holds an unexpected file.'}
     $script:Step='copying to the server'
     $Made=@(Invoke-Server 'umask 077; mktemp -d /tmp/hermes-read-back.XXXXXXXXXX')
-    if ($Made.Count -ne 1 -or $Made[0] -cnotmatch '^/tmp/hermes-read-back\.[A-Za-z0-9]{10}$') {throw 'The server did not make the folder that was asked for.'}
+    if ($Made.Count -ne 1 -or $Made[0] -cnotmatch '^/tmp/hermes-read-back\.[A-Za-z0-9]{10}$') {Stop-Step 'The server did not make the folder that was asked for.'}
     $script:Folder=$Made[0]
     Invoke-Server "mkdir $Folder/payload" | Out-Null
+    $script:Below="rmdir $Folder/payload; "
     Push-Location -LiteralPath $Local
     try {
         foreach ($Name in $Names) {
             $script:Copied+="$Folder/$Name"
-            & $Scp -q $Name "${Server}:$Folder/$Name"
-            if ($LASTEXITCODE -ne 0) {throw 'A file could not be copied to the server.'}
+            & $Scp -q $Name "${Server}:$Folder/$Name" 2>$null
+            if ($LASTEXITCODE -ne 0) {Stop-Step 'A file could not be copied to the server.'}
         }
     }
     finally {Pop-Location}
     $script:Step='reading back on the server'
     # Without apply the server reads the copy into a private folder, compares every file and removes the folder.
-    $Text=(Invoke-Server "sudo -n omctl host hermes restore --import $Folder --target scratch") -join "`n"
-    if ($Text -cnotmatch 'Export SHA-256\s+([0-9a-f]{64})' -or $Matches[1] -cne $Digest) {throw 'The server read another export than this PC made.'}
-    if ($Text -cnotmatch 'Read back\s+([0-9]+) files, [0-9]+ links and [0-9]+ databases, exactly as backed up') {
-        throw 'The server did not confirm the comparison. A backup in the older form cannot be read back this way.'
-    }
-    $script:Files=[long]$Matches[1]
+    $Lines=@(Invoke-Server "sudo -n omctl host hermes restore --import $Folder --target scratch")
+    # Whole lines only: a name inside another line can never stand for the server's own record.
+    $Read=@($Lines | ForEach-Object {if ($_ -cmatch '^  Export SHA-256 {7}([0-9a-f]{64}) \(compare with what Export-HermesRestore\.ps1 printed\)$') {$Matches[1]}})
+    if ($Read.Count -ne 1 -or $Read[0] -cne $Digest) {Stop-Step 'The server read another export than this PC made.'}
+    $Counts=@($Lines | ForEach-Object {if ($_ -cmatch '^  Read back {12}([0-9]+) files, [0-9]+ links and [0-9]+ databases, exactly as backed up$') {$Matches[1]}})
+    if ($Counts.Count -ne 1) {Stop-Step 'The server did not confirm the comparison.'}
+    $script:Files=[long]$Counts[0]
 }
 
 if ($ReadBack) {
-    $Step='';$Folder='';$Copied=@();$Files=[long]0;$Ssh='';$Ended=$false
+    $Step='';$Why='';$Folder='';$Below='';$Copied=@();$Files=[long]0;$Ssh='';$Ended=$false
     $Local=Join-Path ([IO.Path]::GetTempPath()) ('ce-hermes-read-back-'+[guid]::NewGuid().ToString('N'))
     try {Invoke-ReadBack;$Ended=$true}
-    catch {$Files=0;$Ended=$true;Write-Host "Reason: $($_.Exception.Message)"}
+    catch {
+        $Files=0;$Ended=$true
+        Write-Host ('Reason: '+$(if ($Why) {$Why} else {'an unexpected '+$_.Exception.GetType().Name+' on this PC.'}))
+    }
     finally {
-        if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}
+        # Each cleanup stands alone: one that fails stops neither the other nor the result.
         if ($Folder) {
+            $Gone=$false
             # Only what this run copied, by name; a folder that holds anything else stays.
-            & $Ssh -T $Server "rm -f $($Copied -join ' '); rmdir $Folder/payload; rmdir $Folder"
-            if ($LASTEXITCODE -ne 0) {Write-Host "Left on the server, encrypted: $Folder. Please look at it before you remove it."}
+            try {& $Ssh -T $Server "rm -f $($Copied -join ' '); ${Below}rmdir $Folder" 2>$null | Out-Null;$Gone=$LASTEXITCODE -eq 0} catch {$Gone=$false}
+            if (-not $Gone) {[Console]::WriteLine("Left on the server, encrypted: $Folder. Please look at it before you remove it.")}
         }
+        try {if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}}
+        catch {[Console]::WriteLine("Left on this PC, encrypted: $Local. You can delete it.")}
         # After Ctrl+C nothing below runs, and PowerShell itself ends with code 0: say it here.
         if (-not $Ended) {[Console]::WriteLine("FAILED at: $Step")}
     }
@@ -94,6 +116,8 @@ if ($ReadBack) {
 }
 if ($Revision -notmatch '^[0-9a-f]{40}$') {throw 'Revision must be the full 40-character commit id dev printed.'}
 if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
+if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {throw "Unexpected repository: $Repository"}
+if (-not $Url) {$Url="https://github.com/$Repository.git"}
 $Git=(Get-Command git -ErrorAction Stop).Source
 $Age=(Get-Command age -ErrorAction Stop).Source
 foreach ($Path in @($Identity,$Out)) {
@@ -164,6 +188,7 @@ try {
     $ManifestBytes=[IO.File]::ReadAllBytes($ManifestPath)
     $Manifest=[Text.UTF8Encoding]::new($false,$true).GetString($ManifestBytes) | ConvertFrom-Json -AsHashtable
     if ($Manifest['schema_version'] -notin @(1,2,3)) {throw "Unknown schema_version $($Manifest['schema_version']): update this script from the OS release."}
+    if ($OnlyVersion3 -and $Manifest['schema_version'] -ne 3) {throw $OlderForm}
     $Sha=[Security.Cryptography.SHA256]::Create()
     $ManifestSha=([BitConverter]::ToString($Sha.ComputeHash($ManifestBytes)) -replace '-','').ToLowerInvariant()
     if ($CreatedOut) {New-Item -ItemType Directory -Path $OutFull | Out-Null}

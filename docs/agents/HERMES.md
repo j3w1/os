@@ -1039,7 +1039,8 @@ can do it; `Export-HermesRestore.ps1` is the reviewed form.
 
 ### Prove the newest backup from your workstation
 
-One command reads the newest backup back and restores nothing. Run it in the unpacked OS release folder, on any
+One command reads the newest backup on `main` of the backup repository back and restores nothing. With another
+`branch` in the settings, it does not prove the backups there. Run it in the unpacked OS release folder, on any
 workstation; replace `dev-server` with the name you use with `ssh`, and `OWNER/REPO` with the backup repository.
 
 ```powershell
@@ -1049,7 +1050,11 @@ pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -ReadBack -Ser
 It asks for `Identity`, the path of your recovery identity file, unless you add `-Identity`. The key stays on your
 workstation. The server reads every file into a private folder, compares it and removes the folder. The last line is
 `PASSED: 1,157 files read back and compared` (with your number) or `FAILED at:` and the step; no key and no file name
-of the backup is shown. The script removes its own files on both machines, also after a failure or Ctrl+C.
+of the backup is shown, so a failure gives only its step and a general reason. A backup in the older form is refused.
+
+After a run, a failure or Ctrl+C the script tries to remove its own files on both machines. When it cannot, for example
+because the connection is gone, it names the folder that is left; what lies there is encrypted. The one-time key stays
+on the server, for root only, and ends by itself within 24 hours.
 
 - The server must have the OS version that knows version 3 copies, and must allow your account `sudo` without a
   password; the script never asks for one.
