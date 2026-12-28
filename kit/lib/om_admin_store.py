@@ -366,7 +366,10 @@ def _read_json_bytes(path: pathlib.Path, *, strict=False, owner=None, mask=0o077
 
 def read_json(path: pathlib.Path, *, strict=False):
     data = _read_json_bytes(path, strict=strict)
-    return _decode_strict_json(data) if strict else json.loads(data)
+    try:
+        return _decode_strict_json(data) if strict else json.loads(data)
+    except RecursionError:
+        raise ValueError('JSON record is nested too deeply.') from None
 
 
 def _decode_strict_json(data):
