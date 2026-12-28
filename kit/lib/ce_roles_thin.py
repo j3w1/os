@@ -19,7 +19,6 @@ import copy
 from dataclasses import dataclass
 import fcntl
 import hashlib
-import inspect
 import json
 import logging
 import math
@@ -707,13 +706,7 @@ def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = 
     if row.get('role') != 'lead':
         return
     try:
-        params = inspect.signature(adapter.apply_lead_parent).parameters
-        kwargs = {}
-        if allow_director_move and 'allow_director_move' in params:
-            kwargs['allow_director_move'] = True
-        if trees is not None and 'trees' in params:
-            kwargs['trees'] = trees
-        return adapter.apply_lead_parent(row, **kwargs)
+        return adapter.apply_lead_parent(row, allow_director_move=allow_director_move, trees=trees)
     except Exception as e:
         from ce_redact import sanitize
         print('warning: the Orca parent of lead ' + str(row.get('project')) + ' was not applied: '

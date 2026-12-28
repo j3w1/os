@@ -11810,7 +11810,7 @@ class RetainedRunReassociation1165Tests(unittest.TestCase):
         writes, allowed = [], [None]
 
         class Sidebar(rt.Native):
-            def apply_lead_parent(self, row):
+            def apply_lead_parent(self, row, **_kw):
                 self.orca('worktree', 'set', '--parent-worktree', 'id:director', write=True)
                 return 'set'
 

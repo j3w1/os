@@ -509,6 +509,11 @@ class DefaultParentTests(unittest.TestCase):
         self.rows = []
         self.receipt = None
         self.director_ok = False
+        import ce_orca_names as metadata
+
+        def orca_absent(*argv, **_kw):
+            raise metadata.MetadataError('absent', 'selector_not_found')
+
         for patcher in (patch.object(ce_core, 'HOME', self.home),
                         patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'term_seat', 'ORCA_PANE_KEY': 'tab:leaf'}),
                         patch.object(launch, '_local_call', side_effect=self.orca),
@@ -518,6 +523,7 @@ class DefaultParentTests(unittest.TestCase):
                                      side_effect=lambda term, inv: ({'unverifiableTerminalCount': 0}, ['i', None, None])),
                         patch.object(launch, 'read_coordinator_launch', side_effect=lambda term, where: self.receipt),
                         patch.object(launch, '_verified_director_caller', side_effect=self.director),
+                        patch('ce_orca_names.orca', side_effect=orca_absent),
                         patch('ce_orca_names.validate_parent', side_effect=self.validate)):
             patcher.start()
             self.addCleanup(patcher.stop)

@@ -898,8 +898,7 @@ def default_parent(project, *, standing_lead=False, native=None) -> tuple:
             from ce_roles_thin import lead_parent
             trees = None
             proj_dir = core.HOME / 'worktrees' / project / 'director'
-            if (project != 'os' and not os.path.lexists(proj_dir)
-                    and (native is not None or getattr(metadata.validate_parent, '__module__', '') == 'ce_orca_names')):
+            if project != 'os' and not os.path.lexists(proj_dir):
                 try:
                     shown = metadata._call_local(native or metadata.orca, ('worktree', 'show', '--worktree', 'path:' + str(proj_dir)))
                 except metadata.MetadataError as exc:
