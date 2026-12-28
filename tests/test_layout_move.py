@@ -4486,6 +4486,153 @@ class MoveTests(unittest.TestCase):
         self.assertIn('journalctl -u os-layout-move -f', out2.getvalue())
         self.assertNotIn('--prove-access', out2.getvalue())
 
+    def test_back_stops_hermes_build_and_probe_units_and_refuses_foreign_or_chat(self):
+        import hashlib
+        import io
+        import shutil
+        m = self.move
+        build_u = 'om-hermes-build-65fd8d77795e.service'
+        probe_u = 'om-hermes-probe-abcdef012345.service'
+        chat_u = 'om-hermes-chat-0123456789ab.service'
+        bak_bytes = b'bak'
+        bak_sha = hashlib.sha256(bak_bytes).hexdigest()
+
+        def run_back_case(name, *, done, live_units, foreign_pid=False, stick_units=()):
+            sub = self.root / f'hb_{name}'
+            sub.mkdir(parents=True)
+            (self.root / 'before.tar').write_bytes(bak_bytes)
+            sshd = sub / 'sshd_config'
+            sshd.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+            fake_proc = sub / 'proc'
+            fake_proc.mkdir()
+            active = dict(live_units)  # unit -> pid_str or None
+            for u, pid in active.items():
+                if pid:
+                    (fake_proc / pid / 'fd').mkdir(parents=True)
+                    (fake_proc / pid / 'comm').write_text(u.split('-')[2] + '\n')
+                    (fake_proc / pid / 'cwd').symlink_to('/opt/om-hermes/releases/v1')
+                    (fake_proc / pid / 'exe').symlink_to('/usr/bin/python3')
+            if foreign_pid:
+                (fake_proc / '888888/fd').mkdir(parents=True)
+                (fake_proc / '888888/comm').write_text('bash\n')
+                (fake_proc / '888888/cwd').symlink_to('/opt/om-hermes')
+                (fake_proc / '888888/exe').symlink_to('/usr/bin/bash')
+            stopped_calls = []
+
+            def fake_run(*args, **kw):
+                if args[:2] == ('systemctl', 'list-units'):
+                    return ''.join(f'{u} loaded active running desc\n' for u in active)
+                if args[:2] == ('systemctl', 'stop'):
+                    targets = [a for a in args[2:] if not a.startswith('-')]
+                    stopped_calls.extend(targets)
+                    for u in targets:
+                        if u in active and u not in stick_units:
+                            pid = active.pop(u)
+                            if pid and (fake_proc / pid).exists():
+                                shutil.rmtree(fake_proc / pid)
+                    return ''
+                if args[:2] == ('systemctl', 'show'):
+                    u = args[-1]
+                    if u in stick_units:
+                        return 'deactivating\n'
+                    return 'active\n' if u in active else 'inactive\n'
+                return ''
+
+            def fake_exists(p):
+                if p == pathlib.Path('/opt/om-hermes'):
+                    return True
+                return p.is_relative_to(self.root) and p.exists()
+
+            state = dict(
+                commit='a' * 40, home=str(sub),
+                done=list(done),
+                attempted=['access', 'login', 'stop', 'backup', 'install'],
+                moves=[], absent_targets=[], accounts=[], branches=[], edits=[],
+                access=[], units=[], targets=[], active=[], enabled=[],
+                records={}, backup=bak_sha,
+            )
+            with patch.object(m, 'PROC', fake_proc), patch.object(m, 'SSH', sshd), \
+                    patch.object(m, 'read_sshd_backup', return_value=(b'Include /etc/ssh/sshd_config.d/*.conf\n', 0o644)), \
+                    patch.object(m, 'control'), patch.object(m, 'restore'), \
+                    patch.object(m, 'check_access'), patch.object(m, 'records', return_value={}), \
+                    patch.object(m, 'checked_dir'), patch.object(m, 'move_aside'), \
+                    patch.object(m, 'exists', side_effect=fake_exists), \
+                    patch.object(m, 'run', side_effect=fake_run), \
+                    patch.object(m.time, 'sleep'), \
+                    patch.object(m, 'HERMES_STOP_WAIT', 0.0, create=True), \
+                    patch('sys.stderr', new_callable=io.StringIO):
+                try:
+                    m.back(state)
+                    return None, stopped_calls
+                except ValueError as exc:
+                    return str(exc), stopped_calls
+
+        # 1) Running build unit (and probe unit) -> --back stops them and finishes cleanly.
+        err1, stopped1 = run_back_case('build_and_probe', done=['access', 'login', 'stop', 'backup', 'install'],
+                                       live_units={build_u: '777701', probe_u: '777702'})
+        self.assertIsNone(err1)
+        self.assertIn(build_u, stopped1)
+        self.assertIn(probe_u, stopped1)
+
+        # 2) Same when back-stop is ALREADY done (runs outside once() on every --back).
+        err2, stopped2 = run_back_case('after_back_stop',
+                                       done=['access', 'login', 'stop', 'backup', 'install', 'back-stop', 'back-disable', 'back-mount'],
+                                       live_units={build_u: '777703'})
+        self.assertIsNone(err2)
+        self.assertIn(build_u, stopped2)
+
+        # 3) Build unit does not end within limit -> refusal names the service and real next step, NOT "change to /".
+        err3, _ = run_back_case('stuck_build', done=['access', 'login', 'stop', 'backup', 'install'],
+                                live_units={build_u: '777704'}, stick_units=(build_u,))
+        self.assertIsNotNone(err3)
+        self.assertIn(build_u, err3)
+        self.assertIn(f'sudo systemctl stop {build_u}', err3)
+        self.assertNotIn('change to /', err3)
+
+        # 4) Foreign writer below /opt/om-hermes is still refused.
+        err4, _ = run_back_case('foreign_writer', done=['access', 'login', 'stop', 'backup', 'install'],
+                                live_units={}, foreign_pid=True)
+        self.assertIsNotNone(err4)
+        self.assertIn('Unknown writers open below moved paths', err4)
+        self.assertIn('888888', err4)
+
+        # 5) om-hermes-chat-* service is NEVER stopped (refusal stays if it holds a moved path).
+        err5, stopped5 = run_back_case('chat_untouched', done=['access', 'login', 'stop', 'backup', 'install'],
+                                       live_units={chat_u: '777705'})
+        self.assertNotIn(chat_u, stopped5)
+        self.assertIsNotNone(err5)
+        self.assertIn('777705', err5)
+
+        # 6) preflight() refuses if an om-hermes-build-* or om-hermes-probe-* unit is already loaded.
+        pf_sub = self.root / 'hb_preflight'
+        (pf_sub / 'old').mkdir(parents=True)
+        (pf_sub / 'units').mkdir()
+        pf_sshd = pf_sub / 'sshd_config'
+        pf_sshd.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        for pre_u in (build_u, probe_u):
+            with self.subTest(preflight_unit=pre_u):
+                def pf_run(*args, _u=pre_u, **kw):
+                    if args[:2] == ('systemctl', 'list-units'):
+                        return f'  {_u} loaded active running Hermes installer unit\n'
+                    if args[:2] == ('systemctl', 'show'):
+                        return 'inactive\n'
+                    return ''
+                with patch.object(m, 'hold'), patch.object(m, 'checked_dir'), patch.object(m, 'OLD', pf_sub / 'old'), \
+                        patch.object(m, 'SSH', pf_sshd), patch.object(m, 'UNITS', pf_sub / 'units'), \
+                        patch.object(m, 'fresh_login', return_value=[1, '1']), \
+                        patch.object(m, 'plan_files'), patch.object(m, 'role_plan'), \
+                        patch.object(m, 'unit_pairs', return_value=[]), \
+                        patch.object(m, 'run', side_effect=pf_run), \
+                        patch.object(m.om_settings, 'load', return_value={'home': str(pf_sub), 'linux_user': 'root'}), \
+                        patch.object(m.om_settings, 'check_not_invented'), \
+                        patch.object(m.om_kit, '_owned', return_value=True), \
+                        patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.637', 'source_commit': 'b' * 40}), \
+                        patch.object(m, 'exists', return_value=False), \
+                        patch.object(m.move_agents, 'main'):
+                    with self.assertRaises(ValueError) as ctx:
+                        m.preflight({'commit': 'a' * 40})
+                self.assertIn(f'Target unit is already loaded: {pre_u}', str(ctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()
