@@ -419,6 +419,7 @@ class WatchSearchReasonTests(_StandstillHarness):
         q2 = ' '.join(self.queries[1][0])
         self.assertNotIn('commits(last:1)', q1)
         self.assertNotIn('statusCheckRollup', q1)
+        self.assertNotIn('search(', q2)
         queried_oids = set(re.findall(r'h([a-f0-9]{40}):object', q2))
         self.assertEqual(queried_oids, quiet_heads | unowned_oids)
         self.assertTrue(queried_oids.isdisjoint(active_oids))

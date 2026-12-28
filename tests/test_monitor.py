@@ -3893,20 +3893,31 @@ class WatchStandstillTests(WatchCase):
                 if self.queries and getattr(self, 'before_reread', None):
                     self.before_reread()
                 self.queries.append(args)
-                nodes = [n for n in self.search['nodes'] if 'repo:' + n['repository']['nameWithOwner'] in ' '.join(args)]
-                for node in nodes:
+                joined = ' '.join(args)
+                nodes = [n for n in self.search['nodes'] if 'repo:' + n['repository']['nameWithOwner'] in joined]
+                pr_commits = {}
+                list_nodes = []
+                for node in self.search['nodes']:
                     if 'commits' in node:
-                        node['commits']['nodes'][0]['commit']['oid'] = node['headRefOid']
-                page = dict(self.search, nodes=nodes[:100], issueCount=len(nodes))
-                if len(nodes) > 100:
+                        commit_obj = dict(node['commits']['nodes'][0]['commit'], oid=node['headRefOid'])
+                        pr_commits[node['headRefOid']] = commit_obj
+                for node in nodes:
+                    # Read 1 never returns embedded PR commits; Read 2 fetches commit checks by object(oid:).
+                    list_nodes.append({k: v for k, v in node.items() if k != 'commits'})
+                page = dict(self.search, nodes=list_nodes[:100], issueCount=len(list_nodes))
+                if len(list_nodes) > 100:
                     page['pageInfo'] = {'hasNextPage': True}
                 reply = {'data': {'search': page, 'repository': {
                     'defaultBranchRef': getattr(self, 'default_ref', None)}}}
-                for head in re.findall(r'h([a-f0-9]{40}):object', ' '.join(args)):
-                    check = next((r for r in getattr(self.orca, 'ci_by_repo', {}).get('j3w1/fixture', [])
-                                  if r['headSha'] == head), None)
-                    reply['data']['repository']['h' + head] = self.commit_replies.get(
-                        head, {'oid': head, 'statusCheckRollup': self.rollup(check)})
+                for head in re.findall(r'h([a-f0-9]{40}):object', joined):
+                    if head in self.commit_replies:
+                        reply['data']['repository']['h' + head] = self.commit_replies[head]
+                    elif head in pr_commits:
+                        reply['data']['repository']['h' + head] = pr_commits[head]
+                    else:
+                        check = next((r for r in getattr(self.orca, 'ci_by_repo', {}).get('j3w1/fixture', [])
+                                      if r['headSha'] == head), None)
+                        reply['data']['repository']['h' + head] = {'oid': head, 'statusCheckRollup': self.rollup(check)}
                 if self.graphql_errors:
                     reply['errors'] = self.graphql_errors
                 return 0, json.dumps([reply] if '--slurp' in args else reply).encode(), b''
@@ -4588,7 +4599,7 @@ class WatchStandstillTests(WatchCase):
                 {'id': 'ci-' + str(n), 'status': 'COMPLETED', 'completedAt': self.stamp(T0 - 3700)}]})
         self.watch(0)
         self.assertEqual(self.notices()[0].count('last Pod record'), 35)
-        self.assertEqual(len(self.queries), 3)  # two repositories, only the affected one reread
+        self.assertEqual(len(self.queries), 5)  # two repositories (list+checks, list), only the affected one reread (+2)
         self.assertFalse([c for c in self.orca.calls if c[:3] == ('gh', 'run', 'list')])
 
     def test_first_sighting_of_a_registered_job_without_a_lead_starts_health_tracking(self):
