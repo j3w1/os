@@ -544,7 +544,7 @@ def viewer_name() -> str:
 
 
 def display_time_zone() -> str:
-    return core_snapshot()['time_zone']
+    return core_snapshot().get('time_zone') or fallback_values()['time_zone']
 
 
 def display_zone_short_name(zone: str | None = None) -> str:

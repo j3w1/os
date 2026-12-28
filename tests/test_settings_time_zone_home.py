@@ -242,6 +242,11 @@ class DisplayTimeTests(unittest.TestCase):
                 self.assertEqual(rendered, template.replace(text, text.replace('China', 'Europe/Berlin')))
                 self.assertNotIn('China', rendered)
 
+    def test_display_time_zone_falls_back_on_partial_core_snapshot(self):
+        with patch.object(settings, 'core_snapshot', return_value={'owner_name': 'alex'}):
+            self.assertEqual(settings.display_time_zone(), 'Asia/Shanghai')
+            self.assertEqual(fmt.display_tz().key, 'Asia/Shanghai')
+
 
 class ConfiguredHomeTests(unittest.TestCase):
     def test_mount_selection_and_owner_summary(self):
@@ -298,6 +303,8 @@ class ConfiguredHomeTests(unittest.TestCase):
                 self.assertEqual(scan.call_args.kwargs['owner_home_rel'], '')
                 self.assertEqual(scan.call_args.kwargs['mount_label'], '/home' if home.parent == Path('/home') else '/')
                 self.assertEqual(result['root'], '~')
+            with self.subTest(home_only=home), patch.object(core, 'HOME', home):
+                self.assertEqual(start_ready.default_start_ready_state_dir(), claude_dir / '.start-ready')
 
 
 if __name__ == '__main__':

@@ -44,12 +44,14 @@ DEFAULT_PROJECT = 'os'
 DEFAULT_BASE_BRANCH = 'main'
 
 
+_DEFAULT_CLAUDE_STATUS_DIR = pathlib.Path(c.HOME) / '.cache/om/claude-status'
+
+
 def default_start_ready_state_dir() -> pathlib.Path:
     """Single canonical path resolver for start-ready reservations, journal, and weekly counters."""
     import om_roles_thin as roles_thin
 
-    canonical_claude_dir = pathlib.Path(c.HOME) / '.cache/om/claude-status'
-    if roles_thin.CLAUDE_STATUS_DIR != canonical_claude_dir:
+    if roles_thin.CLAUDE_STATUS_DIR != _DEFAULT_CLAUDE_STATUS_DIR:
         return pathlib.Path(roles_thin.CLAUDE_STATUS_DIR) / '.start-ready'
     return pathlib.Path(c.HOME) / '.cache/om/claude-status' / '.start-ready'
 DEFAULT_TARGET = 'main'
