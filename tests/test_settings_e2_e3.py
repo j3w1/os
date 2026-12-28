@@ -102,6 +102,47 @@ def _python_code_spans(text: str) -> list[str]:
     return parts
 
 
+def _strip_js_css_comments(text: str, *, allow_line_comments: bool) -> str:
+    """Strip /* ... */ (and JS // ...) comments while preserving string literals intact."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote = ''
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == '\\' and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ''
+            i += 1
+            continue
+        if ch in ('"', "'") or (allow_line_comments and ch == '`'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '/' and i + 1 < n and text[i + 1] == '*':
+            end = text.find('*/', i + 2)
+            if end == -1:
+                break
+            out.append(' ')
+            i = end + 2
+            continue
+        if allow_line_comments and ch == '/' and i + 1 < n and text[i + 1] == '/':
+            nl = text.find('\n', i + 2)
+            if nl == -1:
+                break
+            out.append('\n')
+            i = nl + 1
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
 class TwoSettingsFilesProofTests(unittest.TestCase):
     """os#2 c1: two complete synthetic settings files (with and without gateway) render valid outputs."""
 
@@ -137,7 +178,7 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, {str(support.ROOT / 'kit/lib')!r})
 import om_settings as settings
-loaded = {json.dumps(loaded)}
+loaded = json.loads({json.dumps(loaded)!r})
 settings.core_snapshot = lambda: loaded
 import om_browser
 import om_install as install
@@ -147,18 +188,18 @@ from om_work import board
 templates_dir = Path({str(templates_dir)!r})
 unit_docs = {{}}
 for stem in ('om-disk-hygiene', 'om-project-audit'):
-    unit_docs[f'{{stem}}.service'] = settings.render_unit_template(
+    unit_docs[f'/etc/systemd/system/{{stem}}.service'] = settings.render_unit_template(
         (templates_dir / f'{{stem}}.service').read_text(encoding='utf-8')
     )
-unit_docs['orca-serve.service'] = om_orca.unit_text()
+unit_docs['/etc/systemd/system/orca-serve.service'] = om_orca.unit_text()
 for dest, text in install.hermes_documents(templates_dir).items():
-    unit_docs[Path(dest).name] = text
+    unit_docs[str(dest)] = text
 for dest, text in install.admin_documents(templates_dir).items():
-    unit_docs[Path(dest).name] = text
+    unit_docs[str(dest)] = text
 for dest, text in install.secrets_documents(templates_dir).items():
-    unit_docs[Path(dest).name] = text
+    unit_docs[str(dest)] = text
 for dest, text in om_browser.documents(templates_dir, visible_gib=32, instance='main').items():
-    unit_docs[Path(dest).name] = text
+    unit_docs[str(dest)] = text
 
 zshrc = settings.render_shell_template((templates_dir / 'zshrc').read_text(encoding='utf-8'))
 pol_raw = (templates_dir / 'chromium-policy-om-browser.json').read_text(encoding='utf-8')
@@ -189,21 +230,25 @@ print(json.dumps({{
                 rendered = json.loads(child.stdout)
                 unit_docs = rendered['unit_docs']
 
-                # 1. Systemd units, sockets, and tmpfiles (D1 + D2).
-                for name, text in unit_docs.items():
-                    self.assertFalse(bool(re.search(r'@[A-Z][A-Z0-9_]*@', text)), f'unreplaced mark in {name}')
-                    self.assertFalse(default_home in text, f'default home leaked into {name}')
-                    if name.endswith(('.service', '.socket')):
+                # 1. Systemd units, sockets, and tmpfiles (D1 + D2), keyed by full dest path.
+                self.assertGreaterEqual(len(unit_docs), 54)
+                for dest_path, text in unit_docs.items():
+                    self.assertFalse(bool(re.search(r'@[A-Z][A-Z0-9_]*@', text)), f'unreplaced mark in {dest_path}')
+                    self.assertFalse(default_home in text, f'default home leaked into {dest_path}')
+                    if dest_path.endswith(('.service', '.socket')):
                         parser = configparser.ConfigParser(interpolation=None, strict=False)
                         parser.optionxform = str
                         parser.read_string(text)
-                        self.assertIn('Unit', parser, f'missing [Unit] section in {name}')
+                        self.assertIn('Unit', parser, f'missing [Unit] section in {dest_path}')
 
-                self.assertIn(f"User={loaded['linux_user']}\n", unit_docs['orca-serve.service'])
-                self.assertIn(f"WorkingDirectory={loaded['home']}/dev\n", unit_docs['orca-serve.service'])
-                self.assertIn(f"SocketGroup={loaded['linux_user']}\n", unit_docs['om-secrets-broker.socket'])
-                self.assertIn(f"SocketGroup={loaded['linux_user']}\n", unit_docs['om-owner-requests.socket'])
-                self.assertIn(f"-{loaded['home']}/.ssh", unit_docs['om-gov-admission@.service'])
+                def _by_name(filename: str) -> str:
+                    return next(v for k, v in unit_docs.items() if Path(k).name == filename)
+
+                self.assertIn(f"User={loaded['linux_user']}\n", _by_name('orca-serve.service'))
+                self.assertIn(f"WorkingDirectory={loaded['home']}/dev\n", _by_name('orca-serve.service'))
+                self.assertIn(f"SocketGroup={loaded['linux_user']}\n", _by_name('om-secrets-broker.socket'))
+                self.assertIn(f"SocketGroup={loaded['linux_user']}\n", _by_name('om-owner-requests.socket'))
+                self.assertIn(f"-{loaded['home']}/.ssh", _by_name('om-gov-admission@.service'))
 
                 # 2. Shell template (zshrc) + explicit syntax check (never silently skipped).
                 zshrc = rendered['zshrc']
@@ -288,7 +333,49 @@ class FixedNameStaticCheckTests(unittest.TestCase):
         )
 
         # Exact (path, name, count, reason) allowlist — no whole-file free passes.
-        retained: tuple[tuple[str, str, int, str], ...] = ()
+        # Places currently being changed in sibling PRs stay OUT of retained so this check
+        # remains honestly red until every remaining Group A/B/Windows change lands.
+        retained: tuple[tuple[str, str, int, str], ...] = (
+            # Rendered policy & role guides (Group D: rendered at install by om_install.render_policy_identity)
+            ('kit/templates/AGENTS.md', '/home/j3w1', 7, 'rendered by om_install.render_policy_identity'),
+            ('kit/templates/AGENTS.md', 'j3w1', 17, 'rendered by om_install.render_policy_identity'),
+            ('kit/templates/PROFILES.md', 'j3w1', 1, 'rendered by om_install.render_policy_identity'),
+            ('kit/templates/roles/analyst.md', '/home/j3w1', 2, 'rendered by om_install.render_policy_identity'),
+            ('kit/templates/roles/analyst.md', 'j3w1', 27, 'rendered by om_install.render_policy_identity'),
+            ('kit/templates/roles/coordinator.md', 'j3w1', 7, 'rendered by om_install.render_policy_identity'),
+            ('kit/templates/roles/director.md', 'j3w1', 31, 'rendered by om_install.render_policy_identity'),
+            ('kit/templates/roles/lead.md', 'j3w1', 14, 'rendered by om_install.render_policy_identity'),
+            ('kit/templates/roles/worker.md', 'j3w1', 6, 'rendered by om_install.render_policy_identity'),
+            # Separate ce-edge gateway product / protocol / config path (Group C)
+            ('kit/lib/om_admin_capabilities.py', 'ce-edge', 1, 'ce-edge/v1 gateway protocol identifier'),
+            ('kit/lib/om_admin_fam_edge.py', 'ce-edge', 4, 'ce-edge gateway SSH alias and temp prefix'),
+            ('kit/lib/om_admin_setup.py', 'ce-edge', 2, '/etc/ce-edge/client.conf config path'),
+            ('kit/lib/om_admin_setup.py', 'j3w1', 1, 'stored credential logical_id github-j3w1-gh-login'),
+            ('kit/lib/om_browser_viewer.py', 'ce-edge', 19, 'ce-edge gateway product name and /etc/ce-edge paths'),
+            ('kit/lib/om_core.py', 'ce-edge', 2, '/etc/ce-edge/client.conf and ce-edge/v1 protocol'),
+            ('kit/lib/om_work/board.py', 'ce-edge', 3, 'ce-edge gateway product label (5265/7145/8839)'),
+            ('kit/lib/omctl/net_probes.py', 'ce-edge', 1, '/etc/ce-edge/client.conf config path'),
+            ('kit/lib/omctl/registry.py', 'ce-edge', 1, 'ce-edge gateway product reference'),
+            ('kit/templates/admin-deploy-prompt.txt', 'ce-edge', 1, 'ce-edge gateway product reference'),
+            ('tools/check-command-guidance.py', 'ce-edge', 1, 'ce-edge-route legacy command check'),
+            ('tools/move-layout.py', 'ce-edge', 1, '/etc/ce-edge/door.d migration path'),
+            # Upstream repos, theme, Hermes skin, and repo docs/generators (Group C/E)
+            ('kit/browser/engine/README.md', 'j3w1', 1, 'browser engine repository documentation'),
+            ('kit/browser/extension/PROTOCOL.md', 'j3w1', 2, 'browser extension protocol documentation'),
+            ('kit/browser/guide.md', '/home/j3w1', 1, 'browser operator guide documentation'),
+            ('kit/browser/guide.md', 'j3w1', 15, 'browser operator guide documentation'),
+            ('kit/browser/ui/static/om-dashboard.js', 'j3w1', 1, 'upstream j3w1/os issue ref regex'),
+            ('kit/browser/ui/static/om-page-releases.js', 'j3w1', 2, 'upstream j3w1/os and j3w1/pod release repos'),
+            ('kit/templates/hermes-managed.yaml', 'j3w1', 1, 'Hermes skin name j3w1'),
+            ('kit/templates/hermes-seed/skins/j3w1.yaml', 'j3w1', 2, 'Hermes skin file j3w1'),
+            ('tools/gen-theme.py', 'j3w1', 8, 'upstream j3w1/theme generator'),
+            ('tools/render-command-reference.py', 'j3w1', 3, 'public COMMANDS.md generator'),
+            ('tools/render-model-strategy.py', 'j3w1', 3, 'public MODEL-STRATEGY.md generator'),
+            # Step-1 fallback defaults (removed in final Step-1 lift PR after live dev readback)
+            ('kit/lib/om_settings.py', '/home/j3w1', 1, 'temporary Step-1 fallback default'),
+            ('kit/lib/om_settings.py', 'ce-edge', 6, 'temporary Step-1 fallback default'),
+            ('kit/lib/om_settings.py', 'j3w1', 5, 'temporary Step-1 fallback default'),
+        )
         expected = Counter({(path, name): count for path, name, count, _ in retained})
 
         files = subprocess.check_output(
@@ -309,6 +396,10 @@ class FixedNameStaticCheckTests(unittest.TestCase):
             is_python = rel.endswith('.py') or (rel.startswith('kit/bin/') and text.startswith('#!/usr/bin/env python3'))
             if is_python:
                 chunks = _python_code_spans(text)
+            elif rel.endswith(('.js', '.mjs', '.cjs')):
+                chunks = [_strip_js_css_comments(text, allow_line_comments=True)]
+            elif rel.endswith('.css'):
+                chunks = [_strip_js_css_comments(text, allow_line_comments=False)]
             else:
                 chunks = []
                 for line in text.splitlines():
@@ -325,14 +416,36 @@ class FixedNameStaticCheckTests(unittest.TestCase):
                     found[(rel, m.group(0))] += 1
 
         if found != expected:
-            by_file: dict[str, list[str]] = defaultdict(list)
-            for (path, name), count in sorted(found.items()):
-                by_file[path].append(f'{name}={count}')
-            lines = [f'  {path}: {", ".join(items)}' for path, items in sorted(by_file.items())]
+            diff_lines: list[str] = []
+            for key in sorted(set(found) | set(expected)):
+                f_cnt, e_cnt = found.get(key, 0), expected.get(key, 0)
+                if f_cnt != e_cnt:
+                    diff_lines.append(f'  {key[0]}: {key[1]} found={f_cnt} expected={e_cnt}')
             self.fail(
-                f'Unlisted or mismatched default identity/machine names ({len(found)} pairs in {len(by_file)} files):\n'
-                + '\n'.join(lines)
+                f'Unlisted or mismatched default identity/machine names ({len(diff_lines)} diffs):\n'
+                + '\n'.join(diff_lines)
             )
+
+    def test_js_css_comment_stripper_skips_comments_but_keeps_names_in_strings_beside_slashes(self):
+        js_sample = (
+            '/* block comment naming j3w1 */\n'
+            '// line comment naming j3w1\n'
+            'const url = "https://example.test//j3w1"; // trailing comment j3w1\n'
+            "const s = 'prefix // j3w1 /* still in string */';\n"
+            'const t = `// ${x} j3w1`;\n'
+        )
+        stripped_js = _strip_js_css_comments(js_sample, allow_line_comments=True)
+        self.assertNotIn('block comment', stripped_js)
+        self.assertNotIn('line comment', stripped_js)
+        self.assertNotIn('trailing comment', stripped_js)
+        self.assertIn('"https://example.test//j3w1"', stripped_js)
+        self.assertIn("'prefix // j3w1 /* still in string */'", stripped_js)
+        self.assertIn('`// ${x} j3w1`', stripped_js)
+
+        css_sample = '/* theme comment j3w1 */\n.x::after { content: "/* j3w1 */"; }\n'
+        stripped_css = _strip_js_css_comments(css_sample, allow_line_comments=False)
+        self.assertNotIn('theme comment', stripped_css)
+        self.assertIn('"/* j3w1 */"', stripped_css)
 
 
 if __name__ == '__main__':
