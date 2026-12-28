@@ -247,7 +247,9 @@ Nothing else may be running.
    ```
 
    The finaliser removes `/root/home-before-data-disk` only after a new boot, with the data disk
-   mounted and the authorised keys copied. If foundation installed a new kernel,
+   mounted and the authorised keys copied. If the configured `home` is outside `/home`, the
+   finaliser refuses and leaves `/root/home-before-data-disk` in place because it only retires
+   backups from a `/home` data-disk move. If foundation installed a new kernel,
    `omctl host update status` reports a pending reboot; the reboot in step 7 takes care of it.
 
 ## 7. Key-only SSH and the firewall
