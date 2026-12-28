@@ -50,6 +50,7 @@ class ReleaseSearchTests(unittest.TestCase):
     def setUp(self):
         self.installed = dict(state='ok', version='0.6.10')
         self.numbers, self.missing, self.offline, self.asked = [10, 9], set(), False, []
+        self.replies, self.rows = {}, ''
         self.enterContext(patch.object(om_kit, 'installed_release', side_effect=lambda: dict(self.installed)))
         self.enterContext(patch.object(om_kit, '_reader_root', return_value=False))
         self.enterContext(patch.object(om_kit, '_run_bytes', side_effect=self.github))
@@ -58,7 +59,7 @@ class ReleaseSearchTests(unittest.TestCase):
         if 'ls-remote' in argv:
             self.assertEqual((argv, timeout), (om_kit.github_argv(False, om_kit.RELEASE_TAGS), 90))
             self.asked.append('tags')
-            out = ''.join(f'{n:040x}\trefs/tags/v0.6.{n}\n' for n in self.numbers)
+            out = ''.join(f'{n:040x}\trefs/tags/v0.6.{n}\n' for n in self.numbers) + self.rows
             return subprocess.CompletedProcess(argv, 128 if self.offline else 0, out.encode(), b'')
         number = int(argv[-1].rpartition('.')[2])
         self.assertEqual(argv[-1], f'https://api.github.com/repos/{om_kit.RELEASE_REPO}/releases/tags/v0.6.{number}')
@@ -66,10 +67,15 @@ class ReleaseSearchTests(unittest.TestCase):
         self.asked.append(number)
         if number in self.missing:
             return subprocess.CompletedProcess(argv, 22, b'', b'')
+        reply = self.replies.get(number) or json.dumps(self.answer(number)).encode()
+        return subprocess.CompletedProcess(argv, 0, reply, b'')
+
+    @staticmethod
+    def answer(number, asset=(), **changes):
         found = release(number)
-        return subprocess.CompletedProcess(argv, 0, json.dumps(dict(
-            draft=False, prerelease=True, tag_name=found['tag'], assets=[dict(
-                name=found['archive_name'], state='uploaded', digest='sha256:' + found['archive_sha256'])])).encode(), b'')
+        return dict(dict(draft=False, prerelease=True, tag_name=found['tag'], assets=[dict(
+            dict(name=found['archive_name'], state='uploaded', digest='sha256:' + found['archive_sha256']), **dict(asset))]),
+            **changes)
 
     def look(self, seen=None, now=1000):
         # Watch keeps the answer in its JSON state file.
@@ -115,6 +121,25 @@ class ReleaseSearchTests(unittest.TestCase):
             seen = self.look(seen, now)
             now = seen['next_look']
         self.assertEqual(seen['release'], release(15))
+
+    def test_a_broken_answer_for_one_tag_hides_no_finished_release(self):
+        self.numbers = [13, 12, 11, 10]
+        broken = [json.dumps(self.answer(13, **changes)).encode() for changes in (
+            dict(draft=True), dict(tag_name='v0.6.12'), dict(assets=[]), dict(asset={'state': 'new'}),
+            dict(asset={'digest': 'sha256:x'}), dict(asset={'name': 'other'}))]
+        for reply in (*broken, b'[' * 100000 + b']' * 100000, b'null', b'{'):
+            with self.subTest(reply[:60]):
+                self.replies[13] = reply
+                seen = self.look(dict(release=release(11)))
+                self.assertEqual((seen['release'], self.asked), (release(12), ['tags', 13, 12]))
+                self.assertIn('v0.6.13', seen['error'])
+
+    def test_a_tag_that_is_gone_keeps_the_offer_and_is_an_error(self):
+        # The install asks GitHub again, so an offer that was withdrawn is refused there.
+        self.numbers, self.rows = [], 'a' * 40 + '\trefs/tags/v0.6.11..bad\n'
+        seen = self.look(dict(release=release(11)))
+        self.assertEqual((seen['release'], seen['failures']), (release(11), 1))
+        self.assertIn('v0.6.11', seen['error'])
 
     def test_a_moved_tag_is_read_again(self):
         self.numbers = [11]
@@ -181,7 +206,8 @@ class ReleaseSearchTests(unittest.TestCase):
 class WatchTests(unittest.TestCase):
     def test_watch_looks_only_while_installs_are_on(self):
         for value in (None, 'on', True, [], {}, {'state': 'off'}, {'state': True}, {'state': 'On'},
-                      {'state': 'on', 'off': True}):
+                      {'state': 'on', 'off': True}, {'state': 'on', 'since': []}, {'state': 'on', 'since': True},
+                      {'state': 'on', 'by': {}}, {'state': 'on', 'since': None}):
             state = {'found_release': {'release': release(9)}}
             with self.subTest(value=value), patch.object(om_kit, 'find_release') as find:
                 om_monitor.look_for_release({'installs': value}, state, 5)
@@ -212,6 +238,14 @@ class WatchTests(unittest.TestCase):
                 state = monitor.load()
                 self.assertEqual(('found_release' in state, state['history']), (kept, [1]))
                 monitor.save(state)
+
+    def test_a_state_nested_too_deeply_is_set_aside_like_any_damaged_one(self):
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        monitor = om_monitor.Monitor.__new__(om_monitor.Monitor)
+        monitor.root, monitor.state_path, monitor.clock = folder, folder / 'state.json', lambda: 7
+        monitor.state_path.write_text('{"found_release": ' + '[' * 100000 + ']' * 100000 + '}')
+        self.assertEqual(monitor.load()['history'], [])
+        self.assertTrue((folder / 'state.json.unreadable-7').is_file())
 
     def test_the_round_itself_makes_the_look(self):
         source = (support.ROOT / 'kit/lib/om_monitor.py').read_text()
