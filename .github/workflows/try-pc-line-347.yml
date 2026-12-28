@@ -223,9 +223,14 @@ jobs:
               $psi.RedirectStandardInput = $true
               $p = [Diagnostics.Process]::Start($psi)
               $p.StandardInput.Close()
-              $out = $p.StandardOutput.ReadToEnd()
-              $err = $p.StandardError.ReadToEnd()
-              $p.WaitForExit()
+              $outTask = $p.StandardOutput.ReadToEndAsync()
+              $errTask = $p.StandardError.ReadToEndAsync()
+              if (-not $p.WaitForExit(60000)) {
+                try { $p.Kill($true) } catch {}
+                Write-Host "TIMED OUT AFTER 60s!"
+              }
+              $out = $outTask.GetAwaiter().GetResult()
+              $err = $errTask.GetAwaiter().GetResult()
               Write-Host "EXIT: $($p.ExitCode)"
               if ($out) { Write-Host "STDOUT:`n$out" }
               if ($err) { Write-Host "STDERR:`n$err" }
@@ -294,11 +299,15 @@ jobs:
           Assert-CleanTemp $temp4a 'CASE 4a'
           if ($r4a.Out -notmatch 'FAILED at:') { $failures += 'CASE 4a did not print FAILED at:' }
 
-          # CASE 4b: Server not reachable using REAL Windows ssh.exe against 127.0.0.1 (no sshd listening)
+          # CASE 4b: Server not reachable using REAL Windows ssh.exe against closed local port (via ~/.ssh/config)
+          $sshDir = Join-Path $env:USERPROFILE '.ssh'
+          New-Item -ItemType Directory -Path $sshDir -Force | Out-Null
+          $sshCfg = Join-Path $sshDir 'config'
+          Add-Content -Path $sshCfg -Value "`nHost unreachable-test`n  HostName 127.0.0.1`n  Port 1`n  ConnectTimeout 3`n  BatchMode yes`n  StrictHostKeyChecking no`n"
           $temp4b = Join-Path $root 'tmp_4b'
           New-Item -ItemType Directory -Path $temp4b -Force | Out-Null
-          $unreachLine = $exactLine.Replace('-ReadBack}', "-ReadBack -Server 127.0.0.1 -Repository j3w1/private-state -Identity $ownerKey -Url $goodUrl}")
-          $r4b = Invoke-PastedLine 'pwsh' $unreachLine 'CASE 4b: Server not reachable (REAL Windows ssh.exe to 127.0.0.1)' @{ PATH = $origPath; TEMP = $temp4b; TMP = $temp4b }
+          $unreachLine = $exactLine.Replace('-ReadBack}', "-ReadBack -Server unreachable-test -Repository j3w1/private-state -Identity $ownerKey -Url $goodUrl}")
+          $r4b = Invoke-PastedLine 'pwsh' $unreachLine 'CASE 4b: Server not reachable (REAL Windows ssh.exe to unreachable-test)' @{ PATH = $origPath; TEMP = $temp4b; TMP = $temp4b }
           Assert-CleanTemp $temp4b 'CASE 4b'
           if ($r4b.Out -notmatch 'FAILED at:') { $failures += 'CASE 4b did not print FAILED at:' }
 
