@@ -1,6 +1,7 @@
 """Mocked work.yolo capability and the GitHub body-editor observation extension."""
 import copy
 from dataclasses import replace
+import re
 import unittest
 from unittest.mock import patch
 
@@ -236,7 +237,7 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
                     cap = caps.get(cap_id)
                     desc = cap.describe()
                     pat = desc['inputs']['references']['pattern']
-                    self.assertIn('alex-dev', pat)
+                    self.assertIn(re.escape('alex-dev'), pat)
                     self.assertNotIn('j3w1', pat)
                     pub_pat = cap.describe(public_defaults=True)['inputs']['references']['pattern']
                     self.assertIn('j3w1', pub_pat)
