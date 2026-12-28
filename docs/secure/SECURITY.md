@@ -465,7 +465,7 @@ Before reusing a checkout, preservation checks its fetch and push destinations. 
 must match both the repository and branch. Preservation pushes as root with a repository-scoped deploy key in
 `/etc/ce-dev/hermes/deploy_key` (root-only, one repository, never printed). It pins GitHub's host
 key and fixes the LFS endpoint, with hooks off. The snapshot is built as `ce-hermes` with no network.
-History is encrypted to an `age` recipient whose identity never exists on this machine.
+Everything is encrypted to an `age` recipient whose identity never exists on this machine.
 - **Recovery.** That identity never comes to dev, not even by prompt. The owner decrypts on their workstation
   and re-encrypts each component, in memory, to a one-use transport key made on dev, root-only. The
   key expires after 24 hours, is never used after that, and is destroyed by the import that
@@ -483,18 +483,13 @@ History is encrypted to an `age` recipient whose identity never exists on this m
 - **Restore never replays.** Old cron jobs and queued deliveries come back as data only
   (`cron/restored-inert/`). A set-up administrator moves its epoch before a live restore replaces
   anything, so no operation requested before the restore starts after it.
-- Readable memories and skills are scanned for credential-shaped text, but a scan cannot prove that
-  arbitrary prose holds no secret. Nothing personal or edited is exempt.
-- Unmodified Hermes and OS skill files are not copied at all: the capture, as `ce-hermes`, names each
-  by sha256, and root proves each claim against the root-owned release tree before publishing. A
-  false claim refuses publication; it can never add content, because the entry carries none.
-- A file the published preservation proved stock, unchanged since, goes into an encrypted component
-  rather than the readable tree, and root checks each such claim against the published manifest.
-  As with every encrypted component its content is the capture's: a false claim can only move text
-  into encrypted storage, never into readable Git.
-- Root rebuilds the readable rows itself and scans the manifest text too, because file names and
-  link targets come from `ce-hermes`. The manifest carries no file names from encrypted archives or
-  excluded folders.
+- Everything preserved is encrypted. Root alone writes the copy for reading, `notes/`: it scans exactly the
+  bytes it publishes, follows no link, and leaves out a file that the scan flags or cannot judge. The scan is a
+  safeguard, no proof: a password it does not recognise is readable in the private repository.
+- What a commit once showed stays in the repository's history, also after a file left the newest copy.
+- Root scans the manifest text, because database paths and link targets come from `ce-hermes`. The manifest
+  carries no file names from encrypted archives or excluded folders. Root cannot read the encrypted parts:
+  their content is the capture's.
 - The state program runs as `python3 -I`, so nothing in the Hermes account's own Python paths runs
   inside a capture or a restore.
 

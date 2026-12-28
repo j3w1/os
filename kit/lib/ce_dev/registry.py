@@ -1082,7 +1082,7 @@ ACTION_HELP = {
         'restart': (True, False, (), 'Restart Hermes, activating a staged release with runtime rollback.'),
         'probe': (True, False, (), 'Renew current-boot boundary acceptance without restarting Hermes.'),
         'telegram': (True, False, (), 'Store the Telegram bot token root-only, from a hidden prompt.'),
-        'preserve': (True, False, (), 'Publish readable and encrypted Hermes state to the private state repository.'),
+        'preserve': (True, False, (), 'Publish encrypted Hermes state, and a copy for reading, to the private state repository.'),
         'restore': (True, False, ('--import-prepare', '--import <dir>', '--target <where>'),
                     'Restore Hermes state from one preserved revision, decrypted by the owner on your workstation and imported.'),
         'recover': (True, False, (), 'On a fresh machine: deploy key, then the transport key and your workstation export of the '

@@ -914,17 +914,17 @@ sudo omctl host hermes preserve apply
 
 | Goes | Where |
 |---|---|
-| Persona, memories, your own and edited skills, personal scripts, sanitized settings | Readable files in Git |
-| Hermes and OS skill files you never changed | Not copied: recorded by digest, rebuilt from the installed releases at restore |
+| Persona, memories, skills, scripts | One age-encrypted component, `personal`, in Git LFS; also readable in `notes/` (below) |
 | Session database, messages, lineage, other history stores | One age-encrypted component each, in Git LFS |
+| Sessions; settings and everything else | The encrypted components `sessions` and `supporting`, in Git LFS |
 | Codex login, `.env`, `user.env`, any WhatsApp pairing, caches, logs, original media | Never preserved (listed in `manifest.json`) |
 | The Telegram bot token | Never in the Hermes home: root-only in `/etc/ce-dev/hermes/telegram.env`, or the relay's `/etc/ce-dev/telegram` once the administrator is set up |
 | The running gateway's own bookkeeping (below) | Never preserved: Hermes rebuilds it on its next start |
 | OS's guide, `skills/ce-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
 
 **What `preserve apply` does.** It pauses only Hermes for a consistent capture and resumes it
-before uploading. It scans every personal and edited readable file for credential-shaped text, with
-nothing whitelisted. It commits without force, uploads the encrypted objects and reads them back
+before uploading. It encrypts every file it copies, and only the encrypted part is used for a restore. A file or folder it
+cannot read stops the copy. It commits without force, uploads the encrypted objects and reads them back
 from a fresh clone. An unchanged state makes no commit. Remote edits, a lost push answer, storage
 over the cap and an incomplete capture all stop safely without advancing `main`.
 
@@ -953,26 +953,23 @@ over the cap and an incomplete capture all stop safely without advancing `main`.
   | `runtime/active_sessions.json` | Leases of chats open right now |
   | `channel_directory.json` | Rebuilt at every start from the connected platforms, `state.db` and `channel_aliases.json` |
 
-- **Stock skills are rebuilt, not preserved.** A file under `skills/` is left out of the readable
-  tree only when it is byte-for-byte a file an installed release ships at the same path: Hermes's
-  bundled skills (`/opt/ce-hermes/current/src/skills`), its official optional skills
-  (`.../src/optional-skills`), or OS's seed (`/usr/local/lib/ce-dev/templates/hermes-seed/skills`).
-  `manifest.json` lists each under `reconstructible` with its sha256 and source, and root checks
-  every claim against the installed file before publishing. Such upstream files often show how to
-  set an API key, which the scanner would flag, so they are not scanned as your state; an edited
-  copy is your state again, preserved and scanned.
-- **Stock files stay stock when the release moves on.** Hermes stops updating a skill once you edit
-  any of its files, and leaves skills upstream dropped on disk. A file the published preservation
-  proved stock, unchanged since, keeps that standing (`stock_earlier`): its bytes go into their own
-  encrypted component, `skills-earlier`, checked against the published manifest. A file never
-  proven, or changed since, is personal and scanned; a refusal names it.
 - `skills/.bundled_manifest` and `.ce-seed.json` are preserved as they are, so after a restore Hermes
   and OS still know which skills are unmodified, changed or deleted.
-- Readable memories and skills can hold facts from conversations; that is intended. Raw transcripts
-  and titles stay encrypted.
 - **The manifest names only what restore needs.** Excluded folders appear as one rule with a file
   count, each encrypted archive as a count of files, because names can carry identities. Root scans
-  the manifest text itself before publishing, link targets included.
+  the manifest text itself before publishing. Database paths and links stay listed by name, because a restore
+  needs them.
+- **The copy for reading.** `notes/` shows the persona, memories, own skills, hooks and scripts, `cron/jobs.json`
+  and a settings summary. It is made from the captured bytes, written new each time, and never used by a
+  restore. A file that looks as if it holds a password, or whose name or size does not suit every machine, is not
+  shown and does not stop the copy: `notes/NOT-SHOWN.md` names it by path. A path that itself looks like a
+  password is only counted. Skill files equal to the installed release are left out without a line; an edited
+  one is shown or named. Scanning cannot prove that a text holds no password. Links are in `manifest.json`.
+- **Known limits.** The recovery key is not on this machine, so the server cannot look into the encrypted parts
+  or prove a real copy opens. OS's tests restore copies with a made-up key and made-up data; only you can open
+  a real copy, with your own key. The scratch restore below is that proof.
+- **Older copies.** Before os#263 a copy also held readable files, and listed unmodified skill files that a restore
+  rebuilds from the installed releases. Those copies still restore. They stay in the repository's history.
 - A preservation has `schema_version` 2, the only one `restore` and `recover` read. `recover` walks
   past an older one, and stops at a newer one and asks you to update OS. The repository's
   RESTORE.md, rewritten by every publish, carries the import steps.

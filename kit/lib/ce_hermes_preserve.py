@@ -34,8 +34,6 @@ from ce_core import (DEV_HOST, INSTALLED, atomic, iso_now, local_time, preserve_
 from ce_dev.style import echo
 
 REPO_DIR = hp.PRESERVE / 'repo'
-#: The encrypted component of skill files kept as earlier stock (ce_hermes_state.STOCK_EARLIER).
-STOCK_EARLIER = 'skills-earlier'
 SKILL_SOURCE_NAMES = ('hermes', 'hermes-optional', 'ce')
 STAGING = hp.PRESERVE / 'staging'
 KNOWN_HOSTS = hp.PRESERVE / 'known_hosts'
@@ -46,13 +44,15 @@ RESTORE_TEXT = f"""# Restoring OM Hermes
 This repository holds manually preserved OM Hermes state from {DEV_HOST}, written only by
 `omctl host hermes preserve apply`.
 
-- `readable/`: persona (SOUL.md), memories, personal and edited skills, personal scripts and a
-  sanitized config. Unmodified Hermes and OS skill files are not copied: `manifest.json` lists them
-  under `reconstructible`, and a restore rebuilds them from the installed releases.
-- `payload/`: one age-encrypted component per history store (Git LFS). The private identity is
+- `payload/`: everything preserved, as age-encrypted components (Git LFS): one per history store, one for the
+  sessions, one for persona, memories, skills and scripts, one for the rest. The private identity is
   kept off the machine by the owner; the repository never holds it.
+- `notes/`: a copy for reading only (persona, memories, own skills and scripts, a settings summary). A restore
+  never uses it. `notes/NOT-SHOWN.md` names what is only in the encrypted part.
 - `manifest.json`: what each component holds, its logical digest, the recovery recipient
   fingerprint, what was excluded, and the symlinks a restore recreates.
+- An older commit may also hold `readable/` files and list unmodified skill files under `reconstructible`; a
+  restore rebuilds those from the installed releases.
 
 Restore: the private identity never goes to {DEV_HOST}. Decrypt on the owner's machine and
 import (docs/agents/HERMES.md, "Preservation and restore"):
@@ -431,8 +431,7 @@ def render_inventory(inv) -> list[str]:
     for row in inv.get('rows', []):
         counts[row['class']] = counts.get(row['class'], 0) + 1
         sizes[row['class']] = sizes.get(row['class'], 0) + row['bytes']
-    names = {'readable': 'readable Git files (personal and edited)',
-             'reconstructible': 'unmodified stock skill files (rebuilt, not copied)',
+    names = {'personal': 'persona, memories, skills and scripts (encrypted)',
              'db': 'history databases (encrypted, one component each)',
              'sessions': 'session files (encrypted)', 'supporting': 'other supporting files (encrypted)',
              'excluded': 'excluded (credentials, pairing, caches, logs, runtime)'}
@@ -563,7 +562,7 @@ def capture(staging, recipient, previous) -> dict:
         result = json.loads(out.strip().splitlines()[-1])
     except (ValueError, IndexError):
         raise Refused('The capture failed: ' + (err or out).strip()[-300:])
-    if result.get('error') or not result.get('complete'):
+    if rc or result.get('error') or not result.get('complete'):
         raise Refused('Capture incomplete; nothing was published: ' + str(result.get('error') or result.get('errors'))[:400])
     return result
 
@@ -592,100 +591,99 @@ def read_regular(path: pathlib.Path, limit=512 * 1024**2) -> bytes:
     return data
 
 
-def skill_sources() -> dict:
-    """The installed trees root checks each reconstructible claim against: the same ones the
-    capture read as ce-hermes."""
-    return {'hermes': hp.CURRENT / 'src/skills', 'hermes-optional': hp.CURRENT / 'src/optional-skills',
-            'ce': INSTALLED / 'templates/hermes-seed/skills'}
-
-
-def verify_reconstructible(entries, readable_paths) -> list:
-    """Every reconstructible file the capture reported, proven by root against the installed
-    release it names: a skill path, never also readable, and byte-for-byte what that release holds.
-    A claim that does not hold is refused, never published as a gap in the preservation."""
-    roots, seen = skill_sources(), set()
-    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
-        raise Refused('The capture sent a malformed reconstructible list; nothing was published.')
-    for e in entries:
-        rel = safe_rel(e.get('path'))
-        root = roots.get(e.get('source'))
-        if not rel.startswith('skills/') or root is None or rel in readable_paths or rel in seen:
-            raise Refused('The capture listed ' + rel + ' as reconstructible, which it cannot be.')
-        seen.add(rel)
-        path = root / rel[len('skills/'):]
-        real, top = os.path.realpath(path), os.path.realpath(root)
-        try:
-            data = read_regular(pathlib.Path(real)) if real.startswith(top + os.sep) else None
-        except (OSError, Refused):
-            data = None
-        if data is None or hashlib.sha256(data).hexdigest() != e.get('sha256'):
-            raise Refused('The capture listed ' + rel + ' as an unmodified ' + str(e.get('source')) + ' skill file, '
-                          'but the installed release does not hold those bytes; nothing was published.')
-    return sorted(({'path': e['path'], 'sha256': e['sha256'], 'source': e['source']} for e in entries),
-                  key=lambda e: e['path'])
-
-
 def capture_previous(repo, head) -> dict:
-    """Pass the published recipient fingerprint and component digests, and the skill files
-    proved unmodified stock in the published preservation."""
+    """Pass the published recipient fingerprint and component digests."""
     prev = previous_manifest(repo, head)
-    entries = [e for key in ('reconstructible', 'stock_earlier') for e in
-               (prev.get(key) if isinstance(prev.get(key), list) else [])]
-    # Only a well-formed entry gives standing: a digest and a known source, never a gap to match.
-    proven = {e['path']: [e['sha256'], e['source']] for e in entries
-              if isinstance(e, dict) and isinstance(e.get('path'), str) and e.get('source') in SKILL_SOURCE_NAMES
-              and re.fullmatch(r'[0-9a-f]{64}', str(e.get('sha256')))}
     components = prev.get('components') if isinstance(prev.get('components'), dict) else {}
-    return {'components': components, 'proven': proven, 'recipient_sha256': prev.get('recipient_sha256')}
+    return {'components': components, 'recipient_sha256': prev.get('recipient_sha256')}
 
 
-def verify_stock_earlier(entries, components, taken, proven) -> list:
-    """Skill files kept encrypted as earlier stock: each must be a path and digest the published
-    preservation proved unmodified stock, and the component must hold exactly those paths."""
-    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
-        raise Refused('The capture sent a malformed earlier-stock list; nothing was published.')
-    paths = []
-    for e in entries:
-        rel = safe_rel(e.get('path'))
-        if rel in taken or rel in paths or proven.get(rel) != [e.get('sha256'), e.get('source')]:
-            raise Refused('The capture kept ' + rel + ' as unmodified earlier stock, which the published '
-                          'preservation does not show; nothing was published.')
-        paths.append(rel)
-    component = components.get(STOCK_EARLIER)
-    held = sorted(component.get('paths', [])) if isinstance(component, dict) else []
-    if held != sorted(paths):
-        raise Refused('The earlier-stock component does not hold exactly the files listed; nothing was published.')
-    return sorted(({'path': e['path'], 'sha256': e['sha256'], 'source': e['source']} for e in entries),
-                  key=lambda e: e['path'])
+#: What the reading copy leaves out for its size: GitHub refuses a push with a file over 100 MB.
+NOTE_LIMIT = 50 * 1024**2
+#: Names Windows or git on Windows cannot create. The restore script there checks out the whole commit.
+WINDOWS_NAME = re.compile(r'(?i)(?:.*[<>:"|?*\\].*|.*[. ]|git~.*|\.git.*|(?:con|prn|aux|nul|conin\$|conout\$'
+                          r'|(?:com|lpt)[0-9\u00b9\u00b2\u00b3]) *(?:\..*)?)\Z')
 
 
-def secret_findings(files: dict[str, bytes]) -> list[str]:
-    """Credential-shaped text in the readable tree. Scanning cannot prove prose is clean."""
+def note_name_fits(rel: str, taken: set, shown: set) -> bool:
+    """Whether every machine can check this path out beside the ones already shown (Windows ignores case)."""
+    parts = safe_rel(rel).split('/')
+    keys = ['/'.join(parts[:n]).casefold() for n in range(1, len(parts) + 1)]
+    if (not rel.isprintable() or len(rel) > 140 or any(WINDOWS_NAME.match(part) for part in parts)
+            or keys[-1] in taken or shown.intersection(keys)):
+        return False
+    taken.update(keys)
+    shown.add(keys[-1])
+    return True
+
+
+def shipped_unchanged(rel: str, data: bytes) -> bool:
+    """A skill file equal to the installed release's. A mistake here only changes what can be read on GitHub."""
+    import ce_hermes_state as state
+    return any(path is not None and path.read_bytes() == data
+               for path in (state.source_file(source, rel) for source in state.SKILL_SOURCES))
+
+
+def reading_copy(staging, components) -> tuple[dict, int]:
+    """({path: bytes} for notes/, how many files it does not show). Only for reading: every file is in the
+    encrypted part, so whatever goes wrong with one leaves it out and never stops the preservation."""
     from ce_redact import sanitize
-    found = []
-    for rel, data in files.items():
-        text = data.decode(errors='replace')
-        if sanitize(text)[1]:
-            found.append(rel)
-    return found
+    held = {name: components[name]['paths'] if name in components else [] for name in ('personal', 'supporting')}
+    wanted = [(str(number), rel) for number, rel in enumerate(held['personal'])]
+    if 'config.yaml' in held['supporting']:
+        wanted.append(('config', 'config.yaml.sanitized'))
+    files, hidden, unnamed, taken, shown = {}, [], 0, set(), set()
+    for number, rel in wanted:
+        data = None
+        try:
+            data = read_regular(staging / 'notes' / number, NOTE_LIMIT)
+            if shipped_unchanged(rel, data):
+                continue
+        except Exception:
+            pass
+        try:
+            if sanitize(rel)[1]:
+                unnamed += 1
+                continue
+            name = rel if rel.isprintable() else json.dumps(rel)
+        except Exception:
+            unnamed += 1
+            continue
+        try:
+            if data is not None and not sanitize(data.decode(errors='replace'))[1] and note_name_fits(rel, taken, shown):
+                files['notes/' + rel] = data
+                continue
+        except Exception:
+            pass
+        hidden.append(name)
+
+    def listing(names, count):
+        return ('# Not shown here\n\nThese files are only in the encrypted part: they look as if they hold a password, or '
+                'their name or size does not\nsuit every machine. Skill files equal to the installed release are '
+                'left out without a line.\n\n' + ''.join('- ' + name + '\n' for name in names)
+                + ('- ' + str(count) + ' more, whose names are not shown either\n' if count else '')
+                + ('' if names or count else 'None.\n'))
+    text = listing(hidden, unnamed)
+    if sanitize(text)[1]:
+        text = listing([], len(hidden) + unnamed)
+    files['notes/NOT-SHOWN.md'] = text.encode()
+    return files, len(hidden) + unnamed
 
 
 def manifest_of(result, sizes, recipient_sha256) -> dict:
     """No timestamps: an unchanged state must produce an unchanged manifest.
 
-    Schema 2 adds `reconstructible` and `stock_earlier`; a release that cannot rebuild those must
-    refuse it rather than restore without them. It also names no file inside an encrypted
+    A restore needs only the encrypted part, so the lists of readable and rebuilt files are empty: a copy from
+    before os#263 fills them, and one restore reads both. It names no file inside an encrypted
     component or an excluded folder: those names can carry identities (a WhatsApp session file is
     named after the contact), and the encrypted archive holds them anyway. A database component
     keeps its one path, which restore checks."""
     excluded = {}
     for e in result['excluded']:
         excluded[e['rule']] = excluded.get(e['rule'], 0) + 1
-    return {'schema_version': 2, 'layout': 'readable/ + payload/*.tar.zst.age (Git LFS)',
+    return {'schema_version': 2, 'layout': 'payload/*.tar.zst.age (Git LFS) + notes/ for reading',
             'recipient_sha256': recipient_sha256,
-            'readable': result['readable_verified'],
-            'reconstructible': result['reconstructible_verified'],
-            'stock_earlier': result['stock_earlier_verified'],
+            'readable': [], 'reconstructible': [], 'stock_earlier': [],
             'components': {name: dict({'file': c['file'], 'digest': c['digest'], 'bytes': sizes.get(name)},
                                       **({'paths': c['paths']} if name.startswith('db-') else {'files': len(c['paths'])}))
                            for name, c in sorted(result['components'].items())},
@@ -694,40 +692,11 @@ def manifest_of(result, sizes, recipient_sha256) -> dict:
             'missing_media_files': sum(n for rule, n in excluded.items() if rule in ('audio_cache/', 'image_cache/'))}
 
 
-def refusal_hint(rel) -> str:
-    """Where a flagged readable file stands, when a release ships the same path."""
-    roots = skill_sources()
-    sub = rel[len('skills/'):] if rel.startswith('skills/') else None
-    if sub and any((root / sub).is_file() for root in roots.values()):
-        return rel + ' (differs from the installed release: edited, or shipped by an earlier one)'
-    return rel
-
-
 def publish(repo, branch, head, staging, result, settings) -> int:
     # Everything the capture sent is checked, and the manifest built, before the repository
     # changes: a refusal leaves it as it was.
+    from ce_redact import sanitize
     previous = capture_previous(repo, head)
-    readable, rows = {}, []
-    for row in result['readable']:
-        rel = safe_rel(row.get('path') if isinstance(row, dict) else None)
-        data = read_regular(staging / 'readable' / rel)
-        if hashlib.sha256(data).hexdigest() != row.get('sha256'):
-            raise Refused('A readable file changed after capture: ' + rel)
-        readable[rel] = data
-        rows.append(dict({'path': rel, 'sha256': row['sha256'], 'bytes': len(data)},
-                         **({'executable': True} if row.get('executable') is True else {})))
-    result['readable_verified'] = sorted(rows, key=lambda r: r['path'])
-    result['reconstructible_verified'] = verify_reconstructible(result.get('reconstructible', []), set(readable))
-    result['stock_earlier_verified'] = verify_stock_earlier(
-        result.get('stock_earlier', []), result['components'],
-        set(readable) | {e['path'] for e in result['reconstructible_verified']}, previous['proven'])
-    findings = secret_findings(readable)
-    if findings:
-        raise Refused('Readable output holds credential-shaped text in ' + str(len(findings)) + ' file(s): '
-                      + ', '.join(refusal_hint(f) for f in findings[:5]) + (', ...' if len(findings) > 5 else '')
-                      + '. Nothing was published. Remove it from Hermes memory or skills, or return an edited stock '
-                      'skill to its release (omctl host hermes chat -- skills reset NAME --restore), and '
-                      'preserve again.')
     old = previous['components']
     recipient_sha256 = hp.recipient_sha256(settings['age_recipient'])
     payload, sizes, reused = {}, {}, {}
@@ -753,18 +722,22 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             continue
         payload[rel] = read_regular(staging / rel)
         sizes[name] = len(payload[rel])
+    if {'payload/' + name for name in os.listdir(staging / 'payload')} != set(payload):
+        raise Refused('The capture left other encrypted files than it reports; nothing was published.')
     manifest_text = json.dumps(manifest_of(result, sizes, recipient_sha256), indent=2, sort_keys=True) + '\n'
-    if secret_findings({'manifest.json': manifest_text.encode()}):
+    if sanitize(manifest_text)[1]:
         raise Refused('manifest.json would carry credential-shaped text (a link target or a file name); nothing '
                       'was published.')
+    notes, hidden = reading_copy(staging, result['components'])
     commit = None
     try:
         with phase('write', 'unchanged'):
-            if (REPO_DIR / 'readable').exists():
-                shutil.rmtree(REPO_DIR / 'readable')
-            for rel, data in readable.items():
-                (REPO_DIR / 'readable' / rel).parent.mkdir(parents=True, exist_ok=True)
-                (REPO_DIR / 'readable' / rel).write_bytes(data)
+            for old_tree in ('readable', 'notes'):       # readable/: from a copy before os#263
+                if (REPO_DIR / old_tree).exists():
+                    shutil.rmtree(REPO_DIR / old_tree)
+            for rel, data in notes.items():
+                (REPO_DIR / rel).parent.mkdir(parents=True, exist_ok=True)
+                (REPO_DIR / rel).write_bytes(data)
             (REPO_DIR / 'payload').mkdir(exist_ok=True)
             keep = {c['file'] for c in result['components'].values()}
             for p in (REPO_DIR / 'payload').iterdir():
@@ -776,6 +749,9 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             atomic(REPO_DIR / 'RESTORE.md', RESTORE_TEXT, 0o644)
             atomic(REPO_DIR / '.gitattributes', LFS_PATTERN, 0o644)
             git(repo, REPO_DIR, 'add', '-A')
+            git(repo, REPO_DIR, 'add', '-f', '--', 'notes')
+            if set(git(repo, REPO_DIR, 'ls-files', '-z', '--', 'notes').stdout.split('\0')) - {''} != set(notes):
+                raise Refused('git holds other files in notes/ than were written; nothing was published.')
             for rel, pointer in reused.items():
                 if git(repo, REPO_DIR, 'show', ':' + rel).stdout != pointer:
                     raise Refused('Reused component ' + rel + ' differs from the published LFS pointer.')
@@ -789,10 +765,9 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                     staged_sizes[m[1]] = int(m[2])
                 usage = require_lfs_headroom(repo, settings['lfs_cap_bytes'], staged_sizes)
                 message = ('Preserve OM Hermes state ' + iso_now().strftime('%Y-%m-%d %H:%M UTC') + '\n\n'
-                           + str(len(readable)) + ' readable files; ' + str(len(result['reconstructible_verified']))
-                           + ' unmodified skill files rebuilt from the releases, ' + str(len(result['stock_earlier_verified']))
-                           + ' kept as earlier stock; ' + str(len(result['components']))
-                           + ' encrypted components (' + str(len(payload)) + ' changed).\n'
+                           + str(len(result['components']))
+                           + ' encrypted components (' + str(len(payload)) + ' changed); ' + str(len(notes) - 1)
+                           + ' files to read in notes/, ' + str(hidden) + ' not shown.\n'
                            'Written by omctl host hermes preserve apply.\n')
                 git(repo, REPO_DIR, 'commit', '-q', '-F', '-', input=message)
                 commit = git(repo, REPO_DIR, 'rev-parse', 'HEAD').stdout.strip()
@@ -807,6 +782,8 @@ def publish(repo, branch, head, staging, result, settings) -> int:
                                          'lfs_total_bytes': usage['total'], 'lfs_unreferenced_bytes': usage['unreferenced'],
                                          'changed_components': sorted(payload)})
     echo('✓ Preserved to ' + repo + ' ' + branch + ' at ' + commit[:12] + '; commit and encrypted objects read back.')
+    echo('  To read on GitHub: ' + str(len(notes) - 1) + ' files in notes/; ' + str(hidden)
+         + ' not shown, listed in notes/NOT-SHOWN.md.')
     echo('  LFS storage now about ' + str(usage['total'] // 1024**2) + ' MiB of ' + str(settings['lfs_cap_bytes'] // 1024**2)
          + ' MiB.')
     return 0
@@ -1080,6 +1057,8 @@ def describe(repo, clone, revision, title) -> str:
     when = git(repo, clone, 'log', '-1', '--format=%cI', revision).stdout.strip()
     echo(title + ': ' + revision[:12] + ' (preserved ' + local_time(when) + ')')
     echo('  Components           ' + ', '.join(sorted(manifest['components'])))
+    if not manifest['readable']:                 # everything is in the encrypted part
+        return when
     echo('  Readable files       ' + str(len(manifest['readable'])))
     echo('  Rebuilt from release ' + str(len(manifest.get('reconstructible', []))) + ' unmodified skill files'
          + (', and ' + str(len(manifest['stock_earlier'])) + ' earlier ones kept' if manifest.get('stock_earlier') else ''))
@@ -1306,8 +1285,8 @@ def restored_lines(result) -> list[str]:
                    + ': nothing restored runs or is sent. Re-create deliberately what you still want.')
     verified = result.get('verified') or {}
     if verified:
-        out.append('  Read back            ' + str(verified.get('readable', 0)) + ' readable files at their digests and '
-                   'modes' + ('; ' + probe_summary(verified['probe']) if verified.get('probe') else ''))
+        out.append('  Read back            ' + str(verified.get('readable', 0) + verified.get('encrypted', 0)) + ' files with the '
+                   'preserved bytes' + ('; ' + probe_summary(verified['probe']) if verified.get('probe') else ''))
     return out
 
 

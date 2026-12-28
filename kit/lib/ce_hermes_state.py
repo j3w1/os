@@ -70,9 +70,10 @@ EXCLUSION_REASONS = {'credential': ('.env', 'user.env', 'auth.json', 'auth.lock'
                                     'platforms/whatsapp/session/', 'platforms/pairing/', 'pairing/'),
                      'original media': ('audio_cache/', 'image_cache/'),
                      'runtime': RUNTIME}
-#: Readable Git files: persona, curated memory, skills and personal scripts.
-READABLE = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
-#: Where an unmodified skill file comes from, so a preservation can leave it out and a restore can
+#: The owner's own files (persona, curated memory, skills, scripts), in an encrypted component of their own, so a
+#: changed note does not upload everything else again.
+PERSONAL = ('SOUL.md', 'memories/', 'skills/', 'hooks/', 'scripts/', 'cron/jobs.json')
+#: Where a skill file comes from that a copy before os#263 left out as unmodified, so a restore can
 #: rebuild it: the running Hermes release's bundled skills (what Hermes's own skills sync copies
 #: into skills/) and CE's installed seed. These trees are the provenance; nothing else is. Hermes's
 #: skills/.bundled_manifest and CE's .ce-seed.json stay personal state, so update and deletion
@@ -81,12 +82,8 @@ SKILL_SOURCES = {'hermes': pathlib.Path('/opt/ce-hermes/current/src/skills'),
                  # Official optional skills install at the same relative path they have here.
                  'hermes-optional': pathlib.Path('/opt/ce-hermes/current/src/optional-skills'),
                  'ce': pathlib.Path('/usr/local/lib/ce-dev/templates/hermes-seed/skills')}
-#: Skill files an earlier preservation proved unmodified stock and that have not changed since,
-#: though the installed release has moved on (a skill Hermes stopped updating because another of
-#: its files was edited, or one upstream dropped). Kept exactly, in their own encrypted component.
+#: The component of unmodified skill files of an earlier release in a copy from before os#263.
 STOCK_EARLIER = 'skills-earlier'
-#: Names that must never reach the readable tree, wherever they appear.
-GIT_NAMES = ('.git', '.gitattributes', '.gitmodules', '.gitignore', '.lfsconfig')
 SIDE_FILES = ('-wal', '-shm', '-journal')
 
 
@@ -102,8 +99,8 @@ def under(rel: str, rules) -> str | None:
 def classify(rel: str) -> tuple[str, str]:
     """(class, detail) for one path relative to HERMES_HOME.
 
-    Classes: excluded, readable, db (one encrypted component each), sessions, supporting.
-    A path nothing names goes to the encrypted supporting component, never to Git as text."""
+    Classes: excluded, db (one component each), sessions, personal, supporting. Everything but the
+    excluded files is encrypted; a path nothing names goes to the supporting component."""
     rule = under(rel, EXCLUDED)
     if rule:
         return 'excluded', rule
@@ -113,9 +110,8 @@ def classify(rel: str) -> tuple[str, str]:
         return 'db', 'db-' + rel.replace('/', '__')
     if rel.startswith('sessions/'):
         return 'sessions', 'sessions'
-    parts = rel.split('/')
-    if not any(p in GIT_NAMES or p.startswith('.git') for p in parts) and under(rel, READABLE):
-        return 'readable', rel
+    if under(rel, PERSONAL):
+        return 'personal', 'personal'
     return 'supporting', 'supporting'
 
 
@@ -142,21 +138,9 @@ def source_file(source: str, rel: str) -> pathlib.Path | None:
     return path
 
 
-def provenance(rel: str, digest: str) -> str | None:
-    """Which installed source holds exactly this file ('hermes' or 'ce'), or None: personal."""
-    for source in SKILL_SOURCES:
-        path = source_file(source, rel)
-        try:
-            if path is not None and _sha256(path) == digest:
-                return source
-        except OSError:
-            continue
-    return None
-
-
-def walk(root: pathlib.Path):
+def walk(root: pathlib.Path, onerror=None):
     """Every entry under root, sorted, never following a symlink."""
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror, followlinks=False):
         dirnames.sort()
         for name in sorted(filenames) + [d for d in dirnames if (pathlib.Path(dirpath) / d).is_symlink()]:
             p = pathlib.Path(dirpath) / name
@@ -168,7 +152,12 @@ def inventory(root: pathlib.Path | None = None) -> dict:
     entries are errors: an incomplete capture never advances the remote."""
     root = HERMES_HOME if root is None else root
     rows, errors = [], []
-    for p, rel in walk(root):
+
+    def folder(error):
+        rel = os.path.relpath(error.filename, root)
+        if classify(rel + '/x')[0] != 'excluded':
+            errors.append(rel + ': unreadable folder')
+    for p, rel in walk(root, folder):
         try:
             st = p.lstat()
         except OSError as e:
@@ -180,19 +169,10 @@ def inventory(root: pathlib.Path | None = None) -> dict:
         elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
             errors.append(rel + ': special file')
             continue
-        if stat.S_ISLNK(st.st_mode) and cls == 'readable':
-            cls, why = 'supporting', 'supporting'
         if cls != 'excluded' and stat.S_ISREG(st.st_mode) and not os.access(p, os.R_OK):
             errors.append(rel + ': unreadable')
             continue
         row = {'path': rel, 'class': cls, 'component': why, 'bytes': st.st_size, 'link': stat.S_ISLNK(st.st_mode)}
-        if cls == 'readable' and rel.startswith('skills/') and stat.S_ISREG(st.st_mode):
-            # An unmodified stock or CE skill file is not personal state: it is rebuilt from its
-            # source at restore. An edited one stays readable, and is scanned like any other.
-            digest = _sha256(p)
-            source = provenance(rel, digest)
-            if source:
-                row.update({'class': 'reconstructible', 'component': source, 'sha256': digest})
         rows.append(row)
     return {'rows': rows, 'errors': errors}
 
@@ -997,49 +977,44 @@ def backup(dest: pathlib.Path) -> dict:
 CAPTURE_TMP = pathlib.Path('/tmp/ce-hermes-capture')
 
 
+def stage_notes(name: str, rels: list, plain: bytes, out: pathlib.Path):
+    """The bytes just archived, for the reading copy; never read from the home a second time."""
+    with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
+        if name == 'personal':
+            for number, rel in enumerate(rels):
+                (out / str(number)).write_bytes(tar.extractfile(rel).read())
+        elif name == 'supporting' and 'config.yaml' in rels:
+            try:
+                summary = sanitize_config(tar.extractfile('config.yaml').read().decode())
+            except Exception:       # whatever the settings hold, only their summary is missing, and root lists it
+                return
+            (out / 'config').write_text(summary)
+
+
 def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
-    """Build the readable tree and one encrypted component per store into `staging`.
+    """Build one encrypted component per store into `staging`.
 
     Plaintext of the encrypted stores exists only in this unit's private /tmp. A component
     is reused only when its logical digest and the published recipient fingerprint match.
 
-    `previous` holds the published recipient fingerprint, components, and `proven`:
-    {path: [sha256, source]} for every skill file proved to be unmodified stock."""
-    proven = previous.get('proven', {})
+    `previous` holds the published recipient fingerprint and components. The captured bytes of the owner's
+    own files also go to `staging`/notes, numbered as in the component's `paths`: root alone decides
+    which of them the reading copy shows."""
     reusable = (previous.get('components', {})
                 if previous.get('recipient_sha256') == hp.recipient_sha256(recipient) else {})
     inv = inventory()
     if inv['errors']:
         return {'complete': False, 'errors': inv['errors']}
-    readable_dir, payload = staging / 'readable', staging / 'payload'
-    readable_dir.mkdir(parents=True)
-    payload.mkdir()
+    (staging / 'payload').mkdir(parents=True)
+    (staging / 'notes').mkdir(mode=0o700)
     tmp = CAPTURE_TMP
     tmp.mkdir(mode=0o700, exist_ok=True)
     groups: dict[str, list] = {}
-    readable, excluded, links, rebuilt, earlier = [], [], [], [], []
+    excluded, links = [], []
     for row in inv['rows']:
-        rel, cls = row['path'], row['class']
-        if cls == 'excluded':
+        rel = row['path']
+        if row['class'] == 'excluded':
             excluded.append({'path': rel, 'rule': row['component']})
-            continue
-        if cls == 'reconstructible':
-            rebuilt.append({'path': rel, 'sha256': row['sha256'], 'source': row['component']})
-            continue
-        if cls == 'readable':
-            data = (HERMES_HOME / rel).read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
-            before = proven.get(rel)
-            if rel.startswith('skills/') and isinstance(before, list) and before[:1] == [digest]:
-                groups.setdefault(STOCK_EARLIER, []).append(rel)
-                earlier.append({'path': rel, 'sha256': digest, 'source': before[1]})
-                continue
-            (readable_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-            (readable_dir / rel).write_bytes(data)
-            entry = {'path': rel, 'sha256': digest, 'bytes': len(data)}
-            if (HERMES_HOME / rel).stat().st_mode & 0o100:
-                entry['executable'] = True
-            readable.append(entry)
             continue
         if row['link']:
             # Recorded, never archived: restore recreates it, so extraction never meets a link.
@@ -1058,6 +1033,7 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             members = [(rel, HERMES_HOME / rel) for rel in rels]
             plain = tar_bytes(members)
             digest = 'tar:' + hashlib.sha256(plain).hexdigest()
+            stage_notes(name, rels, plain, staging / 'notes')
         entry = {'digest': digest, 'paths': rels, 'file': 'payload/' + name + '.tar.zst.age'}
         before = reusable.get(name)
         if isinstance(before, dict) and before.get('digest') == digest:
@@ -1067,14 +1043,7 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             entry['bytes'] = (staging / entry['file']).stat().st_size
         components[name] = entry
     shutil.rmtree(tmp, ignore_errors=True)
-    config = HERMES_HOME / 'config.yaml'
-    if config.is_file() and not config.is_symlink():
-        sanitized = sanitize_config(config.read_text())
-        (readable_dir / 'config.yaml.sanitized').write_text(sanitized)
-        readable.append({'path': 'config.yaml.sanitized', 'sha256': hashlib.sha256(sanitized.encode()).hexdigest(),
-                         'bytes': len(sanitized.encode())})
-    return {'complete': True, 'errors': [], 'readable': readable, 'components': components,
-            'excluded': excluded, 'links': links, 'reconstructible': rebuilt, 'stock_earlier': earlier}
+    return {'complete': True, 'errors': [], 'components': components, 'excluded': excluded, 'links': links}
 
 
 SECRETISH = ('key', 'token', 'secret', 'password', 'passwd', 'auth', 'cookie', 'credential', 'env', 'header')
@@ -1554,6 +1523,7 @@ def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) 
             target.unlink()
         shutil.copyfile(p, target)
         os.chmod(target, 0o700 if rel in executable else 0o600)
+    held = 0
     for p, rel in walk(decrypted):
         target = HERMES_HOME / rel
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1563,6 +1533,9 @@ def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) 
             shutil.copyfile(p, target)
             # The archive keeps the owner's exec bit (tar_bytes), so a script comes back runnable.
             os.chmod(target, 0o700 if p.stat().st_mode & 0o100 else 0o600)
+            if _sha256(target) != _sha256(p):
+                raise ValueError('The restored ' + rel[:120] + ' does not hold the preserved bytes')
+            held += 1
     for link in manifest.get('links', []):
         rel = link['path'] if isinstance(link, dict) else None
         if not rel or rel.startswith('/') or '..' in pathlib.PurePosixPath(rel).parts:
@@ -1574,7 +1547,7 @@ def restore_apply(payload: pathlib.Path, identity: str, rollback: pathlib.Path) 
     shutil.rmtree(decrypted, ignore_errors=True)
     inert = make_inert(HERMES_HOME)
     ensure_mount_points(HERMES_HOME)
-    verified = verify_restored(manifest, checked.get('probe'))
+    verified = dict(verify_restored(manifest, checked.get('probe')), encrypted=held)
     return {'restored': True, 'previous_state': str(rollback), 'replaced': len(moved), 'rebuild': rebuilt,
             'inert': inert, 'verified': verified, 'validated': checked.get('validated')}
 

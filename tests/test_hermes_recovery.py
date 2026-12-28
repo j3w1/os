@@ -542,7 +542,14 @@ class PlainTests(RecoveryRepoCase):
                 ('a changed file', lambda c: (c / 'readable/SOUL.md').write_text('changed\n'), 'not what the manifest'),
                 ('a missing file', lambda c: (c / 'readable/memories/MEMORY.md').unlink(), 'are missing')):
             with self.subTest(name):
-                clone = self.fetched(self.remote('rev-parse', 'main').strip() if name != 'an extra file' else self.published())
+                clone = self.fetched(self.published())
+                # What a copy from before os#263 holds; a new one has no readable files.
+                manifest = json.loads((clone / 'manifest.json').read_text())
+                for rel in ('SOUL.md', 'memories/MEMORY.md'):
+                    (clone / 'readable' / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.home / rel, clone / 'readable' / rel)
+                    manifest['readable'].append({'path': rel, 'sha256': st._sha256(self.home / rel)})
+                (clone / 'manifest.json').write_text(json.dumps(manifest))
                 edit(clone)
                 with self.assertRaisesRegex(ValueError, reason):
                     st.restore_check(clone, self.owner)
@@ -572,7 +579,7 @@ class RestoredHomeTests(RecoveryRepoCase):
         self.assertEqual(con.execute('SELECT state FROM deliveries').fetchall(), [('queued',)])
         con.close()
         self.assertEqual(result['verified']['probe'], st.search_probe(self.home / 'state.db'))
-        self.assertGreater(result['verified']['readable'], 2)
+        self.assertGreater(result['verified']['encrypted'], 2)
         for rel in ('.env', '.op.env', 'profiles'):
             self.assertTrue((fresh / rel).exists(), rel + ': env protection can bind it without root creating it')
         self.assertEqual(stat.S_IMODE((fresh / 'SOUL.md').stat().st_mode), 0o600)
@@ -590,7 +597,7 @@ class RestoredHomeTests(RecoveryRepoCase):
             self.restore_into(self.base / 'fresh', search_probe=probe)
         self.assertEqual(len(calls), 2, 'once on the candidate before the replacement, once on the result')
 
-    def test_a_short_copy_of_a_readable_file_fails(self):
+    def test_a_short_copy_of_a_restored_file_fails(self):
         real = shutil.copyfile
 
         def short(src, dst, *a, **kw):
