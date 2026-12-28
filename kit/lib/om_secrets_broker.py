@@ -43,7 +43,7 @@ RECEIVE_SECONDS = 10                 # total receive budget, including clients t
 MAX_RESPONSE = 1024 * 1024
 MAX_PM_RESPONSE = api.MAX_RESPONSE
 MAX_VAULT_RESPONSE = vault_api.MAX_RESPONSE
-OWNER = 'j3w1'
+OWNER = s.OWNER
 RELAY_ACCOUNT = 'om-telegram'
 OWNER_MODE = 'ORDINARY LOGIN SESSION — PRIVILEGES NOT TESTED'
 #: OM Hermes's owner-level executor (owner.exec): a root-started om-admin unit with the owner's rights.

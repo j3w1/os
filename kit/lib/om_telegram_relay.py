@@ -572,7 +572,7 @@ PHOTO_CAPTION_UNVERIFIED = 'Media handover refused: caption could not be verifie
 #: controller unit's cgroup; admission classifies it from a pidfd, because the relay cannot read /proc (ProtectProc).
 BROWSER = pathlib.Path('/run/om-telegram/browser.sock')
 BROWSER_GROUP = 'om-browser-auth'
-BROWSER_OWNER = 'j3w1'
+BROWSER_OWNER = instances.OWNER
 CONTROLLER = pathlib.Path('/run/om-browser-api/control.sock')
 CONTROLLER_MODE = 'CE BROWSER CONTROLLER'
 #: Every instance's controller label (om_context) -> its instance (PES #194). A request, its status, its cancel and the

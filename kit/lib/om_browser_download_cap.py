@@ -33,9 +33,28 @@ SPACE_MARGIN_BYTES = 512 * 1024 * 1024
 #: Minimum conservative ext4 metadata overhead used as an early pre-check before formatting.
 MIN_METADATA_HEADROOM = 32 * 1024 * 1024
 
+def _systemd_mount_unit(path: pathlib.Path) -> str:
+    """Return the exact systemd .mount unit name for an absolute path (systemd.unit(5) escaping)."""
+    raw = str(path).strip('/')
+    if not raw:
+        raise ValueError('mountpoint must not be root')
+    parts = []
+    for idx, ch in enumerate(raw):
+        if ch == '/':
+            parts.append('-')
+        elif ch == '.' and idx == 0:
+            parts.append('\\x2e')
+        elif ch.isascii() and (ch.isalnum() or ch in ('_', ':') or (ch == '.' and idx > 0)):
+            parts.append(ch)
+        else:
+            for byte in ch.encode('utf-8'):
+                parts.append(f'\\x{byte:02x}')
+    return ''.join(parts) + '.mount'
+
+
 OWNER = instances.OWNER
 MOUNTPOINT = instances.MAIN.downloads
-MOUNT_UNIT = 'home-j3w1-Downloads-om\\x2dbrowser.mount'
+MOUNT_UNIT = _systemd_mount_unit(MOUNTPOINT)
 MOUNT_UNIT_PATH = pathlib.Path('/etc/systemd/system') / MOUNT_UNIT
 UDEV_RULES_DIR = pathlib.Path('/etc/udev/rules.d')
 UDEV_RULE_NAME = '90-om-browser-download-cap.rules'
