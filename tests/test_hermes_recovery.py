@@ -1409,9 +1409,11 @@ class ReadBackScriptTests(RecoveryRepoCase):
         self.assertEqual(self.calls, [])
 
     def test_a_folder_the_pc_cannot_remove_stops_neither_the_server_cleanup_nor_the_result(self):
-        self.addCleanup(self.pc.chmod, 0o700)
         self.break_at = {'--target scratch': lambda c: self.pc.chmod(0o500)}
-        code, out = self.read_back()
+        try:
+            code, out = self.read_back()
+        finally:
+            self.pc.chmod(0o700)                # before the fixture removes its folders
         self.assertFalse(os.path.lexists(self.folder()), out)
         self.assertIn('Left on this PC, encrypted: ' + str(self.pc), out)
         self.assertRegex(out.rstrip().splitlines()[-1], '^PASSED: ')
