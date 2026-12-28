@@ -4363,6 +4363,85 @@ class MoveTests(unittest.TestCase):
             oerrs = m.check_open_ops(var=sub / 'var/lib/ce-dev')
         self.assertTrue(any('admin/ops' in e for e in oerrs), oerrs)
 
+    def test_dir_items_refuses_unreadable_listing_subdir_symlink_and_lstat_error(self):
+        import os
+        m = self.move
+        sub = self.root / 'dir_items_gap'
+        var = sub / 'var/lib/ce-dev'
+        home = sub / 'home/demo'
+        etc = sub / 'etc'
+        base = sub / 'os-move'
+        pm_dir = sub / 'var/lib/ce-secrets-broker/pm'
+        tg_dir = sub / 'var/lib/ce-telegram'
+        hermes_home = sub / 'home/ce-hermes'
+        ops_dir = var / 'admin/ops'
+        sr_dir = home / '.cache/ce-dev/claude-status/.start-ready'
+        sr_repo = sr_dir / 'demo-repo'
+        sysd = etc / 'systemd/system'
+        for d in (ops_dir, sr_repo, sysd / 'real.d', base, pm_dir, tg_dir, hermes_home,
+                  var / 'browser', sub / 'link_target'):
+            d.mkdir(parents=True)
+        (ops_dir / 'op-111111111111.json').write_text('{"state":"open"}\n')
+        (sr_repo / 'issue-1.json').write_text('{"schema":"bad"}\n')
+        (sysd / 'plain.d').write_text('ordinary file matching *.d\n')
+        (sysd / 'real.d/override.conf').write_text('[Service]\nEnvironment=OK=1\n')
+
+        # 1) Top-level folder listing fails (chmod 000: lstat succeeds, glob silently returns [], iterdir raises).
+        # 2) One level below (.start-ready/demo-repo) listing fails while lstat succeeds.
+        ops_dir.chmod(0o000)
+        sr_repo.chmod(0o000)
+        try:
+            oerrs = m.check_open_ops(var=var)
+            self.assertTrue(any('admin/ops' in e and 'PermissionError' in e for e in oerrs), oerrs)
+            serrs = m.check_stored_formats(str(home), var=var, pm_dir=pm_dir, tg_dir=tg_dir, hermes_home=hermes_home)
+            self.assertTrue(any('demo-repo' in e and 'PermissionError' in e for e in serrs), serrs)
+        finally:
+            ops_dir.chmod(0o700)
+            sr_repo.chmod(0o700)
+
+        # 3) Linked folders refuse naming "is a link, not checked"; ordinary files matching *.d or inside *.d stay allowed.
+        var_link = sub / 'var_link/ce-dev'
+        (var_link / 'admin').mkdir(parents=True)
+        (var_link / 'admin/ops').symlink_to(sub / 'link_target')
+        lerrs = m.check_open_ops(var=var_link)
+        self.assertTrue(any('admin/ops' in e and 'is a link, not checked' in e for e in lerrs), lerrs)
+
+        # Ordinary file matching *.d and ordinary file inside real.d are allowed.
+        self.assertEqual(m.check_settings_paths(str(home), etc=etc, base=base), [])
+        # Linked *.d folder refuses naming "is a link, not checked".
+        (sysd / 'linked.d').symlink_to(sub / 'link_target')
+        try:
+            set_errs = m.check_settings_paths(str(home), etc=etc, base=base)
+            self.assertTrue(any('linked.d' in e and 'is a link, not checked' in e for e in set_errs), set_errs)
+        finally:
+            (sysd / 'linked.d').unlink()
+
+        # Linked repo folder one level below .start-ready refuses naming "is a link, not checked".
+        (sr_repo / 'issue-1.json').unlink()
+        (sr_dir / 'linked-repo').symlink_to(sub / 'link_target')
+        try:
+            sr_errs = m.check_stored_formats(str(home), var=var, pm_dir=pm_dir, tg_dir=tg_dir, hermes_home=hermes_home)
+            self.assertTrue(any('linked-repo' in e and 'is a link, not checked' in e for e in sr_errs), sr_errs)
+        finally:
+            (sr_dir / 'linked-repo').unlink()
+
+        # 4) lstat PermissionError on check_field / preservation.jsonl / notices.json is collected cleanly (never skipped or unhandled).
+        (pm_dir / 'store.json').write_text('{}\n')
+        (var / 'browser/preservation.jsonl').write_text('{}\n')
+        (tg_dir / 'notices.json').write_text('{}\n')
+        pm_dir.chmod(0o000)
+        (var / 'browser').chmod(0o000)
+        tg_dir.chmod(0o000)
+        try:
+            perrs = m.check_stored_formats(str(home), var=var, pm_dir=pm_dir, tg_dir=tg_dir, hermes_home=hermes_home)
+            self.assertTrue(any('store.json' in e and 'PermissionError' in e for e in perrs), perrs)
+            self.assertTrue(any('browser/preservation.jsonl' in e and 'PermissionError' in e for e in perrs), perrs)
+            self.assertTrue(any('notices.json' in e and 'PermissionError' in e for e in perrs), perrs)
+        finally:
+            pm_dir.chmod(0o700)
+            (var / 'browser').chmod(0o700)
+            tg_dir.chmod(0o700)
+
     def test_a6_18_ce_gd_moves_and_returns_with_writable_profile(self):
         m = self.move
         pairs = list(m.paths('/home/example'))
