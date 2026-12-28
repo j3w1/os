@@ -47,10 +47,11 @@ class AgentConfiguredLinuxUserTests(unittest.TestCase):
 
     def test_launch_admin_sudo_refusal_uses_configured_linux_user(self):
         pw = types.SimpleNamespace(pw_name=om_agent.OWNER)
+        uid = os.getuid()
         with (
             patch.object(om_settings, 'core_snapshot', return_value=_snap()),
             patch.object(om_agent, 'require_host', return_value=None),
-            patch.object(os, 'geteuid', return_value=1000),
+            patch.object(os, 'geteuid', return_value=uid),
             patch.object(pwd, 'getpwuid', return_value=pw),
             patch.object(om_context, 'inspect', return_value={'no_new_privileges': 0}),
             patch.object(om_agent, 'capture', return_value=(1, '', '')),
@@ -63,6 +64,7 @@ class AgentConfiguredLinuxUserTests(unittest.TestCase):
 
     def test_launch_admin_banner_uses_configured_linux_user(self):
         pw = types.SimpleNamespace(pw_name=om_agent.OWNER)
+        uid = os.getuid()
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp)
             (home / 'dev' / 'os').mkdir(parents=True)
@@ -71,12 +73,13 @@ class AgentConfiguredLinuxUserTests(unittest.TestCase):
             with (
                 patch.object(om_settings, 'core_snapshot', return_value=_snap()),
                 patch.object(om_agent, 'require_host', return_value=None),
-                patch.object(os, 'geteuid', return_value=1000),
+                patch.object(os, 'geteuid', return_value=uid),
                 patch.object(pwd, 'getpwuid', return_value=pw),
                 patch.object(om_context, 'inspect', return_value={'no_new_privileges': 0}),
                 patch.object(om_agent, 'capture', return_value=(0, '', '')),
                 patch.object(om_agent, 'config', return_value={'repos': {'os': {}}}),
                 patch.object(om_agent, 'HOME', home),
+                patch.object(om_agent, 'ADMIN_SESSIONS', home / 'admin-agent-sessions.jsonl'),
                 patch.object(om_agent, 'env_values', return_value={'PATH': '/usr/bin'}),
                 patch.object(shutil, 'which', return_value='/usr/bin/bash'),
                 patch.object(om_agent, 'unit_argv', return_value=['systemd-run']),
@@ -112,7 +115,7 @@ class ResumeStoppedConfiguredLinuxUserTests(unittest.TestCase):
         self.assertNotIn('j3w1', payload['message'])
 
     def test_prepare_watch_restart_once_root_refusal_uses_configured_linux_user(self):
-        env = rs.ResumeStoppedEnv(euid=0)
+        env = rs.ResumeStoppedEnv(owner_uid=os.getuid(), euid=0)
         with patch.object(om_settings, 'core_snapshot', return_value=_snap()):
             rc, payload = rs._prepare_watch_restart_once('run_1', tried={}, skip=frozenset(), env=env)
         self.assertNotEqual(rc, 0)
