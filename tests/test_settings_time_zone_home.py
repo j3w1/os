@@ -271,9 +271,10 @@ class DisplayTimeTests(unittest.TestCase):
                 return results.relay_work(admin, dict(req, prior_attempt=True), {'kind': 'relay'})
 
             with configured('America/New_York'):
-                self.assertTrue(retry()['mailbox_only'])
                 self.assertFalse(retry(body=legacy)['ok'])
                 self.assertFalse(retry(to_handle='run:run_aaaaaaaaaaaa', run_id='run_aaaaaaaaaaaa')['ok'])
+                self.assertTrue(retry()['mailbox_only'])
+                self.assertFalse(results._mailbox_attempt_path(admin.store, rid).exists())
             # No render record exists for attempts made by the previous release.
             admin.store.root = Path(tmp) / 'old'
             saved['body'] = legacy
@@ -462,7 +463,7 @@ class CalendarHistoryTests(unittest.TestCase):
                     installs.append(dict(id=ident, capability='dev.release.install', state='succeeded',
                                          plan=dict(facts=release_info), history=[dict(state='succeeded', at=at.isoformat())],
                                          steps=[dict(state='succeeded', native=dict(release=release_info, transaction=tx))],
-                                         **{'class': 'D'}))
+                                         **{'class': 'M'}))
                 dev = dict(state='ok', version='1.0.2', source_commit='2' * 40, manifest_digest='b' * 64)
                 for order in (reads, reads[::-1]):
                     at, version, ident = status.gateway_reading(order, edge)
