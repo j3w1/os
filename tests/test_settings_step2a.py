@@ -997,7 +997,7 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         kept_j3w1 = {
             'AGENTS.md': [],
             'PROFILES.md': ['j3w1 Theme'],
-            'roles/analyst.md': ['waiting-on-j3w1', 'j3w1 Theme'],
+            'roles/analyst.md': ['j3w1 Theme'],
             'roles/coordinator.md': [],
             'roles/director.md': ['j3w1 Theme', 'j3w1 theme', '#the-workboard-and-j3w1s-steps'],
             'roles/lead.md': ['j3w1 Theme', 'j3w1 theme'],
@@ -1143,6 +1143,57 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         snap = dict(settings.core_snapshot(), owner_name='Alex')
         with patch.object(settings, 'core_snapshot', return_value=snap):
             self.assertIn('from Alex on this subject', str(om_owner_requests.EarlierAnswersFound([{'answer': 'yes'}])))
+
+    def test_e1_analyst_pair_guide_board_and_page_agree_for_second_owner(self):
+        from om_work import board
+        from test_browser_ui_agents import run_agents_node
+
+        alt = dict(settings.core_snapshot(), owner_name='Alex', linux_user='alex', home='/srv/alex')
+        with patch.object(settings, 'core_snapshot', return_value=alt):
+            analyst_rendered = install.render_policy_identity(
+                (support.ROOT / 'kit/templates/roles/analyst.md').read_text(encoding='utf-8')
+            )
+            self.assertIn('`waiting-on-alex`', analyst_rendered)
+            self.assertNotIn('waiting-on-j3w1', analyst_rendered)
+            self.assertEqual(board._display_state('waiting-on-alex'), 'you')
+            self.assertEqual(board._display_state('waiting-on-owner'), 'you')
+            self.assertIsNone(board._display_state('waiting-on-j3w1'))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                folder.chmod(0o755)
+                plan = folder / 'PLAN.md'
+                with patch('om_coordinator_launch.analyst_evidence_path', return_value=folder), \
+                        patch('om_roles_thin.status_directory', side_effect=lambda p, private=False: os.open(p, os.O_RDONLY | os.O_DIRECTORY)), \
+                        patch.object(board.c, 'uidgid', return_value=(os.getuid(), os.getgid())):
+                    plan.write_text('Workboard: 2 / waiting-on-alex\n', encoding='utf-8')
+                    plan.chmod(0o644)
+                    self.assertEqual(
+                        board._analyst_progress('ws-1', evidence_dir=folder, project='os'),
+                        {'analyst_round': 2, 'analyst_state': 'waiting-on-alex'},
+                    )
+                    plan.write_text('Workboard: 3 / waiting-on-owner\n', encoding='utf-8')
+                    self.assertEqual(
+                        board._analyst_progress('ws-1', evidence_dir=folder, project='os'),
+                        {'analyst_round': 3, 'analyst_state': 'waiting-on-owner'},
+                    )
+                    plan.write_text('Workboard: 4 / waiting-on-j3w1\n', encoding='utf-8')
+                    self.assertEqual(board._analyst_progress('ws-1', evidence_dir=folder, project='os'), {})
+
+        run_agents_node(
+            self,
+            """
+const prevCeui = globalThis.window.CEUI;
+try {
+  globalThis.window.CEUI = { ...prevCeui, deployment: { ...prevCeui.deployment, owner: 'Alex' } };
+  assert.equal(CEAgents.validateState('waiting-on-alex').st, 'you');
+  assert.equal(CEAgents.validateState('waiting-on-owner').st, 'you');
+  assert.equal(CEAgents.validateState('waiting-on-j3w1').st, 'unknown');
+} finally {
+  globalThis.window.CEUI = prevCeui;
+}
+""",
+        )
 
 
 if __name__ == '__main__':

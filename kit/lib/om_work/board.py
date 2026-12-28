@@ -5203,9 +5203,10 @@ def _analyst_progress(worktree, evidence_dir=None, *, project=None):
                 first = plan.readline(128)
         finally:
             os.close(directory)
-        match = re.fullmatch(rb'Workboard: ([1-9][0-9]{0,5}) / (working|waiting-on-j3w1|advising)\r?\n', first)
+        owner_wait = re.escape(_owner_waiting_state()).encode('utf-8')
+        match = re.fullmatch(rb'Workboard: ([1-9][0-9]{0,5}) / (working|waiting-on-owner|' + owner_wait + rb'|advising)\r?\n', first)
         if match:
-            return {'analyst_round': int(match[1]), 'analyst_state': match[2].decode('ascii')}
+            return {'analyst_round': int(match[1]), 'analyst_state': match[2].decode('utf-8')}
     except (OSError, ValueError):
         pass
     return {}
@@ -8858,7 +8859,7 @@ _DISPLAY_STATE_MAP = {
     'you': 'you',
     'waiting': 'you',
     'needs-you': 'you',
-    'waiting-on-j3w1': 'you',
+    'waiting-on-owner': 'you',
     'finished': 'finished',
     'done': 'finished',
     'delivered': 'finished',
@@ -8882,12 +8883,20 @@ _DISPLAY_STATE_MAP = {
 }
 
 
+def _owner_waiting_state() -> str:
+    import om_settings
+    owner = str(om_settings.core_snapshot()['owner_name']).strip().lower()
+    return f'waiting-on-{owner}' if owner else 'waiting-on-owner'
+
+
 def _display_state(status_value, *, seat_absence=False, lab=False):
     if seat_absence:
         return None
     key = _text(status_value).lower()
     if not key or key == 'unknown' or (lab and key == 'quiet'):
         return None
+    if key == _owner_waiting_state():
+        return 'you'
     return _DISPLAY_STATE_MAP.get(key)
 
 
