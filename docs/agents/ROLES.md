@@ -151,26 +151,28 @@ no owner tap. Release decisions follow the [OS evening release](../run/MAINTAIN.
    before the cap requires a decision from j3w1. At that decision point, apply the guard for another
    review on the same scope. At the cap, tell the lead and do not start a third round until the lead
    confirms eligibility and the coordinator records the Delegated round, or j3w1 decides.
-   The first time the cap would otherwise need his decision, take one automatic extra round for a
-   narrow fix with no send, money, data or security risk.
+   The first time the cap would otherwise need his decision, take one automatic extra round for a fix
+   of any size with no send, money, data or security risk (card `oq-79e56478e0e4e85d2e4a4400`). It
+   waives no finding and merges nothing sooner. If that round fails too, send the card.
    Before recording it, run the [risk-path check](#automatic-review-risk-paths) on the committed
-   candidate. A match requires the decision card even at the first cap decision. When the risk-path
-   check forbids the automatic round while `auto_round_left` is `1`, the job's own coordinator runs
+   candidate. A match requires the decision card even at the first cap decision. When a risk or the
+   risk-path check forbids the automatic round while `auto_round_left` is `1`, the job's own coordinator runs
    `pod record --auto-round-not-allowed "WHY"` first (and then `pod record --nothing-to-cut "WHY"`
    if `rescope_left` is also `1` and nothing can honestly be cut), then sends the review-cap card
    (or the same card with the next `--revision`) so it binds to Pod.
-   In Pod 0.23.44, this requires j3w1's `review_auto_round` preference to be `true` (default `false`)
-   and `pod status --json` to show `review_rounds.auto_round_left` as `1`. Pod shows `0`
-   when no required finding is open or more than two separate problems are. The coordinator runs
-   `pod record --auto-round --why TEXT` once per objective. In `TEXT`, explain why the fix is narrow and
-   safe, label the round **Delegated**, and cite j3w1's standing answer “Auto first round”
+   This requires j3w1's `review_auto_round` preference to be `true` (default `false`)
+   and `pod status --json` to show `review_rounds.auto_round_left` as `1`. Pod offers the round for every
+   kind of change; OS is narrower on purpose and keeps the risk limit above. If Pod refuses the automatic
+   round, send the card. The coordinator runs
+   `pod record --auto-round --why TEXT` once per objective. In `TEXT`, explain what was corrected and why the
+   fix is safe, label the round **Delegated**, and cite j3w1's standing answer “Auto first round”
    (standing authorization).
    The record admits the next review dispatch through Pod's cap. The lead lists the Delegated round
    in one line of the release notice. Until the policy and Pod mechanism ship, the lead handles the
    rule by hand within the existing dispatch gate.
 
-   Send j3w1 a card on the second cap decision for the same issue, or at the cap when the scope
-   grows or any risk class applies. If the automatic round is unavailable when Pod requires j3w1's
+   Send j3w1 a card on the second cap decision for the same issue, or at the cap when any risk
+   class applies. If the automatic round is unavailable when Pod requires j3w1's
    decision, use the same card. Show the review rounds so far, the findings trend, and the options
    **Ship with a known limit**, **Split**, **One more round**, and **Park**. Advisory findings never
    trigger a card. A new objective for the same issue does not restore the Delegated round.
@@ -690,12 +692,15 @@ For each seat it does the same:
    prove nothing.
 2. It closes the seat's own sleeping tab, and starts nothing when that close is not proved. It closes no other
    tab. A process with the tab's handle or pane key, or a process it cannot read, keeps the tab open.
-3. It starts the same conversation with the seat's settings, and takes the seat's own Run back.
+3. It starts the same conversation with the seat's settings, waits briefly for it to answer (within the pass's
+   remaining time budget), and takes the seat's own Run back as soon as it answers (Director first).
    When a read of the Director's or a lead's new start got no answer, the next try finishes that start in its tab. It
    opens no second tab and takes the Run only once. It does this only for a start that the recovery itself began on
    this Orca start; any other pending start stays for `reconcile apply`. A start of its own that it may no longer
    finish stays owed as `role_start_unfinished`, with that command.
-4. When unread mail waits on that Run, it sends one short mail there, so that Orca delivers all of it.
+4. It sends one short wake mail (`--type handoff`) to the Run of a newly returned seat (even when no unread mail
+   waits) and whenever unread mail waits on a seat started after this Orca start, so Orca prompts the seat and
+   delivers all waiting mail. Seats whose live process is older than the Orca start never stopped and get no such mail.
 
 A seat that Orca reopened without OS's settings gets a normal `/exit` once its turn has ended and its input
 line is empty, and then starts in the same tab. A role gets that `/exit` at most once per Orca start. When it still
@@ -710,8 +715,12 @@ before Orca stopped; a Pod implement hold alone keeps none away. An Antigravity 
 conversation, also stays away while Pod pauses or drains its provider, and while that provider is known to have no
 usage left.
 
-j3w1 gets one message with the result per Orca start; later changes are only saved and in the journal. The
-monitor's sweep starts the service again, for one try, while a seat waits for something that can pass, for at most
+j3w1 gets one message with the result per Orca start; later changes are only saved and in the journal. When
+recovery ends, or finds the Director back, it also mails the Director once (`--type handoff`) with who is back,
+who is not and why. Permanent holds that waiting cannot change (such as `coordinator_session_unproved`) end tries
+once nothing else waits, and the 15-minute budget is enforced inside each pass too so the report still goes out
+before the time limit. While recovery runs, `sudo omctl tasks roles report` and `sudo omctl host orca status`
+show its live progress under `Seats after the Orca start`. The monitor's sweep starts the service again, for one try, while a seat waits for something that can pass, for at most
 one hour. When Orca's own setting `nativeChatResumeWorkOnRestart` is on, OS starts nothing and says so. Run the
 read-only seat report first:
 

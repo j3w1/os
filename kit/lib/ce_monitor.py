@@ -482,6 +482,8 @@ def _sweep_mail_marks(key, mark):
         return key, 'pod-afk-select-dropped:' + key[len('pod-afk-select:'):]
     if key.startswith('pod-afk-claim:'):
         return key, 'pod-afk-claim-dropped:' + key[len('pod-afk-claim:'):]
+    if key.startswith('pod-afk-wait:'):
+        return key, 'pod-afk-wait-dropped:' + key[len('pod-afk-wait:'):]
     if key.startswith('afk-reask:'):
         return key, 'afk-reask-dropped:' + key[len('afk-reask:'):]
     return None, None
@@ -700,6 +702,7 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
              OWNER_WAIT_WAKE_PREFIX.rstrip(':'): (int, float),
              'pod-afk-select': (int, float), 'pod-afk-select-dropped': (int, float),
              'pod-afk-claim': (int, float), 'pod-afk-claim-dropped': (int, float),
+             'pod-afk-wait': (int, float), 'pod-afk-wait-dropped': (int, float),
              'afk-reask': (int, float), 'afk-reask-dropped': (int, float), 'afk-summary': (int, float),
              'afk-unreadable': (int, float)}
 
@@ -4563,6 +4566,9 @@ def advance(state, judged, covers, now, *, boot_id=None) -> list:
     for f in judged:
         key = f['key']
         seen.add(key)
+        if f.get('cached'):
+            # One remembered collector answer counts as one round, however often it is replayed.
+            continue
         rec = keys.setdefault(key, {'resource': f['resource'], 'condition': f['condition'], 'phase': 'ok'})
         is_pressure = key == PRESSURE_MEMORY_KEY
         if is_pressure and boot_id:
@@ -5371,7 +5377,7 @@ class Monitor:
                     deliver_pod_afk(key)
                     if key in pod_afk['rows'] and key in rows and not rows[key]['afk_meta'].get('late'):
                         owner_cards.note_afk_wait(rows[key]['afk_meta']['card'], 'OS could not confirm the mail this answer needs.')
-                deliver_early_keys(sorted(k for k in rows if k.startswith('afk-reask:')))
+                deliver_early_keys(sorted(k for k in rows if k.startswith(('afk-reask:', 'pod-afk-wait:'))))
                 if owner_cards._directory(create=False):
                     self._confirm_pod_afk_records(
                         native, owner_cards, now,
@@ -5652,6 +5658,7 @@ class Monitor:
                                       'seat-blocked:', 'seat-blocked-dropped:', 'limit-menu:', 'limit-menu-dropped:',
                                       'pod-afk-select:', 'pod-afk-select-dropped:',
                                       'pod-afk-claim:', 'pod-afk-claim-dropped:',
+                                      'pod-afk-wait:', 'pod-afk-wait-dropped:',
                                       'afk-reask:', 'afk-reask-dropped:', 'afk-summary:', 'waiting-issues:'))
                     and at <= now - 8 * 86400]:
             save('seen', key)
@@ -8522,6 +8529,27 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             return None if self._pod_afk_quiet_runs() is None else False
         return self._project_lead_state(project)
 
+    _LEAD_STATE_UNSET = object()
+
+    def _pod_afk_select_target(self, project, asker_run, quiet, lead_state=_LEAD_STATE_UNSET):
+        """Return (target_run, role) for AFK select, (False, None) when none can select, or (None, None) when unreadable."""
+        from ce_peer import Refusal
+        from ce_roles_thin import RecordError
+
+        lead = self._pod_afk_lead_state(project) if lead_state is self._LEAD_STATE_UNSET else lead_state
+        if lead is None:
+            return None, None
+        if lead and lead not in quiet and lead != asker_run:
+            return lead, 'lead'
+        try:
+            director = self.answer_alert_target()
+        except (RecordError, OSError, ValueError, st.StoreError, Refusal):
+            return None, None
+        director_run = director.removeprefix('run:') if isinstance(director, str) and director.startswith('run:') else None
+        if director_run and director_run not in quiet and director_run != asker_run:
+            return director_run, 'director'
+        return False, None
+
     def _afk_step_late(self, row, window, objective, phase, now):
         from ce_owner_requests import POD_AFK_DELAY
 
@@ -8585,7 +8613,10 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if checked is False:
             return False
         row, card, phase, current, window = checked
-        target = self._pod_afk_lead_state(card['project']) if phase == 'select' else card['run']
+        if phase == 'select':
+            target, _ = self._pod_afk_select_target(card['project'], card['run'], quiet)
+        else:
+            target = card['run']
         if target is None:
             return None
         if (not late and (target is False or target in quiet or (phase == 'select' and target == card['run']))
@@ -8641,8 +8672,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if fresh_quiet is None:
             return None
         live_quiet = quiet | fresh_quiet
-        rechecked_target = (self._pod_afk_lead_state(rechecked_card['project'])
-                            if rechecked_phase == 'select' else rechecked_card['run'])
+        if rechecked_phase == 'select':
+            rechecked_target, _ = self._pod_afk_select_target(
+                rechecked_card['project'], rechecked_card['run'], live_quiet)
+        else:
+            rechecked_target = rechecked_card['run']
         if rechecked_target is None:
             return None
         if (rechecked_card['run'] in live_quiet
@@ -8799,13 +8833,15 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 waits(row, 'Its Pod objective does not record a wait on this card, or its Run changed.')
                 continue
             if pod_afk_selection(row, card, window) is None:
-                phase, target = 'select', lead_for(card['project'])
+                phase = 'select'
+                target, selector_role = self._pod_afk_select_target(
+                    card['project'], card['run'], quiet, lead_state=lead_for(card['project']))
                 if target is None:
                     return all_wait('Watch could not read which leads are running.')
                 command = ['omctl', 'tasks', 'afk', 'select', '--card', card['id'],
                            '--revision=' + card['revision'], '--window', window['id'], '--json']
             else:
-                phase, target = 'claim', card['run']
+                phase, target, selector_role = 'claim', card['run'], None
                 command = ['pod', 'record', '--delegated', card['kind'], '--card', card['id']]
                 if card['kind'] == 'scope':
                     command.extend(['--scope', card['option']])
@@ -8826,25 +8862,41 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 alert = prefix + alert_ref
                 active_rows[alert] = director
                 if alert not in watch['rows'] and not any(k in watch['seen'] for k in _sweep_mail_marks(alert, alert)):
-                    step = 'selection by the lead' if phase == 'select' else 'recording by the asker'
+                    step = (('selection by the Director' if selector_role == 'director' else 'selection by the lead')
+                            if phase == 'select' else 'recording by the asker')
                     body = (f"{card['project']} {card['objective']} is waiting for {step} on {card['id']} "
                             "after ten minutes. Check the responsible seat.")
                     mail = letter(director[4:], 'Pod AFK late ' + phase, body, ref=alert_ref)
                     planned.append((alert, dict(mail, mark=alert, wake=True, afk_meta=dict(afk_meta, late=True))))
             if not target or target in quiet or (phase == 'select' and target == card['run']):
-                waits(row, 'No other running lead could select this answer.' if phase == 'select'
+                waits(row, 'No other running lead or Director could select this answer.' if phase == 'select'
                       else 'The asking Run is stopped.')
+                if phase == 'select' and card['run'] and card['run'] not in quiet and row.get('afk_delegated_window') is None:
+                    wait_ref = st.digest(['wait', card['id'], card['revision'], card['content'], window['id']])[7:39]
+                    wait_key = 'pod-afk-wait:' + wait_ref
+                    _, dropped_wait = _sweep_mail_marks(wait_key, wait_key)
+                    if wait_key not in watch['rows'] and wait_key not in watch['seen'] and dropped_wait not in watch['seen']:
+                        wait_body = f"AFK card {card['id']} is waiting: no other running lead or Director can select its answer."
+                        planned.append((wait_key, dict(letter(card['run'], 'Pod AFK waiting', wait_body, ref=wait_ref),
+                                                       mark=wait_key, wake=True)))
                 continue
             if row.get('afk_delegated_window') is not None:
                 continue
             key = prefix + ref
             active_rows[key] = 'run:' + target
-            waits(row, 'The OS lead had not selected its answer yet.' if phase == 'select'
-                  else 'The asking agent had not recorded its answer yet.')
+            if phase == 'select':
+                waits(row, 'The Director had not selected its answer yet.' if selector_role == 'director'
+                      else 'The OS lead had not selected its answer yet.')
+            else:
+                waits(row, 'The asking agent had not recorded its answer yet.')
             _, dropped = _sweep_mail_marks(key, key)
             if key not in watch['rows'] and key not in watch['seen'] and dropped not in watch['seen']:
-                body = ('Select the recorded AFK recommendation as the verified lead. Run: ' if phase == 'select'
-                        else 'Record the verified AFK selection as the current objective Run holder. Run: ')
+                if phase == 'select':
+                    body = ('Select the recorded AFK recommendation as the verified Director. Run: '
+                            if selector_role == 'director'
+                            else 'Select the recorded AFK recommendation as the verified lead. Run: ')
+                else:
+                    body = 'Record the verified AFK selection as the current objective Run holder. Run: '
                 mail = letter(target, 'Pod AFK ' + phase, body + join(command), ref=ref)
                 planned.append((key, dict(mail, mark=key, wake=True, afk_meta=afk_meta)))
         if active is not None:
@@ -10640,6 +10692,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     'open': sorted(k for k, r in state['keys'].items() if r.get('phase') in ('open', 'flapping')),
                     'investigation': None, 'observation': None, 'notice_settlement': notice_settlement}
 
+    def _installed_release_stamp(self) -> list | None:
+        rel = self._read_installed_release()
+        if not isinstance(rel, dict):
+            return None
+        return [rel.get('version'), rel.get('source_commit'), rel.get('source_tree')]
+
     def collect(self, state=None):
         defaults = self.collectors is None
         collectors = self.default_collectors() if defaults else self.collectors
@@ -10647,14 +10705,19 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         findings, covers, extra = [], [], {}
         cache = state.setdefault('collector_cache', {}) if (defaults and isinstance(state, dict)) else None
         sweep_num = int((state or {}).get('counters', {}).get('sweeps', 0)) if isinstance(state, dict) else 0
+        release_stamp = self._installed_release_stamp() if (cache is not None and 'update-status' in collectors) else None
 
         to_run = {}
         for name, fn in collectors.items():
             cadence = COLLECTOR_CADENCE.get(name, 1) if cache is not None else 1
             if cache is not None and cadence > 1 and (sweep_num % cadence != 0) and name in cache:
                 cached = cache[name]
-                findings += list(cached.get('findings', ()))
-                covers += list(cached.get('covers', ()))
+                if name == 'update-status' and (
+                    'installed_stamp' not in cached or cached.get('installed_stamp') != release_stamp
+                ):
+                    to_run[name] = fn
+                    continue
+                findings += [dict(item, cached=True) for item in cached.get('findings', ())]
                 extra.update(cached.get('context') or {})
                 if name == 'update-status':
                     extra['release_cached'] = True
@@ -10687,9 +10750,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                                 findings.append(finding('orca', 'sidebar-gone:' + digest, 'INFO', path,
                                                         source='Orca sidebar', investigable=False))
                     if cache is not None:
-                        cache[name] = {'findings': list(out.get('findings', ())),
-                                       'covers': list(out.get('covers', ())),
-                                       'context': dict(out.get('context') or {})}
+                        entry = {'findings': list(out.get('findings', ())),
+                                 'covers': list(out.get('covers', ())),
+                                 'context': dict(out.get('context') or {})}
+                        if name == 'update-status':
+                            entry['installed_stamp'] = release_stamp
+                        cache[name] = entry
                     findings += out.get('findings', [])
                     covers += out.get('covers', [])
                     extra.update(out.get('context') or {})

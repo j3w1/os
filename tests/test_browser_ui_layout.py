@@ -3461,7 +3461,7 @@ const parts = {
       await fitToScreen(requestPage);
       await requestPage.waitForFunction(width => document.querySelector('#screen canvas')?.width === width, FRAME_WIDTH);
       await requestPage.locator('#screen canvas').focus();
-      await requestPage.waitForTimeout(50);
+      await requestPage.waitForFunction(() => document.activeElement === document.querySelector('#screen canvas'));
       const before = await requestPage.evaluate(() => document.activeElement === document.querySelector('#screen canvas'));
       const card = requestPage.locator('#control-requests article').first();
       const text = await card.textContent();
@@ -3470,7 +3470,9 @@ const parts = {
       await requestPage.keyboard.press('Enter');
       const noKeyboardAnswer = requestCalls.length === n;
       await card.getByRole('button', { name: label, exact: true }).click();
-      await requestPage.waitForTimeout(50);
+      await requestPage.waitForFunction(() =>
+        document.querySelectorAll('#control-requests article').length === 0
+        && document.activeElement === document.querySelector('#screen canvas'));
       const focus = await requestPage.evaluate(() => document.activeElement === document.querySelector('#screen canvas'));
       answers.push({ answer: answerWord, text, before, focus, noKeyboardAnswer, cards: await requestPage.locator('#control-requests article').count() });
       if (answerWord === 'later') {
@@ -3493,7 +3495,8 @@ const parts = {
     for (const code of ['unknown_request', 'not_pending', 'invalid']) {
       refusal = code; currentDoc = ownerDoc(); await requestPage.goto(ORIGIN);
       await requestPage.locator('#control-requests article').first().getByRole('button', { name: 'Let it', exact: true }).click();
-      await requestPage.waitForTimeout(50); refusalTexts[code] = await requestPage.locator('#banner').textContent();
+      await requestPage.waitForFunction(() => (document.querySelector('#banner')?.textContent || '').trim().length > 0);
+      refusalTexts[code] = await requestPage.locator('#banner').textContent();
     }
     report['viewer-requests'] = { errors: requestErrors, answers, requestCalls, refusalTexts, desktopInput: requestInput.length };
     await requestContext.close();

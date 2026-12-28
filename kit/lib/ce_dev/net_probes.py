@@ -1,7 +1,8 @@
 """Read-only fleet probes. A refused inspection is NA (not tested), never a verdict."""
 import json, os, pathlib, socket, subprocess
 
-from ce_core import EDGE_SSH, WORKSTATIONS, edge_call, edge_summary, HOME, INSTALLED, inspectable, local_time
+from ce_core import (EDGE_SSH, WORKSTATIONS, edge_call, edge_ssh_unavailable_for_root, edge_summary,
+                     HOME, INSTALLED, inspectable, local_time)
 import ce_auth_registry as auth_registry
 
 KITBIN = pathlib.Path(__file__).resolve().parents[2] / 'bin'
@@ -420,6 +421,9 @@ def _gateway_identity_readable() -> bool:
 
 
 def edge_checks():
+    reason = edge_ssh_unavailable_for_root('omctl net status')
+    if reason:
+        return Probe('edge', NA, reason)
     try:
         checks = edge_summary(edge_call)['checks']
     except OSError:
