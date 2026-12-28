@@ -2445,6 +2445,20 @@ elif mode == 'mapped-root':
             self.assertIn('rule 2', str(caught.exception))
             self.assertNotIn('MauveMoon', str(caught.exception))
 
+        # Checkout remote and GH_REPO varied independently without --repo: public in either refuses.
+        for origin_repo, gh_repo in (('demo/private', 'demo/public'), ('demo/public', 'demo/private')):
+            support.git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{origin_repo}.git')
+            with contextlib.chdir(self.repo), patch.dict(os.environ, dict(self.env, GH_REPO=gh_repo)):
+                for args in (
+                    ['release', 'upload', 'v1.0.0', 'dist/app.tar.gz'],
+                    ['release', 'create', 'v1.0.0', 'dist/app.tar.gz', '--notes', 'ok'],
+                    ['release', 'delete-asset', 'v1.0.0', 'app.tar.gz'],
+                ):
+                    with self.subTest(origin_repo=origin_repo, gh_repo=gh_repo, args=args):
+                        with self.assertRaises(Refused) as caught:
+                            gh_args(self.gh, args)
+                        self.assertEqual(str(caught.exception), OPAQUE)
+
 
 if __name__ == '__main__':
     unittest.main()
