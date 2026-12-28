@@ -23,8 +23,24 @@ import om_admin_exec as ex
 import om_admin_families as families
 import om_admin_fam_edge as edge
 import om_core as c
+import om_settings
 from celive import requires_live
 from test_admin import REGISTERED, AdminCase, ed25519_key
+
+
+@contextlib.contextmanager
+def gateway_settings(*, enabled):
+    settings = om_settings.core_snapshot()
+    gateway = dict(settings['gateway'], enabled=enabled, host='ce-edge' if enabled else '',
+                   lan='192.0.2.63' if enabled else '')
+    deployment = dict(settings, gateway=gateway)
+    with patch.object(om_settings, 'core_snapshot', return_value=deployment), \
+            patch.multiple(c, _DEPLOY=deployment, EDGE_HOST=gateway['host'], EDGE_LAN=gateway['lan']):
+        yield
+
+
+def setUpModule():
+    unittest.enterModuleContext(gateway_settings(enabled=True))
 
 
 def _s(b):
@@ -42,14 +58,21 @@ HEALTH = 'edge.health'
 HEALTH_OK = dict(version='1.2.3', nginx_config_valid=True, nginx_running=True,
                  renewal=dict(last_success=1, active=True), expiry=dict(last_success=1, active=True),
                  certificates=[], wildcard_expires_at=4102444800, kernel_restart_pending=False, firewall_loaded=True)
-SMOKE = 'smoke.dev.example.com'
-OTHER = 'other.dev.example.com'
+
+
+def preview_host(label):
+    host = f'{label}.{c.PREVIEW_DOMAIN}'
+    return f'{label}2.{c.PREVIEW_DOMAIN}' if host.casefold() == c.VIEWER_NAME.casefold() else host
+
+
+SMOKE = preview_host('smoke')
+OTHER = preview_host('other')
 ROUTE = dict(id=SMOKE, hostname=SMOKE, owner='team', kind='preview', target='192.0.2.2:20001',
-             visibility='public', health_path='/', expires_at=2000000000, certificate='dev.example.com',
+             visibility='public', health_path='/', expires_at=2000000000, certificate=c.PREVIEW_DOMAIN,
              dns={'mode': 'external'})
 CLOSE_PLAN = dict(operation=CLOSE, before=ROUTE, after=None, undo='route.undo')
 CLOSED = dict(changed=SMOKE, tested=['nginx', 'gateway'], undo='route.undo', after=None)
-OWNER = {'login': 'j3w1', 'github_id': 1000001}
+OWNER = {'login': c.GITHUB_USER, 'github_id': 1000001}
 MONITOR = {'kind': 'monitor', 'peer': 'monitor', 'unit': adm.MONITOR_UNIT}
 #: What the relay answers for ingress.get: the owner's latest Telegram message (no text, its digest).
 MESSAGE = {'update_id': 900, 'message_id': 77, 'date': 1790000000, 'text_sha256': 'a' * 64, 'reply_to': None}
@@ -74,7 +97,7 @@ def plan(cap_id, args=None):
 
 def step(cap_id, args=None):
     return {'op': 'op-0123456789ab', 'n': 1, 'capability': cap_id, 'args': args or {},
-            'facts': plan(cap_id, args), 'plan_digest': 'sha256:x', 'owner': 'j3w1'}
+            'facts': plan(cap_id, args), 'plan_digest': 'sha256:x', 'owner': c.GITHUB_USER}
 
 
 class FakeSsh:
@@ -260,6 +283,7 @@ class InstalledOpenSshTests(EdgeCase):
 
 class PlannerTests(unittest.TestCase):
     def test_without_an_edge_in_the_policy_every_row_refuses_by_name(self):
+        self.enterContext(gateway_settings(enabled=False))
         for cap_id in edge.ROWS:
             with self.subTest(cap_id), self.assertRaises(families.PlanError) as e:
                 edge.PLANNERS[cap_id]({}, ctx(edge_=None))
@@ -292,8 +316,9 @@ class PlannerTests(unittest.TestCase):
             self.assertNotEqual(first, removal(args, ctx(dict(EDGE, **change))))
 
     def test_a_preview_id_outside_the_regex_is_refused_by_the_planner_and_the_step(self):
+        outside = c.DOMAIN if c.DOMAIN != c.PREVIEW_DOMAIN else f'outside.{c.DOMAIN}'
         for bad in ('a b', 'x;reboot', '../etc', '-rf', 'UPPER', 'a' * 41, 'x$(id)', '', 7,
-                    'dev.example.com', 'x.y.dev.example.com', 'smoke.example.com', 'smoke.dev.example.com.'):
+                    c.PREVIEW_DOMAIN, f'x.y.{c.PREVIEW_DOMAIN}', f'smoke.{outside}', SMOKE + '.'):
             with self.subTest(bad), self.assertRaises(families.PlanError) as e:
                 edge.PLANNERS['edge.preview.remove']({'id': bad}, ctx())
             self.assertEqual(e.exception.code, 'format')
@@ -352,6 +377,7 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(families.network_allow('edge.health'), ('fd7a:115c:a1e0::1',))
 
     def test_no_edge_or_an_unreadable_policy_allows_no_address(self):
+        self.enterContext(gateway_settings(enabled=False))
         self.assertEqual(families.network_allow('edge.health'), ())           # no policy file
         for text in (json.dumps({'edge': None}), '{not json', json.dumps({'edge': EDGE, 'surprise': 1}),
                      json.dumps({'edge': dict(EDGE, host_key='ssh-ed25519 ' + 'A' * 68)})):
@@ -415,8 +441,9 @@ class StepTests(EdgeCase):
 
     def test_the_preview_list_keeps_route_fields_and_rejects_the_unexpected(self):
         second = dict(ROUTE, id=OTHER, hostname=OTHER, target='192.0.2.2:20002')
-        site = dict(ROUTE, id='site.example.com', hostname='site.example.com', kind='site',
-                    certificate='site.example.com', expires_at=None, target='192.0.2.2:8080')
+        site_host = f'site.{c.DOMAIN}'
+        site = dict(ROUTE, id=site_host, hostname=site_host, kind='site',
+                    certificate=site_host, expires_at=None, target='192.0.2.2:8080')
         out, _ = self.run_step(step('edge.preview.list'), {LIST: listing(ROUTE, site, second)})
         self.assertEqual(out['native'], {'ids': [SMOKE, OTHER]})
         self.assertEqual(out['data']['routes'], [{k: v for k, v in row.items() if k != 'dns'}
@@ -585,6 +612,7 @@ class AdmissionFlowTests(AdminCase):
         self.assertEqual(done['state'], 'succeeded')
 
     def test_without_an_edge_in_the_policy_nothing_is_planned_or_recorded(self):
+        self.enterContext(gateway_settings(enabled=False))
         self.use_policy({})
         for cap_id in edge.ROWS:
             args = {'id': SMOKE} if cap_id.endswith('remove') else {}

@@ -474,6 +474,21 @@ class FixedNameStaticCheckTests(unittest.TestCase):
         ('kit/templates/hermes-seed/skins/j3w1.yaml', 'j3w1', 2, 'Hermes skin file j3w1'),
         ('tools/gen-theme.py', 'j3w1', 8, 'upstream j3w1/theme generator'),
         ('tools/render-model-strategy.py', 'j3w1', 2, 'upstream j3w1/pod#452 link and PROFILES.md template line rendered from settings at install (proven by test_settings_step2a.py:199-201)'),
+        # Guides under docs/ (exact-count allowlist for upstream repos, built-in skin/vault domain, and ce-edge gateway)
+        ('docs/agents/HERMES.md', 'j3w1', 2, 'Built-in Hermes display skin filename skins/j3w1.yaml and config display.skin: j3w1.'),
+        ('docs/agents/MODEL-STRATEGY.md', 'j3w1', 1, 'Public upstream Pod issue reference j3w1/pod#452.'),
+        ('docs/agents/ROLES.md', 'j3w1', 1, 'Public upstream theme issue selector example j3w1/theme#6.'),
+        ('docs/browser/BROWSER-UI.md', 'ce-edge', 4, 'Optional ce-edge gateway host example and /etc/ce-edge/certs/<name> path.'),
+        ('docs/browser/BROWSER-UI.md', 'j3w1', 2, 'Public upstream j3w1/theme repository references for dark default profile and scrollbar component.'),
+        ('docs/reference/COMMANDS.md', 'ce-edge', 1, 'Optional ce-edge gateway product reference rendered from kit/lib/omctl/registry.py.'),
+        ('docs/reference/SOURCES.md', 'j3w1', 1, 'Public upstream github.com/j3w1/pod source repository address in component inventory.'),
+        ('docs/run/ADMIN.md', 'ce-edge', 1, 'Gateway wire protocol identifier ce-edge/v1.'),
+        ('docs/run/ADMIN.md', 'j3w1', 1, 'Public upstream j3w1/os repository reference for the read-only issue preview.'),
+        ('docs/run/MAINTAIN.md', 'j3w1', 2, 'Public upstream j3w1/os repository and signer workflow in release attestation verification.'),
+        ('docs/run/PREVIEWS.md', 'ce-edge', 2, 'Gateway client config path /etc/ce-edge/client.conf and ce-edge/v1 wire protocol.'),
+        ('docs/run/SSH.md', 'ce-edge', 1, 'Gateway client config path /etc/ce-edge/client.conf.'),
+        ('docs/secure/SECRETS.md', 'j3w1', 1, 'Fixed built-in vault domain name j3w1 kept for existing encrypted vault layout.'),
+        ('docs/secure/SECURITY.md', 'j3w1', 3, 'Public upstream j3w1/os release repository references in update verification.'),
         # Step-1 fallback defaults (removed in final Step-1 lift PR after live dev readback)
         ('kit/lib/om_settings.py', '/home/j3w1', 1, 'temporary Step-1 fallback default'),
         ('kit/lib/om_settings.py', 'ce-edge', 6, 'temporary Step-1 fallback default'),
@@ -485,7 +500,7 @@ class FixedNameStaticCheckTests(unittest.TestCase):
         expected = Counter({(path, name): count for path, name, count, _ in self.RETAINED})
 
         files = subprocess.check_output(
-            ['git', 'ls-files', 'kit/', 'tools/', 'machines/', 'install.sh'],
+            ['git', 'ls-files', 'kit/', 'tools/', 'machines/', 'docs/', 'install.sh'],
             cwd=support.ROOT,
             text=True,
         ).splitlines()
@@ -513,10 +528,14 @@ class FixedNameStaticCheckTests(unittest.TestCase):
             )
 
     def test_new_unlisted_j3w1_in_allowlisted_files_is_still_caught(self):
-        """Exact-count allowlist never grants a whole-file pass: a new j3w1 in om_toolchain.py or om_install.py fails."""
+        """Exact-count allowlist never grants a whole-file pass: a new j3w1 in allowlisted code or docs fails."""
         pattern, upstream_span = self._fixed_name_matchers()
         expected = Counter({(path, name): count for path, name, count, _ in self.RETAINED})
-        for rel, allowed_count in (('kit/lib/om_toolchain.py', 5), ('kit/lib/om_install.py', 1)):
+        for rel, allowed_count in (
+            ('kit/lib/om_toolchain.py', 5),
+            ('kit/lib/om_install.py', 1),
+            ('docs/run/ADMIN.md', 1),
+        ):
             with self.subTest(path=rel):
                 self.assertEqual(expected[(rel, 'j3w1')], allowed_count)
                 original = (support.ROOT / rel).read_text(encoding='utf-8')

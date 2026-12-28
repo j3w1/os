@@ -161,8 +161,11 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
    and gateway. Set `gateway.enabled = true` and supply its host and LAN address. Until step 2b
    unlocks custom owner identities, `om_settings.py check` requires `owner_name`, `linux_user`,
    `home`, `github_user`, and `gateway.enabled = true` to match the built-in values in
-   `kit/lib/om_settings.py`. Check the file against the machine, put it in place with root
-   ownership and mode 0644, then run the preflight:
+   `kit/lib/om_settings.py`. Choose `owner_name` and `github_user` before the first use. Changing
+   either later does not lose data, but older board steps, waiting notes and open jobs under the
+   old name are no longer recognised as yours; for `github_user` also sign in again and run the
+   admin setup. Check the file against the machine, put it in place with root ownership and mode
+   0644, then run the preflight:
 
    ```bash
    sudo python3 /root/om-bootstrap/os/kit/lib/om_settings.py check /root/om-bootstrap/settings.toml --machine --strict-perms
