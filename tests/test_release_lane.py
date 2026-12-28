@@ -2899,5 +2899,201 @@ class StageDReleaseLaneAcceptFenceTests(unittest.TestCase):
             acc.assert_called_once_with('plan', json_output=False)
 
 
+class RecordAndHoldA3Tests(unittest.TestCase):
+    """A3 Record and hold (#168): frozen worker, plain JSON record, highest attempted, hold, Stop check."""
+
+    def _make_kit(self, root: pathlib.Path, version: str, commit_char: str) -> pathlib.Path:
+        (root / 'lib').mkdir(parents=True, exist_ok=True)
+        (root / 'VERSION').write_text(version + '\n')
+        (root / 'lib/om_core.py').write_text('# kit ' + version + '\n')
+        manifest = {
+            'VERSION': hashlib.sha256((root / 'VERSION').read_bytes()).hexdigest(),
+            'lib/om_core.py': hashlib.sha256((root / 'lib/om_core.py').read_bytes()).hexdigest(),
+        }
+        (root / lane.MANIFEST_FILE).write_text(json.dumps(manifest, sort_keys=True) + '\n')
+        md = hashlib.sha256((root / lane.MANIFEST_FILE).read_bytes()).hexdigest()
+        (root / lane.RELEASE_FILE).write_text(json.dumps({
+            'version': version, 'source_commit': commit_char * 40, 'manifest_sha256': md,
+        }) + '\n')
+        return root
+
+    def test_frozen_worker_verdict_hold_and_mail_with_unusable_installed_folder(self):
+        import om_release_jobs as jobs
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            pyz = base / 'worker.pyz'
+            jobs._snapshot(pyz)
+            unusable = base / 'installed'
+            unusable.mkdir()
+            (unusable / 'lib').mkdir()
+            (unusable / 'lib/om_release_lane.py').write_text('raise RuntimeError("must never load new code")\n')
+            os.chmod(unusable, 0o000)
+            try:
+                var_dir = base / 'var'
+                var_dir.mkdir()
+                rec = var_dir / 'release-lane.json'
+                rec.write_text(json.dumps({
+                    'schema': 1, 'transaction_id': 'a' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                    'prior': None, 'candidate': None, 'snapshot': None, 'baseline': None,
+                    'checks': {}, 'reason': '', 'restore': None,
+                }) + '\n')
+                os.chmod(rec, 0o600)
+                job_dir = var_dir / 'jobs'
+                job_dir.mkdir()
+                log = job_dir / ('1' * 40 + '-' + '2' * 32 + '.log')
+                log.write_text('FAIL: simulated candidate failure\n')
+                job_file = log.with_suffix('.json')
+                job = {
+                    'id': '1' * 40 + '-' + '2' * 32, 'kind': 'install', 'commit': '1' * 40,
+                    'run': 'run_deadbeef0001', 'log': str(log), 'created': 1.0,
+                    'state': 'failed', 'step': 'verdict',
+                }
+                job_file.write_text(json.dumps(job) + '\n')
+
+                probe = (
+                    "import json, os, pathlib, sys, zipfile\n"
+                    "pyz = pathlib.Path(sys.argv[1])\n"
+                    "rec = pathlib.Path(sys.argv[2])\n"
+                    "job_file = pathlib.Path(sys.argv[3])\n"
+                    "sys.path = [str(pyz)] + [p for p in sys.path if 'kit/lib' not in p and '/usr/local/lib/om' not in p]\n"
+                    "import om_release_lane as rl\n"
+                    "import om_release_jobs as rj\n"
+                    "rl.RECORD = rec\n"
+                    "rl.ROOT_UID = os.getuid()\n"
+                    "rl.INSTALLED = pathlib.Path(sys.argv[4])\n"
+                    "notices = []\n"
+                    "held = rl.reconcile_interrupted(notify=notices.append)\n"
+                    "assert held is not None and held['status'] == 'HOLD' and held.get('interrupted') is True, held\n"
+                    "assert len(notices) == 1, notices\n"
+                    "rj._directory = lambda kind: job_file.parent\n"
+                    "class FakeOrca:\n"
+                    "    def __init__(self, timeout=30): pass\n"
+                    "    def orca(self, *words, write=False):\n"
+                    "        return {'ok': True, 'result': {'messageId': 'msg_frozen_ok'}}\n"
+                    "rj.LocalOrca = FakeOrca\n"
+                    "job = json.loads(job_file.read_text())\n"
+                    "rc = rj._finish(job)\n"
+                    "assert rc == 0, rc\n"
+                    "saved = json.loads(job_file.read_text())\n"
+                    "assert saved['mail'] == 'msg_frozen_ok', saved\n"
+                    "prefixes = tuple(str(pathlib.Path(p).resolve()) for p in (pyz, sys.base_prefix, sys.prefix, sys.exec_prefix, sys.base_exec_prefix))\n"
+                    "bad = []\n"
+                    "for name, mod in list(sys.modules.items()):\n"
+                    "    f = getattr(mod, '__file__', None)\n"
+                    "    if not f:\n"
+                    "        continue\n"
+                    "    rp = str(pathlib.Path(f).resolve()) if os.path.exists(f) else f\n"
+                    "    if not any(rp.startswith(px) for px in prefixes):\n"
+                    "        bad.append((name, f))\n"
+                    "assert not bad, f'Loaded outside frozen .pyz/stdlib: {bad}'\n"
+                    "print('FROZEN_OK')\n"
+                )
+                proc = subprocess.run(
+                    [sys.executable, '-I', '-c', probe, str(pyz), str(rec), str(job_file), str(unusable)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + '\n' + proc.stderr)
+                self.assertIn('FROZEN_OK', proc.stdout)
+            finally:
+                os.chmod(unusable, 0o700)
+
+    def test_record_written_before_exchange_and_highest_attempted_survives_archiving(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            installed = self._make_kit(base / 'installed', '4.1.635', 'a')
+            cand636 = self._make_kit(base / 'cand-636', '4.1.636', 'b')
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            rec = base / 'release-lane.json'
+            with patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', rollback), \
+                    patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', True), \
+                    patch.object(lane, '_prepare_units', return_value={}), \
+                    patch.object(lane, 'baseline', return_value={'failing': [], 'coverage': [], 'observed': [], 'excluded': {}, 'excluded_pass_count': 0, 'hermes': 'pass', 'digest': '0' * 64}):
+                tx = om_release.Transaction('1' * 32, 'dev', 'now', from_version='4.1.635', to_version='4.1.636', source_commit='b' * 40)
+                lane.prepare(tx, candidate=cand636)
+                on_disk = json.loads(rec.read_text())
+                self.assertEqual(on_disk['prior']['version'], '4.1.635')
+                self.assertEqual(on_disk['candidate']['version'], '4.1.636')
+                self.assertEqual(on_disk['highest_attempted_version'], '4.1.636')
+                # Settle by hand (FAILED) and archive: 4.1.636 stays blocked, 4.1.637 is allowed
+                lane._finish(on_disk, 'FAILED', 'candidate_failed')
+                lane._archive_previous()
+                rec.unlink()
+                self.assertEqual(lane.highest_attempted(), '4.1.636')
+                self.assertTrue(lane.version_blocked('4.1.636'))
+                self.assertFalse(lane.version_blocked('4.1.637'))
+
+    def test_power_cut_unreadable_record_and_leftover_old_dir_hold_and_call(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            installed = self._make_kit(base / 'installed', '4.1.635', 'a')
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            rec = base / 'release-lane.json'
+            with patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', rollback), \
+                    patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()), \
+                    patch.object(lane, 'INSTALL_LANE_ENABLED', True):
+                # 1. Missing record
+                self.assertEqual(lane.read_record(), ('missing', None))
+                # 2. Unreadable / unknown status -> NEVER missing; holds and notifies
+                rec.write_text('{bad json')
+                os.chmod(rec, 0o600)
+                status, _ = lane.read_record()
+                self.assertEqual(status, 'unreadable')
+                calls = []
+                held = lane.reconcile_interrupted(notify=calls.append)
+                self.assertEqual(held['status'], 'HOLD')
+                self.assertEqual(len(calls), 1)
+                # 3. Power cut during FORWARD -> marks HOLD + interrupted=True and calls once
+                lane.save({'schema': 1, 'transaction_id': 'c' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                           'prior': None, 'candidate': None, 'snapshot': None, 'baseline': None,
+                           'checks': {}, 'reason': '', 'restore': None})
+                calls.clear()
+                held = lane.reconcile_interrupted(notify=calls.append)
+                self.assertEqual(held['status'], 'HOLD')
+                self.assertTrue(held['interrupted'])
+                self.assertEqual(len(calls), 1)
+                # 4. Leftover .om-old-* blocks start and notifies
+                rec.unlink()
+                leftover = installed.parent / '.om-old-12345'
+                leftover.mkdir()
+                calls.clear()
+                held = lane.reconcile_interrupted(notify=calls.append)
+                self.assertEqual(held['status'], 'HOLD')
+                self.assertIn('.om-old-12345', held['reason'])
+                self.assertEqual(len(calls), 1)
+
+    def test_stop_mode_and_epoch_change_inside_lock_stops_before_exchange(self):
+        import om_admin_store
+        with tempfile.TemporaryDirectory() as d:
+            store = om_admin_store.Store(pathlib.Path(d) / 'admin')
+            store.ensure_initialized()
+            # Epoch bumps between start of apply() and lock before exchange -> clean stop, no sync_source
+            calls = {'n': 0}
+
+            def bump_on_second_read():
+                calls['n'] += 1
+                if calls['n'] >= 2:
+                    return {'mode': 'normal', 'epoch': 2}
+                return {'mode': 'normal', 'epoch': 1}
+
+            with Harness(a_plan([SOURCE_CHANGE])) as h, contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(om_admin_store, 'Store', return_value=store), \
+                        patch.object(store, 'state', side_effect=bump_on_second_read):
+                    with self.assertRaises(om_release.ControlStopError):
+                        om_release.apply('dev')
+                h.mocks['sync_source'].assert_not_called()
+                self.assertEqual(h.tx()['status'], 'stopped')
+
+    def test_manual_install_with_install_lane_off_keeps_working_unchanged(self):
+        with patch.object(lane, 'INSTALL_LANE_ENABLED', False):
+            with Harness(a_plan([SOURCE_CHANGE])) as h, contextlib.redirect_stdout(io.StringIO()):
+                rc = om_release.apply('dev')
+                self.assertEqual(rc, 0)
+                self.assertEqual(h.tx()['status'], 'complete')
+                h.mocks['sync_source'].assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()
