@@ -574,6 +574,8 @@ def capture(staging, recipient, previous) -> dict:
     problem = unreadable(result.get('errors') or result.get('names')) or result.get('error')
     if rc or problem or result.get('complete') is not True:
         raise Refused('Capture incomplete; nothing was published: ' + str(problem)[:400] + '.')
+    if result.get('search') is False:
+        echo('! In this backup ' + NO_SEARCH + '.')
     return result
 
 
@@ -1215,11 +1217,15 @@ def check_lines(check) -> list[str]:
     return out + rebuild_lines(check.get('rebuild') or {})
 
 
+NO_SEARCH = 'the check of the old sessions did not pass; every message is kept. This is a case for the OS lead'
+
+
 def copy_lines(result) -> list[str]:
     """What a version 3 copy proved, read back in its new folder: counts only."""
     return ['  Read back            ' + str(result['files']) + ' files, ' + str(result['links']) + ' links and '
             + str(result['databases']) + ' databases, exactly as backed up',
-            '  Search and lineage   ' + (probe_summary(result['probe']) if result['probe'] else 'no session database in this copy'),
+            '  Search and lineage   ' + (probe_summary(result['probe']) if result['probe'] else NO_SEARCH if result['probe'] is False
+                                        else 'no session database in this copy'),
             '  Kept as data only    ' + str(result['kept']) + ' store(s) of old jobs and deliveries'
             + (' with ' + str(result['jobs']) + ' job(s)' if result['jobs'] else '') + '; none of them runs']
 

@@ -965,18 +965,10 @@ class SmallBackupTests(CopyCase):
                 self.assertNotIn(self.MARK, json.dumps(result))
 
     def test_a_backup_that_could_not_be_restored_is_refused(self):
-        def lost_parent():
-            con = sqlite3.connect(self.home / 'state.db')
-            con.execute("insert into sessions values('ZZMARK', 'gone')")
-            con.commit()
-            con.close()
-
         def cron_link():
             (self.base / 'elsewhere').mkdir()
             (self.home / 'cron').symlink_to(self.base / 'elsewhere')
         for what, make, undo in (
-                ('sessions the restore would refuse', lost_parent, lambda: say(self.home, 'x') or sqlite3.connect(
-                    self.home / 'state.db', isolation_level=None).execute("delete from sessions where id = 'ZZMARK'")),
                 ('cron is a link', cron_link, lambda: (self.home / 'cron').unlink()),
                 ('the name of the list of links', lambda: self.file(self.home, '.ce-links.json', '[]'),
                  lambda: (self.home / '.ce-links.json').unlink()),
@@ -989,6 +981,30 @@ class SmallBackupTests(CopyCase):
                 self.assertRegex(said, r'\b1 file')
                 undo()
         self.assertEqual(self.apply(), 0)
+
+    def test_sessions_that_cannot_be_searched_are_kept_and_it_is_said(self):
+        def backup():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.apply(), 0)
+            return out.getvalue()
+        self.assertNotIn(pr.NO_SEARCH, backup())
+        for number, (what, sql) in enumerate({
+                'the index lost its rows': 'delete from messages_fts',
+                'a parent session is gone': "insert into sessions values('ZZMARK', 'gone')"}.items()):
+            with self.subTest(what):
+                con = sqlite3.connect(self.home / 'state.db')
+                con.execute(sql)
+                con.commit()
+                con.close()
+                head, said, home = self.head(), backup(), self.base / ('back-' + str(number))
+                self.assertNotEqual(self.head(), head, 'the backup is published')
+                self.assertIn(pr.NO_SEARCH, said)
+                rc, result = self.restore(self.fetched(), home)
+                self.assertEqual((rc, result.get('probe')), (0, False), result)
+                self.assertIn(pr.NO_SEARCH, '\n'.join(pr.copy_lines(result)))
+                self.assertNotIn(self.MARK, said + json.dumps(result))
+                self.assertEqual(st.db_digest(home / 'state.db'), st.db_digest(self.home / 'state.db'), 'every row is kept')
 
     def test_a_reused_part_is_the_object_its_manifest_names(self):
         self.assertEqual(self.apply(), 0)

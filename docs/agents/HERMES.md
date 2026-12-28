@@ -932,6 +932,9 @@ over the cap and an incomplete capture all stop safely without advancing `main`.
 - **What cannot be read stops it.** A file, a folder or a database that is unreadable, busy or damaged, or that a
   restore would refuse, stops the backup before a commit. The message gives the number; the names are in
   `/var/lib/ce-dev/hermes/preserve-unreadable.txt`, which only root can read and each run replaces.
+- **A database that is busy or damaged is a case for the OS lead.** Nothing was changed or published; its name is in
+  that file. When only the check of the old sessions does not pass, the backup goes on, keeps every message and
+  says so: Hermes builds its search index from the messages. That is a case for the lead too.
 - **Checked before the upload.** The restore's own check runs on each archive before it is encrypted, and root
   uploads only the four files, and only when each starts as an age file does. The manifest records each encrypted file's
   SHA-256, and what Git is about to commit is compared with what was checked.
@@ -1047,7 +1050,7 @@ Stop at the first check that does not hold; until step 7 nothing is lost, and "W
    afterwards. Check: `sudo omctl host admin status` says stopped.
 4. `sudo mv -nT /home/ce-hermes/.hermes /home/ce-hermes/.hermes-before`. Check:
    `sudo test ! -e /home/ce-hermes/.hermes && echo moved` prints `moved`.
-5. `sudo mv -nT "$NEW/home" /home/ce-hermes/.hermes`. Check:
+5. `sudo mv -nT "${NEW:?}/home" /home/ce-hermes/.hermes`. In a new window set `NEW` again first. Check:
    `sudo stat -c '%U %a' /home/ce-hermes/.hermes` prints `ce-hermes 700`.
 6. Take the logins and pairings of the old home, which are never in a backup:
 
@@ -1061,7 +1064,8 @@ Stop at the first check that does not hold; until step 7 nothing is lost, and "W
 7. `sudo omctl host hermes start apply`. It creates the protected mount points itself. Check: it reports the
    boundary probe as passed, and `sudo omctl host hermes status` shows Hermes running.
 8. Only after step 3: `sudo omctl host admin resume apply`. Check: `sudo omctl host admin status`.
-9. Open a chat and ask for something from an old session. When all is right: `sudo rm -r "$NEW"`, and later
+9. Open a chat and ask for something from an old session. When all is right, set `NEW` again if this
+   is a new window, then `sudo rm -r "${NEW:?}"`, and later
    `sudo rm -r /home/ce-hermes/.hermes-before`.
 
 **Way back**, at any point after step 4: `sudo omctl host hermes stop apply`, move `/home/ce-hermes/.hermes` aside
@@ -1087,7 +1091,8 @@ The decrypted copy is checked before it is used, and the restored files again af
 The queries come from the data itself, never from a model, and the output is counts, message ids
 and digests, never a message, a title or a session id. If Hermes's own markers say its search index
 is incomplete, the check rebuilds it in a scratch copy, as Hermes does at its next start, and says
-so. Resuming a real session is proven live, not here.
+so. In a version 3 copy a failed search or lineage check does not stop the restore: the messages are all there, and
+the result says that the check did not pass. Resuming a real session is proven live, not here.
 
 ### Old jobs stay data
 

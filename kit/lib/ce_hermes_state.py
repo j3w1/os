@@ -1036,6 +1036,15 @@ def check_shape(held, links):
         raise unfit([rel + ': another entry or a needed folder has this place' for rel in sorted(odd)])
 
 
+def search_check(db):
+    """What the search probe says, or False when it fails. That never stops a version 3 backup or restore: Hermes derives
+    its search index from the messages, which are all kept, and can build it again."""
+    try:
+        return search_probe(db)
+    except (ValueError, sqlite3.Error):
+        return False
+
+
 def read_part(name: str, entry: dict, plain: bytes) -> list:
     """The members of one plain part: exactly what its manifest entry says, and nothing but clean plain files."""
     with tarfile.open(fileobj=io.BytesIO(plain)) as tar:
@@ -1060,7 +1069,7 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
     shutil.rmtree(CAPTURE_TMP, ignore_errors=True)
     CAPTURE_TMP.mkdir(mode=0o700)
     members: dict[str, list] = {name: [] for name in PARTS}
-    links, failed, components = [], [], {}
+    links, failed, components, search = [], [], {}, True
     try:
         for number, row in enumerate(inv['rows']):
             rel, source = row['path'], HERMES_HOME / row['path']
@@ -1077,12 +1086,12 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
                 try:
                     backup_db(source, copy)
                     if rel == SESSION_DB:
-                        search_probe(copy)      # a restore would refuse it
+                        search = search_check(copy)
                 except (OSError, ValueError, sqlite3.Error) as e:
                     if (getattr(e, 'errno', None) == errno.ENOSPC
                             or getattr(e, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL):
                         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)) from None
-                    failed.append(rel + ': the database is busy, damaged or not searchable (' + type(e).__name__ + ')')
+                    failed.append(rel + ': the database is busy or damaged (' + type(e).__name__ + ')')
                 source = copy
             members[row['component']].append((rel, source))
         if failed:
@@ -1106,7 +1115,7 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
             components[name] = entry
     finally:
         shutil.rmtree(CAPTURE_TMP, ignore_errors=True)
-    return {'complete': True, 'errors': [], 'components': components}
+    return {'complete': True, 'errors': [], 'components': components, 'search': bool(search)}
 
 
 # ---------- restore: the plaintext, the search and lineage probe, inert queues ----------
@@ -1131,10 +1140,10 @@ COMPONENT_FILE = re.compile(r'payload/[A-Za-z0-9._-]+\.tar\.zst\.age\Z')
 
 
 def _token_char(ch: str) -> bool:
-    """What FTS5's default unicode61 tokenizer keeps inside a token: categories L*, N* and Co."""
+    """What FTS5's default unicode61 tokenizer keeps inside a token: categories L*, N*, Co and combining accents (M*)."""
     import unicodedata
     category = unicodedata.category(ch)
-    return category[0] in 'LN' or category == 'Co'
+    return category[0] in 'LNM' or category == 'Co'
 
 
 def probe_word(text) -> str | None:
@@ -1640,10 +1649,7 @@ def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = 
                     raise Said('A restored database is damaged')
             finally:
                 con.close()
-        try:
-            probe = search_probe(home / SESSION_DB) if SESSION_DB in written else None
-        except (ValueError, sqlite3.Error):
-            raise Said('The restored sessions do not answer the search check') from None
+        probe = search_check(home / SESSION_DB) if SESSION_DB in written else None
         # Old jobs and deliveries end where nothing runs them, in a folder no earlier restore used.
         used = [int(rel.split('/')[2]) for rel in written if re.match(INERT_DIR + '/[0-9]{1,9}/', rel)]
         folder, jobs = INERT_DIR + '/' + str(max(used, default=0) + 1) + '/', None

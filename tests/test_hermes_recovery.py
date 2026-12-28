@@ -135,6 +135,15 @@ class ProbeTests(unittest.TestCase):
         for word in ('Zanzibarian', 'lighthouse', 'SENTINEL', 'naïve', 's-root'):
             self.assertNotIn(word, text, 'nothing of a message or a session id leaves the probe')
 
+    def test_a_word_that_touches_a_combining_accent_is_never_the_query_word(self):
+        # SQLite keeps "cafe", its accent and "table" as one word, so a search for "table" alone finds nothing.
+        self.assertEqual(st.probe_word('cafe\u0301table fine'), 'fine')
+        self.assertIsNone(st.probe_word('cafe\u0301table ok'))
+        with tempfile.TemporaryDirectory() as t:
+            db = session_db(pathlib.Path(t) / 'state.db', rows=[('s-root', 'user', 'cafe\u0301table ' + word, None, None, 1.0)
+                                                                for word in ('ok', 'fine')])
+            self.assertEqual(st.search_probe(db)['found'], 1)
+
     def test_the_samples_spread_over_the_whole_history(self):
         probe = st.search_probe(self.db)
         con = sqlite3.connect(self.db)
