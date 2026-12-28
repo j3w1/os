@@ -1044,7 +1044,7 @@ class ImportTests(RecoveryRepoCase):
         self.assertEqual((scratch / 'cron/jobs.json').read_text(), hp.INERT_JOBS_TEXT)
         self.assertEqual(json.loads((scratch / 'cron/restored-inert/1/jobs.json').read_text()), JOBS)
         self.assertIn('Kept as data only    2 store(s) of old jobs and deliveries with 2 job(s); none of them runs', out)
-        self.assertIn('Put a restored copy in place', out)
+        self.assertIn('That is a case for the OS lead', out)
         self.assertIn('The live home and Hermes were not touched', out)
         self.assertEqual(self.tree(self.home), self.live, 'the live home is untouched')
         with self.assertRaisesRegex(pr.Refused, 'No transport key'):
@@ -1079,11 +1079,27 @@ class ImportTests(RecoveryRepoCase):
         shutil.rmtree(first.parent)
         self.assertEqual(self.run_import(folder)[0], 0)
 
+    def test_scratch_imports_run_one_at_a_time_and_none_removes_a_marked_copy(self):
+        import argparse
+        import ce_hermes_update as upd
+        a = pr.restore_options(argparse.ArgumentParser()).parse_args(['--import', 'x', '--target', 'scratch'])
+        a.revision, held = None, []
+        with patch.object(hp, 'LOCK', str(self.base / 'hermes.lock')), \
+             patch.object(pr, 'restore_import', side_effect=lambda *_: held.append(upd._depth()) or 0):
+            self.assertEqual((pr.restore_dispatch(a, True), pr.restore_dispatch(a, False)), (0, 0))
+        self.assertEqual(held, [1, 0], 'only an apply holds the lock')
+        self.run_import(self.workstation_probe(self.prepare()))
+        first = self.scratch_home()
+        before = self.tree(first)
+        with self.assertRaisesRegex(pr.Refused, 'still in ' + str(first.parent)):
+            pr.import_scratch(self.base / 'clone', 'AGE-SECRET-KEY-1X', self.revision, True)
+        self.assertEqual(self.tree(first), before)
+
     def test_the_live_target_refuses_a_version_3_copy_before_anything_runs(self):
         folder = self.workstation_probe(self.prepare())
         for apply in (False, True):
             with self.subTest(apply), patch.object(pr, 'restore_apply', side_effect=AssertionError('the live way')):
-                with self.assertRaisesRegex(pr.Refused, 'Nothing was changed.*by hand'):
+                with self.assertRaisesRegex(pr.Refused, 'Nothing was changed.*a case for the OS lead'):
                     self.run_import(folder, target='live', apply=apply)
         self.assertEqual(self.units, [])
         self.assertTrue(pr.transport(), 'an unused key is kept')

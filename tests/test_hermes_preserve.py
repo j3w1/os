@@ -695,6 +695,13 @@ class CopyFormatTests(CopyCase):
         self.assertFalse((home / 'config.yaml.sanitized').exists(), 'the settings summary is no file of the home')
         self.assertEqual((result['rebuild']['exact'], result['rebuild']['newer']), (2, ['skills/b/SKILL.md']))
 
+    def test_an_older_copy_treats_the_name_of_the_list_of_links_like_any_other(self):
+        payload = self.copy('named', {'supporting': [('.ce-links.json', b'old', False)]})
+        self.file(self.base / 'restored-named', '.ce-links.json', 'edited')
+        home, _ = self.bring_back(payload)
+        self.assertEqual((home / '.ce-links.json').read_text(), 'old')
+        self.assertEqual((self.base / 'rollback-named/.ce-links.json').read_text(), 'edited', 'the edit is not lost')
+
     def test_an_older_copy_keeps_edits_and_deletions_and_names_what_is_no_longer_shipped(self):
         self.file(self.sources['hermes'], 'a/SKILL.md', 'v2\n')
         self.file(self.sources['hermes'], 'edited/SKILL.md', 'shipped\n')
@@ -973,7 +980,16 @@ class SmallBackupTests(CopyCase):
                 ('the name of the list of links', lambda: self.file(self.home, '.ce-links.json', '[]'),
                  lambda: (self.home / '.ce-links.json').unlink()),
                 ('a folder of that name', lambda: self.file(self.home, '.ce-links.json/x', 'x'),
-                 lambda: shutil.rmtree(self.home / '.ce-links.json'))):
+                 lambda: shutil.rmtree(self.home / '.ce-links.json')),
+                *((what, lambda rel=rel: self.file(self.home, rel, '[]'), lambda rel=rel: shutil.rmtree(self.home / rel.split('/')[0]))
+                  for what, rel in (('a folder in place of the jobs store', 'cron/jobs.json/ZZMARK'),
+                                    ('a file among the old jobs', 'cron/restored-inert/1'),
+                                    ('a folder number too long', 'cron/restored-inert/1000000000/jobs.json'),
+                                    ('another file among the old jobs', 'cron/restored-inert/1/ZZMARK'),
+                                    ('a path too long to restore', '/'.join(['d' * 199] * 19) + '/x'))),
+                ('a link among the old jobs', lambda: ((self.home / 'cron/restored-inert').mkdir(parents=True),
+                                                       (self.home / 'cron/restored-inert/1').symlink_to('/ZZMARK')),
+                 lambda: shutil.rmtree(self.home / 'cron'))):
             with self.subTest(what):
                 make()
                 said = self.refused()
@@ -981,6 +997,68 @@ class SmallBackupTests(CopyCase):
                 self.assertRegex(said, r'\b1 file')
                 undo()
         self.assertEqual(self.apply(), 0)
+
+    def test_only_the_side_files_of_a_captured_database_are_left_out(self):
+        self.file(self.home, 'memories/research.db-journal', 'a note of that name')
+        (self.home / 'skills').mkdir(exist_ok=True)
+        (self.home / 'skills/x.db-wal').symlink_to('elsewhere')
+        self.file(self.home, 'state.db-shm', 'rebuilt by SQLite')
+        self.assertEqual(self.apply(), 0)
+        home = self.base / 'back'
+        self.assertEqual(self.restore(self.fetched(), home)[0], 0)
+        self.assertEqual((home / 'memories/research.db-journal').read_text(), 'a note of that name')
+        self.assertEqual(os.readlink(home / 'skills/x.db-wal'), 'elsewhere')
+        self.assertFalse((home / 'state.db-shm').exists())
+
+    def test_a_file_that_goes_while_the_backup_runs_is_named_for_root_only(self):
+        self.file(self.home, 'memories/ZZMARK.md', 'x')
+        real = st.check_shape
+
+        def then_gone(*args):
+            real(*args)
+            (self.home / 'memories/ZZMARK.md').unlink()
+        with patch.object(st, 'check_shape', side_effect=then_gone):
+            self.assertNotIn(self.MARK, self.refused())
+        self.assertIn('memories/ZZMARK.md', (hp.STATE / 'preserve-unreadable.txt').read_text())
+
+    def test_the_list_of_links_is_never_read_from_the_disk(self):
+        self.assertEqual(self.apply(), 0)
+
+        def watched(path, *args, **kw):
+            self.assertNotEqual(pathlib.Path(path).name, '.ce-links.json', 'the disk could change it')
+            return open(path, *args, **kw)
+        with patch.object(st, 'open', watched, create=True):
+            rc, result = self.restore(self.fetched(), self.base / 'back')
+        self.assertEqual(rc, 0, result)
+
+    def test_a_part_of_an_unknown_name_is_refused_without_that_name(self):
+        self.assertEqual(self.apply(), 0)
+
+        def rename(staging, result):
+            result['components']['ZZMARK'] = result['components'].pop('personal')
+        self.tamper = rename
+        self.assertNotIn(self.MARK, self.refused('malformed answer'))
+
+    def test_a_file_that_only_lies_in_the_work_folder_is_never_published(self):
+        self.assertEqual(self.apply(), 0)
+        for rel in ('ZZMARK.txt', 'notes/ZZMARK.txt'):
+            self.file(pr.REPO_DIR, rel, 'a note from looking for a fault')
+        self.change()
+        head = self.head()
+        self.assertEqual(self.apply(), 0)
+        self.assertNotEqual(self.head(), head)
+        self.assertNotIn(self.MARK, self.remote('ls-tree', '-r', '--name-only', 'main'))
+
+    def test_an_unpublished_backup_of_the_old_form_is_never_pushed(self):
+        self.assertEqual(self.apply(), 0)
+        head, path = self.head(), pr.REPO_DIR / 'manifest.json'
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), schema_version=2)))
+        for number, manifest in enumerate((path.read_text(), self.remote('show', 'main:manifest.json'))):
+            path.write_text(manifest)
+            pr.git('r', pr.REPO_DIR, '-c', 'user.name=o', '-c', 'user.email=o@x', 'commit', '-qam', 'left behind')
+            with self.subTest(number), self.assertRaisesRegex(pr.Refused, 'old form.*Nothing was pushed'):
+                self.apply()
+            self.assertEqual(self.head(), head)
 
     def test_sessions_that_cannot_be_searched_are_kept_and_it_is_said(self):
         def backup():
@@ -1264,9 +1342,14 @@ class SmallBackupTests(CopyCase):
                 rc, result = self.restore(payload, self.base / ('home-' + what.replace(' ', '-')))
                 self.assertEqual(rc, 1, result)
                 self.assertNotIn(self.MARK, result['error'])
-        payload = self.fetched()
-        self.forge(payload, 'supporting', [links, ('cron/restored-inert/\u00b2/ZZMARK', b'x', False)])
-        self.assertEqual(self.restore(payload, self.base / 'odd')[0], 0, 'a folder that only looks like a number')
+        for number, rel in enumerate(('cron/restored-inert/\u00b2/ZZMARK', 'cron/restored-inert/1000000000/jobs.json',
+                                      'cron/restored-inert/1', 'cron/jobs.json/ZZMARK')):
+            with self.subTest(rel):
+                payload = self.fetched()
+                self.forge(payload, 'supporting', [links, (rel, b'x', False)])
+                rc, result = self.restore(payload, self.base / ('odd-' + str(number)))
+                self.assertEqual(rc, 1, 'no old job is replaced or lost')
+                self.assertNotIn(self.MARK, result['error'])
 
 
 class DestinationTests(ApplyCase):
