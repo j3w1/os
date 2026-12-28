@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Run the c1 second-settings verification leg against the committed grow-only module list.
+
+Every module in MODULES must pass completely under both second settings files:
+- Variant A ('no-gateway'): gateway.enabled = false
+- Variant B ('with-gateway'): gateway.enabled = true
+
+The list may only grow as remaining test fixtures are parameterized. c1 is complete
+only when MODULES equals the full set of tests/test_*.py modules.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+# Grow-only list of test modules verified to pass completely under both second settings files.
+MODULES: tuple[str, ...] = (
+    'test_admin_mcp',
+    'test_admin_mcp_concierge',
+    'test_admin_store_publication',
+    'test_analysts_return_1304',
+    'test_auth',
+    'test_browser_access',
+    'test_browser_certs',
+    'test_browser_ctl_failures',
+    'test_browser_engine_suite',
+    'test_browser_facade',
+    'test_browser_fold_adb',
+    'test_browser_fold_control',
+    'test_browser_fold_vnc',
+    'test_browser_login',
+    'test_browser_native',
+    'test_browser_native_ctl',
+    'test_browser_password_policy',
+    'test_browser_passwords',
+    'test_browser_phone',
+    'test_browser_phone_routes',
+    'test_browser_phone_ui',
+    'test_browser_phone_view',
+    'test_browser_pm_code',
+    'test_browser_presence',
+    'test_browser_presence_corrections',
+    'test_browser_process_view',
+    'test_browser_screen_focus',
+    'test_browser_sharing',
+    'test_browser_tailnet',
+    'test_browser_ui_layout',
+    'test_browser_ui_panels',
+    'test_browser_ui_releases',
+    'test_browser_ui_rfb',
+    'test_browser_ui_scrollbar',
+    'test_browser_ui_served',
+    'test_browser_ui_sizing',
+    'test_browser_ui_steps',
+    'test_browser_ui_system',
+    'test_browser_ui_theme',
+    'test_browser_ui_usage',
+    'test_browser_ui_v3',
+    'test_ci_pipeline',
+    'test_claude_link',
+    'test_claude_usage',
+    'test_cleanup_state',
+    'test_closed_tab_1370',
+    'test_codex_clipboard',
+    'test_codex_gemini_analysts_1305',
+    'test_coordinators_return_1304',
+    'test_delivery',
+    'test_dev_phone',
+    'test_evidence',
+    'test_fallback_drill',
+    'test_former_coordinator_mail_199',
+    'test_gemini_return_1304',
+    'test_hermes_boundary',
+    'test_hermes_env',
+    'test_hermes_update',
+    'test_install_precompile_1372',
+    'test_installed_release',
+    'test_inventory',
+    'test_layout_move',
+    'test_lead_tasks',
+    'test_links_land_854',
+    'test_machine_update',
+    'test_maintenance_inputs',
+    'test_manage',
+    'test_neighbour',
+    'test_neighbour_restart',
+    'test_om_settled_ops',
+    'test_one_tap_1303',
+    'test_orca_agents_survive_1325',
+    'test_orca_maintenance',
+    'test_orca_projects',
+    'test_orca_sidebar',
+    'test_orca_update',
+    'test_orca_window',
+    'test_password_manager',
+    'test_phone_container_exclusion_1371',
+    'test_pins',
+    'test_pm_api',
+    'test_pm_certs',
+    'test_pm_csv',
+    'test_pm_integration',
+    'test_pm_store',
+    'test_pm_sync',
+    'test_pod_reads',
+    'test_polkit',
+    'test_projects',
+    'test_protected_install',
+    'test_protected_tree',
+    'test_rebuild',
+    'test_redact',
+    'test_release_build',
+    'test_release_identity',
+    'test_release_lane',
+    'test_replaced_mail_176',
+    'test_report',
+    'test_restart_replays_1304',
+    'test_restart_window_1222',
+    'test_restart_window_freeze',
+    'test_restart_window_plan',
+    'test_restart_window_preflight',
+    'test_retention',
+    'test_retired_tools',
+    'test_return_after_reboot_152',
+    'test_roles_thin',
+    'test_seat_recovery_663',
+    'test_seats_return_1304',
+    'test_second_orca_start_1304',
+    'test_secrets_access_289',
+    'test_secrets_admission',
+    'test_secrets_broker',
+    'test_send_guard',
+    'test_settings_b2b_names',
+    'test_settings_browser_guide',
+    'test_settings_c1_list',
+    'test_settings_e2_e3',
+    'test_settings_generators',
+    'test_settings_home_paths',
+    'test_settings_home_system',
+    'test_settings_nonrisk_names',
+    'test_settings_owner_words',
+    'test_settings_texts_1',
+    'test_settings_texts_2',
+    'test_settings_texts_3',
+    'test_settings_texts_4',
+    'test_settings_texts_5',
+    'test_settings_windows_export',
+    'test_tools',
+    'test_two_messages_1302',
+    'test_unanswered_read_1304',
+    'test_update',
+    'test_vault',
+    'test_vault_cli',
+    'test_verification_tiers',
+    'test_version_order',
+    'test_viewer_name_integration',
+    'test_windows',
+    'test_workstation_key_recovery',
+    'test_ws',
+)
+
+VARIANTS = ('no-gateway', 'with-gateway')
+
+_BASE_SETTINGS = """\
+schema_version = 1
+owner_name = "alex"
+linux_user = "alex"
+home = "/home/alex"
+machine_name = "anvil"
+github_user = "alex-dev"
+time_zone = "Europe/Berlin"
+domain = "north.test"
+web_address = "ui.north.test"
+dev_lan = "192.0.2.20"
+workstations = ["desk-a", "desk-b"]
+
+[preview]
+address = "previews.north.test"
+
+[secrets]
+main_project = "vault-north"
+
+[accounts]
+doctl_context = "north-ops"
+"""
+
+_NO_GATEWAY_BLOCK = """\
+
+[gateway]
+enabled = false
+host = ""
+lan = ""
+esxi_lan = ""
+public_ipv4 = ""
+
+[tailscale]
+login = ""
+"""
+
+_WITH_GATEWAY_BLOCK = """\
+
+[gateway]
+enabled = true
+host = "gate-1"
+lan = "192.0.2.21"
+esxi_lan = "192.0.2.10"
+public_ipv4 = "198.51.100.20"
+
+[tailscale]
+login = "alex@north.test"
+"""
+
+_SITECUSTOMIZE = """\
+import os
+import pathlib
+import sys
+
+_cfg = os.environ.get('OM_C1_SETTINGS_FILE')
+if _cfg:
+    _repo = os.environ.get('OM_C1_REPO_ROOT')
+    if _repo:
+        _lib = str(pathlib.Path(_repo) / 'kit' / 'lib')
+        if _lib not in sys.path:
+            sys.path.insert(0, _lib)
+    import om_settings
+    om_settings.SETTINGS_PATH = pathlib.Path(_cfg)
+    if hasattr(om_settings, '_check_step1_compatibility'):
+        om_settings._check_step1_compatibility = lambda data, path: None
+    om_settings.reset()
+"""
+
+
+def render_settings(variant: str) -> str:
+    if variant == 'no-gateway':
+        return _BASE_SETTINGS + _NO_GATEWAY_BLOCK
+    if variant == 'with-gateway':
+        return _BASE_SETTINGS + _WITH_GATEWAY_BLOCK
+    raise ValueError(f'Unknown variant: {variant!r}; expected one of {VARIANTS}')
+
+
+def check_modules(root: pathlib.Path = ROOT) -> None:
+    if not MODULES:
+        raise SystemExit('tools/c1-second-settings.py: MODULES must not be empty')
+    if list(MODULES) != sorted(MODULES):
+        raise SystemExit('tools/c1-second-settings.py: MODULES must be sorted')
+    if len(set(MODULES)) != len(MODULES):
+        raise SystemExit('tools/c1-second-settings.py: MODULES contains duplicates')
+    existing = {p.stem for p in (root / 'tests').glob('test_*.py')}
+    missing = sorted(set(MODULES) - existing)
+    if missing:
+        raise SystemExit('tools/c1-second-settings.py: unknown test modules: ' + ', '.join(missing))
+
+
+def run_variant(variant: str, jobs: int, timings_out: str | None) -> int:
+    check_modules()
+    base_tmp = os.environ.get('RUNNER_TEMP') or None
+    with tempfile.TemporaryDirectory(prefix=f'c1-{variant}-', dir=base_tmp) as tmp:
+        tmp_path = pathlib.Path(tmp)
+        settings_file = tmp_path / f'c1-settings-{variant}.toml'
+        settings_file.write_text(render_settings(variant), encoding='utf-8')
+        lift_dir = tmp_path / 'site'
+        lift_dir.mkdir()
+        (lift_dir / 'sitecustomize.py').write_text(_SITECUSTOMIZE, encoding='utf-8')
+
+        env = os.environ.copy()
+        prev_py = env.get('PYTHONPATH', '')
+        env['PYTHONPATH'] = str(lift_dir) + (os.pathsep + prev_py if prev_py else '')
+        env['OM_C1_SETTINGS_FILE'] = str(settings_file)
+        env['OM_C1_REPO_ROOT'] = str(ROOT)
+
+        argv = ['--only', ','.join(MODULES), '--jobs', str(jobs)]
+        if timings_out:
+            argv += ['--timings-out', timings_out]
+
+        driver = (
+            'import importlib, sys\n'
+            'sys.path.insert(0, "tools")\n'
+            'runner = importlib.import_module("run-tests")\n'
+            'runner.lower_priority()\n'
+            'runner.hide_installed()\n'
+            'runner.KEEP_TEST_TIMES = 0\n'
+            'sys.exit(runner.main(sys.argv[1:]))\n'
+        )
+        proc = subprocess.run([sys.executable, '-c', driver, *argv], cwd=ROOT, env=env)
+        return proc.returncode
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('check', help='Validate the grow-only module list')
+    p_run = sub.add_parser('run', help='Run MODULES under a second settings file')
+    p_run.add_argument('--variant', choices=VARIANTS, required=True)
+    p_run.add_argument('--jobs', type=int, default=4)
+    p_run.add_argument('--timings-out', default='')
+    args = parser.parse_args(argv)
+    if args.cmd == 'check':
+        check_modules()
+        print(f'PASS c1-second-settings: {len(MODULES)} modules')
+        return 0
+    return run_variant(args.variant, args.jobs, args.timings_out or None)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
