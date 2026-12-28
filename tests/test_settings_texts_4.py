@@ -33,7 +33,7 @@ def _second_owner() -> dict:
 
 class SmallGroup4OwnerTextTests(unittest.TestCase):
     def test_start_ready_run_dry_run_root_forbidden_uses_linux_user(self):
-        env = om_start_ready.StartReadyEnv(euid=0)
+        env = om_start_ready.StartReadyEnv(euid=0, repo_slug='alex-dev/os')
         with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
             rc, doc = om_start_ready.run_dry_run(env=env)
         self.assertNotEqual(rc, 0)
@@ -42,7 +42,7 @@ class SmallGroup4OwnerTextTests(unittest.TestCase):
         self.assertNotIn('j3w1', text)
 
     def test_start_ready_run_start_issue_root_forbidden_uses_linux_user(self):
-        env = om_start_ready.StartReadyEnv(euid=0)
+        env = om_start_ready.StartReadyEnv(euid=0, repo_slug='alex-dev/os')
         with patch.object(om_settings, 'core_snapshot', return_value=_second_owner()):
             rc, doc = om_start_ready._run_start_issue(1, env)
         self.assertNotEqual(rc, 0)
