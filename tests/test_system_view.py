@@ -12,6 +12,7 @@ import functools
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import time
 import unittest
@@ -951,6 +952,97 @@ class SystemAPITests(browser.Harness):
         self.assertTrue(json.loads(raw)['tailnet']['checked'])
         self.assertEqual((self.ts_calls, self.mem_calls), (1, 1))
 
+    async def _run_served_isolation(self, options, *, early_signal=False, timeout_s=120, argv=None):
+        root = support.ROOT
+        cmd = argv or (
+            'node', str(root / 'tests/ui/system.mjs'), 'served-isolation', json.dumps(options),
+        )
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=root, env={**os.environ, 'CE_UI_V3_FIXTURE_MODE': 'test'}, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        timed_out = False
+        try:
+            async with asyncio.timeout(timeout_s):
+                if early_signal:
+                    proc.stdin.write(b'tailnet-held\n')
+                    await proc.stdin.drain()
+                waiting = asyncio.create_task(self.tailnet_waiting.wait())
+                exited = asyncio.create_task(proc.wait())
+                try:
+                    await asyncio.wait((waiting, exited), return_when=asyncio.FIRST_COMPLETED)
+                    if exited.done():
+                        out, err = await proc.communicate()
+                        self.fail(f'Chromium exited before entering the held tailnet read: {out!r}\n{err!r}')
+                finally:
+                    for task in (waiting, exited):
+                        task.cancel()
+                    await asyncio.gather(waiting, exited, return_exceptions=True)
+                if not early_signal:
+                    proc.stdin.write(b'tailnet-held\n')
+                    await proc.stdin.drain()
+                marker = await proc.stdout.readline()
+                self.tailnet_release.set()
+                out, err = await proc.communicate()
+                self.assertEqual(marker, b'machine-rendered\n', f'{marker + out!r}\n{err!r}')
+                self.assertEqual(proc.returncode, 0, f'{out.decode()}\n{err.decode()}')
+        except TimeoutError:
+            timed_out = True
+            self.tailnet_release.set()
+            if proc.returncode is None:
+                proc.kill()
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=5)
+            except TimeoutError:
+                out, err = b'', b''
+            self.fail(
+                f'served-isolation timed out after {timeout_s}s (rc={proc.returncode}): '
+                f'stdout={out.decode(errors="replace")!r}\nstderr={err.decode(errors="replace")!r}'
+            )
+        finally:
+            self.tailnet_release.set()
+            if not timed_out and proc.returncode is None:
+                proc.kill()
+                await proc.communicate()
+
+    async def test_served_isolation_timeout_reports_browser_output(self):
+        self.tailnet_release = asyncio.Event()
+        script = (
+            'import sys, time; '
+            'sys.stdout.write("browser-out-line\\n"); sys.stdout.flush(); '
+            'sys.stderr.write("browser-err-line\\n"); sys.stderr.flush(); '
+            'time.sleep(30)'
+        )
+        with self.assertRaises(AssertionError) as raised:
+            await self._run_served_isolation({}, timeout_s=0.3, argv=(sys.executable, '-c', script))
+        msg = str(raised.exception)
+        self.assertIn('timed out', msg)
+        self.assertIn('browser-out-line', msg)
+        self.assertIn('browser-err-line', msg)
+
+    @unittest.skipIf(CHROMIUM_SKIP is not None, CHROMIUM_SKIP or '')
+    async def test_served_isolation_accepts_early_tailnet_held_signal(self):
+        self.tailnet_release = asyncio.Event()
+        board = {
+            'work': [], 'releases': [], 'agents': [], 'steps': [],
+            'build': [{'needs_you': {'coverage': 'complete', 'cards': []}}],
+        }
+        self.facade.om_now = AsyncMock(return_value=board)
+        self.facade.om_board = AsyncMock(return_value=board)
+        readings = [ce_monitor.finding('dev', 'pressure:memory', 'WARN', 'some avg60=14.20%, full avg60=1.50%', source='pressure')]
+        sustained_state = {'keys': {'dev/pressure:memory': {'phase': 'open', 'bad': 2, 'level': 'WARN'}}}
+        published = ce_monitor.publish_monitor_findings(
+            self.findings_path, ce_monitor.judge(readings, {}), state=sustained_state,
+        )
+        published_words = {item['key']: item['words'] for item in published['items']}
+        options = {
+            'socketPath': str(self.sock_path), 'host': browser.HOST, 'login': browser.LOGIN,
+            'peer': browser.PEER, 'keys': ['dev/pressure:memory'], 'publishedWords': published_words,
+        }
+        await self._run_served_isolation(options, early_signal=True, timeout_s=20)
+        self.assertEqual(self.ts_calls, 1)
+
     @unittest.skipIf(CHROMIUM_SKIP is not None, CHROMIUM_SKIP or '')
     async def test_served_machine_readings_and_refresh_during_held_system_and_full_keys_in_ui(self):
         self.tailnet_release = asyncio.Event()
@@ -985,38 +1077,8 @@ class SystemAPITests(browser.Harness):
 
         options = {'socketPath': str(self.sock_path), 'host': browser.HOST, 'login': browser.LOGIN,
                    'peer': browser.PEER, 'keys': [*keys, max_key, 'dev/pressure:memory'], 'publishedWords': published_words}
-        root = support.ROOT
-        proc = await asyncio.create_subprocess_exec(
-            'node', str(root / 'tests/ui/system.mjs'), 'served-isolation', json.dumps(options),
-            cwd=root, env={**os.environ, 'CE_UI_V3_FIXTURE_MODE': 'test'}, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            async with asyncio.timeout(120):
-                waiting = asyncio.create_task(self.tailnet_waiting.wait())
-                exited = asyncio.create_task(proc.wait())
-                try:
-                    await asyncio.wait((waiting, exited), return_when=asyncio.FIRST_COMPLETED)
-                    if exited.done():
-                        out, err = await proc.communicate()
-                        self.fail(f'Chromium exited before entering the held tailnet read: {out!r}\n{err!r}')
-                finally:
-                    for task in (waiting, exited):
-                        task.cancel()
-                    await asyncio.gather(waiting, exited, return_exceptions=True)
-                proc.stdin.write(b'tailnet-held\n')
-                await proc.stdin.drain()
-                marker = await proc.stdout.readline()
-                self.tailnet_release.set()
-                out, err = await proc.communicate()
-                self.assertEqual(marker, b'machine-rendered\n', f'{marker + out!r}\n{err!r}')
-                self.assertEqual(proc.returncode, 0, f'{out.decode()}\n{err.decode()}')
-                self.assertEqual(self.ts_calls, 1)
-        finally:
-            self.tailnet_release.set()
-            if proc.returncode is None:
-                proc.kill()
-                await proc.communicate()
+        await self._run_served_isolation(options, early_signal=False, timeout_s=120)
+        self.assertEqual(self.ts_calls, 1)
 
     async def test_authenticated_snapshot_serves_r1_and_r4_without_left_out_fields_and_coalesces(self):
         now = time.time()
