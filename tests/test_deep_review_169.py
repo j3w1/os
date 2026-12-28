@@ -1,6 +1,5 @@
 """Protected files need a deep review before the merge (#169): the answer for Pod, and the list behind it."""
 import ast
-from fnmatch import fnmatchcase
 import os
 import pathlib
 import re
@@ -59,6 +58,9 @@ class PodAnswerTests(unittest.TestCase):
                  'removed': lambda: (self.git('rm', '-q', LISTED), self.commit({}))[1],
                  'renamed away': lambda: (self.git('mv', LISTED, 'kit/lib/other.py'), self.commit({}))[1],
                  'renamed onto': lambda: (self.git('mv', 'README.md', added), self.commit({}))[1],
+                 'renamed away from ROLES.md': lambda: (self.git('mv', PROGRAM, 'kit/lib/other.py'), self.commit({}))[1],
+                 'renamed onto the longer list':
+                     lambda: (self.git('mv', 'README.md', 'kit/templates/ce-pm-new.service'), self.commit({}))[1],
                  'risk path of ROLES.md only': lambda: self.commit({'kit/lib/ce_firewall.py': 'new\n'}),
                  'changed, then something else':
                      lambda: (self.commit({LISTED: 'new\n'}), self.commit({'README.md': 'x\n'}))[1]}
@@ -114,13 +116,12 @@ class PodAnswerTests(unittest.TestCase):
 
 
 class ListTests(unittest.TestCase):
-    """The shipped list against the files of this repository."""
+    """Both shipped lists together against the files of this repository."""
 
     # Work with passwords, administrator rights and updates that the scan by imports below does not see.
     ACTIVE = {
         'Passwords': {
-            'kit/bin/ce-browser-native', 'kit/browser/engine/lib/pages.js', 'kit/browser/extension/background.js',
-            'kit/browser/extension/content.js',
+            'kit/browser/engine/lib/pages.js', 'kit/browser/extension/background.js', 'kit/browser/extension/content.js',
             'kit/browser/extension/lib/offers.js', 'kit/browser/ui/static/ce-passwords.js',
             'kit/lib/ce_browser_ctl/facade.py', 'kit/lib/ce_browser_ctl/fill.py', 'kit/lib/ce_browser_ctl/fold_vnc.py',
             'kit/lib/ce_browser_ctl/native.py', 'kit/lib/ce_browser_native.py', 'kit/lib/ce_browser_ui/server.py',
@@ -129,16 +130,16 @@ class ListTests(unittest.TestCase):
             'kit/browser/engine/engine.js', 'kit/browser/engine/lib/engine.js', 'kit/browser/engine/lib/mcp.js',
             'kit/browser/engine/lib/redact.js', 'kit/lib/ce_browser_ctl/peers.py', 'kit/lib/ce_browser_ctl/server.py',
             # The password of the browser's own keyring.
-            'kit/bin/ce-browser-launch', 'kit/lib/ce_browser.py', 'kit/lib/ce_browser_launch.py',
+            'kit/lib/ce_browser.py', 'kit/lib/ce_browser_launch.py',
             'kit/lib/ce_browser_preserve.py', 'kit/templates/ce-browser-session.service',
             # The tokens of Telegram and the assistant, and what decrypts a backup or a key.
-            'kit/bin/ce-assist-state', 'kit/bin/ce-telegram-relay', 'kit/lib/ce_hermes.py',
+            'kit/bin/ce-telegram-relay', 'kit/lib/ce_hermes.py',
             'kit/lib/ce_hermes_preserve.py', 'kit/lib/ce_hermes_state.py', 'kit/templates/ce-hermes-env.service',
             'kit/templates/ce-telegram-relay.service', 'tools/workstation-key-recovery.py'},
         'Administrator rights': {
             'kit/lib/ce_agent.py', 'kit/lib/ce_peer.py', 'kit/lib/ce_policy.py',
             # Build, check or drop the rights a process runs with.
-            'kit/bin/ce-hermes-broker', 'kit/bin/ce-owner-pts', 'kit/lib/ce_context.py', 'kit/lib/ce_core.py',
+            'kit/lib/ce_context.py', 'kit/lib/ce_core.py',
             'kit/lib/ce_hermes_broker.py', 'kit/lib/ce_owner_pts.py', 'kit/lib/ce_roles_thin.py', 'kit/lib/ce_settings.py',
             'kit/templates/ce-hermes-broker@.service'},
         'Approvals': {
@@ -146,7 +147,7 @@ class ListTests(unittest.TestCase):
             'kit/lib/ce_orca_window.py', 'kit/lib/ce_owner_requests.py', 'kit/templates/ce-owner-requests.socket',
             'kit/templates/ce-owner-requests@.service'},
         'Updater': {
-            'kit/bin/omctl', 'kit/lib/ce_machine_update.py', 'kit/lib/ce_dev/cli.py', 'kit/lib/ce_dev/handlers.py',
+            'kit/lib/ce_machine_update.py', 'kit/lib/ce_dev/cli.py',
             'kit/lib/ce_dev/registry.py', 'tools/make-manifest.py', 'tools/verify-release.py',
             '.pod/config.yaml', '.pod/deep-review-paths.txt', 'kit/lib/ce_review_risk.py'},
         'Cut workflow': {
@@ -157,8 +158,7 @@ class ListTests(unittest.TestCase):
     READERS = {
         'Passwords': {
             'kit/browser/engine/test/live/certificate-controller.py': 'a test program',
-            'kit/lib/ce_browser_ctl/certs.py': 'reads which private host has a certificate window',
-            'kit/lib/ce_browser_ctl/policy.py': 'reads the fixed id of the extension',
+            'kit/bin/ce-browser-native': 'only calls ce_browser_native, which is on the list',
             'kit/lib/ce_monitor.py': 'reads the time of the last sign-in and a count',
             'kit/lib/ce_neighbour.py': 'uses the reader for protected JSON files',
             'kit/lib/ce_neighbour_restart.py': 'uses the check of the process at the other end',
@@ -181,7 +181,8 @@ class ListTests(unittest.TestCase):
 
     def setUp(self):
         self.groups = risk.deep_paths((ROOT / risk.DEEP_PATHS).read_text(encoding='utf-8'))
-        self.patterns = [pattern for patterns in self.groups.values() for pattern in patterns]
+        self.listed = [pattern for patterns in self.groups.values() for pattern in patterns]
+        self.roles = risk.risk_paths((ROOT / ROLES).read_text(encoding='utf-8'))
         self.paths = {line.split('  ', 1)[1] for line in (ROOT / 'SHA256SUMS').read_text().splitlines()}
 
     def test_the_settings_run_exactly_the_tested_command(self):
@@ -192,15 +193,17 @@ class ListTests(unittest.TestCase):
 
     def test_every_pattern_finds_a_file(self):
         self.assertEqual(set(self.groups), {'Passwords', 'Administrator rights', 'Approvals', 'Updater', 'Cut workflow'})
-        self.assertEqual([pattern for pattern in self.patterns
-                          if not any(fnmatchcase(path, pattern) for path in self.paths)], [])
+        self.assertEqual([pattern for pattern in self.listed if not risk.matching_paths(self.paths, [pattern])], [])
 
-    def test_active_work_that_no_import_shows_is_on_the_list_of_its_group(self):
+    def test_the_list_repeats_nothing_from_roles(self):
+        open_paths = self.paths - set(risk.matching_paths(self.paths, self.roles))
+        self.assertEqual([pattern for pattern in self.listed if not risk.matching_paths(open_paths, [pattern])], [])
+
+    def test_active_work_that_no_import_shows_is_in_roles_or_on_the_list_of_its_group(self):
         for group, paths in self.ACTIVE.items():
             with self.subTest(group=group):
                 self.assertLessEqual(paths, self.paths)
-                self.assertEqual({path for path in paths
-                                  if not any(fnmatchcase(path, pattern) for pattern in self.groups[group])}, set())
+                self.assertEqual(paths - set(risk.matching_paths(paths, self.roles + self.groups[group])), set())
 
     def test_a_file_that_touches_a_protected_area_is_on_the_list_or_a_known_reader(self):
         found = {group: set() for group in self.READERS}
@@ -225,7 +228,7 @@ class ListTests(unittest.TestCase):
                     found[group].add(path)
         for group, paths in found.items():
             with self.subTest(group=group):
-                self.assertEqual({path for path in paths if not any(fnmatchcase(path, pattern) for pattern in self.patterns)},
+                self.assertEqual(paths - set(risk.matching_paths(paths, self.roles + self.listed)),
                                  self.READERS[group].keys())
 
     def test_a_list_with_one_wrong_part_is_no_list(self):
