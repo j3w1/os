@@ -88,6 +88,10 @@ FIX_TITLE_RE = re.compile(r'\b(fix|fixes|fixed|repair|repairs|repaired|prevent|p
 RELEASE_NOTE_HEADING_RE = re.compile(r'(?m)^##\s+Release note\s*$')
 NEXT_HEADING_RE = re.compile(r'(?m)^##\s+')
 HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
+LIST_ITEM_RE = re.compile(r'( *)([-*+]|[0-9]{1,9}[.)])( +)(?=\S)')
+QUOTE_RE = re.compile(r'(?: {0,3}> ?)+')
+CODE_FENCE_RE = re.compile(r'(`{3,})[^`]*$|(~{3,})')
+LEFT_OUT_TEXT = '(text left out)'
 SITE_PAGES = ('start', 'fix', 'turn', 'reach', 'server', 'parts')
 SITE_FOOTER_COMMIT_RE = re.compile(
     r'<div\s+class="docs-footer-meta">\s*<span>Commit\s+([0-9a-f]{40})</span>'
@@ -1885,6 +1889,75 @@ def promote_ship_release(
     }
 
 
+def unclosed_block(text: str) -> tuple[str, int] | None:
+    """The first code block or HTML comment that is never closed, as (what, line number).
+
+    Either one hides everything below it on the release page. A block in a list or a quote must close inside it."""
+    items: list[int] = []        # where the text of each open list item starts
+    opened: dict | None = None
+    blank = True
+    for number, raw in enumerate(text.replace('\r\n', '\n').split('\n'), 1):
+        line = raw.expandtabs(4)
+        quote = QUOTE_RE.match(line)
+        if opened is None or opened['quote']:
+            line = line[quote.end():] if quote else line
+        indent = len(line) - len(line.lstrip(' '))
+        rest = line.strip(' ')
+        if opened is not None:
+            inside = opened['inside']
+            if (opened['quote'] and not quote) or (rest and indent < inside):
+                break
+            if opened['fence']:
+                sign = opened['fence']
+                if indent <= inside + 3 and len(rest) >= len(sign) and not rest.strip(sign[0]):
+                    opened = None
+            elif '-->' in rest:
+                if rest.rfind('<!--') > rest.rfind('-->'):
+                    break
+                opened = None
+            continue
+        if not rest:
+            blank = True
+            continue
+        while (item := LIST_ITEM_RE.match(line)) and indent <= (items[-1] if items else 0) + 3:
+            while items and indent < items[-1]:
+                items.pop()
+            items.append(item.end())
+            line = ' ' * item.end() + line[item.end():]
+            indent = item.end()
+        rest = line.strip(' ')
+        fence = CODE_FENCE_RE.match(rest)
+        starts = bool(fence) or rest.startswith('<!--')
+        while items and indent < items[-1] and (blank or starts):
+            items.pop()
+        blank = False
+        inside = items[-1] if items else 0
+        if not starts or indent > inside + 3:
+            continue
+        if fence or rest.rfind('<!--') > rest.rfind('-->'):
+            opened = {'what': 'a code block' if fence else 'an HTML comment', 'line': number, 'inside': inside,
+                      'quote': bool(quote), 'fence': (fence[1] or fence[2]) if fence else ''}
+    return (opened['what'], opened['line']) if opened else None
+
+
+def _pr_title(pr: dict) -> str:
+    return ' '.join(str(pr.get('title') or '').strip().split())
+
+
+def _collected_text(text: str) -> str:
+    """A text taken from a pull request, or a marker for one that would hide the entries below it."""
+    return LEFT_OUT_TEXT if unclosed_block(f'- {text}') else text
+
+
+def left_out_prs(prs: list[dict]) -> list[int]:
+    """Numbers of the pull requests with a text that the notes leave out."""
+    return sorted({
+        pr['number'] for pr in prs if isinstance(pr, dict) and isinstance(pr.get('number'), int)
+        and any(_collected_text(text) != text
+                for text in (_pr_title(pr), _extract_release_note_line(str(pr.get('body') or ''))))
+    })
+
+
 def _extract_release_note_line(body: str) -> str:
     if not body:
         return ''
@@ -1942,8 +2015,7 @@ def _automatic_release_sections(ordered_prs: list[dict]) -> list[str]:
     fixes_by_topic: dict[str, list[str]] = {}
     for pr in ordered_prs:
         number = pr['number']
-        title = ' '.join(str(pr.get('title') or '').strip().split())
-        summary = _extract_release_note_line(str(pr.get('body') or '')) or title
+        summary = _collected_text(_extract_release_note_line(str(pr.get('body') or '')) or _pr_title(pr))
         entry = f'- {summary} (#{number})'
         if _is_fix_pr(pr):
             topic = _pr_topic(pr)
@@ -2016,7 +2088,7 @@ def render_notes(
     if ordered_prs:
         for pr in ordered_prs:
             number = pr['number']
-            title = ' '.join(str(pr.get('title') or '').strip().split())
+            title = _collected_text(_pr_title(pr))
             user = pr.get('user')
             author = str(user.get('login') if isinstance(user, dict) else pr.get('author') or 'unknown').strip()
             lines.append(f'- {title} by @{author} in #{number}')
@@ -2395,8 +2467,12 @@ def _cmd_select_ship(args: argparse.Namespace) -> int:
 
 def _cmd_render_notes(args: argparse.Namespace) -> int:
     release_text = os.environ.get('OS_RELEASE_TEXT', '')
-    if len(release_text) > 3000:
+    # Count what is published: the blanks and line breaks around the text are not.
+    if len(release_text.strip()) > 3000:
         raise ReleaseError('Release text must be at most 3000 characters.')
+    for name, text in (('headline', args.headline.strip()), ('release text', release_text)):
+        if found := unclosed_block(text):
+            raise ReleaseError(f'The {name} opens {found[0]} in line {found[1]} and never closes it.')
 
     git_dir = pathlib.Path(args.git_dir)
     if args.prs_json:
@@ -2430,6 +2506,13 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         headline=args.headline,
         release_text=release_text,
     )
+    if left_out := left_out_prs(prs):
+        warning = ('Release notes: a text with an unclosed code block or HTML comment was left out for '
+                   + ', '.join(f'#{number}' for number in left_out) + '.')
+        print(warning, file=sys.stderr)
+        if summary_path := os.environ.get('GITHUB_STEP_SUMMARY'):
+            with open(summary_path, 'a', encoding='utf-8') as summary:
+                summary.write(warning + '\n')
     if args.out:
         out_path = pathlib.Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
