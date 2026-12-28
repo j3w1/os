@@ -4042,9 +4042,9 @@ class OrcaQuotaReaderTests(unittest.TestCase):
         self.assertEqual([d['day'] for d in days], ['2026-10-25'])
         day = days[0]
         self.assertEqual(day['sample_count'], 25)
-        self.assertEqual(day['pools']['claude-max']['used_percent'], 24.0)
+        self.assertEqual(day['pools']['claude-max']['delta_used_percent'], 24.0)
         self.assertFalse(day['pools']['claude-max']['partial_coverage'])
-        self.assertEqual(day['pools']['codex']['used_percent'], 24.0)
+        self.assertEqual(day['pools']['codex']['delta_used_percent'], 24.0)
         self.assertFalse(day['pools']['codex']['partial_coverage'])
 
     @staticmethod
