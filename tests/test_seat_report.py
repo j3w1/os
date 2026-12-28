@@ -718,9 +718,9 @@ class SeatReportTests(unittest.TestCase):
 
         def report_with(run_reply):
             transport = MockTransport(terminals=[], runs={'run_pod': run_reply})
-            rep = sr.seat_report(store=self.store, native=pod_fam.Native('os', run=transport),
-                                 analyst_status_root=self.analyst_root)
-            run_reads = [a for a in transport.calls if 'run-show' in a and 'run_pod' in a]
+            rep = sr.build_report(store=self.store, native=pod_fam.Native('os', run=transport),
+                                  analyst_status_root=self.analyst_root)
+            run_reads = [argv for argv, _, _ in transport.calls if 'run-show' in argv and 'run_pod' in argv]
             self.assertEqual(len(run_reads), 1, run_reads)
             return next(s for s in rep['seats'] if s['seat'] == 'lead:pod')
 

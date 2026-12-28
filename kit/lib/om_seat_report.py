@@ -380,6 +380,26 @@ def _classify_role(row: dict, terminals, all_handles: set[str], inv_problem: str
         if wt_connected:
             return _seat(role, seat_id, label, 'HELD', reason=f'unexpected_tab_in_{rec_state}_role',
                          handles=all_wt_handles, next_step='Inspect unexpected tab in Orca.', **common)
+        if role == 'lead' and rec_state == 'parked' and rec_run:
+            run_info = run_reader(rec_run)
+            run_meta = dict(common, run_state=run_info['state'], run_holder=run_info['coordinator_handle'],
+                            run_generation=run_info['generation'])
+            if run_info['state'] == 'ended' and run_info['code'] == 'run_not_found':
+                reestablish_cmd = f'sudo omctl tasks roles lead {project} reestablish apply --json'
+                return _seat(role, seat_id, label, 'HELD', reason='role_parked',
+                             detail='Retained Run is gone (run_not_found).',
+                             command=reestablish_cmd,
+                             next_step=f'Retained Run is gone; run `{reestablish_cmd}` (starts a fresh session; the old conversation is not continued).',
+                             **run_meta)
+            if run_info['state'] == 'live':
+                return _seat(role, seat_id, label, 'HELD', reason='role_parked',
+                             detail='Retained Run exists.', **run_meta)
+            if run_info['state'] in ('unreadable', 'mixed_runtime'):
+                return _seat(role, seat_id, label, 'HELD', reason='role_parked',
+                             detail=f"Retained Run state is unknown ({run_info['code'] or run_info['state']}).",
+                             **run_meta)
+            return _seat(role, seat_id, label, 'HELD', reason='role_parked',
+                         detail=f"Retained Run ended ({run_info['code'] or 'run_ended'}).", **run_meta)
         return _seat(role, seat_id, label, 'HELD', reason=f'role_{rec_state}', **common)
     if not rec_run:
         return _seat(role, seat_id, label, 'UNKNOWN', reason='run_missing_in_record', handles=all_wt_handles, **common)
