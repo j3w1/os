@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -559,6 +560,7 @@ class CopyFormatTests(PreserveRepoCase):
         home = self.base / ('restored-' + payload.name)
         self.file(home, 'auth.json', 'the login of this machine')
         self.file(home, 'memories/MEMORY.md', 'newer text')
+        self.file(home, 'skills/seeded/SKILL.md', 'not in the copy')
         with patch.object(st, 'HERMES_HOME', home), patch.object(st, 'RESTORE_TMP', self.base / 'restore-tmp'), \
              patch.object(st, 'search_probe', return_value={'messages': 1}), \
              patch.object(st, '_decrypt', side_effect=lambda blob, identity, name: self.sealed[blob.read_bytes()]):
@@ -571,6 +573,7 @@ class CopyFormatTests(PreserveRepoCase):
                 self.assertEqual((home / rel).read_text(), text)
                 self.assertEqual(stat.S_IMODE((home / rel).stat().st_mode), mode)
         self.assertEqual((home / 'auth.json').read_text(), 'the login of this machine', 'a login is never replaced')
+        self.assertFalse((home / 'skills/seeded').exists(), 'a skill the copy does not hold goes, its folder too')
         con = sqlite3.connect(home / 'state.db')
         try:
             self.assertEqual(con.execute('select body from messages').fetchall(), [('CE-SENTINEL-TRANSCRIPT-4',)])
@@ -727,6 +730,238 @@ class CopyFormatTests(PreserveRepoCase):
         shown, listed = self.notes()
         self.assertEqual(set(shown), {'SOUL.md', 'skills/ce-example/SKILL.md'})
         self.assertEqual(listed, ['memories/MEMORY.md'])
+
+    def database(self, rel):
+        path = self.home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(path)
+        con.execute('create table t(name text)')
+        con.execute('insert into t values(?)', (rel,))
+        con.commit()
+        con.close()
+
+    def refused(self, change, reason=''):
+        """A capture whose folder or answer `change` spoils is refused, and nothing is published."""
+        real, head = st.capture, self.remote('rev-parse', 'main').strip()
+
+        def capture(staging, recipient, previous):
+            result = real(staging, recipient, previous)
+            change(staging, result)
+            return result
+
+        def late(*_):
+            raise TimeoutError('reading the staging folder waits for ever')
+        before = signal.signal(signal.SIGALRM, late)
+        signal.alarm(20)
+        try:
+            with patch.object(st, 'capture', side_effect=capture), self.assertRaisesRegex(pr.Refused, reason):
+                self.preserve()
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, before)
+        self.assertEqual(self.remote('rev-parse', 'main').strip(), head)
+
+    def test_every_name_the_plan_accepts_comes_back(self):
+        for rel in ('my notes.db', 'kanban/übersicht.db', 'a/b.db', 'a__b.db', 'Case.db', 'case.db', 'what?.db', '100%41.db',
+                    'skills/x/.git/index.db', 'deep/' + '/'.join('folder' + str(n) for n in range(30)) + '/x.db'):
+            self.database(rel)
+        for rel in ('sessions/two\nlines.json', 'sessions/ lead', 'sessions/dot.', 'kanban/-dash', 'kanban/计划.json',
+                    os.fsdecode(b'kanban/latin-\xe9'), 'kanban/' + 'n' * 200, 'memories/' + '\U0001f600' * 60):
+            self.file(self.home, rel, 'text of ' + ascii(rel))
+        accepted = [r for r in st.inventory()['rows'] if r['class'] != 'excluded' and not r['link']]
+        payload = self.new_copy()
+        manifest = json.loads((payload / 'manifest.json').read_text())
+        files = [c['file'] for c in manifest['components'].values()]
+        self.assertEqual(len({f.casefold() for f in files}), len(files), 'Windows can hold them side by side')
+        for name in files:
+            self.assertRegex(name, st.COMPONENT_FILE)
+        home, result = self.bring_back(payload)
+        self.assertEqual(result['validated']['files'], len(accepted))
+        for row in accepted:
+            if row['class'] == 'db' and row['path'] != 'state.db':
+                con = sqlite3.connect(home / 'copy-of.db')
+                con.close()
+                shutil.copyfile(home / row['path'], home / 'copy-of.db')
+                con = sqlite3.connect(home / 'copy-of.db')
+                self.assertEqual(con.execute('select name from t').fetchall(), [(row['path'],)])
+                con.close()
+            elif row['class'] != 'db':
+                self.assertEqual((home / row['path']).read_bytes(), (self.home / row['path']).read_bytes())
+
+    def test_an_archive_the_restore_would_refuse_is_never_sealed(self):
+        real = st.tar_bytes
+        with patch.object(st, 'tar_bytes', side_effect=lambda members: real([*members, ('../outside', self.home / 'SOUL.md')])), \
+             self.assertRaisesRegex(ValueError, 'Unsafe or repeated path'):
+            self.preserve()
+
+    def test_root_takes_only_plain_files_from_the_staging_folder(self):
+        other = self.base / 'other'
+
+        def folder(name):
+            def change(staging, result):
+                shutil.copytree(staging / name, other / name)
+                shutil.rmtree(staging / name)
+                (staging / name).symlink_to(other / name)
+            return change
+
+        def sealed(staging):
+            return staging / 'payload/sessions.tar.zst.age'
+
+        def pipe(staging, result):
+            sealed(staging).unlink()
+            os.mkfifo(sealed(staging))
+
+        def second_name(staging, result):
+            os.link(sealed(staging), self.base / 'second-name')
+        for name, change in (('a linked notes folder', folder('notes')), ('a linked payload folder', folder('payload')),
+                             ('a pipe', pipe), ('a file with a second name', second_name)):
+            with self.subTest(name):
+                self.refused(change)
+
+    def test_a_capture_that_leaves_something_out_is_refused(self):
+        self.refused(lambda staging, result: result['components']['personal']['paths'].pop())
+        self.assertEqual(self.preserve(), 0)
+        self.change_session()
+        self.refused(lambda staging, result: result['components'].pop('personal'))
+        self.refused(lambda staging, result: result['components']['personal']['paths'].append('memories/none.md'))
+
+    def change_session(self):
+        self.file(self.home, 'sessions/saved/a.json', '{"title": "changed"}')
+
+    def test_a_malformed_answer_is_refused(self):
+        def paths(name, change):
+            return lambda staging, result: change(result['components'][name]['paths'])
+        first = {'path': 'scripts/again.sh', 'target': 'run.sh'}
+        for name, change in (
+                ('errors', lambda s, r: r.update(errors=['kanban/x: unreadable'])),
+                ('no components', lambda s, r: r.update(components={})),
+                ('a path twice', paths('sessions', lambda p: p.append(p[0]))),
+                ('no text', paths('sessions', lambda p: p.append(7))),
+                ('a login', paths('sessions', lambda p: p.append('auth.json'))),
+                ('a file of another part', paths('sessions', lambda p: p.append('SOUL.md'))),
+                ('another digest kind', lambda s, r: r['components']['sessions'].update(digest='rows:' + '0' * 64)),
+                ('a link without a target', lambda s, r: r['links'].append({'path': 'scripts/again.sh'})),
+                ('a link twice', lambda s, r: r['links'].extend([first, first])),
+                ('a link in place of a file', lambda s, r: r['links'].append({'path': 'SOUL.md', 'target': 'x'})),
+                ('a link in place of a folder', lambda s, r: r['links'].append({'path': 'memories', 'target': 'x'})),
+                ('an unknown rule', lambda s, r: r['excluded'].append({'path': 'x', 'rule': 'my own words'}))):
+            with self.subTest(name):
+                self.refused(change)
+
+    def test_only_the_expected_fields_of_a_link_are_published(self):
+        real = st.capture
+
+        def capture(staging, recipient, previous):
+            result = real(staging, recipient, previous)
+            result['links'].append({'path': 'scripts/again.sh', 'target': 'run.sh', 'note': 'more'})
+            return result
+        with patch.object(st, 'capture', side_effect=capture):
+            self.assertEqual(self.preserve(), 0)
+        self.assertEqual(json.loads(self.remote('show', 'main:manifest.json'))['links'],
+                         [{'path': 'scripts/again.sh', 'target': 'run.sh'}])
+
+    def test_an_encrypted_file_cut_short_after_sealing_is_refused(self):
+        def cut(staging, result):
+            path = staging / 'payload/sessions.tar.zst.age'
+            path.write_bytes(path.read_bytes()[:-1])
+        self.refused(cut)
+
+    def test_an_error_names_safe_paths_and_only_counts_the_others(self):
+        import ce_hermes_update as upd
+        token = 'ghp_' + 'D' * 36
+        answers = ((1, json.dumps({'complete': False, 'errors': ['kanban/x: unreadable', 'memories/' + token + ': unreadable']}), ''),
+                   (1, '', token + ' ' + 'x' * 280))       # the tail that is shown starts inside the token
+        for number, answer in enumerate(answers):
+            with self.subTest(number), patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
+                 patch.object(upd, 'running', return_value={'state': 'inactive'}), \
+                 patch.object(upd, 'as_hermes', return_value=answer), self.assertRaises(pr.Refused) as caught:
+                pr.capture(self.base / ('st-' + str(number)), RECIPIENT, {})
+            self.assertNotIn('DDDD', str(caught.exception))
+            if number == 0:
+                self.assertIn('kanban/x: unreadable', str(caught.exception))
+                self.assertIn('1 more', str(caught.exception))
+
+    @unittest.skipIf(os.geteuid() == 0, 'the state program never runs as root')
+    def test_a_restore_error_never_prints_a_name_that_looks_like_a_password(self):
+        out, name = io.StringIO(), 'memories/ghp_' + 'E' * 36 + '.md'
+        with patch.object(st, 'restore_apply', side_effect=ValueError('The restored ' + name + ' does not hold the preserved bytes')), \
+             patch.object(sys, 'stdin', io.StringIO('AGE-SECRET-KEY-1X')), contextlib.redirect_stdout(out):
+            self.assertEqual(st.main(['restore-apply', str(self.base), str(self.base)]), 1)
+        self.assertIn('does not hold the preserved bytes', out.getvalue())
+        self.assertNotIn('EEEE', out.getvalue())
+
+    def test_long_names_are_counted_as_windows_counts_them(self):
+        rel = 'memories/' + '\U0001f600' * 60 + '/' + '\U0001f600' * 60
+        self.file(self.home, rel, 'x\n')
+        self.assertEqual(self.preserve(), 0)
+        shown, listed = self.notes()
+        self.assertNotIn(rel, shown)
+        self.assertEqual(listed, [rel])
+
+    def test_one_odd_name_does_not_hide_the_others_in_the_list(self):
+        for rel in ('memories/a:b.md', 'memories/authorization:', 'memories/c:d.md'):
+            self.file(self.home, rel, 'x\n')
+        self.assertEqual(self.preserve(), 0)
+        listed = self.notes()[1]
+        self.assertIn('memories/a:b.md', listed)
+        self.assertIn('memories/c:d.md', listed)
+
+    def test_an_error_while_checking_the_list_only_shortens_it(self):
+        import ce_redact
+        real = ce_redact.sanitize
+
+        def check(text):
+            if text.startswith('# Not shown here') and 'a:b.md' in text:
+                raise ValueError('the check failed')
+            return real(text)
+        self.file(self.home, 'memories/a:b.md', 'x\n')
+        with patch.object(ce_redact, 'sanitize', side_effect=check):
+            self.assertEqual(self.preserve(), 0)
+        self.assertEqual(self.notes()[1], ['1 more, whose names are not shown either'])
+
+    def test_an_own_file_named_like_an_encrypted_part_does_not_break_the_accounting(self):
+        path = self.home / 'skills/payload/sample.age'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'\xff\xfe no text')
+        self.assertEqual(self.preserve(), 0)
+        self.assertEqual(len(pr.pointer_sizes('r')), 3)
+        self.change_session()
+        self.assertEqual(self.preserve(), 0)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads every folder')
+    def test_a_restore_that_cannot_read_every_decrypted_file_changes_nothing(self):
+        payload, real, closed = self.new_copy(), st.restore_check, self.base / 'restore-tmp/memories'
+
+        def check(*args):
+            result = real(*args)
+            closed.chmod(0)
+            return result
+        try:
+            with patch.object(st, 'restore_check', side_effect=check), self.assertRaises((OSError, ValueError)):
+                self.bring_back(payload)
+        finally:
+            closed.chmod(0o700)
+        home = self.base / ('restored-' + payload.name)
+        self.assertEqual((home / 'memories/MEMORY.md').read_text(), 'newer text')
+
+    def test_the_first_copy_after_one_in_the_old_form(self):
+        old = self.new_copy()
+        manifest = json.loads((old / 'manifest.json').read_text())
+        del manifest['components']['personal']
+        for rel in ('SOUL.md', 'memories/MEMORY.md', 'skills/ce-example/SKILL.md'):
+            text = (self.home / rel).read_text()
+            self.file(old, 'readable/' + rel, text)
+            manifest['readable'].append({'path': rel, 'sha256': sha(text), 'bytes': len(text)})
+        (old / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null')
+        for args in (['rm', '-r', '-q', '--cached', 'notes', 'payload/personal.tar.zst.age'], ['add', 'readable', 'manifest.json'],
+                     ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-qm', 'old form'], ['push', '-q', 'origin', 'main']):
+            subprocess.run(['git', '-C', str(old), *args], check=True, env=env)
+        payload = self.new_copy()
+        self.assertEqual(self.records()[-1]['changed_components'], ['payload/personal.tar.zst.age'], 'the others are reused')
+        self.assertFalse((payload / 'readable').exists())
+        home, _ = self.bring_back(payload)
+        self.assertEqual((home / 'memories/MEMORY.md').read_text(), 'Casey prefers short answers.\n')
 
     def test_a_restore_ignores_the_reading_copy(self):
         payload = self.new_copy()
