@@ -224,6 +224,18 @@ class ReleaseSearchTests(unittest.TestCase):
         self.assertEqual((seen['failing_since'], seen['failures']), (1000, 8))
         self.assertEqual((self.look(seen, now - 1), self.asked), (seen, []))
 
+    def test_any_error_is_noted_in_one_line_and_waits_like_any_other(self):
+        self.numbers = [11, 10]
+        for place in ('release_tags', '_select_github_release'):
+            for error in (OSError('no\nroute\x1b[0m'), ImportError('x'), MemoryError(), ValueError('two\nlines' + 'x' * 400)):
+                with self.subTest(place=place, error=type(error)), patch.object(om_kit, place, side_effect=error) as asked:
+                    seen = self.look(self.look())
+                    self.assertEqual((seen['failures'], seen['next_look']), (2, NOW + 300))
+                    self.assertTrue(seen['error'])
+                    asked.reset_mock()
+                    self.assertEqual(self.look(seen, NOW + 299), seen)
+                    asked.assert_not_called()
+
     def test_an_error_keeps_what_was_found_until_it_is_installed(self):
         self.numbers = [11]
         seen = self.look()
