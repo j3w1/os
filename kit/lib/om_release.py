@@ -763,7 +763,7 @@ def _docker_retirement_complete():
             and managed_retire_diff(inst.RETIRED_DOCKER_DAEMON, None) == 'forget')
 
 
-def config_changes(role) -> list:
+def config_changes(role, *, ledger=None) -> list:
     """GENERATED_CONFIG changes, judged against the drift ledger without writing."""
     import om_manage
     out = []
@@ -777,13 +777,14 @@ def config_changes(role) -> list:
     detail = {'conflict': 'hand-edited; REPLACE will be asked at a terminal',
               'not_tested': 'not inspectable from this context; plan in an owner shell to see it'}
     for path, text in generated_documents(role).items():
-        verdict = managed_diff(path, text)
+        verdict = managed_diff(path, text, ledger=ledger)
         if verdict != 'unchanged':
             out.append(Change(GENERATED_CONFIG, path, verdict, detail.get(verdict, '')))
-    try:
-        ledger = json.loads(om_manage.STATE.read_text()) if om_manage.STATE.exists() else {}
-    except (OSError, ValueError):
-        ledger = None
+    if ledger is None:
+        try:
+            ledger = json.loads(om_manage.STATE.read_text()) if om_manage.STATE.exists() else {}
+        except (OSError, ValueError):
+            ledger = None
     if isinstance(ledger, dict) and ledger:
         active = active_managed_paths(role, ledger=ledger)
         retire_detail = {
@@ -3174,7 +3175,7 @@ def _preflight_hand_edits(role: str) -> tuple[list[str], list[str], list[str]]:
         errors.append(f'Could not inspect command alias path ({error}); fix permissions before installing.')
     if ledger_ok:
         try:
-            changes = config_changes(role)
+            changes = config_changes(role, ledger=ledger)
         except (OSError, ValueError, UnicodeError) as error:
             errors.append(f'Could not inspect managed configuration files ({error}); fix unreadable files before installing.')
         for c in changes:
@@ -3189,7 +3190,7 @@ def _preflight_hand_edits(role: str) -> tuple[list[str], list[str], list[str]]:
             errors.append(f'Could not inspect managed writer targets ({error}); fix unreadable managed files before installing.')
         for path, text in targets.items():
             try:
-                verdict = managed_diff(path, text)
+                verdict = managed_diff(path, text, ledger=ledger)
             except (OSError, ValueError, UnicodeError) as error:
                 errors.append(f'Could not inspect managed file {path} ({error}); fix unreadable managed files before installing.')
                 continue

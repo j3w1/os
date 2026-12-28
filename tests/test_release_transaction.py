@@ -4488,6 +4488,50 @@ class PreflightAndStagingCleanupTests(unittest.TestCase):
                     self.assertFalse(rep['ok'], rep)
                     self.assertTrue(any('ledger io error' in r for r in rep['refusals']))
 
+            # Real config_changes + real managed_diff reuse the first validated ledger read (EIO on reread cannot skip a retired hand edit)
+            retired_script = base / 'ce-devbox.sh'
+            retired_script.write_text('#!/bin/sh\n# owner edit\n')
+            active_doc = base / 'active.conf'
+            active_doc.write_text('owner = yes\n')
+            ledger_file.write_text(json.dumps({
+                str(retired_script): hashlib.sha256(b'#!/bin/sh\n# generated\n').hexdigest(),
+                str(active_doc): hashlib.sha256(b'owner = no\n').hexdigest(),
+            }) + '\n')
+            ledger_reads = 0
+
+            def read_ledger_once(self_path, *a, **kw):
+                nonlocal ledger_reads
+                if self_path == ledger_file:
+                    ledger_reads += 1
+                    if ledger_reads > 1:
+                        raise OSError(errno.EIO, 'unexpected second ledger read')
+                return real_read_text(self_path, *a, **kw)
+
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(rel, 'KIT', kit))
+                stack.enter_context(patch.object(inst, 'KIT', kit))
+                stack.enter_context(patch.object(inst, 'DEST', dest))
+                stack.enter_context(patch.object(inst, 'ROLLBACK', rollback))
+                stack.enter_context(patch.object(rel, 'RECORD', record))
+                stack.enter_context(patch.object(om_manage, 'STATE', ledger_file))
+                stack.enter_context(patch.object(rel, 'CONFIG', base / 'missing-config.json'))
+                stack.enter_context(patch.object(inst, 'dev_config_document', return_value={}))
+                stack.enter_context(patch.object(rel, 'generated_documents', return_value={str(active_doc): 'owner = no\n'}))
+                stack.enter_context(patch.object(rel, 'active_managed_paths', return_value={str(active_doc)}))
+                stack.enter_context(patch.object(rel, '_replace_targets', return_value=({str(active_doc): 'owner = no\n'}, {})))
+                stack.enter_context(patch.object(inst, 'non_symlink_aliases', return_value=[]))
+                stack.enter_context(patch('om_admin_setup.retired_keys', return_value=[]))
+                stack.enter_context(patch('om_hold.assert_no_hold'))
+                stack.enter_context(patch('om_orca_update.incomplete', return_value=False))
+                stack.enter_context(patch('om_orca_update.lifecycle_guard'))
+                stack.enter_context(patch('om_orca_restart.recovery_status', return_value=None))
+                stack.enter_context(patch.object(pathlib.Path, 'read_text', read_ledger_once))
+                rep = rel.preflight_apply('dev')
+                self.assertFalse(rep['ok'], rep)
+                self.assertEqual(ledger_reads, 1)
+                self.assertIn(str(retired_script), rep['hand_edits'])
+                self.assertIn(str(active_doc), rep['hand_edits'])
+
     def test_hold_set_between_standalone_preflight_and_promotion_still_stops_apply(self):
         with tempfile.TemporaryDirectory() as d, Harness(a_plan([SOURCE_CHANGE])) as h:
             base = pathlib.Path(d)

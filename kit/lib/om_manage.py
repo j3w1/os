@@ -477,7 +477,7 @@ def hand_edit_conflicts(changes, non_symlink_aliases=()) -> list[str]:
     return found
 
 
-def managed_diff(path,text):
+def managed_diff(path,text,*,ledger=None):
     """What managed_write would do for `path`, without doing it.
 
     'unchanged', 'new', 'changed' (the last kit-generated value, replaced without
@@ -501,8 +501,11 @@ def managed_diff(path,text):
         except OSError: return 'not_tested'
     except OSError: return 'not_tested'
     if current==text: return 'unchanged'
-    try: known=(json.loads(STATE.read_text()) if STATE.exists() else {}).get(str(path))
-    except (OSError,ValueError): return 'not_tested'
+    if ledger is None:
+        try: known=(json.loads(STATE.read_text()) if STATE.exists() else {}).get(str(path))
+        except (OSError,ValueError): return 'not_tested'
+    else:
+        known=ledger.get(str(path))
     return 'changed' if hashlib.sha256(current.encode()).hexdigest()==known else 'conflict'
 
 
