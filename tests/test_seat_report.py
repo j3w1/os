@@ -4207,23 +4207,33 @@ class AnalystFence1167Tests(unittest.TestCase):
         self.assertGreater(fitted['omitted_items'], 0)
         self.assertIn('sudo omctl host admin show op-big123 --json', fitted['full_record_hint'])
 
-        # Many small lists (>64 sibling lists) still shorten cleanly to fit under budget.
+        # 5,000 small lists: fits under budget by replacing largest payload root after step cap, bounded call count.
         many_lists = {
-            'id': 'op-many80',
+            'id': 'op-many5000',
             'state': 'succeeded',
             'error': None,
             'message': 'Done.',
             'next_step': 'Review output.',
-            'maintenance': {f'b{i}': [{'v': 'y' * 40}, {'v': 'z' * 40}] for i in range(80)},
+            'maintenance': {f'b{i}': [{'v': 'y' * 20}] for i in range(5000)},
         }
-        fitted_many = callers._fit_operation_reply(many_lists, 'op-many80', limit=2048)
+        orig_reply_bytes = callers._reply_bytes
+        calls = 0
+
+        def counted_reply_bytes(result):
+            nonlocal calls
+            calls += 1
+            return orig_reply_bytes(result)
+
+        with patch.object(callers, '_reply_bytes', side_effect=counted_reply_bytes):
+            fitted_many = callers._fit_operation_reply(many_lists, 'op-many5000', limit=2048)
+        self.assertLessEqual(calls, 100)
         self.assertLessEqual(len((json.dumps({'ok': True, 'result': fitted_many}) + '\n').encode()), 2048)
-        self.assertEqual((fitted_many['state'], fitted_many['message'], fitted_many['next_step']),
-                         ('succeeded', 'Done.', 'Review output.'))
+        self.assertEqual((fitted_many['state'], fitted_many['error'], fitted_many['message'], fitted_many['next_step']),
+                         ('succeeded', None, 'Done.', 'Review output.'))
         self.assertTrue(fitted_many['truncated'])
-        self.assertGreater(fitted_many['omitted_items'], 0)
-        self.assertEqual(fitted['truncated_lists'][0]['total'], 120)
-        self.assertIn('sudo omctl host admin show op-big123 --json', fitted['full_record_hint'])
+        self.assertIn('maintenance', fitted_many.get('omitted_fields') or ())
+        self.assertTrue(fitted_many['maintenance'].get('omitted'))
+        self.assertIn('sudo omctl host admin show op-many5000 --json', fitted_many['full_record_hint'])
 
 
 if __name__ == '__main__':
