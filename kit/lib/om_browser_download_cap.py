@@ -126,7 +126,7 @@ def mount_unit_text(*, image_path=None, mountpoint=None) -> str:
     """Render the root-managed systemd .mount unit for main OM Browser's capped staging."""
     image = pathlib.Path(image_path or IMAGE_PATH)
     configured_home = _configured_home()
-    target = pathlib.Path(mountpoint) if mountpoint is not None else (configured_home / 'Downloads/om-browser')
+    target = pathlib.Path(mountpoint) if mountpoint else (configured_home / 'Downloads/om-browser')
     home_dir = target.parents[1] if len(target.parents) >= 2 else configured_home
     downloads_parent = target.parent
     return (

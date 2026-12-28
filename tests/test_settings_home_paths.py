@@ -44,10 +44,13 @@ _HOME_JOIN_RE = re.compile(
     r'''|f['"]/home/\{'''
 )
 
-#: Short allowlist for remaining /home/<name> sites tracked for follow-up PRs in the settings line.
-_HOME_JOIN_ALLOWLIST: dict[str, str] = {
-    'kit/lib/om_monitor.py': 'Pending om_monitor.py line coordination with active monitor PRs.',
-    'kit/lib/om_start_ready.py': 'Deferred until os#255 (PR #270) merges into the settings line.',
+#: Short site-specific allowlist for remaining /home/<name> sites tracked for follow-up PRs.
+#: Keyed by (relative_path, exact_stripped_line) so adding any second site in those files fails.
+_HOME_JOIN_ALLOWLIST: dict[tuple[str, str], str] = {
+    ('kit/lib/om_monitor.py', "SPACE_SCAN_ROOT = pathlib.Path('/home') / c.OWNER"):
+        'Pending om_monitor.py home-folder PR after PR 6 on om/settings-line.',
+    ('kit/lib/om_start_ready.py', "canonical_claude_dir = pathlib.Path('/home') / c.OWNER / '.cache/om/claude-status'"):
+        'Deferred until os#255 (PR #270) merges into the settings line.',
 }
 
 
@@ -111,30 +114,51 @@ class HomeFolderFromSettingsTests(unittest.TestCase):
                     _card_row(f'Check {default_home}/worktrees/os/demo?'),
                     {'type': 'ask'},
                 )
-        self.assertIn(f'Where={default_home}/Downloads/om-browser\n', unit_text)
-        self.assertIn(f'AssertPathIsSymbolicLink=!{default_home}\n', unit_text)
+        expected_unit = (
+            '[Unit]\n'
+            'Description=OM Browser 2 GB capped download staging mount (managed by omctl)\n'
+            'RequiresMountsFor=/home\n'
+            'After=home.mount\n'
+            f'AssertPathIsSymbolicLink=!{dl_cap.IMAGE_PATH.parent}\n'
+            f'AssertPathIsSymbolicLink=!{dl_cap.IMAGE_PATH}\n'
+            f'AssertFileNotEmpty={dl_cap.IMAGE_PATH}\n'
+            f'AssertPathIsSymbolicLink=!{default_home}\n'
+            f'AssertPathIsSymbolicLink=!{default_home / "Downloads"}\n'
+            f'AssertPathIsSymbolicLink=!{default_home / "Downloads/om-browser"}\n'
+            f'AssertPathIsDirectory={default_home / "Downloads/om-browser"}\n'
+            f'AssertDirectoryNotEmpty=!{default_home / "Downloads/om-browser"}\n'
+            '\n'
+            '[Mount]\n'
+            f'What={dl_cap.IMAGE_PATH}\n'
+            f'Where={default_home / "Downloads/om-browser"}\n'
+            f'Type={dl_cap.REQUIRED_FSTYPE}\n'
+            'Options=loop,rw,nodev,nosuid,noexec,nodiscard\n'
+            '\n'
+            '[Install]\n'
+            'WantedBy=multi-user.target\n'
+        )
+        self.assertEqual(unit_text, expected_unit)
         self.assertEqual(kind, 'own_fs')
 
     def test_static_guard_rejects_new_hardcoded_home_joins_in_kit_lib(self):
         root = support.ROOT
         lib_dir = root / 'kit' / 'lib'
-        unexpected: dict[str, list[str]] = {}
-        matched_files: set[str] = set()
+        remaining = dict(_HOME_JOIN_ALLOWLIST)
+        unexpected: list[str] = []
         for path in sorted(lib_dir.rglob('*.py')):
             rel = path.relative_to(root).as_posix()
-            hits = []
             for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
-                if line.lstrip().startswith('#'):
+                stripped = line.strip()
+                if stripped.startswith('#'):
                     continue
                 if _HOME_JOIN_RE.search(line):
-                    hits.append(f'{rel}:{lineno}: {line.strip()}')
-            if hits:
-                matched_files.add(rel)
-                if rel not in _HOME_JOIN_ALLOWLIST:
-                    unexpected[rel] = hits
-        stale = sorted(set(_HOME_JOIN_ALLOWLIST) - matched_files)
-        self.assertEqual(unexpected, {}, f'Unexpected /home/<name> construction in kit/lib: {unexpected}')
-        self.assertEqual(stale, [], f'Remove stale entries from _HOME_JOIN_ALLOWLIST: {stale}')
+                    key = (rel, stripped)
+                    if key in remaining:
+                        del remaining[key]
+                    else:
+                        unexpected.append(f'{rel}:{lineno}: {stripped}')
+        self.assertEqual(unexpected, [], f'Unexpected /home/<name> construction in kit/lib: {unexpected}')
+        self.assertEqual(sorted(remaining), [], f'Remove stale entries from _HOME_JOIN_ALLOWLIST: {sorted(remaining)}')
 
 
 if __name__ == '__main__':
