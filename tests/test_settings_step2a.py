@@ -862,6 +862,88 @@ class PieceCRuntimePathsAndPagesTests(unittest.TestCase):
         with patch.object(om_core, 'OWNER', 'alex'):
             self.assertTrue(om_orca_names.is_branch_slug('alex/feature branch'))
 
+    def test_d1_unit_templates_render_byte_identical_to_f020b990_and_fail_closed(self):
+        import hashlib
+        import om_browser
+        import om_browser_instances as I
+        import om_orca
+
+        # Exact SHA-256 digests of the 10 D1 templates at rename head f020b990.
+        # Under present settings (j3w1, /home/j3w1), rendered output must be byte-for-byte identical.
+        f020b990_digests = {
+            'om-disk-hygiene.service': '3b5c2a113c3632b582da0af76a6b5bb934db803ea7736fcb296c61c81712bdfe',
+            'om-project-audit.service': '349ec30b949bec57106a883e9aa86281a06a6c1c076dfc7e7f823234ea5a4701',
+            'orca-serve.service': 'db7a5018d7bdf67a7e80ce8ccc96510ad91112050bb79ba67d676c75a388fb25',
+            'om-hermes-broker@.service': '25aaf18eb46675837314b71d47d368f50361c87aec0ab69a70a5e036ca188626',
+            'om-hermes-env.service': '4eb42a008de7bc9e7f34611e0d78c1d3385e06c80fef6bc4ba4126013d9c43e9',
+            'om-browser-controller.service': 'fe2c0e3f1568df5e05b9334177b8995c13af07447574343615f3d96406cb8ef7',
+            'om-browser-display.service': '6cd86290ef2699bbcb8ab57545e0fbabf2ba254ed782801fb91474475cf394a7',
+            'om-browser-session.service': '5c55e08060d1b7e44cbe640f197015c440ded011294ca5bfc46ac39bf8cf6dcd',
+            'om-browser.service': '95d91d6b0b15c5a28b6525f8e056379d0ba29c18bc5e05770d006de4bb1f6c1c',
+            'om-browser.tmpfiles': 'c3a800d6141bd871cc256c78155067dc25741febc239b3c070db23ce04c5f2ed',
+        }
+        templates_dir = support.ROOT / 'kit/templates'
+        for name, expected in f020b990_digests.items():
+            with self.subTest(template=name):
+                raw = (templates_dir / name).read_text(encoding='utf-8')
+                self.assertNotIn('j3w1', raw, f'{name} still contains literal j3w1')
+                rendered = settings.render_unit_template(
+                    raw,
+                    allow_remaining=frozenset(I.MAIN.placeholders()) if name.startswith('om-browser') else frozenset(),
+                )
+                self.assertEqual(hashlib.sha256(rendered.encode('utf-8')).hexdigest(), expected)
+
+        # Live callers render cleanly with zero leftover marks.
+        self.assertEqual(
+            hashlib.sha256(om_orca.unit_text().encode('utf-8')).hexdigest(),
+            f020b990_digests['orca-serve.service'],
+        )
+        hermes_docs = install.hermes_documents(templates_dir)
+        self.assertEqual(
+            hashlib.sha256(hermes_docs['/etc/systemd/system/om-hermes-broker@.service'].encode('utf-8')).hexdigest(),
+            f020b990_digests['om-hermes-broker@.service'],
+        )
+        browser_docs = om_browser.documents(templates_dir, visible_gib=32, instance='main')
+        self.assertIn('/etc/systemd/system/om-browser.service', browser_docs)
+        self.assertNotRegex(browser_docs['/etc/systemd/system/om-browser.service'], r'@[A-Z][A-Z0-9_]*@')
+
+        # Alternate settings render cleanly with zero leftover marks.
+        alt = dict(settings.core_snapshot(), linux_user='alex', home='/srv/alex', owner_name='Alex')
+        alt_orca = settings.render_unit_template((templates_dir / 'orca-serve.service').read_text(encoding='utf-8'), settings=alt)
+        self.assertIn('User=alex\nGroup=alex\nWorkingDirectory=/srv/alex/dev', alt_orca)
+        self.assertNotRegex(alt_orca, r'@[A-Z][A-Z0-9_]*@')
+
+        # Unreplaced/unknown mark refuses.
+        with self.assertRaisesRegex(ValueError, r'Unreplaced template mark'):
+            settings.render_unit_template('User=@LINUX_USER@\nX=@UNKNOWN_MARK@\n')
+
+        # Missing or unsafe systemd values (% or whitespace or newline) refuse.
+        for bad_patch in (
+            {'linux_user': ''},
+            {'linux_user': 'al ex'},
+            {'linux_user': 'alex%n'},
+            {'home': '/home/al ex'},
+            {'home': '/home/alex%n'},
+            {'home': '/root'},
+            {'owner_name': ''},
+            {'owner_name': 'Alex%n'},
+            {'owner_name': 'Alex\nExecStart=/bin/sh'},
+        ):
+            with self.subTest(bad_patch=bad_patch):
+                bad_snap = dict(settings.core_snapshot(), **bad_patch)
+                with self.assertRaises(ValueError):
+                    settings.render_unit_template('User=@LINUX_USER@\nHOME=@HOME@\nDesc=@OWNER_NAME@\n', settings=bad_snap)
+
+        # configure_units() refuses before the first managed_write if any template fails rendering.
+        writes = []
+        bad_snap = dict(settings.core_snapshot(), linux_user='alex%n')
+        with patch.object(install, 'DEST', support.ROOT / 'kit'), \
+                patch.object(settings, 'core_snapshot', return_value=bad_snap), \
+                patch.object(install, 'managed_write', side_effect=lambda *a, **k: writes.append(a)):
+            with self.assertRaises(ValueError):
+                install.configure_units()
+        self.assertEqual(writes, [])
+
 
 if __name__ == '__main__':
     unittest.main()

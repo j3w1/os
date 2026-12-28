@@ -3,8 +3,8 @@ Description=Read-only project placement check
 RequiresMountsFor=/home
 [Service]
 Type=oneshot
-User=j3w1
-Group=j3w1
+User=@LINUX_USER@
+Group=@LINUX_USER@
 EnvironmentFile=/etc/om/environment
 # Exit 1 is drift or an advisory with its own repair; only a broken layout or
 # authority (exit 2) is a failed unit.

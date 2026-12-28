@@ -1191,12 +1191,20 @@ def configure_units():
     mocks the whole reconcile and an accidental enable --now would otherwise go unnoticed.
     OM Browser likewise: its units, slice, group and folders are written, and only
     sudo omctl host browser setup apply enables them."""
-    for stem in ['om-preview-local-expire','om-project-audit','om-disk-hygiene','om-root-hygiene']:
-        for ext in ['service','timer']:managed_write('/etc/systemd/system/'+stem+'.'+ext,(DEST/'templates'/f'{stem}.{ext}').read_text())
-    changed={dest for dest,text in hermes_documents(DEST/'templates').items() if managed_write(dest,text)}
-    for dest,text in secrets_documents(DEST/'templates').items():managed_write(dest,text)
-    admin_changed={dest for dest,text in admin_documents(DEST/'templates').items() if managed_write(dest,text)}
+    import om_settings as _settings
+    dev_units={
+        '/etc/systemd/system/'+stem+'.'+ext:_settings.render_unit_template((DEST/'templates'/f'{stem}.{ext}').read_text())
+        for stem in ['om-preview-local-expire','om-project-audit','om-disk-hygiene','om-root-hygiene']
+        for ext in ['service','timer']
+    }
+    hermes_docs=hermes_documents(DEST/'templates')
+    secrets_docs=secrets_documents(DEST/'templates')
+    admin_docs=admin_documents(DEST/'templates')
     browser=browser_documents(DEST/'templates',visible_memory_gib())
+    for dest,text in dev_units.items():managed_write(dest,text)
+    changed={dest for dest,text in hermes_docs.items() if managed_write(dest,text)}
+    for dest,text in secrets_docs.items():managed_write(dest,text)
+    admin_changed={dest for dest,text in admin_docs.items() if managed_write(dest,text)}
     for dest,text in browser.items():managed_write(dest,text)
     managed_write(str(CERT_WINDOW),CERT_WINDOW_CLOSED,force=True)
     cleanup_stale_units('dev')
@@ -1457,8 +1465,9 @@ def hermes_documents(templates):
     # The gateway unit carries the administrator mode (env protection, relay mode). An update renders
     # it from the same state, so it never reverts a set-up unit; with no state it is the template,
     # byte for byte. The env units ship inactive; setup's bring-up enables them.
+    import om_settings as _settings
     for name in HERMES_UNITS[:-1]:
-        docs['/etc/systemd/system/'+name]=(templates/name).read_text()
+        docs['/etc/systemd/system/'+name]=_settings.render_unit_template((templates/name).read_text())
     docs['/etc/systemd/system/om-hermes.service']=hp.service_unit_text((templates/'om-hermes.service').read_text(),
                                                                       hermes_admin_state())
     return docs

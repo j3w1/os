@@ -87,7 +87,8 @@ GENERATION=VAR/'orca-generation.json'
 
 
 def _unit_template():
-    return (pathlib.Path(__file__).resolve().parents[1]/'templates/orca-serve.service').read_text()
+    import om_settings as _settings
+    return _settings.render_unit_template((pathlib.Path(__file__).resolve().parents[1]/'templates/orca-serve.service').read_text())
 
 
 def expected_generation(cfg=None):

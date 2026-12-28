@@ -683,9 +683,12 @@ def generated_documents(role) -> dict:
             docs['/etc/systemd/system/om-workloads.slice'] = slice_text(visible_memory_gib())
         except (OSError, ValueError):
             pass
+        import om_settings as _settings
         for stem in ('om-preview-local-expire', 'om-project-audit', 'om-disk-hygiene', 'om-root-hygiene'):
             for ext in ('service', 'timer'):
-                docs['/etc/systemd/system/' + stem + '.' + ext] = (templates / (stem + '.' + ext)).read_text()
+                docs['/etc/systemd/system/' + stem + '.' + ext] = _settings.render_unit_template(
+                    (templates / (stem + '.' + ext)).read_text()
+                )
         docs.update(inst.hermes_documents(templates))
         docs.update(inst.secrets_documents(templates))
         docs.update(inst.admin_documents(templates))

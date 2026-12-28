@@ -14,6 +14,7 @@ import support
 import om_context as context
 import om_browser_instances as I
 import om_orca as orca
+import om_settings
 import om_manage
 import om_policy as policy
 import om_pm_api as pm
@@ -48,6 +49,8 @@ class RetainedBoundaryTests(unittest.TestCase):
                 text = (support.ROOT/path).read_text()
                 if path.startswith('kit/templates/om-browser'):
                     text = I.render(text, I.MAIN)
+                else:
+                    text = om_settings.render_unit_template(text)
                 self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),digest)
 
     def test_old_and_new_orca_are_agents_without_owner_default_or_audience_shortcuts(self):
@@ -163,7 +166,7 @@ class TrustMigrationTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         root=pathlib.Path(self.temp.name);self.home=root/'home';self.home.mkdir()
         self.drop=root/'dropins';self.drop.mkdir();self.unit=root/'orca-serve.service'
-        self.unit.write_bytes((support.ROOT/'kit/templates/orca-serve.service').read_bytes())
+        self.unit.write_bytes(orca.unit_text().encode())
         self.backup=root/'rollback';self.pending=root/'pending.json'
         app=root/'opt/current/AppRun';app.parent.mkdir(parents=True);app.write_text('fixture')
         self.cfg={'repos':['demo'],'writable_profiles':['.cache']}

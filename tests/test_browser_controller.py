@@ -3867,7 +3867,8 @@ class ProgramTests(unittest.TestCase):
         import posixpath
         import shlex
 
-        raw = (ROOT / 'kit/templates/om-browser-controller.service').read_text()
+        import om_browser_instances as I
+        raw = I.render((ROOT / 'kit/templates/om-browser-controller.service').read_text(), I.MAIN)
         exact = 'BindReadOnlyPaths=-/home/j3w1/.local/state/om/reports'
         self.assertEqual(raw.splitlines().count(exact), 1, 'exact single read-only reports bind line')
         state_root = pathlib.PurePosixPath('/home/j3w1/.local/state')

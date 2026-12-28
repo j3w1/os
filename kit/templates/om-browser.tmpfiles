@@ -5,7 +5,7 @@ d @I_RUNTIME@ 2770 root @I_GROUP@ -
 # The X server's socket folder, bound onto /tmp/.X11-unix in each @I_TEMPLATE_TITLE@ unit.
 d @I_RUNTIME@/X11 1770 root @I_GROUP@ -
 # XDG_RUNTIME_DIR of the @I_TEMPLATE_TITLE@ session: the keyring's control socket.
-d @I_RUNTIME@/runtime 0700 j3w1 j3w1 -
+d @I_RUNTIME@/runtime 0700 @LINUX_USER@ @LINUX_USER@ -
 # The controller's public API folder; its own units create the sockets in it.
 d @I_API@ 0755 root root -
 # Root-only: the encrypted key store credential.

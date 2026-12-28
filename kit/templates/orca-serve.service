@@ -7,9 +7,9 @@ StartLimitIntervalSec=300
 StartLimitBurst=5
 [Service]
 Type=simple
-User=j3w1
-Group=j3w1
-WorkingDirectory=/home/j3w1/dev
+User=@LINUX_USER@
+Group=@LINUX_USER@
+WorkingDirectory=@HOME@/dev
 EnvironmentFile=/etc/om/environment
 Environment=LIBGL_ALWAYS_SOFTWARE=1
 Slice=om-workloads.slice

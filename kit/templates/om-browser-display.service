@@ -7,8 +7,8 @@ StartLimitBurst=5
 [Service]
 Type=notify
 NotifyAccess=main
-User=j3w1
-Group=j3w1
+User=@LINUX_USER@
+Group=@LINUX_USER@
 # @I_RUNTIME@ is root:@I_GROUP@ 2770: only units with this group can reach its sockets and the X cookie.
 SupplementaryGroups=@I_GROUP@
 Slice=@I_SLICE@

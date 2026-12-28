@@ -17,7 +17,8 @@ class PolicyTests(unittest.TestCase):
         with patch.object(p, 'invariant_props', side_effect=AssertionError('confined builder used by Orca')):
             self.assertEqual(p.orca_dropins(self.cfg), {})
             self.assertEqual(p.orca_dropins({'repos':['other'], 'writable_profiles':[]}), {})
-        text=(support.ROOT/'kit/templates/orca-serve.service').read_text()
+        import om_orca
+        text=om_orca.unit_text()
         for kept in ('User=j3w1', 'Group=j3w1', 'Slice=om-workloads.slice',
                      'ExecStartPre=+/usr/local/lib/om/bin/om-firewall-check dev',
                      'Restart=on-failure', 'KillMode=process', 'TimeoutStopSec=60'):

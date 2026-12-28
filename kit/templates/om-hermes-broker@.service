@@ -32,5 +32,5 @@ LockPersonality=yes
 # The system bus stays visible: systemd-run --wait --pipe needs it to start and wait for the
 # owner-side units. As root it already reaches PID1 through /run/systemd/private, so the bus
 # adds no authority it lacked.
-InaccessiblePaths=-/run/user -/root -/home/j3w1/.ssh
+InaccessiblePaths=-/run/user -/root -@HOME@/.ssh
 UMask=0077

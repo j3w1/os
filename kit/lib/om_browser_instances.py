@@ -268,7 +268,10 @@ def render(text: str, instance: Instance) -> str:
     if '@I_' in text:
         start = text.index('@I_')
         raise ValueError('unknown instance placeholder ' + text[start:start + 24].split('\n', 1)[0])
-    return text
+    return om_settings.render_unit_template(
+        text,
+        allow_remaining=frozenset({'@MEMORY_HIGH@', '@MEMORY_MAX@'}),
+    )
 
 
 def of_context(label: str) -> Instance | None:

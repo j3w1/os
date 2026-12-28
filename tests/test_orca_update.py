@@ -2214,7 +2214,7 @@ class StalePendingMarkerTests(unittest.TestCase):
         self.home.mkdir(); self.drop.mkdir()
         self.pending, self.lock_file, self.unit = root / 'orca-pending.json', str(root / 'orca.lock'), root / 'orca-serve.service'
         cfg = {'repos': ['demo'], 'writable_profiles': ['.cache']}
-        self.unit.write_text((support.ROOT / 'kit/templates/orca-serve.service').read_text())
+        self.unit.write_text(om_orca.unit_text())
         dropins = om_policy.orca_dropins(cfg, self.home)
         for name, text in dropins.items():
             (self.drop / name).write_text(text)

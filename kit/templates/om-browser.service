@@ -1,5 +1,5 @@
 [Unit]
-Description=@I_TEMPLATE_TITLE@: Chromium on the j3w1 profile, CDP on a one-client socket (managed by omctl)
+Description=@I_TEMPLATE_TITLE@: Chromium on the @OWNER_NAME@ profile, CDP on a one-client socket (managed by omctl)
 Requires=@I_PREFIX@-display.service @I_PREFIX@-session.service
 After=@I_PREFIX@-display.service @I_PREFIX@-session.service network-online.target
 Wants=network-online.target
@@ -10,8 +10,8 @@ StartLimitBurst=5
 [Service]
 Type=notify
 NotifyAccess=main
-User=j3w1
-Group=j3w1
+User=@LINUX_USER@
+Group=@LINUX_USER@
 SupplementaryGroups=@I_GROUP@
 Slice=@I_SLICE@
 WorkingDirectory=/
@@ -60,10 +60,10 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=@I_RUNTIME@
 BindPaths=@I_RUNTIME@/X11:/tmp/.X11-unix
 # The home is an empty read-only tmpfs: the profile, session and downloads are writable, the projects
-# and worktrees readable (unpacked extensions under development), and nothing else of j3w1's, ~/.ssh
+# and worktrees readable (unpacked extensions under development), and nothing else of @OWNER_NAME@'s, ~/.ssh
 # included, is there.
 BindPaths=-@I_DATA@ @I_DOWNLOADS_BIND@
-BindReadOnlyPaths=-/home/j3w1/dev -/home/j3w1/worktrees
+BindReadOnlyPaths=-@HOME@/dev -@HOME@/worktrees
 # @I_TEMPLATE_TITLE@'s managed Chromium policy, for this Chromium only and the only managed policy it reads: every release
 # stages it in @I_POLICIES@. No "-": without that folder this unit does not start, and the
 # launcher refuses (exit 16) a CE extension or native host when it does not see a valid policy here.

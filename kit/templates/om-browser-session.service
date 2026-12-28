@@ -7,8 +7,8 @@ StartLimitBurst=5
 [Service]
 Type=notify
 NotifyAccess=main
-User=j3w1
-Group=j3w1
+User=@LINUX_USER@
+Group=@LINUX_USER@
 SupplementaryGroups=@I_GROUP@
 Slice=@I_SLICE@
 WorkingDirectory=/

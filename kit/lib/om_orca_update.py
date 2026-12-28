@@ -785,7 +785,7 @@ def verify_policy_files():
     import om_orca
     from om_policy import orca_dropins
     from om_core import config
-    expected = {om_orca.UNIT: (pathlib.Path(__file__).parents[1] / 'templates/orca-serve.service').read_text()}
+    expected = {om_orca.UNIT: om_orca.unit_text()}
     expected.update({om_orca.DROP / n: text for n, text in orca_dropins(config(), HOME).items()})
     for p, text in expected.items():
         st = p.lstat()

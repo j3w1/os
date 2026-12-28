@@ -487,6 +487,53 @@ def validated_home(home: Any) -> pathlib.Path:
     return pathlib.Path(normalized)
 
 
+TEMPLATE_MARKS = ('@LINUX_USER@', '@HOME@', '@OWNER_NAME@')
+_TEMPLATE_MARK_RE = re.compile(r'@[A-Z][A-Z0-9_]*@')
+_UNIT_UNSAFE_RE = re.compile(r'[\s%\x00-\x1f\x7f:"\'\\]')
+
+
+def render_unit_template(
+    text: str,
+    *,
+    settings: dict[str, Any] | None = None,
+    allow_remaining: frozenset[str] = frozenset(),
+) -> str:
+    """Render deployment identity marks in a systemd unit or tmpfiles template.
+
+    Refuses missing/invalid settings, unsafe systemd characters (whitespace, %, quotes,
+    backslashes, control characters), or any unreplaced @MARK@ not explicitly allowed.
+    """
+    snap = core_snapshot() if settings is None else settings
+    linux_user = snap.get('linux_user', '')
+    home = snap.get('home', '')
+    owner_name = snap.get('owner_name', '')
+    for key, val in (('linux_user', linux_user), ('home', home), ('owner_name', owner_name)):
+        if not isinstance(val, str) or not val:
+            raise ValueError(f'{key}: missing template value')
+        err = _check_value(_BY_SECTION[''][key], val)
+        if err:
+            raise ValueError(err)
+    home_path = str(validated_home(home))
+    if _UNIT_UNSAFE_RE.search(linux_user):
+        raise ValueError('linux_user: unsafe character for systemd unit template')
+    if _UNIT_UNSAFE_RE.search(home_path):
+        raise ValueError('home: unsafe character for systemd unit template')
+    if any(ch in owner_name for ch in ('%', '\n', '\r', '\x00')):
+        raise ValueError('owner_name: unsafe character for systemd unit template')
+    values = {
+        '@LINUX_USER@': linux_user,
+        '@HOME@': home_path,
+        '@OWNER_NAME@': owner_name,
+    }
+    out = text
+    for mark in TEMPLATE_MARKS:
+        out = out.replace(mark, values[mark])
+    leftover = [m.group(0) for m in _TEMPLATE_MARK_RE.finditer(out) if m.group(0) not in allow_remaining]
+    if leftover:
+        raise ValueError('Unreplaced template mark(s): ' + ', '.join(sorted(set(leftover))))
+    return out
+
+
 def protected_json_file(path, *, private, refusal, unique):
     """Pin each directory and read a bounded, root-owned regular file without following links."""
     path = pathlib.Path(path)

@@ -28,6 +28,6 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
-InaccessiblePaths=-/run/user -/run/dbus -/root -/home/j3w1
+InaccessiblePaths=-/run/user -/run/dbus -/root -@HOME@
 UMask=0022
 TimeoutStartSec=60

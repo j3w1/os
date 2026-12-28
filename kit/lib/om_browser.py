@@ -127,6 +127,7 @@ def _documents(templates=None, visible_gib=None) -> dict:
                 continue
             high, hard = memory_budget(visible_gib)
             text = text.replace('@MEMORY_HIGH@', str(high)).replace('@MEMORY_MAX@', str(hard))
+        text = instances.om_settings.render_unit_template(text)
         docs[str(dest)] = text
     phone_group = templates / 'om-phone-controller.conf'
     if instance == instances.MAIN:
