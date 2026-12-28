@@ -19,6 +19,7 @@ import copy
 from dataclasses import dataclass
 import fcntl
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -307,6 +308,21 @@ def resolve_lead_parent(project: str | None = None, *, home=None, trees=None, re
         git_stat = None
     if git_stat is None or stat.S_ISLNK(git_stat.st_mode) or not stat.S_ISREG(git_stat.st_mode):
         return {'path': None, 'scope': 'project', 'problem': f'{project} Director is not a linked Git worktree.'}
+    try:
+        raw_gitdir = (candidate / '.git').read_text(encoding='utf-8', errors='replace').strip()
+        if not raw_gitdir.startswith('gitdir:'):
+            raise ValueError
+        raw_target = raw_gitdir[len('gitdir:'):].strip()
+        git_dir = pathlib.Path(raw_target)
+        if not git_dir.is_absolute():
+            git_dir = candidate / git_dir
+        git_dir_real = git_dir.resolve(strict=True)
+        expected_parent = ((pathlib.Path(home) if home is not None else c.HOME) / 'dev' / project / '.git' / 'worktrees').resolve(strict=True)
+        back_ref = pathlib.Path((git_dir_real / 'gitdir').read_text(encoding='utf-8', errors='replace').strip()).resolve(strict=True)
+        if git_dir_real.parent != expected_parent or back_ref != (candidate / '.git').resolve(strict=True):
+            raise ValueError
+    except (OSError, ValueError):
+        return {'path': None, 'scope': 'project', 'problem': f'{project} Director does not belong to {project}.'}
     if _git_current_branch(candidate) not in (RESERVED_ROLE_BRANCHES - {'orca/ce-lead'}):
         return {'path': None, 'scope': 'project', 'problem': f'{project} Director is not on a reserved Director branch.'}
     if orca_rows is not None:
@@ -674,17 +690,18 @@ def _sidebar_best_effort(adapter, row: dict, **names) -> None:
               + sanitize(str(e))[0][:200], file=sys.stderr)
 
 
-def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = False) -> str | None:
+def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = False, trees=None) -> str | None:
     """Parent a running lead under its Director in Orca. Best effort like the name: a failure is reported, never undone."""
     if row.get('role') != 'lead':
         return
     try:
-        if allow_director_move:
-            try:
-                return adapter.apply_lead_parent(row, allow_director_move=True)
-            except TypeError:
-                return adapter.apply_lead_parent(row)
-        return adapter.apply_lead_parent(row)
+        params = inspect.signature(adapter.apply_lead_parent).parameters
+        kwargs = {}
+        if allow_director_move and 'allow_director_move' in params:
+            kwargs['allow_director_move'] = True
+        if trees is not None and 'trees' in params:
+            kwargs['trees'] = trees
+        return adapter.apply_lead_parent(row, **kwargs)
     except Exception as e:
         from ce_redact import sanitize
         print('warning: the Orca parent of lead ' + str(row.get('project')) + ' was not applied: '
@@ -1543,7 +1560,7 @@ class Native:
                 return []
         return ce_orca_names.apply(row['worktree'], meta, terminal=terminal, orca=write)
 
-    def apply_lead_parent(self, row: dict, *, allow_director_move: bool = False) -> str:
+    def apply_lead_parent(self, row: dict, *, allow_director_move: bool = False, trees=None) -> str:
         """Parent a lead's Orca worktree under `lead_parent(project)`, proved by exact native readback.
 
         Orca parents across repositories on one host. Both worktrees must be exact local non-main rows with an
@@ -1551,11 +1568,15 @@ class Native:
         project = row.get('project')
         if row.get('role') != 'lead' or row.get('worktree') != placement('lead', project)['worktree']:
             raise ValueError('Only a lead in its reserved worktree is parented.')
-        target_path = lead_parent(project).removeprefix('path:')
+        proj_dir = str(c.HOME / 'worktrees' / project / 'director') if project and project != 'os' else None
+        if trees is None and allow_director_move and proj_dir and not os.path.lexists(proj_dir):
+            probe = self.orca('worktree', 'show', '--worktree', 'path:' + proj_dir)
+            wt = (probe.get('result') or {}).get('worktree') if isinstance(probe, dict) and probe.get('ok') is True else None
+            trees = [wt] if isinstance(wt, dict) else []
+        target_path = lead_parent(project, trees=trees).removeprefix('path:')
         replaceable = ()
-        if allow_director_move and project and project != 'os':
+        if allow_director_move and proj_dir:
             global_dir = placement('director')['worktree']
-            proj_dir = str(c.HOME / 'worktrees' / project / 'director')
             replaceable = (global_dir if target_path == proj_dir else proj_dir,)
         return self.apply_missing_parent(row['worktree'], target_path, replaceable_parent_paths=replaceable)
 
@@ -1593,18 +1614,29 @@ class Native:
                 or (child_instance is not None and child['instanceId'] != child_instance)):
             raise ValueError('Orca lists a different worktree at the recorded path.')
         expected = (child['id'], child['instanceId'], parent['id'], parent['instanceId'])
-        if lineage(child) == expected:
+        cur_lineage = lineage(child)
+        if cur_lineage == expected:
             return 'kept'
         if (child.get('parentWorktreeId') is not None or child.get('parentWorktreeInstanceId') is not None
                 or child.get('lineage') or child.get('workspaceLineage')):
-            cur_pid = child.get('parentWorktreeId') or ''
-            allowed = bool(replaceable_parent_paths) and any(
-                isinstance(cur_pid, str) and cur_pid.endswith('::' + path) for path in replaceable_parent_paths
-            )
-            if not allowed and replaceable_parent_paths and isinstance(cur_pid, str) and cur_pid:
-                cur_reply = self.orca('worktree', 'show', '--worktree', 'id:' + cur_pid)
-                cur_wt = (cur_reply.get('result') or {}).get('worktree') if isinstance(cur_reply, dict) and cur_reply.get('ok') is True else None
-                allowed = isinstance(cur_wt, dict) and cur_wt.get('hostId') == 'local' and cur_wt.get('path') in replaceable_parent_paths
+            allowed = False
+            if replaceable_parent_paths and cur_lineage is not None and cur_lineage[:2] == (child['id'], child['instanceId']):
+                global_dir = placement('director')['worktree']
+                for old_path in replaceable_parent_paths:
+                    old_reply = self.orca('worktree', 'show', '--worktree', 'path:' + old_path)
+                    old_wt = (old_reply.get('result') or {}).get('worktree') if isinstance(old_reply, dict) and old_reply.get('ok') is True else None
+                    if isinstance(old_wt, dict):
+                        if (old_wt.get('hostId') == 'local' and old_wt.get('isMainWorktree') is False
+                                and old_wt.get('isArchived') is not True and old_wt.get('path') == old_path
+                                and cur_lineage[2:] == (old_wt.get('id'), old_wt.get('instanceId'))):
+                            allowed = True
+                            break
+                    elif (isinstance(old_reply, dict) and old_reply.get('ok') is False
+                            and old_path != global_dir and not os.path.lexists(old_path)
+                            and isinstance(cur_lineage[2], str) and cur_lineage[2].endswith('::' + old_path)
+                            and isinstance(cur_lineage[3], str) and cur_lineage[3]):
+                        allowed = True
+                        break
             if not allowed:
                 raise ValueError('The worktree has another Orca parent.')
         reply = self.orca('worktree', 'set', '--worktree', 'id:' + child['id'],
@@ -7466,8 +7498,8 @@ def repair_missing_sidebar_parents(store, *, native=None):
     repaired = []
     for repo, lead in leads.items():
         adapter = native or Native(repo)
-        if lead['worktree'] in missing and _lead_parent_best_effort(adapter, lead) == 'set':
-            info = resolve_lead_parent(repo)
+        if lead['worktree'] in missing and _lead_parent_best_effort(adapter, lead, trees=trees) == 'set':
+            info = resolve_lead_parent(repo, trees=trees)
             target_label = '★ Director' if info['scope'] == 'global' else f'{repo} Director'
             repaired.append(f'{repo} lead parent set to {target_label}.')
         # Start-ready is a writer that always asks for the default parent. A receipt

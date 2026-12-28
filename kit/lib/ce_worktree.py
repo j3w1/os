@@ -895,7 +895,16 @@ def default_parent(project, *, standing_lead=False, native=None) -> tuple:
             if role not in ('owner shell', 'director'):
                 raise ValueError('The caller cannot prepare a standing lead worktree.')
             from ce_roles_thin import lead_parent
-            where = lead_parent(project).removeprefix('path:')
+            trees = None
+            proj_dir = HOME / 'worktrees' / project / 'director'
+            if project != 'os' and not os.path.lexists(proj_dir):
+                try:
+                    shown = metadata._call_local(native or metadata.orca, ('worktree', 'show', '--worktree', 'path:' + str(proj_dir)))
+                    wt = shown.get('worktree') if isinstance(shown, dict) else None
+                    trees = [wt] if isinstance(wt, dict) else []
+                except Exception:  # noqa: BLE001 - absence in Orca means no stale row
+                    trees = []
+            where = lead_parent(project, trees=trees).removeprefix('path:')
         else:
             where = project_lead(project)
         selector = metadata.validate_parent(project, 'path:' + where, expected_path=where)

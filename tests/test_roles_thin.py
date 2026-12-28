@@ -12003,12 +12003,29 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             'address': {'worktree': 'identity:beta-lead'},
         }
 
-    def _make_linked_worktree(self, wt_path: pathlib.Path, branch: str):
-        wt_path.mkdir(parents=True, exist_ok=True)
-        git_dir = self.home / '.git-common' / (wt_path.parent.name + '-' + wt_path.name)
-        git_dir.mkdir(parents=True, exist_ok=True)
-        (git_dir / 'HEAD').write_text(f'ref: refs/heads/{branch}\n', encoding='utf-8')
-        (wt_path / '.git').write_text(f'gitdir: {git_dir}\n', encoding='utf-8')
+    def _init_repo(self, repo: str) -> pathlib.Path:
+        repo_dir = self.home / 'dev' / repo
+        if not (repo_dir / '.git').exists():
+            repo_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo_dir)], check=True)
+            subprocess.run(['git', '-C', str(repo_dir), 'config', 'user.email', 'test@example.com'], check=True)
+            subprocess.run(['git', '-C', str(repo_dir), 'config', 'user.name', 'Test'], check=True)
+            subprocess.run(['git', '-C', str(repo_dir), 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        return repo_dir
+
+    def _make_linked_worktree(self, wt_path: pathlib.Path, branch: str, *, owner_repo: str | None = None):
+        repo = owner_repo or wt_path.parent.name
+        repo_dir = self._init_repo(repo)
+        wt_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['git', '-C', str(repo_dir), 'worktree', 'prune'], check=True)
+        cmd = ['git', '-C', str(repo_dir), 'worktree', 'add', '-q']
+        if branch == 'main':
+            cmd += ['--detach', str(wt_path), 'HEAD']
+            subprocess.run(cmd, check=True)
+            subprocess.run(['git', '-C', str(wt_path), 'checkout', '-q', '-B', 'tmp-non-director'], check=True)
+        else:
+            cmd += ['-B', branch, str(wt_path), 'HEAD']
+            subprocess.run(cmd, check=True)
 
     def _set_parent(self, child_row, parent_row):
         child_row.update(
@@ -12163,6 +12180,17 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertEqual(rec2['sidebar_parent'], 'set to ★ Director')
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
 
+            # Replaced Director instance (lineage parentWorktreeInstanceId mismatch) is NOT overwritten
+            self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+            rows[str(self.acme_dir)] = self.acme_dir_row
+            self.global_dir_row['instanceId'] = 'inst-os-dir-replaced'
+            with patch('sys.stderr', new_callable=io.StringIO) as err_inst:
+                rec_inst = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_inst)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+            self.assertIn('The worktree has another Orca parent', err_inst.getvalue())
+            self.global_dir_row['instanceId'] = 'inst-os-dir'
+
             # Arbitrary other parent is reported and NOT replaced by reconcile
             other_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/other'),
                          'instanceId': 'inst-other', 'path': str(self.home / 'worktrees/acme/other')}
@@ -12179,16 +12207,19 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
         self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
         self._set_parent(self.acme_lead_row, self.global_dir_row)
         with self._cfg_patch()[0], self._cfg_patch()[1]:
-            # Case 1: wrong branch on acme/director
+            # Case 1: wrong branch on acme/director -> exactly ONE warning in full sidebar_placement, no repair
             self._make_linked_worktree(self.acme_dir, 'main')
             info = rt.resolve_lead_parent('acme', home=self.home, repos=self.repos)
             self.assertIsNotNone(info['problem'])
             trees = [self.global_dir_row, self.acme_dir_row, self.acme_lead_row]
             findings = list(contract.sidebar_placement(trees, self.repos, home=self.home))
-            lead_warns = [f for f in findings if f.subject == str(self.acme_lead)]
-            self.assertEqual(len(lead_warns), 1)
-            self.assertEqual(lead_warns[0].repairable_by, '')
-            self.assertIn('not moved', lead_warns[0].detail.lower())
+            self.assertEqual(len(findings), 1, findings)
+            self.assertEqual(findings[0].repairable_by, '')
+            self.assertIn('not moved', findings[0].detail.lower())
+            # Also emits one warning when only the doubtful director row exists without a lead row
+            dir_only = list(contract.sidebar_placement([self.global_dir_row, self.acme_dir_row], self.repos, home=self.home))
+            self.assertEqual(len(dir_only), 1, dir_only)
+            self.assertEqual(dir_only[0].repairable_by, '')
 
             # Reconcile does not move the lead when project Director is doubtful
             rows = {str(self.global_dir): self.global_dir_row, str(self.acme_dir): self.acme_dir_row,
@@ -12201,15 +12232,43 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
             self.assertIn('reserved Director branch', err.getvalue())
 
-            # Case 2: symlink at acme/director
+            # Case 2: foreign-repository worktree (beta worktree on orca/ce-director at acme/director) is refused
             shutil.rmtree(self.acme_dir)
+            self._make_linked_worktree(self.acme_dir, 'orca/ce-director', owner_repo='beta')
+            foreign_info = rt.resolve_lead_parent('acme', home=self.home, repos=self.repos)
+            self.assertIsNotNone(foreign_info['problem'])
+            self.assertIn('does not belong to acme', foreign_info['problem'])
+
+            # Case 3: checkout disappeared while stale local Orca row remains -> check, reconcile, and sweep all hold
+            shutil.rmtree(self.acme_dir)
+            stale_findings = list(contract.sidebar_placement([self.global_dir_row, self.acme_dir_row, self.acme_lead_row],
+                                                             self.repos, home=self.home))
+            self.assertEqual(len(stale_findings), 1, stale_findings)
+            self.assertEqual(stale_findings[0].repairable_by, '')
+            self._set_parent(self.acme_lead_row, self.acme_dir_row)
+            with patch('sys.stderr', new_callable=io.StringIO) as err_stale:
+                rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.acme_dir_row['id'])
+            self.assertIn('missing or not a plain directory', err_stale.getvalue())
+            # Sweep also withholds repair when stale Orca row exists
+            self.acme_lead_row.update(parentWorktreeId=None, parentWorktreeInstanceId=None, lineage={}, workspaceLineage={})
+            inv = [
+                {'path': str(self.acme_dir), 'host_id': 'local', 'is_main': False, 'is_archived': False, 'parent_worktree_id': None},
+                {'path': str(self.acme_lead), 'host_id': 'local', 'is_main': False, 'is_archived': False, 'parent_worktree_id': None},
+            ]
+            with (patch('ce_admin_fam_pod.worktree_inventory_snapshot', return_value=(inv, 'runtime', None)),
+                  patch('sys.stderr', new_callable=io.StringIO)):
+                self.assertEqual(rt.repair_missing_sidebar_parents(self.store, native=native), [])
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+
+            # Case 4: symlink at acme/director
             target = self.home / 'outside'
             target.mkdir()
             self.acme_dir.symlink_to(target)
             self.assertIsNotNone(rt.resolve_lead_parent('acme', home=self.home, repos=self.repos)['problem'])
             self.acme_dir.unlink()
 
-            # Case 3: missing in Orca inventory while present on disk
+            # Case 5: missing in Orca inventory while present on disk
             self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
             missing_info = rt.resolve_lead_parent('acme', home=self.home,
                                                   trees=[self.global_dir_row, self.acme_lead_row], repos=self.repos)

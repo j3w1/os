@@ -440,6 +440,7 @@ def sidebar_placement(trees, repos, *, home=None, worker_parents=None, worker_co
 
     by_path = {}
     by_id = {}
+    reported_director_problems = set()
     for row in local:
         if isinstance(row.get('path'), str):
             by_path.setdefault(pathlib.Path(row['path']), []).append(row)
@@ -447,6 +448,7 @@ def sidebar_placement(trees, repos, *, home=None, worker_parents=None, worker_co
         if isinstance(rid, str) and rid:
             by_id[rid] = row
 
+    reported_director_problems = set()
     for row in local:
         if row.get('isMainWorktree') is not False or not isinstance(row.get('path'), str):
             continue
@@ -460,8 +462,10 @@ def sidebar_placement(trees, repos, *, home=None, worker_parents=None, worker_co
         if lead:
             info = resolve_lead_parent(repo, home=home, trees=local, repos=repos)
             if info['problem']:
-                display = ' '.join(clean(row.get('displayName'), 160).split()) or clean(path.name, 160)
-                yield finding('sidebar', WARN, f"{display}: {info['problem']} Lead was not moved.", str(path))
+                if repo not in reported_director_problems:
+                    reported_director_problems.add(repo)
+                    display = ' '.join(clean(row.get('displayName'), 160).split()) or clean(path.name, 160)
+                    yield finding('sidebar', WARN, f"{display}: {info['problem']} Lead was not moved.", str(path))
                 continue
             expected = pathlib.Path(info['path'])
             label = '★ Director' if info['scope'] == 'global' else f'{repo} Director'
@@ -474,7 +478,9 @@ def sidebar_placement(trees, repos, *, home=None, worker_parents=None, worker_co
         elif path.parent.parent == root and repo in repos and path.name == 'director':
             info = resolve_lead_parent(repo, home=home, trees=local, repos=repos)
             if info['problem']:
-                yield finding('sidebar', WARN, info['problem'], str(path))
+                if repo not in reported_director_problems:
+                    reported_director_problems.add(repo)
+                    yield finding('sidebar', WARN, f"{info['problem']} Lead was not moved.", str(path))
             elif parent:
                 yield finding('sidebar', WARN, f'{repo} Director has an Orca parent; expected a top-level row.', str(path))
             continue
