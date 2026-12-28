@@ -259,10 +259,26 @@ def _launch_model_effort(agent: str, model: str, effort: str | None) -> tuple[st
     return str(model or '').strip(), str(effort or '').strip().lower()
 
 
+def _owner_identity() -> tuple[str, str]:
+    import om_settings
+    snap = om_settings.core_snapshot()
+    return str(snap['owner_name']), str(snap['linux_user'])
+
+
+def _owner_aliases() -> frozenset[str]:
+    owner_name, linux_user = _owner_identity()
+    return frozenset({'owner', owner_name.lower(), linux_user.lower()} - {''})
+
+
+def owner_node() -> dict:
+    owner_name, _ = _owner_identity()
+    return make_node('owner', role='owner', label=owner_name, parent_id='')
+
+
 def _observed_terminal_handle(handle: str | None) -> str:
     """Return a concrete observed terminal handle, or '' for empty/unbound legacy aliases."""
     h = str(handle or '').strip()
-    if not h or h.startswith(('run:', 'dispatch:')) or h.lower() in ('owner', 'j3w1', 'concierge', 'director'):
+    if not h or h.startswith(('run:', 'dispatch:')) or h.lower() in (_owner_aliases() | {'concierge', 'director'}):
         return ''
     return h
 
@@ -297,7 +313,7 @@ def make_node(node_id: str, *, role: str = 'worker', label: str = '', agent: str
     }
 
 
-OWNER_NODE = make_node('owner', role='owner', label='j3w1', parent_id='')
+OWNER_NODE = owner_node()
 CONCIERGE_NODE = make_node('concierge', role='concierge', label='OM Hermes', parent_id='owner')
 SYSTEM_NODE = make_node('system', role='system', label='System', parent_id='director')
 
@@ -502,8 +518,8 @@ class NodeResolver:
         if not h:
             return dict(SYSTEM_NODE)
         low = h.lower()
-        if low in ('owner', 'j3w1'):
-            return dict(OWNER_NODE)
+        if low in _owner_aliases():
+            return owner_node()
         if low == 'concierge':
             return dict(CONCIERGE_NODE)
         if low == 'director':
@@ -540,7 +556,7 @@ class NodeResolver:
     def _resolve_exact_creator(self, handle: str, conn: sqlite3.Connection | None = None,
                                *, run_id: str = '', _seen: frozenset[str] = frozenset()) -> dict | None:
         """Prove a dispatch creator without accepting general display aliases (`run:`, `director`, etc.)."""
-        if not handle or handle.startswith('run:') or handle.lower() in ('owner', 'j3w1', 'concierge', 'director'):
+        if not handle or handle.startswith('run:') or handle.lower() in (_owner_aliases() | {'concierge', 'director'}):
             return None
         if handle in self._roles_by_handle:
             return dict(self._roles_by_handle[handle])

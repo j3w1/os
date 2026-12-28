@@ -785,12 +785,8 @@ def fetch_issue_title(project: str, issue_number: int, *, timeout: float = 5.0, 
     if '/' in proj:
         repo_slug = proj
     else:
-        owner = 'j3w1'
-        try:
-            import om_core as c
-            owner = getattr(c, 'OWNER', owner) or owner
-        except ImportError:
-            pass
+        import om_settings
+        owner = om_settings.core_snapshot()['github_user']
         repo_slug = f'{owner}/{proj}'
     cmd = ['gh', 'issue', 'view', str(issue_number), '--repo', repo_slug, '--json', 'title']
     try:

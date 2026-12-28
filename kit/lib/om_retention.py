@@ -1622,7 +1622,10 @@ def _orca_start(runner=None) -> float | None:
     return float(start[1]) if rc == 0 and start and 'ActiveState=active' in out.splitlines() else None
 
 
-def _owner_uid(username: str = 'j3w1') -> int:
+def _owner_uid(username: str | None = None) -> int:
+    if username is None:
+        import om_settings
+        username = om_settings.core_snapshot()['linux_user']
     return pwd.getpwnam(username).pw_uid
 
 
