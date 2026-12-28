@@ -2026,13 +2026,16 @@ class PlannedCutTests(unittest.TestCase):
             called['runs'] += 1
             return []
 
+        complete_rel = [
+            {'tag_name': 'v0.6.633', 'draft': False, 'prerelease': True, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}
+        ]
         res = build_release.resolve_cut_commit(
             target_sha=SHA_A,
             main_commits=[SHA_A],
             fetch_runs=fetch_runs,
             jobs_for_run=lambda _id: _full_jobs(),
             existing_tags={'v0.6.633': SHA_A},
-            existing_releases=[],
+            existing_releases=complete_rel,
             is_ancestor=lambda _a, _b: False,
             tree_for_commit=lambda _sha: TREE_A,
             allow_noop=True,
@@ -2048,7 +2051,7 @@ class PlannedCutTests(unittest.TestCase):
             fetch_runs=fetch_runs,
             jobs_for_run=lambda _id: _full_jobs(),
             existing_tags={'v0.6.633': SHA_B},
-            existing_releases=[],
+            existing_releases=complete_rel,
             is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
             tree_for_commit=lambda _sha: TREE_A,
             allow_noop=True,
@@ -2444,6 +2447,279 @@ class PlannedCutTests(unittest.TestCase):
         with patch.dict(ce_settings._BY_SECTION[''], {'new_required_setting': extra_spec}):
             with self.assertRaisesRegex(ce_settings.SettingsError, 'Missing setting: new_required_setting'):
                 ce_settings.validate(data)
+
+    def test_resolve_cut_commit_reports_half_finished_version_with_safe_repair_step(self):
+        # Tag reserved without a release object -> fault, not nothing_new.
+        with self.assertRaises(build_release.ReleaseError) as ctx_missing:
+            build_release.resolve_cut_commit(
+                target_sha=SHA_A,
+                main_commits=[SHA_A],
+                fetch_runs=lambda: [],
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=[],
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_A,
+                allow_noop=True,
+            )
+        msg_missing = str(ctx_missing.exception)
+        self.assertIn('v0.6.633', msg_missing)
+        self.assertIn('half-finished', msg_missing)
+        self.assertIn('without a GitHub release', msg_missing)
+        self.assertIn('os-0.6.633.tar.gz', msg_missing)
+        self.assertIn('OS lead', msg_missing)
+
+        # Tag reserved with an unpublished draft release -> fault naming upload first and safe hand cleanup.
+        draft_rel = [{'tag_name': 'v0.6.633', 'draft': True, 'prerelease': True, 'assets': []}]
+        with self.assertRaises(build_release.ReleaseError) as ctx_draft:
+            build_release.resolve_cut_commit(
+                target_sha=SHA_A,
+                main_commits=[SHA_A],
+                fetch_runs=lambda: [],
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=draft_rel,
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_A,
+                allow_noop=True,
+            )
+        msg_draft = str(ctx_draft.exception)
+        self.assertIn('v0.6.633', msg_draft)
+        self.assertIn('unpublished draft', msg_draft)
+        self.assertIn('Finish uploading os-0.6.633.tar.gz', msg_draft)
+
+        # Published non-draft release missing its archive -> fault warning NEVER to delete a published release.
+        pub_missing_asset = [{'tag_name': 'v0.6.633', 'draft': False, 'prerelease': True, 'assets': []}]
+        with self.assertRaises(build_release.ReleaseError) as ctx_pub:
+            build_release.resolve_cut_commit(
+                target_sha=SHA_A,
+                main_commits=[SHA_A],
+                fetch_runs=lambda: [],
+                jobs_for_run=lambda _id: [],
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=pub_missing_asset,
+                is_ancestor=lambda _a, _b: False,
+                tree_for_commit=lambda _sha: TREE_A,
+                allow_noop=True,
+            )
+        msg_pub = str(ctx_pub.exception)
+        self.assertIn('missing archive os-0.6.633.tar.gz', msg_pub)
+        self.assertIn('Never delete a published release', msg_pub)
+
+        # Complete non-draft pre-release with archive -> quiet nothing_new.
+        complete_rel = [
+            {'tag_name': 'v0.6.633', 'draft': False, 'prerelease': True, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}
+        ]
+        ok = build_release.resolve_cut_commit(
+            target_sha=SHA_A,
+            main_commits=[SHA_A],
+            fetch_runs=lambda: [],
+            jobs_for_run=lambda _id: [],
+            existing_tags={'v0.6.633': SHA_A},
+            existing_releases=complete_rel,
+            is_ancestor=lambda _a, _b: False,
+            tree_for_commit=lambda _sha: TREE_A,
+            allow_noop=True,
+        )
+        self.assertEqual(ok['outcome'], 'nothing_new')
+
+    def test_select_commit_stops_on_unreadable_github_main_ref_before_reserving_tag(self):
+        green_runs = [
+            {'id': 910, 'head_sha': SHA_B, 'head_branch': 'main', 'event': 'push',
+             'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/910'}
+        ]
+        prev_rel = [{'tag_name': 'v0.6.633', 'draft': False, 'prerelease': False, 'assets': [{'name': 'os-0.6.633.tar.gz'}]}]
+        with self.assertRaisesRegex(build_release.ReleaseError, 'Could not read live main branch head'):
+            build_release.resolve_cut_commit(
+                target_sha=SHA_B,
+                main_commits=[SHA_B, SHA_A],
+                fetch_runs=lambda: green_runs,
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.633': SHA_A},
+                existing_releases=prev_rel,
+                is_ancestor=lambda o, n: o == SHA_A and n == SHA_B,
+                tree_for_commit=lambda _sha: TREE_B,
+                live_main_sha=lambda: None,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'first')
+            _git(repo, 'tag', 'v0.6.630')
+            (repo / 'a.txt').write_text('2\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'second')
+            second = _git(repo, 'rev-parse', 'HEAD')
+
+            def fake_paginated(path, **kwargs):
+                if '/releases?' in path:
+                    return [{'tag_name': 'v0.6.630', 'draft': False, 'prerelease': False,
+                             'assets': [{'name': 'os-0.6.630.tar.gz'}]}]
+                if '/workflows/' in path:
+                    return [{'id': 911, 'head_sha': second, 'head_branch': 'main', 'event': 'push',
+                             'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/911'}]
+                if '/jobs?' in path:
+                    return _full_jobs()
+                return []
+
+            # Case 1: HTTP 503 reading live main ref stops in resolve with zero POST (no tag reserved).
+            api_calls: list[tuple[str, str]] = []
+
+            def fake_api_503(path, method='GET', **kwargs):
+                api_calls.append((path, method))
+                return 503, {}
+
+            summary1 = pathlib.Path(tmp) / 'summary1.md'
+            err1 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=fake_paginated), \
+                 patch.object(build_release, '_gh_api_request', side_effect=fake_api_503), \
+                 redirect_stderr(err1):
+                rc1 = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo),
+                    '--require-main-ref', '--target-sha', second, '--allow-noop',
+                    '--wait-seconds', '0', '--summary-out', str(summary1),
+                ])
+            self.assertEqual(rc1, 1)
+            self.assertIn('Could not read live main branch head from GitHub (HTTP 503)', summary1.read_text(encoding='utf-8'))
+            self.assertEqual([c for c in api_calls if c[1] == 'POST'], [])
+
+            # Case 2: HTTP 502 on compare API stops with plain message and zero POST (no tag reserved).
+            api_calls2: list[tuple[str, str]] = []
+
+            def fake_api_compare_502(path, method='GET', **kwargs):
+                api_calls2.append((path, method))
+                if 'git/ref/heads/main' in path:
+                    return 200, {'object': {'sha': SHA_C}}
+                return 502, {}
+
+            summary2 = pathlib.Path(tmp) / 'summary2.md'
+            err2 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', side_effect=fake_paginated), \
+                 patch.object(build_release, '_gh_api_request', side_effect=fake_api_compare_502), \
+                 redirect_stderr(err2):
+                rc2 = build_release.main([
+                    'select-commit', '--repo', 'j3w1/os', '--git-dir', str(repo),
+                    '--require-main-ref', '--target-sha', second, '--allow-noop',
+                    '--wait-seconds', '0', '--summary-out', str(summary2),
+                ])
+            self.assertEqual(rc2, 1)
+            out2 = summary2.read_text(encoding='utf-8')
+            self.assertIn('Could not verify whether', out2)
+            self.assertIn('HTTP 502', out2)
+            self.assertEqual([c for c in api_calls2 if c[1] == 'POST'], [])
+
+    def test_cut_preview_labels_real_branch_for_non_main_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'om/feature-branch')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'worktree change')
+
+            summary_branch = pathlib.Path(tmp) / 'branch.md'
+            buf = io.StringIO()
+            clean_env = dict(os.environ)
+            clean_env.pop('GITHUB_REF', None)
+            with patch.dict(os.environ, clean_env, clear=True), \
+                 patch.object(build_release, '_gh_paginated_list', return_value=[]), \
+                 redirect_stdout(buf):
+                rc = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary_branch),
+                ])
+            self.assertEqual(rc, 0)
+            out = summary_branch.read_text(encoding='utf-8')
+            self.assertIn('Current checkout (`om/feature-branch`, not `main`):', out)
+            self.assertNotIn('Current `main`:', out)
+
+            # Detached HEAD in GitHub Actions with GITHUB_REF=refs/heads/main still labels main.
+            _git(repo, 'checkout', '--detach', 'HEAD')
+            summary_gha = pathlib.Path(tmp) / 'gha.md'
+            buf2 = io.StringIO()
+            with patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main'}), \
+                 patch.object(build_release, '_gh_paginated_list', return_value=[]), \
+                 redirect_stdout(buf2):
+                rc2 = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary_gha),
+                ])
+            self.assertEqual(rc2, 0)
+            self.assertIn('Current `main`:', summary_gha.read_text(encoding='utf-8'))
+
+    def test_preview_and_notes_share_latest_complete_prerelease_while_upgrade_trial_keeps_shipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / 'repo'
+            repo.mkdir()
+            _git(repo, 'init', '-b', 'main')
+            (repo / 'a.txt').write_text('0\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'Shipped base')
+            c0 = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.633')
+            (repo / 'a.txt').write_text('1\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'Earlier evening pre-release')
+            c1 = _git(repo, 'rev-parse', 'HEAD')
+            _git(repo, 'tag', 'v0.6.634')
+            (repo / 'a.txt').write_text('2\n', encoding='utf-8')
+            _git(repo, 'add', 'a.txt')
+            _git(repo, 'commit', '-m', 'Tonight change')
+            c2 = _git(repo, 'rev-parse', 'HEAD')
+
+            releases = [
+                {'tag_name': 'v0.6.633', 'draft': False, 'prerelease': False,
+                 'assets': [{'name': 'os-0.6.633.tar.gz'}]},
+                {'tag_name': 'v0.6.634', 'draft': False, 'prerelease': True,
+                 'assets': [{'name': 'os-0.6.634.tar.gz'}]},
+                {'tag_name': 'v0.6.635', 'draft': True, 'prerelease': True, 'assets': []},
+            ]
+            selected = build_release.select_green_commit(
+                main_commits=[c2, c1, c0],
+                runs=[{'id': 920, 'head_sha': c2, 'head_branch': 'main', 'event': 'push',
+                       'status': 'completed', 'conclusion': 'success', 'html_url': 'https://example/runs/920'}],
+                jobs_for_run=lambda _id: _full_jobs(),
+                existing_tags={'v0.6.633': c0, 'v0.6.634': c1},
+                existing_releases=releases,
+                is_ancestor=lambda o, n: (o, n) in {(c0, c1), (c0, c2), (c1, c2)},
+                tree_for_commit=lambda _sha: TREE_B,
+            )
+            self.assertEqual(selected['prev_tag'], 'v0.6.633')
+            self.assertEqual(selected['prev_sha'], c0)
+            self.assertEqual(selected['notes_prev_tag'], 'v0.6.634')
+            self.assertEqual(selected['notes_prev_sha'], c1)
+
+            def fake_preview_list(path, **kwargs):
+                if '/releases?' in path:
+                    return releases
+                return []
+
+            summary = pathlib.Path(tmp) / 'preview.md'
+            buf = io.StringIO()
+            with patch.object(build_release, '_gh_paginated_list', side_effect=fake_preview_list), \
+                 redirect_stdout(buf):
+                rc = build_release.main([
+                    'cut-preview', '--repo', 'j3w1/os', '--git-dir', str(repo), '--summary-out', str(summary),
+                ])
+            self.assertEqual(rc, 0)
+            out = summary.read_text(encoding='utf-8')
+            self.assertIn('**Previous release:** v0.6.634', out)
+            self.assertIn('Tonight change', out)
+            self.assertNotIn('Earlier evening pre-release', out)
+
+            wf = yaml.safe_load((ROOT / '.github/workflows/cut-release.yml').read_text(encoding='utf-8'))
+            resolve_out = wf['jobs']['resolve']['outputs']
+            self.assertEqual(resolve_out['notes_prev_tag'], '${{ steps.select.outputs.notes_prev_tag }}')
+            self.assertEqual(resolve_out['notes_prev_sha'], '${{ steps.select.outputs.notes_prev_sha }}')
+            notes_step = next(s for s in wf['jobs']['build']['steps'] if s.get('id') == 'notes')
+            self.assertEqual(notes_step['env']['PREV_TAG'], '${{ needs.resolve.outputs.notes_prev_tag }}')
+            self.assertEqual(notes_step['env']['PREV_SHA'], '${{ needs.resolve.outputs.notes_prev_sha }}')
+            trial_update = wf['jobs']['trial_update']
+            self.assertIn('needs.resolve.outputs.prev_tag', trial_update['if'])
 
 
 if __name__ == '__main__':
