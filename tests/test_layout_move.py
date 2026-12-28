@@ -3815,6 +3815,60 @@ class MoveTests(unittest.TestCase):
         self.assertNotIn('stop', state['done'])
         self.assertEqual(err_buf.getvalue(), '')
 
+    def test_finding_8_open_or_unknown_admin_op_blocks_move_and_finished_op_survives_missing_private_govx(self):
+        import json
+        import om_admin as adm
+        import om_admin_store as st
+        m = self.move
+        sub = self.root / 'finding_8'
+        var = sub / 'var/lib/ce-dev'
+        ops_dir = var / 'admin/ops'
+        ops_dir.mkdir(parents=True)
+        # 1) Finished operations pass check_open_ops cleanly (including .result sidecars).
+        finished_id = 'op-aaaaaaaaaaaa'
+        (ops_dir / f'{finished_id}.json').write_text(json.dumps({
+            'id': finished_id, 'state': 'succeeded', 'capability': 'github.issue.comment',
+            'steps': [{'n': 1, 'unit': 'ce-govx-aaaaaaaaaaaa-1.service', 'state': 'succeeded'}],
+        }) + '\n')
+        (ops_dir / f'{finished_id}.result.1.json').write_text('{"ok": true}\n')
+        self.assertEqual(m.check_open_ops(var=var), [])
+        # 2) Open ('running') and 'unknown' operations refuse naming the exact op id.
+        for op_id, bad_state in (('op-111111111111', 'running'), ('op-222222222222', 'unknown')):
+            p = ops_dir / f'{op_id}.json'
+            p.write_text(json.dumps({'id': op_id, 'state': bad_state}) + '\n')
+            errs = m.check_open_ops(var=var)
+            self.assertTrue(any(op_id in e and bad_state in e for e in errs), errs)
+            p.unlink()
+        # 3) Corrupt/unreadable operation file refuses naming the op id.
+        bad_p = ops_dir / 'op-333333333333.json'
+        bad_p.write_text('{not-json\n')
+        errs = m.check_open_ops(var=var)
+        self.assertTrue(any('op-333333333333' in e for e in errs), errs)
+        bad_p.unlink()
+        # 4) After renaming, when /var/lib/private/om-govx does NOT exist, a finished old operation
+        # stays listed with its recorded state and causes neither an error nor UNKNOWN.
+        admin_root = sub / 'var/lib/om/admin'
+        anchor = sub / 'anchor/instance'
+        store = st.Store(admin_root, anchor)
+        store.init()
+        op_doc = {
+            'schema': st.SCHEMA, 'id': finished_id, 'state': 'succeeded',
+            'capability': 'github.issue.comment', 'epoch': 1,
+            'created_at': '2026-12-28T00:00:00+00:00', 'updated_at': '2026-12-28T00:01:00+00:00',
+            'steps': [{'n': 1, 'unit': 'ce-govx-aaaaaaaaaaaa-1.service', 'state': 'succeeded',
+                       'service_result': 'success'}],
+        }
+        (store.ops / f'{finished_id}.json').write_text(json.dumps(op_doc) + '\n')
+        missing_govx = sub / 'var/lib/private/om-govx'
+        self.assertFalse(missing_govx.exists())
+        admin = adm.Admin(store, registered=[], now_ns=lambda: 1_000_000_000, wall=lambda: 1790003600)
+        with patch.dict(adm.RESULT_ROOTS, {adm.GOVX: missing_govx}):
+            listed = store.list(strict=True)
+            self.assertEqual([(o['id'], o['state']) for o in listed], [(finished_id, 'succeeded')])
+            self.assertEqual(store.open_ops(strict=True), [])
+            admin.reconcile()
+            self.assertEqual(store.read(finished_id)['state'], 'succeeded')
+
 
 if __name__ == '__main__':
     unittest.main()
