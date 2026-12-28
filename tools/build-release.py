@@ -92,6 +92,11 @@ FIX_TITLE_RE = re.compile(r'\b(fix|fixes|fixed|repair|repairs|repaired|prevent|p
 RELEASE_NOTE_HEADING_RE = re.compile(r'(?m)^##\s+Release note\s*$')
 NEXT_HEADING_RE = re.compile(r'(?m)^##\s+')
 HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
+# What may stand before a block in a line: blanks, quote signs and list markers, in any mix.
+BLOCK_PREFIX_RE = re.compile(r'(?: |>|(?:[-*+]|[0-9]{1,9}[.)])(?= ))*')
+CODE_FENCE_RE = re.compile(r'(`{3,})[^`]*$|(~{3,})')
+CODE_SPAN_RE = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)')
+LEFT_OUT_TEXT = '(text left out)'
 SITE_PAGES = ('start', 'fix', 'turn', 'reach', 'server', 'parts')
 SITE_FOOTER_COMMIT_RE = re.compile(
     r'<div\s+class="docs-footer-meta">\s*<span>Commit\s+([0-9a-f]{40})</span>'
@@ -2424,6 +2429,61 @@ def promote_ship_release(
     }
 
 
+def unclosed_block(text: str) -> tuple[str, int] | None:
+    """The first code block or HTML comment that can hide what follows, as (problem, line number).
+
+    This is stricter than Markdown on purpose, so it needs no knowledge of nesting: a code block must close in the
+    column where it opened, with no line in between that leaves its list or quote, and a comment in its own line."""
+    opened = None
+    for number, raw in enumerate(re.split(r'\r\n|\r|\n', text), 1):
+        line = raw.expandtabs(4)
+        if opened:
+            prefix, sign, first = opened
+            if '>' in prefix:
+                line = re.sub(r'>(?! )', '> ', line)
+            if not (line + ' ' * len(prefix)).startswith(prefix):
+                break
+            rest = line[len(prefix):].rstrip(' ')
+            if rest.startswith(sign) and not rest.strip(sign[0]):
+                opened = None
+            continue
+        before = BLOCK_PREFIX_RE.match(line)[0]
+        if fence := CODE_FENCE_RE.match(line[len(before):]):
+            prefix = re.sub(r'[^ >]', ' ', re.sub(r'>(?! )', '> ', before))
+            opened = prefix, fence[1] or fence[2], number
+            continue
+        if not line.startswith('<!--', len(before)):       # after a comment at the start, backticks are plain text
+            line = CODE_SPAN_RE.sub('', line)
+        if '<!--' in HTML_COMMENT_RE.sub('', line):
+            return 'an HTML comment in line {} and does not close it in that line', number
+    return ('a code block in line {} and does not close it in the same column', opened[2]) if opened else None
+
+
+def _pr_title(pr: dict) -> str:
+    return ' '.join(str(pr.get('title') or '').strip().split())
+
+
+def _collected_text(text: str) -> str:
+    """A text taken from a pull request, or a marker for one that would hide the entries below it."""
+    return LEFT_OUT_TEXT if unclosed_block(f'- {text}') else text
+
+
+def _ordered_prs(prs: list[dict]) -> list[dict]:
+    unique = {pr['number']: pr for pr in prs if isinstance(pr, dict) and isinstance(pr.get('number'), int)}
+    return [unique[number] for number in sorted(unique)]
+
+
+def _pr_summary(pr: dict) -> str:
+    return _extract_release_note_line(str(pr.get('body') or '')) or _pr_title(pr)
+
+
+def left_out_prs(prs: list[dict], *, automatic: bool) -> list[int]:
+    """Numbers of the pull requests with a text that render_notes leaves out; `automatic` without a release text."""
+    return [pr['number'] for pr in _ordered_prs(prs)
+            if any(_collected_text(text) != text
+                   for text in (_pr_title(pr), *([_pr_summary(pr)] if automatic else [])))]
+
+
 def _extract_release_note_line(body: str) -> str:
     if not body:
         return ''
@@ -2481,8 +2541,7 @@ def _automatic_release_sections(ordered_prs: list[dict]) -> list[str]:
     fixes_by_topic: dict[str, list[str]] = {}
     for pr in ordered_prs:
         number = pr['number']
-        title = ' '.join(str(pr.get('title') or '').strip().split())
-        summary = _extract_release_note_line(str(pr.get('body') or '')) or title
+        summary = _collected_text(_pr_summary(pr))
         entry = f'- {summary} (#{number})'
         if _is_fix_pr(pr):
             topic = _pr_topic(pr)
@@ -2525,12 +2584,7 @@ def render_notes(
         raise ReleaseError(f'Invalid commit SHA {commit!r}.')
     version = f'0.6.{num}'
 
-    unique_prs: dict[int, dict] = {}
-    for pr in prs:
-        if not isinstance(pr, dict) or not isinstance(pr.get('number'), int):
-            continue
-        unique_prs[pr['number']] = pr
-    ordered_prs = [unique_prs[n] for n in sorted(unique_prs)]
+    ordered_prs = _ordered_prs(prs)
 
     if prev_tag:
         prev_line = (
@@ -2555,7 +2609,7 @@ def render_notes(
     if ordered_prs:
         for pr in ordered_prs:
             number = pr['number']
-            title = ' '.join(str(pr.get('title') or '').strip().split())
+            title = _collected_text(_pr_title(pr))
             user = pr.get('user')
             author = str(user.get('login') if isinstance(user, dict) else pr.get('author') or 'unknown').strip()
             lines.append(f'- {title} by @{author} in #{number}')
@@ -3126,8 +3180,15 @@ def _cmd_select_ship(args: argparse.Namespace) -> int:
 
 def _cmd_render_notes(args: argparse.Namespace) -> int:
     release_text = os.environ.get('OS_RELEASE_TEXT', '')
+    # Judge what is published: the text without the blanks around it, the headline in one line.
+    skipped = release_text[:len(release_text) - len(release_text.lstrip())]
+    release_text = release_text.strip()
     if len(release_text) > 3000:
         raise ReleaseError('Release text must be at most 3000 characters.')
+    for name, text, offset in (('headline', ' '.join(args.headline.split()), 0),
+                               ('release text', release_text, len(re.findall(r'\r\n|\r|\n', skipped)))):
+        if found := unclosed_block(text):
+            raise ReleaseError(f'The {name} opens {found[0].format(found[1] + offset)}.')
 
     git_dir = pathlib.Path(args.git_dir)
     if args.prs_json:
@@ -3170,6 +3231,13 @@ def _cmd_render_notes(args: argparse.Namespace) -> int:
         headline=args.headline,
         release_text=release_text,
     )
+    if left_out := left_out_prs(prs, automatic=not release_text):
+        warning = ('Release notes: a text with an unclosed code block or HTML comment was left out for '
+                   + ', '.join(f'#{number}' for number in left_out) + '.')
+        print(warning, file=sys.stderr)
+        if summary_path := os.environ.get('GITHUB_STEP_SUMMARY'):
+            with open(summary_path, 'a', encoding='utf-8') as summary:
+                summary.write(warning + '\n')
     if args.out:
         out_path = pathlib.Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
