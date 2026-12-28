@@ -1049,6 +1049,26 @@ class SmallBackupTests(CopyCase):
         self.assertNotEqual(self.head(), head)
         self.assertNotIn(self.MARK, self.remote('ls-tree', '-r', '--name-only', 'main'))
 
+    def test_a_loose_file_an_interrupted_first_backup_staged_is_never_published(self):
+        self.settings = dict(self.settings, branch='first-backup')
+        real = pr.git
+
+        def killed(repo, cwd, *args, **kw):
+            if args[:1] == ('add',):
+                raise KeyboardInterrupt
+            return real(repo, cwd, *args, **kw)
+        with patch.object(pr, 'reset_checkout'), patch.object(pr, 'git', side_effect=killed), self.assertRaises(KeyboardInterrupt):
+            pr.apply(self.settings, {'remote_head': None})
+        self.file(pr.REPO_DIR, 'ZZMARK.txt', 'a note from looking for a fault')
+        pr.git('r', pr.REPO_DIR, 'add', '-A')           # as the program before version 3 did
+        with self.assertRaisesRegex(pr.Refused, '1 file.*nothing was published') as caught:
+            pr.apply(self.settings, {'remote_head': None})
+        self.assertNotIn(self.MARK, str(caught.exception))
+        self.assertIsNone(pr.remote_head('r', 'first-backup'))
+        pr.git('r', pr.REPO_DIR, 'rm', '-q', '--cached', '--ignore-unmatch', 'ZZMARK.txt')
+        self.assertEqual(pr.apply(self.settings, {'remote_head': None}), 0, 'without it the first backup goes on')
+        self.assertNotIn(self.MARK, self.remote('ls-tree', '-r', '--name-only', 'first-backup'))
+
     def test_an_unpublished_backup_of_the_old_form_is_never_pushed(self):
         self.assertEqual(self.apply(), 0)
         head, path = self.head(), pr.REPO_DIR / 'manifest.json'
