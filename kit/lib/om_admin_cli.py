@@ -31,12 +31,12 @@ import om_core as c
 from omctl.model import Refused
 from omctl.style import echo
 
-ACTIONS = ('status', 'capabilities', 'ops', 'show', 'setup', 'stop', 'resume', 'resolve', 'reconcile', 'probe',
-           'monitor')
+ACTIONS = ('status', 'capabilities', 'ops', 'show', 'setup', 'stop', 'resume', 'installs', 'resolve', 'reconcile',
+           'probe', 'monitor')
 #: Actions without the apply word: they read, or (probe) touch only transient units of their own.
 READ = ('status', 'capabilities', 'ops', 'show', 'probe', 'monitor')
 JSON = ('status', 'capabilities', 'ops', 'show', 'probe', 'monitor')
-TARGETED = {'show': 'OP', 'resolve': 'OP'}
+TARGETED = {'show': 'OP', 'resolve': 'OP', 'installs': 'on|off'}
 HINT = om_admin.OWNER_HINT
 DIGEST = re.compile(r'sha256:([0-9a-f]{64})\Z')
 #: Values longer than this are cut in `show`; a record is evidence, not a place to read a whole body.
@@ -165,17 +165,21 @@ def status_model() -> dict:
         if not isinstance(view, dict):
             view = {}
         keep = ('mode', 'epoch', 'ready', 'setup_at', 'monitoring', 'operations', 'updated_at')
-        return {'source': 'public', 'readable': True, 'published': True, **{k: view.get(k) for k in keep}}
+        installs = view.get('installs')
+        return {'source': 'public', 'readable': True, 'published': True, **{k: view.get(k) for k in keep},
+                'installs': installs if installs in ('on', 'on, paused by Stop') else 'off'}
     state = store.state()
     ops = operations(store)
     setup = state.get('setup') or {}
     initialised = store.meta_path.exists()
+    foreign = store.foreign() if initialised else False
     unknown = [row(op) for op in ops if op.get('state') == 'unknown']
     return {'source': 'store', 'readable': True, 'initialised': initialised,
-            'foreign': store.foreign() if initialised else False, 'ready': bool(setup),
+            'foreign': foreign, 'ready': bool(setup),
             'setup': {k: setup.get(k) for k in ('release', 'at', 'by') if k in setup} or None,
             'mode': state.get('mode'), 'epoch': state.get('epoch'),
-            'monitoring': (state.get('monitoring') or {}).get('state'), 'operations': counts(ops),
+            'monitoring': (state.get('monitoring') or {}).get('state'),
+            'installs': 'off' if foreign else st.installs_display(state), 'operations': counts(ops),
             'unknown': unknown, 'history': [h for h in state.get('history', []) if h.get('field') == 'mode'][-5:]}
 
 
@@ -201,6 +205,7 @@ def render_status(m) -> str:
     lines.append('  Mode                 ' + str(m.get('mode')) + ' (epoch ' + str(m.get('epoch')) + ')')
     lines.append('  Operations           ' + count_line(m.get('operations') or {}))
     lines.append('  Monitoring           ' + str(m.get('monitoring') or 'inactive'))
+    lines.append('  Installs             ' + str(m.get('installs') or 'off'))
     if m['source'] == 'public':
         lines += ['  Updated              ' + when(m.get('updated_at')), '',
                   'Full detail: sudo omctl host admin status']
@@ -359,6 +364,32 @@ def resume(do_apply) -> int:
     who = principal()
     out = admin.resume('owner-ssh session ' + str(who.get('session')), HINT + ' resume')
     echo('✓ Resumed (epoch ' + str(out['epoch']) + ').')
+    return 0
+
+
+def installs(target, do_apply) -> int:
+    """Turn automatic OS installs on (owner SSH + normal mode) or off (any root, always allowed)."""
+    if target not in ('on', 'off'):
+        raise ValueError('installs takes on or off.')
+    need_root('installs')
+    store = _store()
+    state = store.state()
+    if target == 'on' and store.foreign():
+        raise Refused('Store is foreign (restored or copied); installs cannot be turned on.')
+    if target == 'on' and state.get('mode') != 'normal':
+        raise Refused('Administration is stopped; resume before turning installs on.')
+    if not do_apply:
+        echo(f'Would: turn automatic installs {target}. To apply: {HINT} installs {target} apply')
+        return 0
+    if target == 'on':
+        principal()
+        by = 'owner-ssh'
+    else:
+        by = 'root'
+    store.set_installs(target, by=by, reason=HINT + ' installs ' + target)
+    echo(f'✓ Automatic installs {target}.')
+    if target == 'off':
+        echo('Next automatic install will not start; one already running finishes (use Stop to halt it).')
     return 0
 
 
@@ -523,6 +554,8 @@ def _main(argv) -> int:
         return stop(do_apply)
     if a.action == 'resume':
         return resume(do_apply)
+    if a.action == 'installs':
+        return installs(a.target, do_apply)
     if a.action == 'status':
         m = status_model()
         report(a.json, m, lambda: render_status(m))

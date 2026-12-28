@@ -319,6 +319,23 @@ def write_atomic(path: pathlib.Path, data: bytes, mode=0o600, *, before_replace=
         os.close(dfd)
 
 
+def installs_on(state) -> bool:
+    """The only reader of the owner's switch for installs without a person. Anything but exactly on is off, and so is Stop."""
+    installs = state.get('installs') if isinstance(state, dict) and state.get('mode') == 'normal' else None
+    return (isinstance(installs, dict) and installs.get('state') == 'on' and set(installs) <= {'state', 'since', 'by'}
+            and type(since := installs.get('since', 0)) in (int, float) and 0 <= since < float('inf')     # nor NaN
+            and isinstance(installs.get('by', ''), str))
+
+
+def installs_display(state) -> str:
+    """Human-readable status of the installs switch, derived solely from installs_on."""
+    if installs_on(state):
+        return 'on'
+    if isinstance(state, dict) and state.get('mode') == 'stopped' and installs_on(dict(state, mode='normal')):
+        return 'on, paused by Stop'
+    return 'off'
+
+
 def _unique_json_object(pairs):
     result = {}
     for key, value in pairs:
@@ -578,6 +595,7 @@ class Store:
         diagnostic = self.root / ('control-epoch.json.broken.' + secrets.token_hex(12))
         write_atomic(diagnostic, raw_witness)
         result['diagnostic'] = diagnostic
+        state = {k: v for k, v in state.items() if k != 'installs'}
         state = dict(state, mode='stopped', epoch=epoch,
                      history=(state.get('history') or []) + [{'at': c.iso_now().isoformat(), 'field': 'mode', 'by': by,
                               'epoch': epoch, 'from': 'repaired', 'to': 'stopped',
@@ -743,6 +761,30 @@ class Store:
                 state['mode'] = mode
                 state['epoch'] += 1
         return self.update_state(mutate, skip_unchanged=skip_unchanged)
+
+    def set_installs(self, value, *, by, reason='', now=None) -> dict:
+        """Turn automatic OS installs on or off. Turning on requires normal mode; turning off always works."""
+        if value not in ('on', 'off'):
+            raise StoreError('Unknown installs setting: ' + str(value))
+        allowed_by = ('owner-ssh',) if value == 'on' else ('root', 'owner-ssh')
+        if not isinstance(by, str) or by not in allowed_by:
+            raise StoreError('Installs setting requires a fixed proof word.')
+        when = time.time() if now is None else now
+        if type(when) not in (int, float) or not (0 <= when < float('inf')):
+            raise StoreError('Installs timestamp must be a finite non-negative number.')
+
+        def mutate(state):
+            if value == 'on' and self.foreign():
+                raise StoreError('Store is foreign (restored or copied); installs cannot be turned on.')
+            if value == 'on' and state['mode'] != 'normal':
+                raise StoreError('Administration is stopped; resume before turning installs on.')
+            before = 'on' if installs_on(dict(state, mode='normal')) else 'off'
+            state['installs'] = {'state': value, 'since': when, 'by': by}
+            if value != before:
+                state['history'].append({'at': c.iso_now().isoformat(), 'field': 'installs',
+                                         'from': before, 'to': value, 'by': by, 'reason': reason[:200],
+                                         'epoch': state['epoch']})
+        return self.update_state(mutate)
 
     def bump_epoch(self, *, by, reason) -> dict:
         def mutate(state):
@@ -1093,7 +1135,8 @@ class Store:
         setup = state.get('setup') or {}
         view = {'schema': SCHEMA, 'mode': state.get('mode'), 'epoch': state.get('epoch'),
                 'ready': bool(setup), 'setup_at': setup.get('at'),
-                'monitoring': (state.get('monitoring') or {}).get('state'), 'operations': counts,
+                'monitoring': (state.get('monitoring') or {}).get('state'),
+                'installs': 'off' if self.foreign() else installs_display(state), 'operations': counts,
                 'updated_at': c.iso_now().isoformat()}
         try:
             self.pub.mkdir(mode=0o755, parents=True, exist_ok=True)

@@ -470,14 +470,14 @@ def run(do_apply, registered=None, *, by='owner-ssh') -> int:
         s.init()
     elif repair:
         if not do_apply:
-            echo(f"Control state repair ({repair['reason']}). Would write mode=stopped, epoch {repair['epoch']}."
+            echo(f"Control state repair ({repair['reason']}). Would write mode=stopped, installs=off, epoch {repair['epoch']}."
                  + (f" The bad file will be kept at {repair['diagnostic']}." if repair.get('diagnostic') else
                     ' Broken bytes will be preserved.' if repair['preserve'] else '')
                  + '\nTo repair and write it, run ' + adm.OWNER_HINT + ' setup apply.')
             return 0
         repaired = s.control_repair(by=by)
         if repaired and not repaired.get('fresh'):
-            echo(f"Control state repaired (mode: stopped, epoch {repaired['epoch']})."
+            echo(f"Control state repaired (mode: stopped, installs: off, epoch {repaired['epoch']})."
                  + (f" Kept the bad file at {repaired['diagnostic']}." if repaired.get('diagnostic') else '')
                  + '\nInspect with ' + adm.OWNER_HINT + ' status and resume explicitly with ' + adm.OWNER_HINT + ' resume apply.')
         else:

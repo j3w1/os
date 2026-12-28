@@ -60,6 +60,7 @@ GROUPS = {
     'Telegram, cards & settings': """
         test_admin test_admin_activate test_admin_binding test_admin_callers test_admin_capabilities
         test_admin_capabilities_pm test_admin_cli test_admin_dev test_admin_edge test_admin_git
+        test_installs_setting_169
         test_admin_github test_admin_idempotency test_admin_mcp test_admin_mcp_concierge test_admin_migrate
         test_admin_owner test_admin_pod test_admin_setup test_admin_store_publication test_admin_vault test_auth
         test_auth_heal test_auth_registry test_confirm_cards test_decisions test_owner_requests
