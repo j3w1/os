@@ -102,8 +102,32 @@ def _python_code_spans(text: str) -> list[str]:
     return parts
 
 
+_JS_REGEX_PREFIX_WORDS = frozenset({
+    'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'else', 'do', 'yield', 'await',
+})
+
+
+def _js_allows_regex(out: list[str]) -> bool:
+    """True when a '/' at the current position can start a JS regex literal (value position)."""
+    j = len(out) - 1
+    while j >= 0 and out[j].isspace():
+        j -= 1
+    if j < 0:
+        return True
+    prev = out[j]
+    if prev in '(,=:[!&|?{};~+-*%^<>':
+        return True
+    if prev.isalnum() or prev in ('_', '$'):
+        k = j
+        while k >= 0 and (out[k].isalnum() or out[k] in ('_', '$')):
+            k -= 1
+        word = ''.join(out[k + 1:j + 1])
+        return word in _JS_REGEX_PREFIX_WORDS
+    return False
+
+
 def _strip_js_css_comments(text: str, *, allow_line_comments: bool) -> str:
-    """Strip /* ... */ (and JS // ...) comments while preserving string literals intact."""
+    """Strip /* ... */ (and JS // ...) comments while preserving strings and JS regex literals intact."""
     out: list[str] = []
     i, n = 0, len(text)
     quote = ''
@@ -115,7 +139,7 @@ def _strip_js_css_comments(text: str, *, allow_line_comments: bool) -> str:
                 out.append(text[i + 1])
                 i += 2
                 continue
-            if ch == quote:
+            if ch == quote or (quote in ('"', "'") and ch == '\n'):
                 quote = ''
             i += 1
             continue
@@ -137,6 +161,26 @@ def _strip_js_css_comments(text: str, *, allow_line_comments: bool) -> str:
                 break
             out.append('\n')
             i = nl + 1
+            continue
+        if allow_line_comments and ch == '/' and _js_allows_regex(out):
+            out.append(ch)
+            i += 1
+            in_class = False
+            while i < n:
+                rc = text[i]
+                out.append(rc)
+                if rc == '\\' and i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+                if rc == '[':
+                    in_class = True
+                elif rc == ']' and in_class:
+                    in_class = False
+                elif (rc == '/' and not in_class) or rc == '\n':
+                    i += 1
+                    break
+                i += 1
             continue
         out.append(ch)
         i += 1
@@ -430,13 +474,15 @@ class FixedNameStaticCheckTests(unittest.TestCase):
         js_sample = (
             '/* block comment naming j3w1 */\n'
             '// line comment naming j3w1\n'
-            'const url = "https://example.test//j3w1"; // trailing comment j3w1\n'
+            'const re = /["\'`]/g; // regex-followed comment naming j3w1\n'
+            'const afterRe = "https://example.test//j3w1"; // trailing comment j3w1\n'
             "const s = 'prefix // j3w1 /* still in string */';\n"
             'const t = `// ${x} j3w1`;\n'
         )
         stripped_js = _strip_js_css_comments(js_sample, allow_line_comments=True)
         self.assertNotIn('block comment', stripped_js)
         self.assertNotIn('line comment', stripped_js)
+        self.assertNotIn('regex-followed comment', stripped_js)
         self.assertNotIn('trailing comment', stripped_js)
         self.assertIn('"https://example.test//j3w1"', stripped_js)
         self.assertIn("'prefix // j3w1 /* still in string */'", stripped_js)
