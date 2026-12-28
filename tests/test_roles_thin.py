@@ -10617,6 +10617,29 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(replaced[0]['previous']['run'], rec['run'])
         self.assertEqual(replaced[0]['current']['run'], 'run_fresh939')
 
+    def test_364_cross_boot_resume_never_adopts_a_parked_lead_tab(self):
+        self._make_lead_record_923(state='parked')
+        rec = self.records.change('lead', 'os', lambda row: row.update(
+            boot_id='11111111-1111-4111-8111-111111111111', orca_runtime='rt-364-old'))
+        record_path = self.records._path('lead', 'os')
+        before = record_path.read_bytes()
+        for case in ('connected', 'old handle', 'disconnected'):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                for ctx in self.host_patches():
+                    stack.enter_context(ctx)
+                native, pane = self._restored_native_923(rec)
+                if case == 'old handle':
+                    native.panes = {rec['terminal']: native.old}
+                elif case == 'disconnected':
+                    pane['connected'] = False
+                reconcile = stack.enter_context(patch.object(rt, '_reconcile_reopened', wraps=rt._reconcile_reopened))
+                result = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+                self.assertEqual((result['ok'], result['outcome']), (False, 'held'), result)
+                reconcile.assert_not_called()
+                self.assertEqual(native.mutations(), [])
+                self.assertEqual(record_path.read_bytes(), before)
+                self.assertIn('inspect the tab', result['message'].lower())
+
     def test_364_parked_lead_resume_and_bring_back_name_reestablish_when_run_gone_and_bring_back_when_live(self):
         rec, _ = self._make_lead_record_923(state='parked', run_generation=6)
         rec = self.records.change('lead', 'os', lambda row: row.update(orca_runtime='rt-364-old'))
