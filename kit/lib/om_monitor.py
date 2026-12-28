@@ -5102,9 +5102,8 @@ def profile(admin_state) -> dict | None:
 
 
 def watch_new_release(admin_state, state, now):
-    """Look once for a newer release while the owner lets OS install by itself. Anything but on is off."""
-    installs = admin_state.get('installs')
-    if not isinstance(installs, dict) or installs.get('state') != 'on':
+    """Look once for a newer release while the owner lets OS install by itself."""
+    if not st.installs_on(admin_state):
         state.pop('found_release', None)
         return
     import om_kit

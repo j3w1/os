@@ -319,6 +319,12 @@ def write_atomic(path: pathlib.Path, data: bytes, mode=0o600, *, before_replace=
         os.close(dfd)
 
 
+def installs_on(state) -> bool:
+    """The only reader of the owner's switch for installs without a person. Anything but exactly on is off."""
+    installs = state.get('installs') if isinstance(state, dict) else None
+    return isinstance(installs, dict) and installs.get('state') == 'on'
+
+
 def _unique_json_object(pairs):
     result = {}
     for key, value in pairs:
