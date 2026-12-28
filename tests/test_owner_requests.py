@@ -1567,7 +1567,9 @@ class RequestCase(unittest.TestCase):
             owner.assert_called_once_with()
             self.assertEqual(child.call_args.args[0][-len(command):], command)
             self.assertEqual(child.call_args.kwargs, {'check': False})
-            self.assertEqual(list(self.native.bodies.values()), ['omctl host admin exited with status 1 at 20:00.'])
+            import datetime as _dt
+            now_hhmm = support.configured_time(_dt.datetime.fromtimestamp(self.now, _dt.timezone.utc)).hhmm
+            self.assertEqual(list(self.native.bodies.values()), [f'omctl host admin exited with status 1 at {now_hhmm}.'])
             self.assertIn('run_asker', [args[3] for args, _ in self.native.calls if args[:2] == ('orchestration', 'send')])
 
     def test_owner_cli_refuses_a_non_owner_or_unknown_request_before_running(self):
@@ -1617,10 +1619,12 @@ class RequestCase(unittest.TestCase):
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=0)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'admin', 'show', 'op-0123456789ab']), 0)
+        import datetime as _dt
+        now_hhmm = support.configured_time(_dt.datetime.fromtimestamp(self.now, _dt.timezone.utc)).hhmm
         steps = {s['id']: s for s in board.Board(self.store, clock=lambda: self.now).read()['steps']}
         self.assertEqual((steps['step-ok']['status'], steps['step-ok']['closed_by'], steps['step-ok']['note']),
-                         ('done', OWNER_NAME, 'omctl host admin exited with status 0 at 20:00.'))
-        self.assertEqual(board._page_step(steps['step-ok'])['notes'], 'omctl host admin exited with status 0 at 20:00.')
+                         ('done', OWNER_NAME, f'omctl host admin exited with status 0 at {now_hhmm}.'))
+        self.assertEqual(board._page_step(steps['step-ok'])['notes'], f'omctl host admin exited with status 0 at {now_hhmm}.')
         self.assertEqual((steps['step-other']['status'], steps['step-other']['note']), ('open', ''))
         self.assertEqual((steps['step-instr']['status'], steps['step-instr']['note']), ('open', ''))
 
@@ -1632,8 +1636,8 @@ class RequestCase(unittest.TestCase):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'admin', 'status']), 1)
         steps = {s['id']: s for s in board.Board(self.store, clock=lambda: self.now).read()['steps']}
         self.assertEqual((steps['step-fail']['status'], steps['step-fail']['note']),
-                         ('open', 'omctl host admin exited with status 1 at 20:00.'))
-        self.assertEqual(board._page_step(steps['step-fail'])['notes'], 'omctl host admin exited with status 1 at 20:00.')
+                         ('open', f'omctl host admin exited with status 1 at {now_hhmm}.'))
+        self.assertEqual(board._page_step(steps['step-fail'])['notes'], f'omctl host admin exited with status 1 at {now_hhmm}.')
         with patch('om_admin.owner_principal'):
             manual = board.owner_change(admin, {
                 'v': 1, 'op': 'board.step', 'action': 'done', 'sender': ATTRIBUTION,
@@ -1685,9 +1689,11 @@ class RequestCase(unittest.TestCase):
         self.assertEqual(run(['secrets', 'backup']), (None, True))
         self.assertEqual(run(['--owner-child', *command]), (None, True))
         self.assertEqual(steps(), {'one': ('open', '')})
+        import datetime as _dt
+        now_hhmm = support.configured_time(_dt.datetime.fromtimestamp(self.now, _dt.timezone.utc)).hhmm
         child, here = run(command, status=1)
         self.assertEqual((child[-4:], here), (['--owner-child', *command], False))
-        self.assertEqual(steps(), {'one': ('open', 'omctl secrets backup exited with status 1 at 20:00.')})
+        self.assertEqual(steps(), {'one': ('open', f'omctl secrets backup exited with status 1 at {now_hhmm}.')})
         # The command succeeds but closing fails: its exit status stays 0 and the step stays open and visible.
         with patch('om_work.board.apply_owner_command_result', side_effect=OSError('disk full')) as closing:
             self.assertFalse(run(command)[1])
@@ -1696,7 +1702,7 @@ class RequestCase(unittest.TestCase):
         shown = self.service.internal({'v': 1, 'op': 'owner.needs_you'}, WHO, Peer())
         self.assertEqual([step['id'] for step in shown['steps']], ['one'])
         self.assertFalse(run(command)[1])
-        self.assertEqual(steps(), {'one': ('done', 'omctl secrets backup exited with status 0 at 20:00.')})
+        self.assertEqual(steps(), {'one': ('done', f'omctl secrets backup exited with status 0 at {now_hhmm}.')})
         add('two')
         add('three')
         self.assertEqual(run(command), (None, True))
@@ -1767,9 +1773,11 @@ class RequestCase(unittest.TestCase):
               patch('subprocess.run', return_value=types.SimpleNamespace(returncode=0)),
               patch('time.time', return_value=self.now), contextlib.redirect_stderr(io.StringIO())):
             self.assertEqual(cli.run(['--for-request', row['id'], 'host', 'update', 'plan']), 0)
+        import datetime as _dt
+        now_hhmm = support.configured_time(_dt.datetime.fromtimestamp(self.now, _dt.timezone.utc)).hhmm
         steps = {s['id']: s for s in board.Board(self.store, clock=lambda: self.now).read()['steps']}
         self.assertEqual((steps['multi-step']['status'], steps['multi-step']['note']),
-                         ('open', 'Command 1/2: omctl host update plan exited with status 0 at 20:00.'))
+                         ('open', f'Command 1/2: omctl host update plan exited with status 0 at {now_hhmm}.'))
 
         # Unverified mail delivery keeps original exit status, prints warning, and does not close step.
         with (patch('om_admin.owner_principal'), patch('om_admin_store.Store', return_value=self.store),

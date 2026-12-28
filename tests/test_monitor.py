@@ -2145,20 +2145,30 @@ class UnitTests(unittest.TestCase):
 
 class NoticeSettlementTests(MonitorCase):
     def test_release_transaction_notice_names_agent_and_short_china_time(self):
-        self.clock.t = dt.datetime.fromisoformat('2026-11-28T12:14:00-05:00').timestamp() - 600
+        at = dt.datetime.fromisoformat('2026-11-28T12:14:00-05:00')
+        self.clock.t = at.timestamp() - 600
         self.sweep(F('dev', 'release-transaction', 'FAIL', 'source promotion failed'))
         notice = self.texts()[-1]
         self.assertIn('An agent owns the release transaction incident.', notice)
         self.assertNotIn('Your action', notice)
         self.assertNotIn('omctl host update status', notice)
-        self.assertIn('Checked Sun 01:14', notice)
+        self.assertIn(f'Checked {support.configured_time(at).day_hhmm}', notice)
 
     def test_network_anchor_unchanged_since_uses_short_china_time(self):
+        import om_settings
         since = '2026-11-28T12:14:00-05:00'
-        now = dt.datetime.fromisoformat(since).timestamp() + 600
+        since_dt = dt.datetime.fromisoformat(since)
+        now = since_dt.timestamp() + 600
+        now_dt = dt.datetime.fromtimestamp(now, dt.timezone.utc)
         anchor = rp.render_html(mon.health_view([], now, since=since))
-        self.assertIn('Unchanged since Sun 01:14.', anchor)
-        self.assertIn('Checked Sun 01:24', anchor)
+        self.assertIn(f'Unchanged since {support.configured_time(since_dt).day_hhmm}.', anchor)
+        self.assertIn(f'Checked {support.configured_time(now_dt).day_hhmm}', anchor)
+        # Keep literal China-time assertions for the monitor notice area with Asia/Shanghai set openly.
+        with patch.object(om_settings, 'core_snapshot',
+                          return_value=dict(om_settings.fallback_values(), time_zone='Asia/Shanghai')):
+            cn_anchor = rp.render_html(mon.health_view([], now, since=since))
+            self.assertIn('Unchanged since Sun 01:14.', cn_anchor)
+            self.assertIn('Checked Sun 01:24', cn_anchor)
 
     def test_notice_cleanup_failure_does_not_skip_expiry_or_compaction(self):
         from om_owner_requests import Requests
@@ -4028,7 +4038,11 @@ class WatchStandstillTests(WatchCase):
         self.watch(0)
         self.watch(1)
         body, = self.notices()
-        self.assertIn('trunk is red since 22:12', body)
+        red_short = support.configured_time(
+            dt.datetime.fromtimestamp(T0 - 60, dt.timezone.utc),
+            now=dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc),
+        ).short
+        self.assertIn(f'trunk is red since {red_short}', body)
         self.assertIn('PR 28', body)
 
     def test_second_failed_run_on_same_head_is_not_another_notice(self):
@@ -4364,7 +4378,11 @@ class WatchStandstillTests(WatchCase):
             self.watch(1)
         body, = self.notices()
         self.assertIn('PR 28 is held by PR 23', body)
-        self.assertIn('card since 22:10', body)
+        card_short = support.configured_time(
+            dt.datetime.fromtimestamp(T0 - 200, dt.timezone.utc),
+            now=dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc),
+        ).short
+        self.assertIn(f'card since {card_short}', body)
         self.assertEqual(body.count('card since'), 1)
         self.assertFalse(self.notices('run_coord') + self.notices('run_director'))
 
@@ -4484,7 +4502,11 @@ class WatchStandstillTests(WatchCase):
         self.assertFalse(self.notices())
         self.watch(1)
         body, = self.notices()
-        self.assertIn('21:13', body)
+        last_short = support.configured_time(
+            dt.datetime.fromtimestamp(T0 - 3599, dt.timezone.utc),
+            now=dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc),
+        ).short
+        self.assertIn(last_short, body)
         self.assertIn('waiting-for-review', body)
         self.logs[0]['last_at'] = self.stamp(self.clock())
         self.orca.objectives[0] = dataclasses.replace(self.job, waits=(Wait('task','parked','another-note',T0),))
@@ -4746,10 +4768,14 @@ class WatchStandstillTests(WatchCase):
         self.clock.advance(3600)
         with patch.object(st, 'admission_deadline', return_value=time.monotonic() + 40):
             self.watch(0)
+        t0_short = support.configured_time(
+            dt.datetime.fromtimestamp(T0, dt.timezone.utc),
+            now=dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc),
+        ).short
         for run in ('run_lead', 'run_director'):
             body, = self.notices(run)
             self.assertIn('time budget', body)
-            self.assertIn('22:13', body)
+            self.assertIn(t0_short, body)
         self.assertEqual(self.record()['seen']['standstill:fixture:complete'], T0)
 
     def test_cut_short_search_keeps_last_complete_and_reports_failure_and_recovery_once(self):
@@ -4760,11 +4786,15 @@ class WatchStandstillTests(WatchCase):
         self.assertFalse(self.notices('run_director'))
         self.watch(1)
         self.watch(1800)
+        t0_short = support.configured_time(
+            dt.datetime.fromtimestamp(T0, dt.timezone.utc),
+            now=dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc),
+        ).short
         for run in ('run_lead', 'run_director'):
             failures = [body for body in self.notices(run) if 'last complete' in body.lower()]
             self.assertEqual(len(failures), 1)
             self.assertIn('GitHub', failures[0])
-            self.assertIn('22:13', failures[0])
+            self.assertIn(t0_short, failures[0])
         self.search['pageInfo']['hasNextPage'] = False
         self.watch(1800)
         self.watch(3600)
@@ -19608,7 +19638,8 @@ class NetworkAlertFormatTests(MonitorCase):
         self.assertIn('Watching; OS checks again in about 5 minutes.', text)
         self.assertIn(f'Also open: disk space on /, {c.EDGE_HOST} · nginx service.', text)
         self.assertNotIn('still open', text)
-        self.assertTrue(lines[-1].startswith('<i>Checked Thu 12:36 · inc-') and lines[-1].endswith('</i>'), lines[-1])
+        checked_at = support.configured_time(dt.datetime.fromisoformat('2026-12-10T12:36:00+08:00')).day_hhmm
+        self.assertTrue(lines[-1].startswith(f'<i>Checked {checked_at} · inc-') and lines[-1].endswith('</i>'), lines[-1])
         for jargon in ('boundary', 'broker', 'probe', 'Sweep', 'sweep', 'Unknown is not healthy'):
             self.assertNotIn(jargon, text)
         self.assertEqual(results.style_warnings(text), [])

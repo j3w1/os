@@ -1,5 +1,6 @@
 """omctl host update: the handover from the installed kit to the checkout."""
 import contextlib
+import datetime as dt
 import io
 import json
 import pathlib
@@ -1520,7 +1521,10 @@ class DetachedInstallTests(unittest.TestCase):
                 self.assertNotIn('review_depth_cutover_at', om_release.read_sweep_ready())
                 tx.to_version, tx.source_commit, tx.installed_release_changed = '5.0.431', 'c' * 40, True
                 om_release.write_sweep_ready(tx)
-                self.assertEqual(om_release.read_sweep_ready()['review_depth_cutover_at'], later)
+                self.assertEqual(
+                    om_release.read_sweep_ready()['review_depth_cutover_at'],
+                    support.configured_time(dt.datetime.fromisoformat(later)).iso,
+                )
 
     def test_sweep_receipt_preserves_review_cutover_after_install_history_rolls_over(self):
         import os
@@ -1548,7 +1552,10 @@ class DetachedInstallTests(unittest.TestCase):
             self.assertEqual(om_release.read_sweep_ready(), receipt)
 
         self.assertEqual([entry['version'] for entry in receipt['history']], ['5.0.426', '5.0.427'])
-        self.assertEqual(receipt['review_depth_cutover_at'], '2026-12-14T09:10:00+08:00')
+        self.assertEqual(
+            receipt['review_depth_cutover_at'],
+            support.configured_time(dt.datetime.fromisoformat('2026-12-14T09:10:00+08:00')).iso,
+        )
 
     def test_fresh_main_age_survives_retry_with_old_main_restart(self):
         from contextlib import nullcontext

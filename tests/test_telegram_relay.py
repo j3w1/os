@@ -3334,8 +3334,20 @@ class QuotaCustodyTests(RelayCase):
         self.assertFalse(r.is_already_admitted_reply('Normal reply'))
         # 2026-12-10 03:05 UTC == 2026-12-10 11:05 China time (Thu)
         now = 1796871900
-        self.assertEqual(r.format_china_time(now + 5 * 3600, now), '16:05')
-        self.assertEqual(r.format_china_time(now + 20 * 3600, now), 'Fri 07:05')
+        now_dt = datetime.fromtimestamp(now, timezone.utc)
+        self.assertEqual(
+            r.format_china_time(now + 5 * 3600, now),
+            support.configured_time(datetime.fromtimestamp(now + 5 * 3600, timezone.utc), now=now_dt).short,
+        )
+        self.assertEqual(
+            r.format_china_time(now + 20 * 3600, now),
+            support.configured_time(datetime.fromtimestamp(now + 20 * 3600, timezone.utc), now=now_dt).short,
+        )
+        import om_settings
+        with patch.object(om_settings, 'core_snapshot',
+                          return_value=dict(om_settings.fallback_values(), time_zone='Asia/Shanghai')):
+            self.assertEqual(r.format_china_time(now + 5 * 3600, now), '16:05')
+            self.assertEqual(r.format_china_time(now + 20 * 3600, now), 'Fri 07:05')
 
     def test_quota_limit_sends_one_plain_notice_holds_until_reset_then_reoffers(self):
         original = self.keep('check the nightly build')
@@ -3344,7 +3356,10 @@ class QuotaCustodyTests(RelayCase):
         self.settle_handoff()
         self.assertEqual(offered['message']['message_id'], mid)
 
-        expected_china = r.format_china_time(self.clock() + 5 * 3600, self.clock())
+        expected_t = support.configured_time(
+            datetime.fromtimestamp(self.clock() + 5 * 3600, timezone.utc),
+            now=datetime.fromtimestamp(self.clock(), timezone.utc),
+        )
         status, doc = self.hermes('sendMessage', {
             'chat_id': OWNER,
             'reply_to_message_id': mid,
@@ -3357,7 +3372,7 @@ class QuotaCustodyTests(RelayCase):
         self.assertEqual(len(sent), 1)
         body = sent[0].fields['text']
         self.assertIn('quota is out', body)
-        self.assertIn(expected_china + ' China time', body)
+        self.assertIn(expected_t.short + expected_t.suffix, body)
         self.assertIn('kept', body)
         self.assertNotIn('Use /retry', body)
 
@@ -3399,12 +3414,16 @@ class QuotaCustodyTests(RelayCase):
         })
         self.assertEqual(len(self.fake.called('sendMessage')), 1)
 
+        expected_t = support.configured_time(
+            datetime.fromtimestamp(self.clock() + 5 * 3600, timezone.utc),
+            now=datetime.fromtimestamp(self.clock(), timezone.utc),
+        )
         second = self.keep('second prompt during quota')
         self.assertEqual(self.wire_updates(), [])
         sent = self.fake.called('sendMessage')
         self.assertEqual(len(sent), 2)
         self.assertIn('quota is out', sent[1].fields['text'])
-        self.assertIn('China time', sent[1].fields['text'])
+        self.assertIn(expected_t.short + expected_t.suffix, sent[1].fields['text'])
 
         # Further polls/ticks do not spam Hermes or j3w1.
         self.clock.advance(600)
@@ -12083,11 +12102,15 @@ class DecisionCardTests(RelayCase):
         self.assertEqual(card['reply_markup']['inline_keyboard'], [
             [{'text': '✅ Approve', 'callback_data': self.data('0')}],
             [{'text': '🚫 Decline', 'callback_data': self.data('1')}]])
+        exp_short = support.configured_time(
+            datetime.fromtimestamp(made + 3600, timezone.utc),
+            now=datetime.fromtimestamp(made, timezone.utc),
+        ).short
         sent = self.fake.called('sendMessage')[-1].fields['text']
         self.assertEqual(sent.splitlines()[1:7], [
             '', '<b>What</b> The Director asks: Retire &lt;director&gt; &amp; wait.',
             '', '<b>Why</b> &quot;Retiring the old seat.&quot; (the asking agent\'s words)',
-            '', '<b>Expires</b> 19:02'])
+            '', f'<b>Expires</b> {exp_short}'])
         self.assertEqual(sent.splitlines()[-1],
                          '<blockquote expandable>Operation: dev.roles.retire {&quot;role&quot;:&quot;director&quot;}</blockquote>')
         self.assertTrue(self.relay._owner_shaped(card))             # a typed reply is still caught
@@ -12851,9 +12874,10 @@ class OwnerRequestTests(RelayCase):
         visible = self.fake.messages[(OWNER, mid)]
         self.assertEqual(visible['reply_to_message'], anchor)
         # #635 card style: the outcome as the title, sections a blank line apart, one small italic bottom line.
+        changed = support.configured_time(datetime.fromisoformat('2026-10-06T10:04:00+00:00')).day_hhmm
         self.assertEqual(visible['text'], '❌ Failed\n\nWhat Comment on an issue or pull request\n\nWhy ' + verdict
-                         + '\n\nOM Hermes · Changed Tue 18:04')
-        self.assertTrue(sent.fields['text'].endswith('\n\n<i>OM Hermes · Changed Tue 18:04</i>'))
+                         + f'\n\nOM Hermes · Changed {changed}')
+        self.assertTrue(sent.fields['text'].endswith(f'\n\n<i>OM Hermes · Changed {changed}</i>'))
         lines = [line for line in visible['text'].splitlines() if line]
         self.assertFalse(any(line.startswith(('Action', 'Your action', 'Next')) for line in lines))
         self.assertNotIn(op['capability'], visible['text'])
@@ -12908,8 +12932,9 @@ class OwnerRequestTests(RelayCase):
         words = 'Comment on an issue or pull request failed: ' + verdict
         prefix = '<b>OM Hermes</b> · '
         body = prefix + words
+        changed = support.configured_time(datetime.fromisoformat('2026-10-06T10:04:00+00:00')).day_hhmm
         fresh = ('❌ <b>Failed</b>\n<b>What</b> Comment on an issue or pull request\n<b>Why</b> ' + verdict
-                 + '\n\n<i>OM Hermes · Changed Tue 18:04</i>')
+                 + f'\n\n<i>OM Hermes · Changed {changed}</i>')
         old_request = {'v': 1, 'op': 'notice.send', 'dedupe_key': key, 'reply_to': anchor_id,
                        'text_html': '❌ <b>Failed</b>\n' + body + '\n<b>Operation</b> <code>' + op['id'] + '</code>'}
         before = len(self.fake.called('sendMessage'))
@@ -13067,12 +13092,13 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(self.fake.pinned, [mid])
         visible = self.fake.messages[(OWNER, mid)]
         self.assertNotIn('reply_markup', sent.fields)
+        t0_s = support.configured_time(datetime(2026, 11, 28, 17, 14, tzinfo=timezone.utc)).day_hhmm
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
             'ℹ️ Network · Healthy',
-            'All monitored checks pass. Unchanged since Sun 01:14. OS checks every 5 minutes.',
+            f'All monitored checks pass. Unchanged since {t0_s}. OS checks every 5 minutes.',
             f'✅ {support.c.DEV_HOST} · Healthy',
             f"✅ {gateway['host']} · Healthy",
-            'Checked Sun 01:14',
+            f'Checked {t0_s}',
         ])
 
         self.clock.advance(5 * 60)
@@ -13086,12 +13112,13 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(state['anchor']['message_id'], mid)
         self.assertNotIn('reply_markup', edit.fields)
         visible = self.fake.messages[(OWNER, mid)]
+        t1_s = support.configured_time(datetime(2026, 11, 28, 17, 19, tzinfo=timezone.utc)).day_hhmm
         self.assertEqual([line for line in visible['text'].splitlines() if line], [
             'ℹ️ Network · Failing',
-            '1 area needs attention. Unchanged since Sun 01:19. OS checks every 5 minutes.',
+            f'1 area needs attention. Unchanged since {t1_s}. OS checks every 5 minutes.',
             f'✅ {support.c.DEV_HOST} · Healthy',
             f"❌ {gateway['host']} · Failing · nginx service",
-            'Checked Sun 01:19',
+            f'Checked {t1_s}',
         ])
 
         self.clock.advance(5 * 60)
@@ -16617,7 +16644,7 @@ class OwnerRequestTests(RelayCase):
         self.assertEqual(self.records.get(row['id'])['card']['status'], 'unknown')
         card = self.fake.messages[(OWNER, self.fake.next_message)]
         self.clock.advance(self.q.CARD_RECEIPT_WAIT)
-        observed = self.q.datetime.datetime.fromtimestamp(self.clock(), self.q.CHINA).strftime('%H:%M')
+        observed = support.configured_time(datetime.fromtimestamp(self.clock(), timezone.utc)).hhmm
         from om_admin_fam_pod import send_to_run
 
         subject = 'CE owner card: ' + row['id']
@@ -24766,9 +24793,9 @@ class DirectorRoutingContractTests(RelayCase):
                 self.assertIn(subject, stored)
                 msg = stored[subject]
                 self.assertEqual(msg['to_handle'], f'run:{self.PARKED_RUN}')
-                sent = datetime.fromtimestamp(source['date'], timezone(timedelta(hours=8)))
+                sent_t = support.configured_time(datetime.fromtimestamp(source['date'], timezone.utc))
                 self.assertEqual(msg['body'], director_body(source['text'], source['message_id']) +
-                                 f'\nTelegram sent {sent:%b} {sent.day}, {sent:%H:%M} China time.')
+                                 f'\nTelegram sent {sent_t.month_day}, {sent_t.hhmm}{sent_t.suffix}.')
                 self.assertNotIn(uid, self.fake.pending_ids())
                 self.assertNotIn(uid, self.relay._held)
                 self.assertNotIn(str(uid), pending)
