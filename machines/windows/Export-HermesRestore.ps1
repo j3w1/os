@@ -19,11 +19,13 @@ if ($Revision -notmatch '^[0-9a-f]{40}$') {throw 'Revision must be the full 40-c
 if ($Recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') {throw 'Recipient must be the age1... line restore --import-prepare printed.'}
 $SetupHint = 'New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\om" | Out-Null; [IO.File]::WriteAllText("$env:USERPROFILE\.config\om\settings.toml", ''github_user = "YOUR_GITHUB_USER"'')'
 if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
-    throw "Missing settings file (%USERPROFILE%\.config\om\settings.toml). Create it once with: $SetupHint"
+    Write-Host $SetupHint
+    throw "Missing settings file (%USERPROFILE%\.config\om\settings.toml). Create it once with the command above."
 }
 $SettingsPath = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.config') 'om') 'settings.toml'
 if (-not (Test-Path -LiteralPath $SettingsPath -PathType Leaf)) {
-    throw "Missing settings file ($SettingsPath). Create it once with: $SetupHint"
+    Write-Host $SetupHint
+    throw "Missing settings file ($SettingsPath). Create it once with the command above."
 }
 if (((Get-Item -LiteralPath $SettingsPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
     throw "Refusing reparse point: $SettingsPath"
@@ -32,22 +34,26 @@ $GitHubUser = $null
 try {
     $SettingsLines = [IO.File]::ReadAllLines($SettingsPath, [Text.UTF8Encoding]::new($false, $true))
 } catch [Text.DecoderFallbackException] {
-    throw "Invalid settings.toml ($SettingsPath): must be valid UTF-8. Set it once with: $SetupHint"
+    Write-Host $SetupHint
+    throw "Invalid settings.toml ($SettingsPath): must be valid UTF-8. Set it once with the command above."
 }
 foreach ($RawLine in $SettingsLines) {
     $Line = $RawLine.Trim()
     if (-not $Line -or $Line.StartsWith('#')) { continue }
     if ($Line -cmatch '^github_user\s*=\s*(?:"([^"\\]+)"|''([^'']+)'')\s*(?:#.*)?\z') {
         if ($null -ne $GitHubUser) {
-            throw "Invalid settings.toml ($SettingsPath): duplicate github_user. Set it once with: $SetupHint"
+            Write-Host $SetupHint
+            throw "Invalid settings.toml ($SettingsPath): duplicate github_user. Set it once with the command above."
         }
         $GitHubUser = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
     } else {
-        throw "Invalid settings.toml ($SettingsPath): only github_user is allowed. Set it once with: $SetupHint"
+        Write-Host $SetupHint
+        throw "Invalid settings.toml ($SettingsPath): only github_user is allowed. Set it once with the command above."
     }
 }
 if (-not $GitHubUser -or $GitHubUser -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\z') {
-    throw "Invalid settings.toml ($SettingsPath): github_user must be a valid GitHub username. Set it once with: $SetupHint"
+    Write-Host $SetupHint
+    throw "Invalid settings.toml ($SettingsPath): github_user must be a valid GitHub username. Set it once with the command above."
 }
 if ($Repository -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z' -or $Repository -like '*..*') {
     throw "Unexpected repository: $Repository"

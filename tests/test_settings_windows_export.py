@@ -160,18 +160,19 @@ class WindowsExportPwshTests(unittest.TestCase):
     def test_missing_settings_file_refused_with_create_command(self):
         for label, path in SCRIPTS:
             with self.subTest(script=label):
-                self._write_settings(None)
+                shutil.rmtree(self.home / '.config', ignore_errors=True)
                 res = self._run_script(label, path, repository='alex-dev/private-state')
                 self._assert_refused(res, 'Missing settings file', f'{label}:missing')
-                combined = ' '.join((res.stdout + '\n' + res.stderr).split())
-                self.assertIn(r'.config\om\settings.toml', combined)
-                self.assertIn('github_user', combined)
-                self.assertIn('[IO.File]::WriteAllText', combined)
-                marker = 'Create it once with: '
-                idx = combined.rindex(marker) + len(marker)
-                end_marker = '\'github_user = "YOUR_GITHUB_USER"\')'
-                end_idx = combined.index(end_marker, idx) + len(end_marker)
-                hint_cmd = combined[idx:end_idx]
+                hint_lines = [line for line in res.stdout.splitlines() if line.startswith('New-Item ')]
+                self.assertEqual(
+                    len(hint_lines),
+                    1,
+                    f'expected one plain setup line in stdout ({label}): stdout={res.stdout!r} stderr={res.stderr!r}',
+                )
+                hint_cmd = hint_lines[0]
+                self.assertIn(r'.config\om\settings.toml', hint_cmd, f'{label}: {hint_cmd!r}')
+                self.assertIn('github_user', hint_cmd, f'{label}: {hint_cmd!r}')
+                self.assertIn('[IO.File]::WriteAllText', hint_cmd, f'{label}: {hint_cmd!r}')
                 run_cmd = hint_cmd.replace('YOUR_GITHUB_USER', 'alex-dev')
                 if os.name != 'nt':
                     run_cmd = run_cmd.replace('\\', '/')
@@ -203,6 +204,11 @@ class WindowsExportPwshTests(unittest.TestCase):
                     self._write_settings(body)
                     res = self._run_script(label, path, repository='alex-dev/private-state')
                     self._assert_refused(res, 'Invalid settings.toml', f'{label}:{case}')
+            with self.subTest(script=label, case='invalid_utf8'):
+                settings_path = self._write_settings('')
+                settings_path.write_bytes(b'\xff\xfe')
+                res = self._run_script(label, path, repository='alex-dev/private-state')
+                self._assert_refused(res, 'Invalid settings.toml', f'{label}:invalid_utf8')
 
     def test_foreign_url_and_userinfo_url_refused(self):
         self._write_settings('github_user = "alex-dev"\n')
