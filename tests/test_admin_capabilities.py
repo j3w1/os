@@ -211,19 +211,19 @@ class AdminGitHubUserSettingsTests(unittest.TestCase):
                 patch.object(caps, 'GITHUB_USER', 'alex-dev'):
             for label in ('wait:release', 'on-hold:owner', 'priority:now', 'release:0.6.700'):
                 with self.subTest(label=label), self.assertRaises(caps.Invalid) as err:
-                    cap.validate({'repo': 'alex-dev/os', 'names': [label]}, ctx)
+                    cap.validate({'repo': 'alex-dev/os', 'names': [label], 'reason': 'cleanup'}, ctx)
                 self.assertEqual(err.exception.code, 'protected_label')
             with self.assertRaises(caps.Invalid) as err:
-                cap.validate({'repo': 'alex/os', 'names': ['stale']}, ctx)
+                cap.validate({'repo': 'alex/os', 'names': ['stale'], 'reason': 'cleanup'}, ctx)
             self.assertEqual(err.exception.code, 'repo')
-            validated = cap.validate({'repo': 'alex-dev/app', 'names': ['wait:custom']}, ctx)
+            validated = cap.validate({'repo': 'alex-dev/app', 'names': ['wait:custom'], 'reason': 'cleanup'}, ctx)
             self.assertEqual(validated['repo'], 'alex-dev/app')
 
         with patch.object(om_core, 'OWNER', 'j3w1'), \
                 patch.object(om_core, 'GITHUB_USER', 'j3w1'), \
                 patch.object(caps, 'GITHUB_USER', 'j3w1'):
             with self.assertRaises(caps.Invalid) as err:
-                cap.validate({'repo': 'j3w1/os', 'names': ['wait:release']}, CTX)
+                cap.validate({'repo': 'j3w1/os', 'names': ['wait:release'], 'reason': 'cleanup'}, CTX)
             self.assertEqual(err.exception.code, 'protected_label')
 
 
