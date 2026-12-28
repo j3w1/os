@@ -1002,7 +1002,7 @@ def _readback(read):
             return None
         try:
             import om_core
-            who = identity(token, op.get('owner') or om_core.OWNER, open_=open_)
+            who = identity(token, op.get('owner') or om_core.GITHUB_USER, open_=open_)
             return read(op, op['args'], token, open_, who['login'])
         except (StepError, KeyError, TypeError, ValueError, AttributeError, IndexError):
             return None

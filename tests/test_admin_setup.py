@@ -1177,5 +1177,106 @@ class ControlStateRepairTests(Home):
         self.assertEqual(e.exception.code, 'epoch')
 
 
+class DeriveOwnerGithubUserTests(unittest.TestCase):
+    def _derive_with_login(self, login, github_id=4242, *, linux_user='alex', github_user='alex-dev'):
+        payload = {'login': login, 'id': github_id}
+        hosts_bytes = (
+            f'github.com:\n    oauth_token: {FAKE_GH}\n    user: {github_user}\n'
+            f'    git_protocol: https\n'
+        ).encode()
+        with patch.object(c, 'OWNER', linux_user), patch.object(c, 'GITHUB_USER', github_user), \
+                patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                patch.object(cred, 'open_owned', return_value=hosts_bytes), \
+                patch('om_admin_exec.opener', return_value=Mock(open=Mock())), \
+                patch('om_admin_exec.gh', return_value=(200, {}, payload)):
+            return setup.derive_owner()
+
+    def test_derive_owner_binds_exact_github_user_and_shows_github_spelling_on_case_mismatch(self):
+        bound = self._derive_with_login('alex-dev', 9001)
+        self.assertEqual(bound, {'login': 'alex-dev', 'github_id': 9001})
+
+        # Linux name that differs from configured github_user is refused.
+        with self.assertRaises(setup.Skip) as linux_err:
+            self._derive_with_login('alex', 9001)
+        self.assertIn('alex', str(linux_err.exception))
+        self.assertIn('alex-dev', str(linux_err.exception))
+
+        # Case mismatch is refused (exact comparison), showing GitHub's exact spelling so settings can be fixed.
+        with self.assertRaises(setup.Skip) as case_err:
+            self._derive_with_login('Alex-Dev', 9001)
+        self.assertIn('Alex-Dev', str(case_err.exception))
+        self.assertIn('alex-dev', str(case_err.exception))
+
+        # Another GitHub account is refused.
+        with self.assertRaises(setup.Skip) as other_err:
+            self._derive_with_login('someone-else', 9001)
+        self.assertIn('someone-else', str(other_err.exception))
+
+        # Non-int github_id stays refused.
+        for bad_id in (True, '9001', None):
+            with self.subTest(github_id=bad_id), self.assertRaises(setup.Skip):
+                self._derive_with_login('alex-dev', bad_id)
+
+        # Same-name parity when Linux and GitHub names match.
+        self.assertEqual(
+            self._derive_with_login('j3w1', 4242, linux_user='j3w1', github_user='j3w1'),
+            {'login': 'j3w1', 'github_id': 4242},
+        )
+
+    def test_placement_keeps_linux_owner_not_github_user(self):
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'):
+            entry = setup.placement('github-native', 'file', pathlib.Path('/home/alex/.config/gh/hosts.yml'))
+        self.assertEqual(entry['owner'], 'alex')
+
+    def test_derive_owner_shows_stored_hosts_spelling_on_case_mismatch_without_exposing_token(self):
+        hosts_bytes = (
+            'github.com:\n'
+            '    users:\n'
+            '        Alex-Dev:\n'
+            f'            oauth_token: {FAKE_GH}\n'
+            '    git_protocol: https\n'
+            f'    oauth_token: {FAKE_GH}\n'
+            '    user: Alex-Dev\n'
+        ).encode()
+        gh_mock = Mock()
+        with patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                patch.object(cred, 'open_owned', return_value=hosts_bytes), \
+                patch('om_admin_exec.opener', return_value=Mock(open=Mock())), \
+                patch('om_admin_exec.gh', gh_mock):
+            with self.assertRaises(setup.Skip) as err:
+                setup.derive_owner()
+        msg = str(err.exception)
+        self.assertIn('Alex-Dev', msg)
+        self.assertIn('alex-dev', msg)
+        self.assertNotIn(FAKE_GH, msg)
+        gh_mock.assert_not_called()
+
+        # Multiple users (block or inline mapping) must stay on the generic refusal without case guidance.
+        for extra_user in (
+            f'        other-user:\n            oauth_token: {FAKE_GH}\n',
+            '        other-user: {}\n',
+        ):
+            multi_hosts = (
+                'github.com:\n'
+                '    users:\n'
+                '        Alex-Dev:\n'
+                f'            oauth_token: {FAKE_GH}\n'
+                + extra_user +
+                f'    oauth_token: {FAKE_GH}\n'
+                '    user: Alex-Dev\n'
+            ).encode()
+            with self.subTest(extra_user=extra_user.strip()), \
+                    patch.object(c, 'OWNER', 'alex'), patch.object(c, 'GITHUB_USER', 'alex-dev'), \
+                    patch.object(c, 'uidgid', return_value=(1000, 1000)), \
+                    patch.object(cred, 'open_owned', return_value=multi_hosts), \
+                    patch('om_admin_exec.gh', gh_mock):
+                with self.assertRaises(setup.Skip) as err:
+                    setup.derive_owner()
+            self.assertNotIn('exact case required', str(err.exception))
+            self.assertNotIn(FAKE_GH, str(err.exception))
+            gh_mock.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
