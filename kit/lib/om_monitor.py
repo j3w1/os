@@ -1101,6 +1101,15 @@ def standstill_logs(timeout, live_runs=None):
         if log['closed'] and (not log['run'] or live_runs is not None and log['run'] not in live_runs):
             continue
         issue = source.get('number') if source.get('repository') == repo else None
+        if source.get('kind') == 'text' and pod.SLUG.fullmatch(repo):
+            # Claim only a declared part of this repository's issue. Other references are dependencies.
+            text = source['text']
+            parts = re.findall(r'\bpart\s+[0-9]+[a-z]?\s+of\s+([\w./-]*)#([1-9][0-9]{0,8})\b', text, re.I)
+            title = rf"^{re.escape(repo.split('/')[1])} #([1-9][0-9]{{0,8}}) (?:\([^()]+\) )?part [0-9]+[a-z]?\b"
+            if match := re.match(title, text, re.I):
+                parts.append((repo, match[1]))
+            if len(parts) == 1 and parts[0][0].lower() in ('', repo.lower()):
+                issue = int(parts[0][1])
         head = None
         if not log['closed'] and log['worktree'] and log['branch']:
             with contextlib.suppress(OSError, subprocess.SubprocessError):

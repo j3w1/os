@@ -1437,26 +1437,24 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
 
     coord_rows, same_seat = _one_row_per_coordinator(
         coord_rows, role_runs_by_id.keys() | analyst_runs_by_id.keys(), run_reader, worktrees)
-    # A single recorded merge wait with an explicit null holder claims no coordinator pane.
-    # A missing reply, a stale holder or another pending step is not such a wait.
-    merge_waits = set()
+    # Only a verified vacant Run can yield its folder to another coordinator.
+    # The wait text describes the job, never the identity of the holder.
+    waiting_runs = set()
     for obj in coord_rows:
-        if (obj.run and obj.pr and not obj.problem and not obj.unaccepted and len(obj.waits or ()) == 1
-                and obj.waits[0].type == 'parked'
-                and re.fullmatch(r'(?:waiting-for-merge|merge|merge-order(?:-pr[1-9][0-9]*)?)', obj.waits[0].value)
+        if (obj.run and obj.pr and not obj.problem and not obj.unaccepted and obj.waits
                 and terminals is not None and worktrees is not None and term_rt
                 and obj.run not in role_runs_by_id and obj.run not in analyst_runs_by_id
                 and sum(r.run == obj.run for r in coord_rows) == 1
                 and (obj.repository, obj.objective) not in same_seat):
             info = run_reader(obj.run)
             if info['state'] == 'live' and info['coordinator_handle'] is None:
-                merge_waits.add(obj.run)
+                waiting_runs.add(obj.run)
     wt_objectives: dict[str, list[om_pod_reads.Row]] = {}
     run_objectives: dict[str, list[om_pod_reads.Row]] = {}
     for obj in sorted(coord_rows, key=lambda o: (o.repository, o.objective)):
         if obj.problem is None:
             wt_key = _norm_path(obj.worktree)
-            if wt_key and obj.run and obj.run not in merge_waits:
+            if wt_key and obj.run and obj.run not in waiting_runs:
                 wt_objectives.setdefault(wt_key, []).append(obj)
             if obj.run:
                 run_objectives.setdefault(obj.run, []).append(obj)
@@ -1473,7 +1471,7 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
 
     card_workers = {} if for_card else None
     mail_reader = lambda run_id, handle: _peek_coordinator_unread_mail(guard, run_id, handle)
-    for obj in sorted(coord_rows, key=lambda o: (o.run in merge_waits, o.repository, o.objective)):
+    for obj in sorted(coord_rows, key=lambda o: (o.run in waiting_runs, o.repository, o.objective)):
         wt_key = _norm_path(obj.worktree)
         wt_group = wt_objectives.get(wt_key, ()) if wt_key and obj.run else ()
         is_ambiguous_wt = len(wt_group) > 1
@@ -1492,7 +1490,7 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             if is_ambiguous_run else []
         )
         others = same_seat.get((obj.repository, obj.objective))
-        if obj.run in merge_waits:
+        if obj.run in waiting_runs:
             # A shared folder is safe only when every connected agent belongs to a proved peer.
             peers = {s['handle'] for s in seats if s['kind'] == 'coordinator' and s['status'] == 'BACK'
                      and _same_path(s['worktree'], wt_key)}
@@ -1501,9 +1499,10 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
                     and sum(w['host_id'] == 'local' and not w['is_archived'] and _same_path(w['path'], wt_key)
                             for w in worktrees) <= 1):
                 project = obj.repository.rpartition('/')[2]
+                waits = ', '.join(f'{w.type}:{w.value}' for w in obj.waits)
                 seats.append(_seat('coordinator', f'coordinator:{obj.repository}:{obj.objective}',
-                                   f'{obj.objective} · Waiting for merge of PR #{obj.pr}', 'HELD',
-                                   reason='waiting_for_merge', project=project, worktree=wt_key, run=obj.run,
+                                   f'{obj.objective} · Waiting · PR #{obj.pr} · {waits}', 'HELD',
+                                   reason='waiting_without_agent', project=project, worktree=wt_key, run=obj.run,
                                    objective=obj.objective, run_state='live', run_generation=run_reader(obj.run)['generation']))
                 continue
         for row in _coordinator_rows(
@@ -1570,8 +1569,8 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
     for item in seats:
         if ((mixed_rt or guard.halted) and item['kind'] == 'coordinator'
                 and (item['status'] in ('BACK', 'DUPLICATE') or item['owner'] is not None
-                     or item['reason'] == 'waiting_for_merge')):
-            if item['reason'] == 'waiting_for_merge':
+                     or item['reason'] == 'waiting_without_agent')):
+            if item['reason'] == 'waiting_without_agent':
                 item['label'] = f"coordinator {item['project']} {item['objective']}"
             item.pop('job_count', None)
             handles = list(dict.fromkeys(item['handles'] + ([item['handle']] if item['handle'] else [])))
@@ -1749,7 +1748,7 @@ def format_report(report: dict) -> str:
         if seat.get('run'):
             parts.append(f"run={seat['run']}")
         if seat.get('job_count'):
-            parts.append(f"jobs={seat['job_count']}")
+            parts.append(f"job_count={seat['job_count']}")
         if seat.get('jobs'):
             parts.append('jobs=' + ','.join(seat['jobs']))
         if seat.get('owner'):

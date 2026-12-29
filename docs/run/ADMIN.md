@@ -850,6 +850,8 @@ after ten minutes, unowned issues and unowned pull requests without checks. A jo
 it has no running worker, active check on its head, or open card. Changing a note or wait does
 not earn a second notice. Messages start with `Watch: Standstill`. After an hour without a
 complete check, Watch reports the gap to the lead and Director, then reports recovery.
+A text objective that declares a single local issue as its parent, such as `Part 1b of #12`,
+counts as work on that issue. Mentioning an issue alone does not claim it.
 
 #### Work requests
 
@@ -1640,8 +1642,9 @@ output with `orca_cli_no_dead_agent_prune`. Retiring those rows requires an Orca
 session by ID after verifying it has no place or live process ([Orca #62600](https://github.com/stablyai/orca/issues/62600)).
 The roles report uses connected terminal panes as its live inventory. A Pod job that a standing role runs on its own
 Run and in its own folder has no row of its own: the row of that role names it (`jobs`).
-A verified coordinator shows its job count (`job_count`). A job with a PR, only a recorded merge wait and
-a verified vacant Run shows the PR it is waiting to merge. An uncertain holder still needs inspection.
+A verified coordinator shows its job count (`job_count`). A job alone on a verified vacant Run
+with a PR, recorded waits and no unaccepted assignments shows the PR and those waits as written.
+An uncertain holder still needs inspection.
 For a parked lead the report shows whether its Run exists, ended, is missing or could not be read.
 Inspect any pending operation or uncertain retirement even when Orca is offline.
 When resuming after an idle
