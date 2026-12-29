@@ -838,8 +838,6 @@ HELP_OPTIONS = {
                                  '--no-pull', '--commit <sha>'),
     ('host', 'update', 'apply'): ('--system', '--orca', '--all', '--missing', '--only <tools>', '--yes', '--activate',
                                   '--pull', '--no-pull', '--commit <sha>', '--tag <v0.6.N>', '--check-only', '--detach', '--resume-job <job>'),
-    ('host', 'update', 'accept', 'plan'): ('--json',),
-    ('host', 'update', 'accept'): ('--json',),
     ('host', 'update', 'status'): ('--json',),
     ('host', 'update', 'integrity'): (),
     ('host', 'update', 'pins'): (),

@@ -3333,6 +3333,8 @@ def _should_write_sweep_ready_in_apply(tx, *, code: int, role: str, lane_prepare
     """Gate release-sweep-ready.json behind the unified verdict (detached defers to frozen observer)."""
     if code != 0 or role != 'dev' or tx.status != 'complete' or tx.pending_activation_unknown or not tx.source_commit:
         return False
+    if lane_prepared is None and not lane.INSTALL_LANE_ENABLED:
+        return True
     if os.environ.get('OM_DETACHED_RELEASE') == '1':
         return False
     if lane_prepared is not None:

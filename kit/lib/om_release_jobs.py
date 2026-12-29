@@ -453,6 +453,10 @@ def _completed_transaction(commit):
     receipt = _installed_transaction(commit)
     if receipt is not None:
         return receipt
+    import om_release_lane as lane
+    rec = lane.load()
+    if not lane.INSTALL_LANE_ENABLED and (rec is None or rec.get('status') in lane.SETTLED):
+        return None
     from om_kit import installed_release
     from om_installed_release import SweepEnv, _completed_dev_tx
 
@@ -712,7 +716,7 @@ def _check_capabilities(job):
                 reason = settled.get('reason') or ''
                 unrelated = (settled.get('record') or {}).get('unrelated_failed_units') or []
                 held = settled.get('status') == 'HOLD'
-            elif tx is not None:
+            elif tx is not None and lane.INSTALL_LANE_ENABLED:
                 res = lane.verify_installed(tx, check_admission=check_admission)
                 passed = res.get('outcome') == 'pass'
                 reason = res.get('reason') or ''

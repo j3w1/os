@@ -1625,11 +1625,9 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
         (root / 'lib/om_release_lane.py').write_text(lane_src)
         (root / 'bin/omctl').write_text('#!/usr/bin/env python3\nprint("omctl")\n')
         (root / 'bin/omctl').chmod(0o755)
-        lines = []
-        for rel in sorted(('VERSION', 'release.json', 'lib/om_release_lane.py', 'bin/omctl')):
-            sha = hashlib.sha256((root / rel).read_bytes()).hexdigest()
-            lines.append(f'{sha}  {rel}')
-        (root / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
+        manifest = {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest()
+                    for rel in sorted(('VERSION', 'release.json', 'lib/om_release_lane.py', 'bin/omctl'))}
+        (root / om_core.MANIFEST_FILE).write_text(json.dumps(manifest))
         return root
 
     def test_a3_1_abort_before_exchange_drops_unit_baseline_on_bound(self):
@@ -1638,7 +1636,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
             record = {
                 'schema': 1, 'transaction_id': 'a' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
                 'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
-                'unit_baseline': {'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {f'u{i}.service': 'active' for i in range(2500)}},
+                'unit_baseline': {'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {f'u{i}.service': 'active' for i in range(3500)}},
             }
             with patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()):
                 lane.abort_before_exchange((record, set()), '5.0.1')

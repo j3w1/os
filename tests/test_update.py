@@ -1611,11 +1611,13 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 config_reconciled=True, pending_activation_unknown=False,
             )
             with (patch.object(om_release, 'RECORD', tx_path),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', True),
                   patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1'})):
                 # When detached, apply's post-record helper must NOT write sweep-ready before the frozen observer verdict
                 self.assertFalse(om_release._should_write_sweep_ready_in_apply(tx, code=0, role='dev'))
                 self.assertFalse(ready.exists())
             with (patch.object(om_release, 'RECORD', tx_path),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', True),
                   patch.dict(os.environ, {}, clear=False)):
                 os.environ.pop('OM_DETACHED_RELEASE', None)
                 with patch.object(lane, 'verify_installed', return_value={'outcome': 'fail', 'reason': 'command_startup_failed'}):
@@ -1654,10 +1656,10 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch('om_admin_fam_pod.send_to_run', return_value={'message': 'msg_1'}) as send):
                 lane.save(lane_rec)
                 rc = jobs._finish(job)
-            self.assertEqual(rc, 0)
-            self.assertEqual(lane.load()['status'], 'HOLD')
-            self.assertTrue(lane.load()['interrupted'])
-            self.assertEqual(send.call_count, 1)
+                self.assertEqual(rc, 0)
+                self.assertEqual(lane.load()['status'], 'HOLD')
+                self.assertTrue(lane.load()['interrupted'])
+                self.assertEqual(send.call_count, 1)
 
     def test_rerun_same_version_apply_after_hold_runs_verdict_without_exchange_and_writes_marker(self):
         import contextlib
@@ -1685,7 +1687,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
             (installed / 'bin/omctl').chmod(0o755)
             manifest = {rel: lane.digest((installed / rel).read_bytes())
                         for rel in ('VERSION', 'release.json', 'lib/om_release_lane.py', 'bin/omctl')}
-            (installed / 'SHA256SUMS').write_text(json.dumps(manifest))
+            (installed / lane.MANIFEST_FILE).write_text(json.dumps(manifest))
 
             # Prior settled HOLD record on disk for 5.0.2
             with patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()):
@@ -1694,6 +1696,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                     'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': 'affected_service_failed',
                     'snapshot': None, 'restorable': False, 'restore': None,
                 })
+                installed_id = lane.claimed_identity(installed)
 
             tx = om_release.Transaction(
                 '5' * 32, 'dev', '2026-12-28T10:05:00+00:00', from_version='5.0.2', to_version='5.0.2',
@@ -1708,7 +1711,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch.object(lane, 'ROOT_UID', os.getuid()),
                   patch.object(lane, 'INSTALL_LANE_ENABLED', True),
                   patch.object(lane, '_prepare_units', return_value={'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {}}),
-                  patch.object(lane, 'identity', return_value=lane.claimed_identity(installed)),
+                  patch.object(lane, 'identity', return_value=installed_id),
                   patch.object(lane, 'verdict', return_value={
                       'outcome': 'pass', 'reason': '', 'checks': {}, 'unrelated_failed_units': [],
                   }),
