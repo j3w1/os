@@ -1717,7 +1717,7 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     'schema': 1, 'transaction_id': 'd' * 32, 'status': 'FORWARD',
                     'candidate': cand, 'unit_baseline': {
                         'boot_id': '0' * 32, 'monotonic_us': 10,
-                        'states': {'om-relay.service': 'active', 'unrelated-pre.service': 'failed',
+                        'states': {om_release.RELAY_UNIT: 'active', 'unrelated-pre.service': 'failed',
                                    'unrelated-new.service': 'active'},
                     },
                 }
@@ -1727,8 +1727,8 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 # 1. Definite failure: candidate identity mismatch
                 bad_rec = {**record, 'candidate': {**cand, 'version': '5.0.9'}}
                 with (patch('om_kit.integrity', return_value=([], False)),
-                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
-                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service', 'unrelated-pre.service', 'unrelated-new.service'}),
+                      patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
+                      patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT, 'unrelated-pre.service', 'unrelated-new.service'}),
                       patch.object(lane, '_active_state', side_effect=lambda u: 'failed' if u.startswith('unrelated-') else 'active'),
                       patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
                     v = lane.verdict(bad_rec, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
@@ -1736,8 +1736,8 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     self.assertEqual(v['checks']['identity']['status'], 'fail')
                 # 2. Definite failure: command startup failed
                 with (patch('om_kit.integrity', return_value=([], False)),
-                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
-                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service'}),
+                      patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
+                      patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT}),
                       patch.object(lane, '_active_state', return_value='active'),
                       patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
                     v = lane.verdict(record, tx=tx, check_command=lambda: ('fail', 'command_startup_failed'), check_admission=lambda: ('pass', 'ok'))
@@ -1745,8 +1745,8 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     self.assertEqual(v['checks']['command']['status'], 'fail')
                 # 3. Definite failure: local admission failed
                 with (patch('om_kit.integrity', return_value=([], False)),
-                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
-                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service'}),
+                      patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
+                      patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT}),
                       patch.object(lane, '_active_state', return_value='active'),
                       patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
                     v = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('fail', 'admission_failed'))
@@ -1754,8 +1754,8 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     self.assertEqual(v['checks']['admission']['status'], 'fail')
                 # 4. Definite failure: touched active service failed
                 with (patch('om_kit.integrity', return_value=([], False)),
-                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
-                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service'}),
+                      patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
+                      patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT}),
                       patch.object(lane, '_active_state', return_value='failed'),
                       patch.object(lane, '_unit_health', side_effect=lane.Unreadable('unit_health_unreadable'))):
                     v = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
@@ -1779,8 +1779,8 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     self.assertEqual(v_part['outcome'], 'unknown')
                 # 7. Pre-existing failed unit is no failure; newly failed untouched unit is named in unrelated_failed_units
                 with (patch('om_kit.integrity', return_value=([], False)),
-                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
-                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service', 'unrelated-pre.service', 'unrelated-new.service'}),
+                      patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
+                      patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT, 'unrelated-pre.service', 'unrelated-new.service'}),
                       patch.object(lane, '_active_state', side_effect=lambda u: 'failed' if u.startswith('unrelated-') else 'active'),
                       patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
                     v_ok = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
