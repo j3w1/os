@@ -180,6 +180,8 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         })
         watch = {'rows': {}, 'seen': {}}
 
+        self.assertEqual(self._run_round(native, role_rows, watch), [])
+        self.assertEqual(self._run_round(native, role_rows, watch), [])
         first = self._run_round(native, role_rows, watch)
         self.assertEqual(len(first), 1)
         key, mail = first[0]
@@ -343,15 +345,56 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         watch = {'rows': {}, 'seen': {}}
 
         first = self._run_round(native, role_rows, watch)
-        self.assertEqual(len(first), 2)
-        by_body = {mail['body']: mail for _, mail in first}
-        unrd = next(m for b, m in by_body.items() if 'run:run_lead-unrd01' in b)
-        full = next(m for b, m in by_body.items() if 'run:run_lead-full01' in b)
+        self.assertEqual(len(first), 1)
+        full = first[0][1]
+        self.assertIn('run:run_lead-full01', full['body'])
+        self.assertEqual(self._run_round(native, role_rows, watch), [])
+        third = self._run_round(native, role_rows, watch)
+        self.assertEqual(len(third), 1)
+        unrd = third[0][1]
+        self.assertIn('run:run_lead-unrd01', unrd['body'])
         self.assertIn('could not be read', unrd['body'])
         self.assertIn('200 or more', full['body'])
 
         second = self._run_round(native, role_rows, watch)
         self.assertEqual(second, [])
+
+    def test_success_resets_streak_and_rearms_delivered_alert_with_named_reason(self):
+        box = 'run:run_former'
+        roles = [dict(role='lead', state='running', run='run_current',
+                      runtime_history=[{'prior': {'run': 'run_former'}}])]
+        watch = {'rows': {}, 'seen': {}}
+        native = FakeNative({})
+        for fault, reason in (({'ok': False, 'code': 'orca_timeout'}, 'time'),
+                              ({'ok': False, 'code': 'orca_unavailable'}, 'Orca'),
+                              ({'ok': True, 'result': {}}, 'unknown form')):
+            native.responses[box] = fault
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            native.responses.clear()
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            native.responses[box] = fault
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            (key, row), = self._run_round(native, roles, watch)
+            self.assertIn(reason, row['body'])
+            self._make_save(watch, [])('rows', key, mark=key)
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            native.responses.clear()
+            self.assertEqual(self._run_round(native, roles, watch), [])
+
+    def test_short_budget_defers_run_before_next_pass_without_counting_failure(self):
+        roles = [dict(role='lead', state='running', run='run_current',
+                      runtime_history=[{'prior': {'run': r}} for r in ('run_next', 'run_first')])]
+        native = FakeNative({'run:run_next': {'ok': False, 'code': 'orca_timeout'}})
+        watch = {'rows': {}, 'seen': {}}
+        with patch.object(mon.time, 'monotonic', side_effect=[0, 0, 9.5]):
+            self.assertEqual(self._run_round(native, roles, watch), [])
+        self.assertEqual([args[3] for args in native.calls], ['run:run_first'])
+        watch = mon.watch_change(self.store, copy.deepcopy)
+        self.assertEqual(self._run_round(native, roles, watch), [])
+        self.assertEqual(native.calls[1][3], 'run:run_next')
+        self.assertEqual(self._run_round(native, roles, watch), [])
+        self.assertEqual(len(self._run_round(native, roles, watch)), 1)
 
     def test_watch_json_preserves_replaced_mail_marks(self):
         def add_marks(watch):

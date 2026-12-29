@@ -4611,6 +4611,26 @@ class WatchStandstillTests(WatchCase):
         self.assertIn('missing lead', self.notices('run_director')[0])
         self.assertFalse(self.notices())
 
+    def test_parked_lead_has_no_missing_alarm_but_quiet_jobs_still_reach_director(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'parked'
+        self.watch(3600)
+        self.assertFalse(self.notices())
+        notices = self.notices('run_director')
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('task · last Pod record', notices[0])
+        self.assertNotIn('missing lead', notices[0])
+        self.watch(3600)
+        self.assertEqual(self.notices('run_director'), notices)
+
+    def test_parked_lead_without_open_work_needs_no_standstill_notice(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'parked'
+        self.logs.clear()
+        self.orca.objectives.clear()
+        self.watch(3600)
+        self.assertFalse(self.notices() or self.notices('run_director'))
+
     def test_missing_lead_is_not_a_success_and_recovery_reaches_director(self):
         self.watch(0)
         lead = self.roles.pop()
