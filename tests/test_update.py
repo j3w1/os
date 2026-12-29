@@ -2180,7 +2180,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                              'log': str(log2), 'created': 1.0, 'state': 'queued', 'step': 'unit start'}
                 (job_dir / (job2_id + '.json')).write_text(json.dumps(job2_proj) + '\n')
                 with (patch.object(jobs, '_completed_transaction', return_value=receipt),
-                      patch.object(jobs, '_check_projects', return_value=1),
+                      patch.object(jobs, '_check_projects', side_effect=lambda j: (jobs._save(j, step='projects check'), 1)[1]),
                       contextlib.redirect_stdout(io.StringIO())):
                     self.assertEqual(jobs._run(job2_proj), 1)
                 self.assertEqual((lane.load()['status'], lane.load()['reason']), ('HOLD', 'projects check'))
@@ -2239,7 +2239,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
         import om_install as inst
         import om_release_jobs as jobs
         import om_release_lane as lane
-        from test_release_transaction import Change, Harness, SOURCE_CHANGE, a_plan
+        from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2248,7 +2248,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
             rollback.mkdir()
             # Rule 3 (a2.2) + a2.6: apply(missing=True) exception in apply_missing settles HOLD apply_exception,
             # and inactive om-comms.service in unit_baseline is not appended to restarted_units.
-            comms_change = Change(om_release.GENERATED_CONFIG, 'update', str(inst.OM_COMMS_SERVICE), 'unit')
+            comms_change = om_release.Change(om_release.GENERATED_CONFIG, str(inst.OM_COMMS_SERVICE), 'rewrite', 'unit')
             plan = a_plan([SOURCE_CHANGE, comms_change])
             plan.from_version, plan.to_version, plan.source_sha = '5.0.1', '5.0.2', 'b' * 40
             prep_rec = {
