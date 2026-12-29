@@ -7464,6 +7464,7 @@ class Monitor:
         except (RecordError, OSError, ValueError, st.StoreError):
             director_target = None
 
+        complete = former_coordinators is not None and quiet.isdisjoint(former_coordinators.values())
         run_candidates: dict[str, str] = {}
         term_candidates: dict[str, str] = {}
         for row in rows:
@@ -7476,6 +7477,7 @@ class Monitor:
                 else director_target
             )
             if not isinstance(recipient, str) or not RUN.fullmatch(recipient) or recipient in quiet:
+                complete = False
                 continue
             for entry in reversed(row.get('runtime_history') or ()):
                 if not isinstance(entry, dict):
@@ -7499,8 +7501,6 @@ class Monitor:
 
         ordered_runs = list(run_candidates.items())
         ordered_terms = list(term_candidates.items())
-        if not ordered_runs and not ordered_terms and not watch.get('replaced_mail_reads'):
-            return
         in_flight_marks: set[str] = set()
         for queued_row in watch['rows'].values():
             if isinstance(queued_row, dict):
@@ -7511,12 +7511,17 @@ class Monitor:
         # One least-recently-read order. Break ties for new addresses with a slot for a terminal.
         addresses = (ordered_runs[:READY_WAKE_LIST - 1] + ordered_terms[:1]
                      + ordered_runs[READY_WAKE_LIST - 1:] + ordered_terms[1:])
-        complete = former_coordinators is not None and not quiet and director_target is not None
         previous = watch.get('replaced_mail_reads', {})
         reads = {box: v for box, v in previous.items()
                  if (not complete or box in run_candidates or box in term_candidates)
                  and isinstance(v, list) and len(v) == 3 and type(v[0]) in (float, int) and math.isfinite(v[0])
                  and type(v[1]) is int and 0 <= v[1] <= 3 and isinstance(v[2], str)} if isinstance(previous, dict) else {}
+        if complete:
+            prefix = 'replaced-mail:unreadable:'
+            active = {prefix + box + ':' + episode for box, (_, _, episode) in reads.items() if episode}
+            for mark in watch['seen'].keys() - active:
+                if mark.startswith(prefix):
+                    save('seen', mark)
         order = sorted(addresses, key=lambda entry: reads.get(entry[0], [0])[0])
         last = max(now, max((v[0] for v in reads.values()), default=0))
         deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
