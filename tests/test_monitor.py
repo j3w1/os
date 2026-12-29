@@ -4611,6 +4611,17 @@ class WatchStandstillTests(WatchCase):
         self.assertIn('missing lead', self.notices('run_director')[0])
         self.assertFalse(self.notices())
 
+    def test_only_an_explicit_part_of_one_local_issue_claims_it(self):
+        for text, expected in (('Part 1b of #12. Also see #45.', 12),
+                               ('Fixture #12 (Sample job) part 1b. Also see #45.', 12),
+                               ('Part 2 of j3w1/fixture#12', 12),
+                               ('Part 2 of elsewhere/demo#12', None),
+                               ('See #12 and #45', None),
+                               ('Part 1 of #12 and part 2 of #45', None)):
+            with self.subTest(text=text):
+                self.logs[0]['source'] = dict(kind='text', text=text)
+                self.assertEqual(mon.standstill_logs(6)['jobs'][0][4], expected)
+
     def test_parked_lead_has_no_missing_alarm_but_quiet_jobs_still_reach_director(self):
         self.watch(0)
         self.roles[1]['state'] = 'parked'

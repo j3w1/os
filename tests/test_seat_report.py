@@ -3060,8 +3060,9 @@ class SeatReportTests(unittest.TestCase):
             report_data = json.loads(out)
             by_job = {s['objective']: s for s in report_data['seats']}
             self.assertEqual(by_job['started-for']['status'], 'BACK')
-            self.assertEqual(by_job['merge-only']['reason'], 'waiting_for_merge')
-            self.assertIn('Waiting for merge of PR #302', sr.format_report(report_data))
+            self.assertEqual(by_job['merge-only']['reason'], 'waiting_without_agent')
+            self.assertIn('Waiting · PR #302 · parked:waiting-for-merge', sr.format_report(report_data))
+            self.assertIn('job_count=3', sr.format_report(report_data))
             seat, = report(rows=jobs[:1]).values()      # Its only job names another folder.
             self.assertEqual((seat['status'], seat['worktree'], seat['detail']), ('BACK', base + 'home', None), seat)
             self.assertEqual({row['reason'] for row in report(holder=None).values()}, {'ambiguous_run_join'})
@@ -3211,7 +3212,7 @@ class SeatReportTests(unittest.TestCase):
             self.assertEqual(seat_prior['detail'], 'live_coordinator_launch_unproved', seat_prior)
             self.assertEqual(seat_prior['handles'], [rogue_tab['handle']], seat_prior)
 
-    def test_waiting_for_merge_needs_a_single_explicit_wait_pr_and_holder_absence(self):
+    def test_waiting_without_agent_needs_recorded_wait_pr_and_proved_vacancy(self):
         run = 'run_merge302'
         path = str(sr.c.HOME / 'worktrees/os/merge-case')
         job = dict(_pod_row('merge-case', 'j3w1/os', path, run), pr=302)
@@ -3222,10 +3223,16 @@ class SeatReportTests(unittest.TestCase):
                                                    'waits': list(waits)})
             _, out, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=tr)
             return json.loads(out)['seats'][0]
-        self.assertEqual(report()['reason'], 'waiting_for_merge')
+        issue = dict(wait, type='issue', value='17')
+        other = dict(wait, value='keeping-a-place')
+        for waits, words in (((issue,), 'issue:17'), ((other,), 'parked:keeping-a-place'),
+                             ((issue, other), 'issue:17, parked:keeping-a-place')):
+            seat = report(waits=waits)
+            self.assertEqual((seat['status'], seat['reason']), ('HELD', 'waiting_without_agent'))
+            self.assertIn(f'Waiting · PR #302 · {words}', seat['label'])
+        pending = dict(assignment='a1', task='task_fixture', dispatch='disp_fixture')
         for case in (report(row=dict(job, pr=None)), report(waits=()),
-                     report(waits=(wait, dict(wait, type='issue', value='23'))),
-                     report(waits=(dict(wait, value='merge-conflict'),)),
+                     report(row=dict(job, unaccepted=[pending])),
                      report(reply=_run_reply(run, 'term_foreign')), report(reply=_run_reply(run, None, rt=RT2)),
                      report(tabs=[_term('term_unknown', 'inc-open', path)])):
             self.assertEqual(case['status'], 'UNKNOWN', case)
