@@ -190,10 +190,92 @@ class LegacyNames(unittest.TestCase):
 
 class MoveTests(unittest.TestCase):
     def setUp(self):
+        import om_orca_proc
         self.move = support.tool('move-layout')
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(self.move, 'BASE', self.root))
         self.enterContext(patch.object(self.move, 'JOURNAL', self.root / 'move.json'))
+        census = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.proc = census / 'proc'
+        self.groups = census / 'cgroup'
+        self.proc.mkdir()
+        self.groups.mkdir()
+        (self.groups / 'cgroup.controllers').touch()
+        self.service = dict(ControlGroup='', KillMode='process', ActiveState='inactive', MainPID='0')
+        self.enterContext(patch.object(om_orca_proc, '_service', return_value=self.service))
+        self.enterContext(patch.object(om_orca_proc, 'CGROUP', self.groups))
+        self.enterContext(patch.object(om_orca_proc, 'PROC', self.proc))
+
+    def test_orca_survivors_after_stop_block_move_and_manual_undo_before_writes(self):
+        import io
+        m = self.move
+        # KillMode=process left the main unit inactive with a child in a subgroup.
+        group = '/ce.slice/ce-workloads.slice/orca-serve.service'
+        self.service['ControlGroup'] = group
+        root = self.groups / group.lstrip('/')
+        child = root / 'agents'
+        child.mkdir(parents=True)
+        (root / 'cgroup.procs').write_text('')
+        (child / 'cgroup.procs').write_text('123\n')
+        process = self.proc / '123'
+        process.mkdir()
+        (process / 'comm').write_text('survivor\n')
+        (process / 'environ').write_bytes(b'HOME=/tmp\0')
+        state = dict(done=['access'], attempted=['access'], moves=[], accounts=[], branches=[], access=[])
+
+        def forward_refusal(reason):
+            with patch.object(m, 'hold'), patch.object(m, 'checked_dir', side_effect=ValueError('past census')), \
+                    self.assertRaisesRegex(ValueError, reason):
+                m.preflight({'commit': 'a' * 40})
+            self.assertFalse(m.JOURNAL.exists())
+
+        for active in ('failed', 'inactive'):
+            self.service['ActiveState'] = active
+            with self.subTest(active=active):
+                forward_refusal('1 .*survivor.*DRAINED')
+                with self.assertRaisesRegex(ValueError, '1 .*survivor.*DRAINED'):
+                    m.back_preflight(state, {'access'})
+                self.assertFalse(m.JOURNAL.exists())
+        # Even if systemd no longer reports a group, inspect both known slices.
+        self.service['ControlGroup'] = ''
+        (child / 'cgroup.procs').unlink()
+        forward_refusal('process list')
+        with self.assertRaisesRegex(ValueError, 'process list'):
+            m.back_preflight(state, {'access'})
+        (child / 'cgroup.procs').touch()
+        (process / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=term_external\0')
+        forward_refusal('1 .*survivor.*DRAINED')
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.back_preflight(state, {'access'})
+        self.assertIn('survivor', log.getvalue())
+        self.assertNotIn('term_external', log.getvalue())
+        (process / 'environ').unlink()
+        (process / 'environ').mkdir()
+        forward_refusal('process environment')
+        self.service.clear()
+        forward_refusal('ControlGroup')
+        with self.assertRaisesRegex(ValueError, 'ControlGroup'):
+            m.back_preflight(state, {'access'})
+
+    def test_orca_group_does_not_prevent_automatic_undo_after_early_failure(self):
+        import os
+        m = self.move
+        pid = os.getpid()
+        start = pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        state = dict(home=str(self.root), original_login=[pid, start], done=['access', 'login'],
+                     attempted=['access', 'login'], access=[], moves=[], branches=[], accounts=[],
+                     enabled=[], active=[], units=[])
+
+        def failed_stop(_):
+            self.service.clear()  # systemd is no longer readable
+            raise ValueError('early stop failed')
+
+        with patch.object(m, 'quiesce', side_effect=failed_stop), patch.object(m, 'check_access'), \
+                patch.object(m, 'check_hermes_build_network', return_value=[]), \
+                patch.object(m, 'read_sshd_backup', return_value=None), patch.object(m, 'exists', return_value=False), \
+                patch.object(m, 'run'), self.assertRaisesRegex(ValueError, 'early stop failed'):
+            m.forward(state, {})
+        self.assertEqual(state['last'], ['back', 'done'])
 
     def test_registered_analyst_folder_is_not_a_move(self):
         self.assertEqual(launch.ANALYSTS_ROOT_REL, ('.local', 'share', 'ce-dev-analysts'))
@@ -353,6 +435,116 @@ class MoveTests(unittest.TestCase):
             bak.assert_not_called()
             stop.assert_not_called()
             self.assertEqual(state['done'], ['access'])
+
+    def test_socket_handler_inventory_and_runtime_limits(self):
+        import re
+        m = self.move
+        templates = ROOT / 'kit/templates'
+        limits = {}
+        for sock in templates.glob('om-*.socket'):
+            if re.search(r'(?m)^\s*Accept\s*=\s*yes\s*$', sock.read_text()):
+                service = templates / (sock.stem + '@.service')
+                seconds = re.search(r'(?m)^RuntimeMaxSec=(\d+)$', service.read_text())
+                self.assertIsNotNone(seconds, service)
+                limits[sock.stem] = int(seconds[1])
+        self.assertEqual(limits, {'om-gov-admission': 300, 'om-owner-requests': 300, 'om-hermes-broker': 1800,
+                                  'om-gov-credential': 30, 'om-secrets-broker': 90, 'om-secrets-relay': 90})
+        self.assertEqual(m.HANDLER_WAIT, 100)
+        for name in ('om-gov-credential', 'om-secrets-broker', 'om-secrets-relay'):
+            self.assertGreater(m.HANDLER_WAIT, limits[name])
+        self.assertEqual(set(m.admission_patterns(undo=True)), {n + '@*.service' for n in limits})
+        self.assertEqual(set(m.admission_patterns(undo=False)), {'ce-' + n[3:] + '@*.service' for n in limits})
+
+    def test_quiesce_refuses_admission_instances_left_after_their_sockets_stop(self):
+        import io
+        m = self.move
+        pairs = dict(m.unit_pairs(str(self.root)))
+        for name in ('ce-gov-admission', 'ce-owner-requests', 'ce-hermes-broker',
+                     'ce-gov-credential', 'ce-secrets-broker', 'ce-secrets-relay'):
+            sock, template = name + '.socket', name + '@.service'
+            state = dict(home=str(self.root), moves=[], active=[sock], enabled=[sock],
+                         units=[[u, pairs[u]] for u in (sock, template)])
+            instance = name + '@1-123-456.service'
+            for current in ('running', 'start-pre', 'dead'):
+                calls = []
+
+                def system(*args, **kw):
+                    calls.append(args)
+                    if args[:2] == ('systemctl', 'list-units'):
+                        self.assertIn(('systemctl', 'stop', sock), calls)
+                        self.assertIn(name + '@*.service', args)
+                        status = {'running': 'active', 'start-pre': 'activating', 'dead': 'inactive'}[current]
+                        return f'{instance} loaded {status} {current} Admission request\n'
+                    return ''
+
+                elapsed = [0]
+
+                def advance(seconds):
+                    elapsed[0] += seconds
+                    self.assertLessEqual(elapsed[0], 100)
+
+                with self.subTest(name=name, current=current), patch.object(m, 'run', side_effect=system), \
+                        patch.object(m, 'records', return_value={}), patch('sys.stderr', new_callable=io.StringIO) as log, \
+                        patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]), \
+                        patch.object(m.time, 'sleep', side_effect=advance) as delay:
+                    if current == 'dead':
+                        m.quiesce(state)
+                        delay.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(ValueError, instance) as refused:
+                            m.quiesce(state)
+                        self.assertNotIn(('systemctl', 'disable', sock), calls)
+                        self.assertEqual(elapsed[0], 100)
+                        self.assertEqual(log.getvalue().count(instance), 1)
+                        self.assertIn('nothing was moved', str(refused.exception))
+                        self.assertIn('wait a few minutes', str(refused.exception))
+                        self.assertIn('move line', str(refused.exception))
+
+    def test_quiesce_gives_all_handlers_one_grace_period_and_ignores_other_units(self):
+        m = self.move
+        pairs = dict(m.unit_pairs(str(self.root)))
+        sockets = ['ce-owner-requests.socket', 'ce-hermes-broker.socket']
+        state = dict(home=str(self.root), moves=[], active=sockets, enabled=sockets, units=list(pairs.items()))
+        busy = ('ce-owner-requests@1.service loaded active running Request\n'
+                'ce-hermes-broker@2.service loaded activating start Broker\n')
+        unrelated = ('ce-owner-requests-extra@3.service loaded active running Other\n'
+                     'om-owner-requests@4.service loaded active running Other layout\n')
+        replies = iter([busy + unrelated, unrelated])
+
+        def system(*args, **kw):
+            if args[:2] == ('systemctl', 'list-units'):
+                return next(replies)
+            return 'inactive'
+
+        with patch.object(m, 'run', side_effect=system), patch.object(m, 'records', return_value={}), \
+                patch.object(m.subprocess, 'run'), patch.object(m.time, 'sleep') as delay, \
+                patch.object(m.time, 'monotonic', side_effect=lambda: sum(c.args[0] for c in delay.call_args_list)):
+            m.quiesce(state)
+        self.assertLessEqual(sum(c.args[0] for c in delay.call_args_list), 1)
+        self.assertIsNone(next(replies, None))
+
+    def test_handler_finishing_midway_releases_shared_wait_immediately(self):
+        import io
+        m = self.move
+        elapsed = [0]
+
+        def advance(seconds):
+            elapsed[0] += seconds
+            self.assertLessEqual(elapsed[0], 100)
+
+        def system(*args, **kw):
+            return ''.join(f'{unit} loaded active running Request\n' for unit, end in
+                           [('ce-owner-requests@8.service', 10), ('ce-secrets-relay@4.service', 47)]
+                           if elapsed[0] < end)
+
+        with patch.object(m, 'run', side_effect=system), patch('sys.stderr', new_callable=io.StringIO) as log, \
+                patch.object(m.time, 'sleep', side_effect=advance), \
+                patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]):
+            m.check_admission_handlers()
+        self.assertEqual(elapsed[0], 47)
+        self.assertEqual(len(log.getvalue().splitlines()), 1)
+        self.assertIn('ce-owner-requests@8.service', log.getvalue())
+        self.assertIn('ce-secrets-relay@4.service', log.getvalue())
 
     def test_busy_download_mount_stops_before_renames_and_hermes_slice_is_managed(self):
         m = self.move
@@ -4856,6 +5048,146 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(empty_hold.exists(), 'empty om-hold dir should be rmdir-ed after reboot')
         self.assertTrue((nonempty_dir / 'real.txt').is_file(), 'non-empty dir must NEVER be removed')
         self.assertIn(str(nonempty_dir), err3_buf.getvalue())
+
+    def _undo_finished_move(self, calls, *, orca='inactive', after_reset='inactive',
+                            sweep=None, sweep_state='inactive', reboot_dirs=None, handlers=None):
+        m = self.move
+        steps = ['access', 'login', 'stop', 'backup', 'files', 'install', 'records-verify', 'enable', 'start']
+        state = dict(home=str(self.root), boot='before', done=steps.copy(), attempted=steps.copy(),
+                     last=['forward', 'done'], moves=[], accounts=[], branches=[], edits=[], access=[],
+                     originals=[], targets=[], active=[], enabled=[], keep_enabled=['orca-serve.service'],
+                     units=[], records={}, om_tmpfiles_dirs=list(map(str, reboot_dirs or [])))
+        units = self.root / 'units'
+        units.mkdir(exist_ok=True)
+        if sweep:
+            state['units'] = [[m.SWEEPS[m.OM_SWEEPS.index(sweep)], sweep]]
+            (units / sweep).touch()
+        if handlers is not None:
+            state['units'] = [['ce-owner-requests.socket', 'om-owner-requests.socket'],
+                              ['ce-owner-requests@.service', 'om-owner-requests@.service']]
+            (units / 'om-owner-requests.socket').touch()
+
+        def system(*args, **kw):
+            nonlocal orca
+            calls.append(args)
+            if handlers is not None and 'om-owner-requests@*.service' in args:
+                self.assertIn(('systemctl', 'stop', 'om-owner-requests.socket'), calls)
+                if isinstance(handlers, Exception):
+                    raise handlers
+                return handlers
+            if args == ('systemctl', 'reset-failed', 'orca-serve.service'):
+                orca = after_reset
+            if args[:4] == ('systemctl', 'show', '-p', 'ActiveState'):
+                return orca if args[-1] == 'orca-serve.service' else sweep_state
+            if 'UnitFileState' in args:
+                return 'enabled'
+            return ''
+
+        with patch.object(m, 'boot_id', return_value='after' if reboot_dirs else 'before'), \
+                patch.object(m, 'UNITS', units), patch.object(m, 'unit_pairs', return_value=[]), \
+                patch.object(m, 'back_preflight'), patch.object(m, 'open_writers', return_value=[]), \
+                patch.object(m, 'records', return_value={}), patch.object(m, 'restore'), \
+                patch.object(m, 'read_sshd_backup', return_value=None), patch.object(m, 'check_access'), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch.object(m, 'run', side_effect=system), patch.object(m.subprocess, 'run'):
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_back_warns_about_new_admission_instances_and_always_continues(self):
+        import io
+        busy = ('om-owner-requests@1.service loaded active running Request\n'
+                'om-hermes-broker@2.service loaded activating start Broker\n'
+                'om-gov-admission@3.service loaded deactivating stop Admission\n'
+                'om-gov-credential@6.service loaded active running Credential\n'
+                'om-secrets-broker@7.service loaded active running Broker\n'
+                'om-secrets-relay@8.service loaded active running Relay\n'
+                'ce-owner-requests@4.service loaded active running Old layout\n'
+                'om-gov-admission-other@5.service loaded active running Other\n')
+        with patch('sys.stderr', new_callable=io.StringIO) as log, patch.object(self.move.time, 'sleep') as delay:
+            self._undo_finished_move([], handlers=busy)
+        delay.assert_not_called()
+        for name in ('om-gov-credential@6', 'om-secrets-broker@7', 'om-secrets-relay@8'):
+            self.assertIn(name, log.getvalue())
+        for name in ('om-owner-requests@1', 'om-hermes-broker@2', 'om-gov-admission@3'):
+            self.assertIn(name, log.getvalue())
+        self.assertNotIn('ce-owner-requests@4', log.getvalue())
+        self.assertNotIn('om-gov-admission-other@5', log.getvalue())
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            self._undo_finished_move([], handlers=subprocess.CalledProcessError(1, 'systemctl'))
+        self.assertIn('admission', log.getvalue())
+
+    def test_finished_move_back_resets_only_failed_orca_and_rechecks_before_undo(self):
+        import io
+        unit = 'orca-serve.service'
+        reset = ('systemctl', 'reset-failed', unit)
+        read = ('systemctl', 'show', '-p', 'ActiveState', '--value', unit)
+        for initial in ('failed', 'inactive', '', 'active', 'activating', 'deactivating', 'reloading'):
+            calls = []
+            with self.subTest(initial=initial), patch('sys.stderr', new_callable=io.StringIO) as log:
+                if initial in ('failed', 'inactive', ''):
+                    self._undo_finished_move(calls, orca=initial)
+                    if initial == 'failed':
+                        self.assertEqual(calls[:3], [read, reset, read])
+                        self.assertRegex(log.getvalue(), r'Cleared failed state.*orca-serve\.service')
+                    self.assertIn(('systemctl', 'enable', unit), calls)
+                else:
+                    with self.assertRaisesRegex(ValueError, r'sudo systemctl stop orca-serve\.service.*--back'):
+                        self._undo_finished_move(calls, orca=initial)
+                    self.assertEqual(calls, [read])
+                self.assertEqual(calls.count(reset), int(initial == 'failed'))
+                self.assertNotIn(('systemctl', 'start', unit), calls)
+                self.assertNotIn(('systemctl', 'stop', unit), calls)
+        for current in ('failed', 'active', 'activating', 'deactivating'):
+            calls = []
+            with self.subTest(after_reset=current):
+                with self.assertRaisesRegex(ValueError, 'orca-serve.service'):
+                    self._undo_finished_move(calls, orca='failed', after_reset=current)
+                self.assertEqual(calls, [read, reset, read])
+
+    def test_back_allows_finished_failed_sweeps_but_refuses_busy_ones(self):
+        for unit in self.move.OM_SWEEPS:
+            for current in ('failed', 'inactive', '', 'active', 'activating', 'deactivating'):
+                calls = []
+                with self.subTest(unit=unit, state=current):
+                    if current in ('active', 'activating', 'deactivating'):
+                        with self.assertRaisesRegex(ValueError, 'Scheduled job did not finish: ' + unit):
+                            self._undo_finished_move(calls, sweep=unit, sweep_state=current)
+                        self.assertNotIn(('systemctl', 'stop', unit), calls)
+                    else:
+                        self._undo_finished_move(calls, sweep=unit, sweep_state=current)
+                        self.assertIn(('systemctl', 'reset-failed', unit), calls)
+
+    def test_back_after_reboot_only_unlinks_abandoned_recorded_sockets(self):
+        import io
+        import socket
+        m = self.move
+        dead, mixed, old, unknown = [self.root / name for name in
+                                     ('om-phone-api', 'om-admin', 'old', 'om-other')]
+        for directory in (dead, mixed, old, unknown):
+            directory.mkdir()
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(directory / 'adb.sock'))
+        (mixed / 'data').write_bytes(b'keep')
+        (mixed / 'link').symlink_to(old / 'adb.sock')
+        live = mixed / 'live socket'
+        with socket.socket(socket.AF_UNIX) as listener, patch('sys.stderr', new_callable=io.StringIO) as log:
+            listener.bind(str(live))
+            listener.listen()
+            self._undo_finished_move([], reboot_dirs=[mixed, dead])
+            self.assertFalse(dead.exists())
+            self.assertFalse((mixed / 'adb.sock').exists())
+            self.assertTrue(live.is_socket())
+            self.assertEqual((mixed / 'data').read_bytes(), b'keep')
+            self.assertTrue((mixed / 'link').is_symlink())
+            self.assertIn('Left non-empty tmpfiles directory after reboot: ' + str(mixed), log.getvalue())
+        m._rmdir_tmpfiles([str(old)])
+        self.assertTrue((old / 'adb.sock').is_socket())
+        self.assertTrue((unknown / 'adb.sock').is_socket())
+        with patch.object(m, 'PROC', self.root / 'missing-proc'):
+            self._undo_finished_move([], reboot_dirs=[unknown])
+        self.assertTrue((unknown / 'adb.sock').is_socket())
 
     def test_back_disables_orca_during_undo_and_never_rmdirs_unmoved_or_returned_old_dirs(self):
         import hashlib
