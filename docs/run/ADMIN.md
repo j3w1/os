@@ -850,6 +850,8 @@ after ten minutes, unowned issues and unowned pull requests without checks. A jo
 it has no running worker, active check on its head, or open card. Changing a note or wait does
 not earn a second notice. Messages start with `Watch: Standstill`. After an hour without a
 complete check, Watch reports the gap to the lead and Director, then reports recovery.
+A standstill notice with an uncertain receipt holds its items across recipient changes for 24 hours.
+After a day Watch may repeat a still-current notice. Older undated rows start the day at first observation.
 
 #### Work requests
 

@@ -6678,7 +6678,7 @@ class Monitor:
         except (OSError, ValueError, st.StoreError):
             director = None
 
-        unresolved = set()
+        unresolved, held = set(), set()
 
         def notices(project, reading):
             lead, items, problem = reading
@@ -6774,15 +6774,19 @@ class Monitor:
             elif project in search_ok and project in watch.get('standstill_search', {}):
                 save('standstill_search', project)
         desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
-        # Resolve the previous destination before giving any of its items to another Run.
-        held = set()
         for key in pending:
             row = watch['rows'][key]
+            if 'checked' not in row:
+                save('rows', key, dict(row, checked=now))
+            expired = now - row.get('checked', now) >= 86400
             target, marks, body = desired.get(key, (None, [], ''))
-            if (row['to'] == 'run:' + str(target) and row.get('standstill_marks') == marks
+            if (not expired and row['to'] == 'run:' + str(target) and row.get('standstill_marks') == marks
                     and row['body'] == body and not gone(row)):
                 continue
             receipt = self.watch_mail(native, key, copy.deepcopy(row), save, True, gone, deadline=deadline)
+            if receipt is None and expired:
+                save('rows', key)  # After one day prefer a possible repeat to permanent silence.
+                continue
             if receipt is None:
                 unresolved.update(row.get('standstill_marks', ()))
             if receipt is not False:
@@ -6794,7 +6798,7 @@ class Monitor:
             if target:
                 if not row:
                     row = dict(letter(target, 'Standstill · ' + key.split(':')[1], body),
-                               mark=key, standstill_marks=marks, wake=True)
+                               mark=key, standstill_marks=marks, wake=True, checked=now)
                     save('rows', key, row)
                 sent = self.watch_mail(native, key, copy.deepcopy(row), save, False, gone, deadline=deadline)
                 if sent is not None:
@@ -10343,7 +10347,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 if confirmed is True:
                     save_confirmed()
                     return True
-                if reconcile_unknown and (confirmed is None or send.get('disposition') == 'operation_unknown'):
+                if reconcile_unknown and (confirmed is None or not pod_afk_wake and send.get('disposition') == 'operation_unknown'):
                     return None
                 if confirmed is None and deadline is not None and deadline - time.monotonic() <= 0.05:
                     return None
