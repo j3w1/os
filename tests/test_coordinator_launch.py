@@ -11786,7 +11786,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertEqual(selection['selected']['agent'], expected_agent)
                 if reason is None:
                     self.assertEqual(selection['selected'], {
-                        'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium',
+                        'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium',
                     })
                     self.assertEqual(len(selection['skips']), 1)
                 else:
@@ -12410,6 +12410,13 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             away, = launch._worktree_coordinator_panes(
                 worktree, run_holder='term_other', inventory=inventory, terminals=terminals[1:])
         self.assertEqual((here['terminal']['handle'], here['idle'], here['is_holder']), ('term_here', True, True))
+        # An agent alone does not identify the route. An untiered receipt actually naming Astra does.
+        self.assertIsNone(here['route'])
+        self.assertIsNone(away['route'])
+        self.assertEqual(launch._coordinator_resume_tier(here, here['route'], 'complex'), 'complex')
+        saved = launch._receipt_recovery_route({'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}})
+        with self.assertRaisesRegex(launch.Refused, 'coordinator_tier_conflict'):
+            launch._coordinator_resume_tier(dict(here, route=saved), saved, None)
         self.assertEqual((away['terminal']['handle'], away['idle'], away['other_worktree']), ('term_other', False, True))
 
     def test_start_uses_the_exact_issue_link_in_another_registered_repo(self):
@@ -13044,7 +13051,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             "  Apply for Daybreak: https://chatgpt.com/admin/status-and-access\n"
             "  1 background terminal running · /ps to view · /stop to close\n"
             "› Ask Codex to do anything\n"
-            f"  gpt-6.2-sol medium · {codex_session_id} · 5h 90% left · weekly 40% left\n"
+            f"  gpt-6.3-astra medium · {codex_session_id} · 5h 90% left · weekly 40% left\n"
         )
         codex_ascii_ansi = (
             "\x1b[33mⓘ This content can't be shown\x1b[0m\n"
@@ -13456,7 +13463,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 raise AssertionError(argv)
 
             route_by_handle = {
-                'term_sol1': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+                'term_sol1': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
                 'term_neon2': {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
                 'term_opus2': {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'},
                 'term_opus3': {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'},
@@ -13477,7 +13484,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'read_coordinator_launch',
-                                 side_effect=lambda t, p: {'route': route_by_handle[t['handle']], 'exception_card': None, 'boot_id': 'boot-1086'} if t.get('handle') in route_by_handle else None), \
+                                 side_effect=lambda t, p: {'route': route_by_handle[t['handle']], 'tier': 'standard',
+                                                           'exception_card': None, 'boot_id': 'boot-1086'} if t.get('handle') in route_by_handle else None), \
                     patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 # Rollout proof tests (a7.3):
                 # - Verified screen banner + matching cyber_policy rollout -> confirmed.
@@ -13492,7 +13500,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     "ⓘ This content can't be shown\n"
                     "  We take extra care with some cybersecurity requests.\n"
                     "› Ask Codex to do anything\n"
-                    f"  gpt-6.2-sol medium · {codex_session_id} · 5h 90% left · weekly 40% left\n"
+                    f"  gpt-6.3-astra medium · {codex_session_id} · 5h 90% left · weekly 40% left\n"
                 )
                 write_rollout(codex_session_id, status='normal', turn_id='turn-2')
                 self.assertEqual(

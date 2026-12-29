@@ -4155,12 +4155,13 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 env, sr_env = self._build_envs(
                     objectives=[row], seat_map={objective: {'state': 'dead'}}, pod_config=pod_config,
                     prepare_pane=prepare_pane, now=now)
+                record_path = self.state_dir / f'restart-{objective}.json'
                 if prepared_before_upgrade:
                     with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', earlier):
                         code, prepared = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
                         self.assertEqual((code, prepared.get('reserved_tier')), (0, 'standard'), prepared)
                         started = receipt(new, 21, reserved_tier=launched['reserved_tier'], objective=objective, run=run)
-                    record = json.loads((self.state_dir / f'restart-{objective}.json').read_text())
+                    record = json.loads(record_path.read_text())
                     self.assertIsNone(record['tier'])
                     self.assertNotIn('tier', started)
                     with patch.object(launch, 'coordinator_workspace', return_value=({}, placement)):
@@ -4193,7 +4194,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 self.assertEqual((again['selected'], again['reserved_tier']), (route, reserved))
 
                 digest = sr.watch_receipt_digest(started)
-                record_path = self.state_dir / f'restart-{objective}.json'
                 record = json.loads(record_path.read_text())
                 with patch.object(launch, 'coordinator_workspace',
                                   return_value=({'unverifiableTerminalCount': 0}, placement)):

@@ -18237,6 +18237,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             import ce_coordinator_launch as launch
 
             sent_prompts, forwarded_reqs = [], []
+            current_codex = dict(codex_route, model='gpt-6.3-astra')
             unit_replies = [
                 # Invalid backward reply on content refusal: codex (step 2) content refused -> tries to return to neon (step 1).
                 (0, json.dumps({
@@ -18255,7 +18256,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                         'handle': 'term_qsol1', 'ptyId': 'pty_q', 'incarnationId': 'inc_q',
                         'worktreeId': 'wt_1', 'worktreePath': wt, 'tabId': 'tab_q', 'leafId': 'leaf_q',
                     },
-                    'route': codex_route,
+                    'route': current_codex,
                     'handoff_reason': 'quota_refusal',
                     'selection': {'step_index': 2, 'skips': []},
                 }).encode(), b''),
@@ -18311,14 +18312,14 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                 self.assertEqual(out_back['resumed'], [])
                 self.assertEqual(out_back['errors'][0]['code'], 'coordinator_resume_unconfirmed')
 
-                # Standalone quota fallback from Neon to healthy Sol is preserved (a7.4).
+                # Standalone quota fallback from Neon to healthy Astra is preserved (a7.4).
                 with patch.object(launch, '_worktree_coordinator_panes', return_value=[neon_pane]), \
-                        patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': codex_route}, None)):
+                        patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': current_codex}, None)):
                     out_q_sol = m._run_coordinator_quota_fallback(
                         relay_admin, {}, quota_snapshot=_snap(codex_used=20.0, agy_used=100.0), now=now,
                     )
                 self.assertEqual(len(out_q_sol['resumed']), 1, out_q_sol)
-                self.assertEqual(out_q_sol['resumed'][0]['to_route'], codex_route)
+                self.assertEqual(out_q_sol['resumed'][0]['to_route'], current_codex)
 
                 with patch.object(launch, '_worktree_coordinator_panes', return_value=[sol_pane]):
                     out_fwd = m._run_coordinator_quota_fallback(relay_admin, {}, quota_snapshot=_snap(), now=now)

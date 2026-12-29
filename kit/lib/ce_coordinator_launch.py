@@ -6051,13 +6051,11 @@ def _valid_coordinator_handoff(record):
             return False
         if 'route_switch' in record and record['reserved_tier'] != record['route_switch']['reserved_tier']:
             return False
-    if 'step_tier' in record:
-        step = record['step_tier']
-        switch = record.get('route_switch', {})
-        reserved = record.get('reserved_tier', switch.get('reserved_tier', step))
-        if (step not in ('standard', 'complex') or step not in recorded_coordinator_tiers(record['route'])
-                or (step != reserved and switch.get('in_chain') is not False)):
-            return False
+    # An approved cross-tier restart keeps both the route's step and the job's reservation.
+    if 'step_tier' in record and (
+            record['step_tier'] not in ('standard', 'complex')
+            or record['step_tier'] not in recorded_coordinator_tiers(record['route'])):
+        return False
     if 'resume_session' in record and (
             not isinstance(record['resume_session'], str)
             or UUID.fullmatch(record['resume_session']) is None):
@@ -9690,11 +9688,11 @@ def _read_booting_coordinator_receipt(worktree, terminal, placement):
 
 
 def _default_coordinator_route_for_agent(agent):
-    """Return the canonical coordinator fallback-chain route for `agent`, or None."""
-    from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
+    """Do not manufacture an ambiguous historical route from a pane's agent alone."""
+    from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES, recorded_coordinator_tiers
 
     for route in COORDINATOR_DEFAULT_ROUTES:
-        if route.get('agent') == agent:
+        if route.get('agent') == agent and len(recorded_coordinator_tiers(route)) == 1:
             return dict(route)
     return None
 

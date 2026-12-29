@@ -94,6 +94,7 @@ class FallbackDrillTests(unittest.TestCase):
                                      ['claude_quota_exhausted'])
 
     def test_pin_holds_when_its_provider_is_simulated_unavailable(self):
+        self.config['enabled'].append(SOL)
         self.config['pinned'] = SOL
         for scenario in self.report()['scenarios']:
             workers = [row for row in scenario['roles'] if row['role'] in drill.PROFILES]

@@ -1539,7 +1539,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                    'worktreeId': 'wid_950', 'worktreePath': record['worktree'], 'tabId': 'tab_950',
                    'leafId': 'leaf_950', 'ptyId': 'pty_950'}
         live = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
-        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding)))
+        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding,
+                                        route=start_ready._default_codex_route(), tier='standard')))
         env, _, _ = self._build_env(gh_issues=[issue, fresh], live_terminals=[live])
         own = TaskPaths('issue-950', 950, frozenset({'kit/lib/x.py'}), 'a' * 40)
         with patch('ce_work_overlap.open_task_paths', return_value=[own]):
@@ -4331,7 +4332,8 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'leafId': 'leaf_960', 'ptyId': 'pty_960',
         }
         live = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
-        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding)))
+        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding,
+                                        route=start_ready._default_codex_route(), tier='standard')))
         env_prep, _, _ = self._build_env(
             gh_issues=[issue_fresh], live_terminals=[live], quota_snapshot=_healthy_quota_snap(now=ts + 60),
         )

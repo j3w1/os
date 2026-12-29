@@ -38,7 +38,7 @@ NEON = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
 class OneCoordinatorTabTests(unittest.TestCase):
     """Orca lists a sleeping tab as `exited`, without incarnationId and without a process."""
 
-    def bench(self, *, live=True):
+    def bench(self, *, live=True, old_route=None):
         """A coordinator worktree with the seat's own sleeping tab and, with `live`, its idle tab of the old model."""
         from test_coordinator_launch import LeadOrderedCoordinatorRouteSwitch1095Tests as Switch
 
@@ -46,7 +46,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = pathlib.Path(temp.name)
         self.switch = Switch()
-        self.wt, status, bins, old, receipt = self.switch._setup_env(root)
+        self.wt, status, bins, old, receipt = self.switch._setup_env(root, old_route=old_route)
         base, self.closed, self.created, self.sent, _ = self.switch._make_harness(self.wt, old, bins)
         self.orca, self.events = SleepingOrca(None, 'rt-r110'), []
         self.proc = root / 'proc'
@@ -476,7 +476,7 @@ class OneCoordinatorTabTests(unittest.TestCase):
         """Reusing the open coordinator is a start too (review a1.4)."""
         for refused_close in (False, True):
             with self.subTest(refused_close=refused_close):
-                self.bench()
+                self.bench(old_route=roles.COORDINATOR_DEFAULT_ROUTES[1])
                 if refused_close:
                     self.orca.on_close = lambda _words: self.orca.reply()
                     with self.assertRaises(cl.Refused) as refused:

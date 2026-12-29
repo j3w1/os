@@ -1891,6 +1891,11 @@ def submit_watch_restart(
             route = record.get('route')
             reserved_tier = sr._prepared_tier(record)
             recorded_tier = record.get('tier', reserved_tier)
+            # Before Astra Medium joined Standard, Watch wrote a null step tier and a
+            # separate reservation. The original receipt must still match both below.
+            current_tier = coordinator_route_tier(route)
+            newly_in_chain = (current_tier is not None and current_tier == record.get('reserved_tier')
+                              and coordinator_route_tier(route, recorded=True) is None)
             wt = _valid_watch_restart_worktree(
                 record.get('worktree'),
                 worktrees_root=sr_env.resolved_worktrees_root(),
@@ -1906,7 +1911,7 @@ def submit_watch_restart(
                 or record.get('terminal') != binding
                 or binding['worktreePath'] != str(wt)
                 # An approved route outside the current chains is recorded without a tier.
-                or (recorded_tier is None and coordinator_route_tier(route) is not None)
+                or (recorded_tier is None and current_tier is not None and not newly_in_chain)
                 or (recorded_tier is not None and not sr._is_permanent_coordinator_route(route, recorded_tier=recorded_tier))
             ):
                 return fail
