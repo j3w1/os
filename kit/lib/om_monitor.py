@@ -7321,7 +7321,8 @@ class Monitor:
                            self._mail_role_available(standing[run]) and standing[run].get('terminal') == tab['handle']
                            and standing[run].get('worktree') == path
                            and standing[run].get('incarnation', tab['incarnationId']) == tab['incarnationId'])}
-            watched = {q['id'] for q in asks.project(db, lead, director, live_terminals=set(paths))} if lead else set()
+            watched = {q['id'] for q in asks.project(db, lead, director, live_terminals=set(paths))
+                       if not q['director'] or q['state'] != 'open'} if lead else set()
             groups, leads, batches = {}, {}, {}
             pending = {m: k for k, row in watch['rows'].items() if k.startswith('unread-action:')
                        for m in row.get('replaced_mail_marks', ())}
