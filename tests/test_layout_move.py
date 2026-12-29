@@ -190,6 +190,7 @@ class LegacyNames(unittest.TestCase):
 
 class MoveTests(unittest.TestCase):
     def setUp(self):
+        import os
         import om_orca_proc
         self.move = support.tool('move-layout')
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -200,6 +201,13 @@ class MoveTests(unittest.TestCase):
         self.groups = census / 'cgroup'
         self.proc.mkdir()
         self.groups.mkdir()
+        # Keep writer enumeration inside the fixture. The login checks compare
+        # the test process's start tick with the value saved by the test.
+        pid = str(os.getpid())
+        self.task_proc = census / 'move-proc'
+        (self.task_proc / pid).mkdir(parents=True)
+        (self.task_proc / pid / 'stat').write_bytes((pathlib.Path('/proc') / pid / 'stat').read_bytes())
+        self.enterContext(patch.object(self.move, 'PROC', self.task_proc))
         (self.groups / 'cgroup.controllers').touch()
         self.service = dict(ControlGroup='', KillMode='process', ActiveState='inactive', MainPID='0')
         self.enterContext(patch.object(om_orca_proc, '_service', return_value=self.service))
@@ -5169,6 +5177,9 @@ class MoveTests(unittest.TestCase):
         import io
         import socket
         m = self.move
+        # This case creates a real listener and reads its kernel socket table.
+        # _undo_finished_move already isolates the open-writer scan.
+        self.enterContext(patch.object(m, 'PROC', pathlib.Path('/proc')))
         dead, mixed, old, unknown = [self.root / name for name in
                                      ('om-phone-api', 'om-admin', 'old', 'om-other')]
         for directory in (dead, mixed, old, unknown):
@@ -5376,6 +5387,13 @@ class MoveTests(unittest.TestCase):
         self.assertIn(str(aside), log.getvalue())
         self.assertEqual(log.getvalue().count('Moved recreated path aside:'), 1)
 
+
+    def test_a8_writer_permission_failure_is_not_an_empty_inventory(self):
+        import os
+        (self.task_proc / str(os.getpid() + 1)).mkdir()
+        with patch.object(os, 'readlink', side_effect=PermissionError('unreadable writer')), \
+                self.assertRaisesRegex(PermissionError, 'unreadable writer'):
+            self.move.open_writers([self.root / 'live'])
 
     def _a8_state(self):
         import hashlib

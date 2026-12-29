@@ -632,7 +632,11 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
             candidates.extend(_dir_items(etc / sub, errors, 'settings dir'))
         for d in _dir_items(etc / 'systemd/system', errors, 'settings dir', '*.d'):
             if not d.name.startswith(('ce-', 'om-')):
-                candidates.extend(_dir_items(d, errors, 'settings dir'))
+                info = _lstat_opt(d, errors, 'settings entry')
+                if info and stat.S_ISREG(info.st_mode):
+                    candidates.append(d)
+                elif info:
+                    candidates.extend(_dir_items(d, errors, 'settings dir'))
     checked, used_allow = [], []
     seen = set()
     for p in candidates:
