@@ -27,6 +27,7 @@ sys.path.insert(0, str(TREE / 'kit/lib'))
 sys.path.insert(1, str(TREE / 'tools'))
 import move_agents
 import om_admin_store as store
+from om_core import boot_id
 import om_settings
 import om_protected_tree as protected
 import om_manage
@@ -117,9 +118,6 @@ def exists(path):
     except FileNotFoundError:
         return False
     return True
-
-def boot_id():
-    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
 
 def _is_run_path(path):
     return str(path).startswith('/run/')
@@ -218,12 +216,14 @@ def save(state, step, outcome):
         os.fsync(log.fileno())
     om_manage._sync_parent(JOURNAL)
 
-def once(state, step, action):
+def once(state, step, action, *, retry_on_issues=False):
     if step in state['done']:
         return
     state.setdefault('attempted', []).append(step)
     save(state, step, 'pending')
-    action()
+    result = action()
+    if retry_on_issues and result:
+        return result
     state['done'].append(step)
     save(state, step, 'done')
 
@@ -973,14 +973,25 @@ def tar_exclude_args(home):
     return ['--anchored', '--no-wildcards', *('--exclude=' + p.lstrip('/') for p in backup_subtree_excludes(home))]
 
 
-def dir_bytes(path):
+def dir_bytes(path, *, excluded=(), device=None, errors=None):
+    errors = [] if errors is None else errors
+    def failed(exc):
+        if not isinstance(exc, FileNotFoundError):
+            errors.append(f'Unreadable backup path: {exc.filename}')
     total = 0
-    for root, _, files in os.walk(path, followlinks=False):
-        for name in files:
-            with contextlib.suppress(OSError):
-                info = (Path(root) / name).lstat()
-                if stat.S_ISREG(info.st_mode):
-                    total += info.st_size
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=failed):
+        if root in excluded:
+            dirs.clear()
+            continue
+        folders = set(dirs)
+        for name in dirs + files:
+            full = os.path.join(root, name)
+            info = None if full in excluded else _lstat_opt(full, errors, 'backup path')
+            if name in folders:
+                if info is None or stat.S_ISLNK(info.st_mode) or (device is not None and info.st_dev != device):
+                    dirs.remove(name)
+            elif info and stat.S_ISREG(info.st_mode):
+                total += info.st_size
     return total
 
 def report_backup_exclusions(home):
@@ -994,49 +1005,22 @@ def report_backup_exclusions(home):
 
 def check_backup_space(home, *, base=BASE, roots=None):
     """Read-only free-space check: measure real live bytes of backup roots and require headroom."""
-    excluded = set(backup_excludes(home))
-    subtrees = set(backup_subtree_excludes(home))
+    excluded = backup_excludes(home) | set(backup_subtree_excludes(home))
     if roots is None:
         roots = sorted({
             '/home/ce-hermes', '/var/lib/ce-dev/hermes', '/etc/hermes',
             *(str(old) for old, _ in paths(home) if not str(old).startswith('/run/') and str(old) not in excluded),
         })
-    total, seen_roots, errors = 0, [], []
-    def _bwalk_err(exc):
-        if not isinstance(exc, FileNotFoundError):
-            errors.append(f'Unreadable backup path: {exc.filename}')
-    for key in sorted(roots):
+    total, errors = 0, []
+    for key in archive_roots(roots):
         p = Path(key)
-        if any(str(par) in seen_roots for par in p.parents):
-            continue
         pi = _lstat_opt(p, errors, 'backup path')
         if pi is None:
             continue
-        seen_roots.append(key)
         if stat.S_ISREG(pi.st_mode):
             total += pi.st_size
-            continue
-        if not stat.S_ISDIR(pi.st_mode):
-            continue
-        root_dev = pi.st_dev
-        for dp, dns, fns in os.walk(p, followlinks=False, onerror=_bwalk_err):
-            if dp in excluded or dp in subtrees:
-                dns[:] = []
-                continue
-            kept = []
-            for d in dns:
-                full = os.path.join(dp, d)
-                if full not in excluded and full not in subtrees:
-                    st = _lstat_opt(full, errors, 'backup path')
-                    if st is not None and not stat.S_ISLNK(st.st_mode) and st.st_dev == root_dev:
-                        kept.append(d)
-            dns[:] = kept
-            for fn in fns:
-                full = os.path.join(dp, fn)
-                if full not in excluded and full not in subtrees:
-                    st = _lstat_opt(full, errors, 'backup path')
-                    if st is not None and stat.S_ISREG(st.st_mode):
-                        total += st.st_size
+        elif stat.S_ISDIR(pi.st_mode):
+            total += dir_bytes(p, excluded=excluded, device=pi.st_dev, errors=errors)
     if errors:
         return errors
     probe = base if exists(base) else base.parent
@@ -1091,6 +1075,9 @@ def verify_hermes_backup(archive, *, hermes_home=Path('/home/ce-hermes')):
     return {'files': len(live), 'bytes': total_bytes}
 
 
+def archive_roots(names):
+    return [n for n in sorted(names) if not any(str(p) in names for p in Path(n).parents)]
+
 def backup(state):
     started = time.monotonic()
     sp_errs = check_backup_space(state['home'])
@@ -1105,8 +1092,7 @@ def backup(state):
              *state['originals'], *state['edits'], *state['hermes_backup']}
     names.update(old for old, new, *_ in state['moves'] if not old.startswith('/run/') and old not in excluded)
     # Do not descend through unrelated mounts or copy transient sockets.
-    roots = [key.lstrip('/') for key in sorted(names)
-             if exists(Path(key)) and not any(str(p) in names for p in Path(key).parents)]
+    roots = [n.lstrip('/') for n in archive_roots(names) if exists(Path(n))]
     archive = BASE / 'before.tar'
     excl = tar_exclude_args(state['home'])
     service_barrier(False)
@@ -1557,6 +1543,13 @@ def policy_directory(state, undo=False):
     elif exists(folder):
         move_aside(folder, '.os-return-browser-policies-' + str(time.time_ns()), state['aside'], state=state, final_parent=OLD)
 
+def keep_copy(copy, raw):
+    prior, data = om_manage.read_regular_stable(copy, require_single_link=True)
+    if prior is None:
+        store.write_atomic(copy, raw)
+    else:
+        require(om_kit._owned(copy, False) and stat.S_IMODE(prior.st_mode) == 0o600 and data == raw, f'Unsafe copy: {copy}')
+
 def check_proof(state, *, undo=False, final=False, publish=False):
     if 'ssh_inputs' not in state:
         return login_inputs(state, undo=True) if publish else None
@@ -1580,11 +1573,7 @@ def check_proof(state, *, undo=False, final=False, publish=False):
             require(mode == state['sshd_backup']['mode'] and digest == state['ssh_checked'], f'SSH config changed: {SSH}')
         elif publish and digest not in (state['sshd_backup']['sha256'], state.get('ssh_checked'), state.get('ssh_return')):
             copy = BASE / ('edited-sshd-' + digest)
-            prior, data = om_manage.read_regular_stable(copy, require_single_link=True)
-            if prior is None:
-                store.write_atomic(copy, raw)
-            else:
-                require(om_kit._owned(copy, False) and stat.S_IMODE(prior.st_mode) == 0o600 and data == raw, f'Unsafe copy: {copy}')
+            keep_copy(copy, raw)
             print(f'{SSH} ({mode:04o}) saved at {copy}, your edit is not active', file=sys.stderr, flush=True)
         return inputs, pairs, drops
     except (ValueError, OSError) as exc:
@@ -2018,7 +2007,7 @@ def restore(state):
         for p in RELEASE_STATE:
             if p not in present and exists(Path(p)) and not Path(p).is_symlink():
                 mutate(Path(p), Path(p).lstat())
-    extract = [name.lstrip('/') for name in sorted(files) if not any(str(p) in files for p in Path(name).parents)]
+    extract = [n.lstrip('/') for n in archive_roots(files)]
     if extract:
         run('tar', '--acls', '--xattrs', '--numeric-owner', '-xpf', BASE / 'before.tar', '-C', '/', '--', *extract)
     for link, key in ((BIN, 'entry'), (LINK, 'alias')):
@@ -2057,6 +2046,9 @@ def open_writers(roots):
     return hits
 
 
+def rollback_units(state):
+    return {new for _, new in (*state['units'], *unit_pairs(state['home'])) if '@.' not in new and not new.endswith('.mount')}
+
 def return_plan(state, attempted, extra=()):
     """Resolve each mutation against the journal again, including an effect without its done write."""
     changed = bool({'files', 'install'} & attempted)
@@ -2077,6 +2069,9 @@ def return_plan(state, attempted, extra=()):
     displaced = {}
     if 'install' in attempted:
         displaced.update({Path('/usr/local/lib/om'): '.os-return-', Path('/opt/om-hermes'): '.os-return-hermes-'})
+        for active in displaced:
+            if exists(active):
+                checked_dir(active)
     if changed:
         displaced.update({Path(p): f'.os-back-aside-{Path(p).name}-' for p in state.get('absent_targets', ())})
     for source, dest, *_ in state.get('aside', ()):
@@ -2166,18 +2161,10 @@ def back_preflight(state, attempted, *, automatic=False):
             continue
         if cur_branch not in (old, new):
             errors.append(f'Unexpected lead branch for rollback ({folder}): {cur_branch}')
-    if 'install' in attempted:
-        for active in (Path('/usr/local/lib/om'), Path('/opt/om-hermes')):
-            if exists(active):
-                try:
-                    checked_dir(active)
-                except (OSError, ValueError) as exc:
-                    errors.append(str(exc))
-    if 'files' in attempted or 'install' in attempted or 'access' in attempted:
-        extra_units = ([str(UNITS / new) for _, new in (*state['units'], *unit_pairs(state['home']))
-                        if '@.' not in new and not new.endswith('.mount')] if 'install' in attempted else [])
+    if {'files', 'install', 'access'} & attempted:
         try:
-            return_plan(state, attempted, extra_units)
+            units = rollback_units(state) if 'install' in attempted else ()
+            return_plan(state, attempted, (str(UNITS / u) for u in units))
         except (OSError, ValueError) as exc:
             errors.append(str(exc))
     require(not errors, 'Rollback preflight refused (nothing changed); repair this, then repeat --back:\n'
@@ -2225,10 +2212,7 @@ def back(state, *, automatic=False):
         return finish_back(state, attempted, boot_changed)
     installed_units = []
     if 'install' in attempted:
-        installed_units = sorted({
-            new for _, new in (*state['units'], *unit_pairs(state['home']))
-            if '@.' not in new and not new.endswith('.mount') and exists(UNITS / new)
-        })
+        installed_units = sorted(u for u in rollback_units(state) if exists(UNITS / u))
         om_slice = ['om.slice'] if str(run('systemctl', 'show', '-p', 'LoadState', '--value', 'om.slice', read=True) or '').strip() == 'loaded' else []
         if (installed_units or om_slice) and 'back-stop' not in state['done']:
             run('systemctl', 'daemon-reload')
@@ -2334,19 +2318,15 @@ def back(state, *, automatic=False):
 
 def finish_back(state, attempted, boot_changed):
     agent_issues = []
-    if ('agents' in attempted or ('install' in attempted and state.get('agent_fields'))) and 'back-agents' not in state['done']:
-        state.setdefault('attempted', []).append('back-agents')
-        save(state, 'back-agents', 'pending')
+    if 'agents' in attempted or ('install' in attempted and state.get('agent_fields')):
         def keep_agent(src, dst):
             info = src.lstat()
             require(src.is_relative_to(state['home']) and info.st_uid == src.parent.lstat().st_uid == state['uid']
                     and not stat.S_ISLNK(info.st_mode), f'Unexpected agent file: {src}')
             check_writers([src])
             move_aside(src, dst.name, state['aside'], state=state, info=info)
-        agent_issues = move_agents.main(state, 'back', on_aside=keep_agent) or []
-        if not agent_issues:
-            state['done'].append('back-agents')
-            save(state, 'back-agents', 'done')
+        agent_issues = once(state, 'back-agents', lambda: move_agents.main(state, 'back', on_aside=keep_agent),
+                            retry_on_issues=True)
     if 'stop' in attempted and not state.get('unrestored_agents'):
         if boot_changed and 'install' in attempted and state.get('om_tmpfiles_dirs'):
             _rmdir_tmpfiles(state['om_tmpfiles_dirs'], om_sockets=True)
