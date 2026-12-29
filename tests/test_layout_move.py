@@ -5670,6 +5670,8 @@ class MoveTests(unittest.TestCase):
         self.assertEqual((original / new.name).read_bytes(), new_bytes)
         for name in (director, new.name):
             self.assertIn(str(original / name), log.getvalue())
+            self.assertIn(f'Left record as it is: {original / name}. Start Orca. The lead must check this seat afterwards.',
+                          log.getvalue().splitlines())
         for call in m.run.call_args_list:
             if call.args[0] == 'tar':
                 self.assertFalse(any('/roles/' in str(p) for p in call.args))
