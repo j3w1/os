@@ -5861,6 +5861,134 @@ class WatchWaitingIssuesTests(WatchCase):
         self.outcome.assert_not_called()
 
 
+class WatchUnreadRequestsTests(WatchCase):
+    """The ordinary sweep reads open jobs and current deliveries, without consuming an inbox."""
+
+    def setUp(self):
+        super().setUp()
+        import sqlite3
+        import om_lead_asks as asks
+        db = self.tmp / 'mail.db'
+        self.db = sqlite3.connect(db)
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE runs(id, coordinator_handle, coordinator_pane_key, legacy);
+            CREATE TABLE run_coordinator_handles(run_id, terminal_handle);
+            CREATE TABLE messages(id, run_id, to_handle, from_handle, type, subject, body, created_at,
+                                  delivered_at, read, delivery_contract, reply_to, thread_id, sequence);
+            INSERT INTO runs VALUES ('run_vacant',NULL,NULL,0);
+        """)
+        self.orca.objective('second', 'run_vacant', self.FIXTURE + '/task')
+        self.trees = []
+        for run, info in self.orca.runs.items():
+            tab = self.orca.live[info['coordinator_handle']]
+            pane = tab['tabId'] + ':' + tab['leafId']
+            self.db.execute('INSERT INTO runs VALUES (?,?,?,0)', (run, tab['handle'], pane))
+            self.trees.append(dict(hostId='local', path=tab['worktreePath'], worktreeId=tab['worktreeId'],
+                                   agents=[dict(paneKey=pane, hasLivePty=True, state='working')]))
+        self.db.commit()
+        self.monitor._watch_pane_checks = True
+        for name in ('standstill_watch', 'waiting_issue_watch', 'limit_menu_watch', 'refusal_and_blocked_seat_watch'):
+            self.enterContext(patch.object(self.monitor, name))
+        self.enterContext(patch.object(mon, '_default_orca_db', return_value=db))
+        self.inventory = self.enterContext(patch.object(self.monitor, '_watch_pane_inventory_with_runtime',
+            return_value=('runtime-1', self.trees, list(self.orca.live.values()))))
+        self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
+            'ok': True, 'errors': [], 'rows': self.roles}))
+        self.enterContext(patch.object(self.monitor, '_lead_ask_routes', return_value=('run_lead', 'run_director', 'run_director')))
+        self.enterContext(patch.object(self.monitor, '_project_lead_run', return_value='run_lead'))
+        self.enterContext(patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')))
+        self.enterContext(patch.object(self.monitor, 'release_wait_watch', side_effect=lambda *args: (
+            dict(rows=self.monitor._release_wait_rows(self.orca), dev_at=T0 - 3600), None)))
+        self.enterContext(patch.object(asks, 'ASKS_SINCE', T0 - 86400))
+        self.enterContext(patch('om_lead_mail.shown_at', return_value={}))
+        def read(lead, director, **kw):
+            with contextlib.closing(c._open_orca_db_ro(db)) as con:
+                return asks.project(con, lead, director, **kw)
+        self.enterContext(patch.object(asks, 'read', side_effect=read))
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_confirmed'}
+
+    def put(self, ident, dest='run_coord', sender='term_lead', kind='handoff', age=900, read=0):
+        sent = dt.datetime.fromtimestamp(self.clock() - age, dt.timezone.utc).isoformat()
+        self.db.execute('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (ident, dest, 'run:' + dest, sender, kind, 'hidden subject', 'hidden text', sent,
+                         None, read, 'current_delivery', None, None, self.db.total_changes))
+        self.db.commit()
+
+    def test_creation_deadline_progress_and_read_mail_and_no_extra_wake(self):
+        self.put('msg_due', age=899)
+        self.put('msg_progress', kind='status')
+        self.put('msg_read', read=1)
+        self.put('msg_notice', sender=fam.SERVICE_SENDER)
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        call, = self.outcome.call_args_list
+        self.assertEqual(call.args[1], 'run:run_lead')
+        self.assertIn('task', call.args[3])
+        self.assertIn('msg_due', call.args[3])
+        self.assertNotIn('hidden', call.args[3])
+        self.assertTrue(call.kwargs['require_message_receipt'])
+        self.assertEqual(self.watch(60)['mailed'], 0)
+
+    def test_split_run_groups_by_sender_survives_restart_and_quiet_status_counts(self):
+        self.put('msg_one', 'run_vacant', kind='status')
+        self.put('msg_two', 'run_vacant')
+        self.assertEqual(self.watch(0)['mailed'], 1)
+        first = self.outcome.call_args
+        self.assertIn('second', first.args[3])
+        self.assertIn('2 unread', first.args[3])
+        self.put('msg_more', 'run_vacant')
+        self.assertEqual(self.watch(60)['mailed'], 0)
+        self.put('msg_another', 'run_vacant', 'term_director')
+        self.assertEqual(self.watch(60)['mailed'], 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
+
+    def test_install_history_one_summary_per_vacant_run_and_no_healthy_backlog(self):
+        self.put('msg_old', age=7200)
+        self.put('msg_old_one', 'run_vacant', age=7200)
+        self.put('msg_old_two', 'run_vacant', 'term_director', age=6000)
+        self.assertEqual(self.watch(0)['mailed'], 1)
+        body = self.outcome.call_args.args[3]
+        self.assertIn('2 unread', body)
+        self.assertIn('120m', body)
+        self.assertEqual(self.watch(1)['mailed'], 0)
+
+    def test_unknown_inventory_defers_and_gone_sender_uses_lead_then_director(self):
+        self.put('msg_absent', sender='term_gone')
+        with patch.object(self.monitor, '_watch_pane_inventory_with_runtime', return_value=None):
+            self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_lead')
+        self.put('msg_other', sender='term_gone')
+        self.roles[1]['state'] = 'parked'
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
+
+    def test_parked_lead_question_stays_on_backstop_clock_other_run_warns_sender(self):
+        self.roles[1]['state'] = 'parked'
+        self.put('msg_ask', 'run_lead', 'term_coord', 'question')
+        self.put('msg_wrong', 'run_vacant', 'term_coord', 'question')
+        self.assertEqual(self.watch(0)['mailed'], 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_coord')
+        self.assertIn('msg_wrong', self.outcome.call_args.args[3])
+        self.assertEqual(self.watch(300)['mailed'], 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
+        self.assertIn('msg_ask', self.outcome.call_args.args[3])
+        self.assertEqual(self.watch(300)['mailed'], 0)
+
+    def test_uncertain_receipt_reconciles_after_restart_without_second_send(self):
+        self.put('msg_uncertain')
+        self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None):
+            self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertTrue(self.record()['rows'])
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=True):
+            self.watch(1)
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(self.outcome.call_count, 1)
+
+
 class WatchLeadAskBackstopTests(WatchCase):
     def setUp(self):
         super().setUp()
