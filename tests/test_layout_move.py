@@ -6160,6 +6160,65 @@ class MoveTests(unittest.TestCase):
     def test_a9_replay_after_copy_before_publish(self):
         self._a9_preserve_edit(interrupt=True)
 
+    def test_a9_interrupted_access_publication_is_not_an_owner_edit(self):
+        import io
+        import json
+        m, state = self.move, self._a8_state()
+        folder = m.SSH.with_name('sshd_config.d')
+        folder.mkdir(parents=True)
+        original = b'Include /etc/ssh/sshd_config.d/*.conf\n'
+        m.SSH.write_bytes(original)
+        old, new = folder / '00-ce-dev.conf', folder / '00-om.conf'
+        old.write_text('AllowUsers demo\n')
+        state.update(done=[], attempted=[], access=[[str(old), str(new)]])
+        self.enterContext(patch.object(m, 'checked_dir'))
+        publish = m.publish_ssh
+        def cut(text, mode):
+            publish(text, mode)
+            raise InterruptedError
+        with patch.object(m, 'publish_ssh', side_effect=cut), self.assertRaises(InterruptedError):
+            m.once(state, 'access', lambda: m.access(state))
+        self.assertEqual(m.SSH.read_text(), f'Include {new}\n')
+        saved = json.loads(m.JOURNAL.read_bytes())
+        self.assertNotIn('access', saved['done'])
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.back(saved)
+        self.assertEqual(m.SSH.read_bytes(), original)
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertFalse(list(m.BASE.glob('edited-sshd-*')))
+        self.assertNotIn('your edit is not active', log.getvalue())
+
+    def test_a9_return_retries_invalid_unmanaged_include_after_restoring_layout(self):
+        import json
+        m, state, original, old, other = self._a9_proved_login()
+        before = m.DATA.with_name('ce-dev')
+        m.DATA.mkdir(parents=True)
+        state['moves'] = [[str(before), str(m.DATA), m.DATA.stat().st_dev, m.DATA.stat().st_ino]]
+        state['attempted'] += ['stop', 'move:' + str(before), 'files']
+        state['active'] = ['ce-monitor.timer']
+        m.prepare_files(state)
+        other.write_text('InvalidDirective\n')
+        def validate(candidate):
+            if str(other) in candidate.read_text() and other.read_text() == 'InvalidDirective\n':
+                raise subprocess.CalledProcessError(1, ['sshd', '-t', '-f', str(candidate)])
+        with patch.object(m, 'restore', side_effect=lambda st: old.write_text('AllowUsers demo\n')) as restore, \
+                patch.object(m, 'check_access', side_effect=validate), patch.object(m, 'lift_and_start') as start:
+            with self.assertRaises(subprocess.CalledProcessError):
+                m.back(state)
+            self.assertTrue(before.is_dir())
+            self.assertFalse(m.DATA.exists())
+            saved = json.loads(m.JOURNAL.read_bytes())
+            self.assertIn('back-restore', saved['done'])
+            self.assertEqual(saved['last'], ['back-ssh', 'pending'])
+            start.assert_not_called()
+            other.write_text('# corrected\n')
+            m.back(saved)
+            restore.assert_called_once()
+            start.assert_called_once_with(saved, state['active'])
+        self.assertEqual(other.read_text(), '# corrected\n')
+        self.assertEqual(m.SSH.read_bytes(), original)
+        self.assertFalse(m.JOURNAL.exists())
+
     def test_a9_intermediate_return_configuration_is_journaled_before_publish(self):
         import hashlib
         import json
