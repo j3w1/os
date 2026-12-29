@@ -1441,7 +1441,7 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
     # The wait text describes the job, never the identity of the holder.
     waiting_runs = set()
     for obj in coord_rows:
-        if (obj.run and obj.pr and not obj.problem and not obj.unaccepted and obj.waits
+        if (not for_card and obj.run and obj.pr and not obj.problem and not obj.unaccepted and obj.waits
                 and terminals is not None and worktrees is not None and term_rt
                 and obj.run not in role_runs_by_id and obj.run not in analyst_runs_by_id
                 and sum(r.run == obj.run for r in coord_rows) == 1
