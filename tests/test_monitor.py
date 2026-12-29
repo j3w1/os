@@ -6328,6 +6328,52 @@ class WatchUnreadRequestsTests(WatchCase):
             self.assertEqual(self.watch(0)['mailed'], 1)
         self.assertIn('msg_ok', self.outcome.call_args.args[3])
 
+    def during_final_inventory(self, change):
+        self.inventory.reset_mock()
+        def discover(native):
+            if self.inventory.call_count == 2:
+                change()
+            return self.inventory.return_value
+        self.inventory.side_effect = discover
+
+    def test_mail_consumed_during_final_pane_calls_cancels_warning(self):
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.put('msg_consumed')
+        def consume():
+            self.db.execute('UPDATE messages SET read=1')
+            self.db.commit()
+        self.during_final_inventory(consume)
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.inventory.call_count, 2)
+        self.outcome.assert_not_called()
+
+    def test_director_switch_during_final_pane_calls_defers_warning(self):
+        self.put('msg_switch', sender='term_director')
+        def switch():
+            self.roles[0] = dict(self.roles[0], pending={'action': 'resume'})
+        self.during_final_inventory(switch)
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertTrue(self.record()['rows'])
+        self.roles[0].pop('pending')
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
+
+    def test_refused_release_does_not_silence_unread_requests(self):
+        self.put('msg_still_due')
+        with patch.object(self.monitor, 'release_wait_watch', return_value=(None, None)):
+            self.assertEqual(self.watch(0)['mailed'], 1)
+        self.assertIn('msg_still_due', self.outcome.call_args.args[3])
+
+    def test_one_watch_pass_with_200_runs(self):
+        for n in range(196):
+            run = f'run_extra_{n}'
+            self.orca.objective(f'extra-{n}', run, self.FIXTURE + f'/extra-{n}')
+            self.db.execute('INSERT INTO runs VALUES (?,NULL,NULL,0)', (run,))
+        self.put('msg_last', 'run_extra_195')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM runs').fetchone()[0], 200)
+        self.assertEqual(self.watch(0)['mailed'], 1)
+        self.assertIn('msg_last', self.outcome.call_args.args[3])
+
     def test_each_send_rechecks_after_first_notice_and_persisted_intent(self):
         self.put('msg_first')
         self.put('msg_second')
