@@ -67,7 +67,7 @@ HERMES_BUILD_HOSTS = (
     'pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org',
 )
 LOCK_WAIT = 15.0
-HANDLER_WAIT = 100.0  # One shutdown budget. Some requests have longer unit limits.
+HANDLER_WAIT = 100.0  # Per slice check or handler group. Some requests have longer unit limits.
 HERMES_INSTALL_UNIT = re.compile(r'om-hermes-(?:build|probe)-[0-9a-f]{12}\.service\Z')
 HERMES_STOP_WAIT = 105.0
 KEEP_ENABLED = ('orca-serve.service',)
@@ -493,10 +493,10 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
     return errors
 
 
-def check_open_ops(var=Path('/var/lib/ce-dev')):
+def check_open_ops(var=Path('/var/lib/ce-dev'), *, waiting=False):
     """Read-only check: stop before renaming when any admin operation is open, unknown, or unreadable."""
     import om_admin_store as st
-    errors = []
+    errors, pending = [], []
     for path in _dir_items(Path(var) / 'admin/ops', errors, 'admin ops dir', 'op-*.json'):
         if not st.OP_ID.fullmatch(path.name[:-len('.json')]):
             continue
@@ -506,9 +506,11 @@ def check_open_ops(var=Path('/var/lib/ce-dev')):
             errors.append(f'Unreadable admin operation {path.stem}: {type(exc).__name__}')
             continue
         state = doc.get('state') if isinstance(doc, dict) else None
-        if state not in st.TERMINAL:
-            errors.append(f'Open or unknown admin operation blocks move: {path.stem} (state={state})')
-    return errors
+        if not isinstance(state, str) or state not in st.TERMINAL:
+            target = pending if state in st.STATES and state != 'unknown' else errors
+            target.append(f'Open or unknown admin operation blocks move: {path.stem} (state={state})')
+    require(not waiting or not errors, 'Open admin operation blocks move:\n' + '\n'.join(errors))
+    return errors + pending
 
 
 def check_hermes_build_network(*, hermes_opt=Path('/opt/ce-hermes'), timeout=5, total_timeout=15.0):
@@ -1197,6 +1199,23 @@ def admission_patterns(*, undo):
     require(patterns, 'Cannot find the shipped admission handlers.')
     return patterns
 
+def wait_busy(read, timeout, label, interval=1):
+    deadline = time.monotonic() + HANDLER_WAIT
+    remaining = read(timeout)
+    if remaining:
+        names = ', '.join(remaining) if isinstance(remaining, list) else remaining
+        print(f'Waiting up to {HANDLER_WAIT:g} seconds for {label}: {names}', file=sys.stderr, flush=True)
+    while remaining and (left := deadline - time.monotonic()) > 0:
+        time.sleep(min(interval, left))
+        if (left := deadline - time.monotonic()) > 0:
+            try:
+                remaining = read(min(timeout, left))
+            except subprocess.TimeoutExpired:
+                if time.monotonic() < deadline:
+                    raise
+                break  # Keep the last proven busy names at the deadline.
+    return remaining
+
 def check_admission_handlers(*, undo=False):
     # Accept=yes handlers can outlive the listener before publishing an operation.
     def busy(timeout):
@@ -1214,19 +1233,7 @@ def check_admission_handlers(*, undo=False):
         return ', '.join(result)
     try:
         patterns = admission_patterns(undo=undo)
-        deadline = time.monotonic() + HANDLER_WAIT
-        remaining = busy(5)
-        if remaining:
-            print(f'Waiting up to {HANDLER_WAIT:g} seconds for requests: {remaining}', file=sys.stderr, flush=True)
-        while remaining and (left := deadline - time.monotonic()) > 0:
-            time.sleep(min(1, left))
-            if (left := deadline - time.monotonic()) > 0:
-                try:
-                    remaining = busy(min(5, left))
-                except subprocess.TimeoutExpired:
-                    if time.monotonic() < deadline:
-                        raise
-                    break  # Keep the last proven busy names at the deadline.
+        remaining = wait_busy(busy, 5, 'requests')
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if not undo:
             raise
@@ -1237,16 +1244,16 @@ def check_admission_handlers(*, undo=False):
                 'After undo finishes, wait a few minutes and start again with the move line.')
         print('Still running during rollback: ' + remaining, file=sys.stderr, flush=True)
 
-def slice_inventory():
-    return run('systemctl', 'show', '--all', '-p', 'Id,Slice,ActiveState,Job,ControlGroup', '*', read=True, timeout=15)
+def slice_inventory(timeout=15):
+    return run('systemctl', 'show', '--all', '-p', 'Id,Slice,ActiveState,Job,ControlGroup', '*', read=True, timeout=timeout)
 
-def check_slices(undo, *, empty=False):
+def slice_members(undo, empty, timeout):
     import om_orca_proc as procs
     from om_policy import unit_properties
     prefix = 'om' if undo else 'ce'
     allowed = {pair[undo] for pair in shipped_unit_pairs()}
     foreign = []
-    for block in slice_inventory().strip().split('\n\n'):
+    for block in slice_inventory(timeout).strip().split('\n\n'):
         row = unit_properties(block)
         unit, parent = row.get('Id'), row.get('Slice', '')
         require(unit and row.get('ActiveState') and 'Job' in row and
@@ -1258,28 +1265,42 @@ def check_slices(undo, *, empty=False):
                 foreign.append(unit)
     if empty:
         foreign.extend(f'pid {p}' for p in procs.cgroup_pids('/' + prefix + '.slice'))
-    require(not foreign, 'Busy slice members: ' + ', '.join(foreign) +
+    return ', '.join(foreign)
+
+def check_slices(undo, *, empty=False):
+    foreign = wait_busy(lambda timeout: slice_members(undo, empty, timeout), 15, 'slice members', 0.2)
+    require(not foreign, 'Busy slice members: ' + foreign +
             '. Let them finish or arrange an approved stop, then retry.')
 
-def stop_units(state, units, undo=False):
-    check_slices(undo)
-    for suffix in (('.timer', '.path'), '.socket'):
-        if selected := [u for u in units if u.endswith(suffix)]:
-            control('stop', selected)
-    if undo or any(u.endswith('.socket') for u, _ in state.get('units', ())):
-        check_admission_handlers(undo=undo)
-    sweeps = [u for u in (OM_SWEEPS if undo else SWEEPS) if u in (units if undo else dict(state.get('units', ())))]
+def wait_sweeps(sweeps, undo):
     busy = [u for u in sweeps if not undo or unit_active(u) in ('active', 'activating', 'deactivating')]
     if busy:
+        print('Allowing up to 300 seconds for scheduled jobs: ' + ', '.join(busy), file=sys.stderr, flush=True)
         with contextlib.suppress(subprocess.TimeoutExpired):
             subprocess.run(['systemd-run', '--wait', '--collect', '-p', 'After=' + ' '.join(busy),
-                            '/usr/bin/true'], env=ENV, timeout=60, check=True)
+                            '/usr/bin/true'], env=ENV, timeout=300, check=True)
     for u in sweeps:
         require(unit_active(u) in (('', 'inactive', 'failed') if undo else ('inactive',)), 'Scheduled job did not finish: ' + u)
+
+def stop_units(state, units, undo=False):
+    installed = units if undo else dict(state.get('units', ()))
+    sweeps = [u for u in (OM_SWEEPS if undo else SWEEPS) if u in installed]
+    triggers = [u for u in dict.fromkeys([*units, *installed]) if u.endswith(('.timer', '.path'))]
+    if triggers:
+        control('stop', triggers)
+    wait_sweeps(sweeps, undo)
+    if sockets := [u for u in units if u.endswith('.socket')]:
+        control('stop', sockets)
+    if undo or any(u.endswith('.socket') for u in installed):
+        check_admission_handlers(undo=undo)
+    wait_sweeps(sweeps, undo)
+    if triggers:  # A new monitor run can pull its projection triggers back in.
+        control('stop', triggers)
     var = DATA if undo and exists(DATA) else Path('/var/lib/ce-dev')
-    problems = check_open_ops(var)
+    problems = check_open_ops(var) if undo else wait_busy(lambda _: check_open_ops(var, waiting=True), 0, 'operations')
     if problems and not undo:
         raise ValueError('Open admin operation blocks move:\n' + '\n'.join(problems))
+    check_slices(undo)
     services = [u for u in units if u.endswith(('.service', '.mount')) and u not in sweeps]
     if services:
         control('stop', services)
@@ -1478,6 +1499,12 @@ def git(state, folder, *args):
     return run('runuser', '-u', state['owner'], '--', 'git', '-C', folder, *args, read=True).strip()
 
 
+def process_name(entry):
+    try:
+        return ' '.join((entry / 'comm').read_text(errors='replace').split()) or '?'
+    except OSError:
+        return '?'
+
 def _terminal_processes(proc):
     for entry in proc.iterdir():
         if not entry.name.isdigit():
@@ -1487,7 +1514,8 @@ def _terminal_processes(proc):
         except OSError as exc:
             if isinstance(exc, (FileNotFoundError, ProcessLookupError)) or exc.errno in (errno.ENOENT, errno.ESRCH):
                 continue
-            raise ValueError(f'Cannot inspect process environment: {entry.name}') from None
+            raise ValueError(f'Cannot inspect process environment: {entry.name} ({process_name(entry)}, '
+                             f'{errno.errorcode.get(exc.errno, exc.errno)})') from None
         for item in raw.split(b'\0'):
             if item.startswith(b'ORCA_TERMINAL_HANDLE='):
                 yield int(entry.name), item.split(b'=', 1)[1].decode('utf-8', 'surrogateescape')
@@ -1515,11 +1543,8 @@ def check_orca_processes(*, undo=False):
     def describe(pids):
         programs = set()
         for pid in pids:
-            try:
-                program = (procs.PROC / str(pid) / 'comm').read_text(errors='replace').strip()
-            except OSError:
-                program = f'pid {pid}'
-            programs.add(' '.join(program.split()))
+            program = process_name(procs.PROC / str(pid))
+            programs.add(program if program != '?' else f'pid {pid}')
         return f'{len(pids)} Orca processes ({", ".join(sorted(programs))})'
 
     try:
@@ -1786,10 +1811,7 @@ def open_writers(roots):
         for kind, tgt in targets:
             clean = tgt.removesuffix(' (deleted)')
             if any(clean == p or clean.startswith(p + '/') for p in prefixes):
-                try:
-                    comm = (entry / 'comm').read_text().strip()
-                except OSError:
-                    comm = '?'
+                comm = process_name(entry)
                 tag = f'{comm}, cwd' if kind == 'cwd' else comm
                 hits.append(f'pid={entry.name} ({tag}) -> {clean}')
                 break

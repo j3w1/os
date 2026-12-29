@@ -173,10 +173,31 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
 
 3. From a second, newly authenticated SSH connection without multiplexing, run the
    access-proof command below. It proves the login and sudo before retiring either original
-   policy. The service refuses unexpected slice members and queued jobs before shutdown.
-   It stops triggers and sockets, gives all accepted handlers up to 100 seconds together,
-   checks for open operations, stops named services and the downloads mount, then stops
-   empty slices. It checks again for open operations and verifies the backup (measuring its duration separately —
+   policy. Both directions check for unexpected slice members and queued jobs at
+   preflight, before stopping services and before stopping the empty slices. Each
+   check names blockers and allows up to 100 seconds for them to finish. A failed
+   or incomplete read stops the attempt.
+
+   Shutdown stops timers and paths first. The two status projections and comms
+   can end with their timers. The monitor can finish with sockets still available.
+   Each scheduled job check allows up to 300 seconds for the whole group. After
+   stopping sockets and allowing up to 100 seconds for accepted requests, the
+   program checks scheduled jobs again and stops timers and paths again in case
+   a new monitor run restarted them. Forward shutdown allows known open operations
+   up to 100 seconds before stopping services. Unknown or unreadable records
+   block it immediately. On return, operation records only trigger warnings.
+   Live slice members and writers still block an unsafe return.
+
+   **Let each wait finish. Do not interrupt the program because it appears idle.**
+   The waits in forward shutdown add up to 16 minutes 40 seconds, or 18 minutes
+   20 seconds including preflight. On manual return the waits can add up to
+   20 minutes 5 seconds, including both preflight checks and up to 105 seconds
+   for Hermes installation units. Commands, reads, backup, installation and
+   recovery take additional time. Each wait ends on its first clear reading.
+
+   After stopping services, the downloads mount and empty slices, the forward
+   move checks for open operations once more and verifies the backup (measuring
+   its duration separately —
    including the full stopped Hermes state in `/var/lib/os-move/before.tar`, which requires
    free space on `/var` and stays untouched until the undo of the rename is closed and
    `/var/lib/os-move` is removed after a clean readback; five exact heavy subtrees that come
@@ -231,9 +252,11 @@ Before shutdown, retry the first command only if access has not finished. Use
 `--prove-access` once after a fresh login. If the machine restarted at that pause,
 use `--back`. Once shutdown begins, never resume a stopped forward move. If the
 automatic return has not finished, use `--back`. From `agents` onward only
-`--back` is available. Let a named foreign job finish or arrange its approved
-stop before retrying. A busy request that caused a completed automatic return
-allows one retry after five minutes if the machine did not restart.
+`--back` is available. If preflight names a foreign job, let it finish or arrange
+its approved stop before retrying. If a busy slice triggers automatic undo, verify
+the return and start Orca for the lead to investigate. A busy request that
+caused a completed automatic return allows one retry after five minutes if the
+machine did not restart.
 If the original login is lost, the old or new policy fails, a record differs, or
 the installed identity or integrity check fails, keep services and seats offline.
 If `os-layout-move.service` is still running, stop it first with
