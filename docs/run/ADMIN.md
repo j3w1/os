@@ -850,8 +850,9 @@ after ten minutes, unowned issues and unowned pull requests without checks. A jo
 it has no running worker, active check on its head, or open card. Changing a note or wait does
 not earn a second notice. Messages start with `Watch: Standstill`. After an hour without a
 complete check, Watch reports the gap to the lead and Director, then reports recovery.
-A standstill notice with an uncertain receipt holds its items across recipient changes for 24 hours.
-After a day Watch may repeat a still-current notice. Older undated rows start the day at first observation.
+A standstill notice with an uncertain receipt holds its items across recipient changes for 24 hours
+from its first send attempt. Queueing alone starts no clock. After a day Watch may repeat a still-current
+notice. Older attempted rows without a timestamp start the day at first observation.
 
 #### Work requests
 
@@ -3317,8 +3318,9 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
   receipts of the same worktree and objective, the newest eight. Those receipts are in the cache folder
   `~/.cache/om/claude-status`: once they are deleted, Watch no longer knows the old terminals.
-  Watch reports a read failure with its cause after three consecutive failed reads. A successful read resets
-  the count. Watch reads the least recently checked addresses first across Runs and terminals.
+  After three consecutive failed reads, the existing `monitor/watch` finding names the mailbox and cause.
+  A successful read resets the count. Watch forgets a mailbox after seven days without a read.
+  Watch reads the least recently checked addresses first across Runs and terminals.
   With less than two seconds left it defers the next read without counting a failure.
   A parked lead receives no standstill mail. Watch sends findings about its open jobs to the Director.
   If the terminal list is unavailable, reminders for previously read questions from senders without a Run
