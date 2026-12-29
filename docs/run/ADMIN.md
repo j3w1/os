@@ -940,10 +940,11 @@ the result is uncertain, inspect the role record before resuming the retained se
 [bring-back](#switch-or-bring-back-roles).
 
 Retirement requests closure of a recorded terminal that Orca shows connected before marking
-the role retired. `reestablish` accepts a parked or retired lead (and a retired Director) with
-positive exit proof, creates a replacement Run when the retained Run is absent, preserves the old
-routes in history, and launches a fresh session itself (the old conversation is not continued); do
-not start it again.
+the role retired. `reestablish` accepts a parked or retired lead or a retired Director.
+First verify that the old session has ended. OS cannot confirm this in every case.
+When the retained Run is missing, `reestablish` creates a new Run and saves the previous
+and current runtime bindings in history. It starts a fresh session itself. The old conversation is not continued.
+Do not start the role again.
 `status` is read-only;
 a transient read failure invalidates route proof without changing a known
 running/parked lifecycle. A status read that overlaps another read which recorded a failure refuses
@@ -1223,9 +1224,12 @@ previous holder is positively absent. If the program exited but its tab is still
 `bring-back` without closing the tab. OS uses the same exit evidence as a switch and checks that no
 process still holds the session or terminal. If the old pane is still listed, Orca must confirm its exit
 again before OS takes the Run. Hold on a live or reused handle, unreadable or changed binding,
-or retired Run. When a retained Run is positively absent (`run_not_found`), `resume` and
-`bring-back` hold and name `reestablish` (`sudo omctl tasks roles lead PROJECT reestablish apply --json`),
-which creates a replacement Run and starts a fresh session (the old conversation is not continued).
+or retired Run.
+
+For a parked lead, `resume` and `bring-back` hold when Orca reports `run_not_found`
+and the complete terminal inventory comes from the same runtime. If the inventory lists
+the old handle or any tab in the role worktree, the commands tell you to inspect it first.
+Otherwise they suggest `sudo omctl tasks roles lead PROJECT reestablish apply --json`.
 First Run creation uses the existing start path. That path has no native request staging for a lost reply.
 
 When `resume` or `bring-back` sees the exact recorded pane connected, OS inspects host `/proc`
@@ -1408,8 +1412,7 @@ holds this explicit choice instead of silently starting fresh. OS sends no
 provider input, interrupts no work and writes no global settings file. In-tab
 `/effort` also saves a global default, so it is not this per-session procedure.
 Plain resume preserves the last verified choice; a new lead starts on the
-default. Explicit reestablishment keeps its parked/retired and exit prerequisites, and starts a
-fresh session (the old conversation is not continued).
+default. `reestablish` starts a fresh session.
 
 On Claude, standing launches for the Director, `os` lead and `pod` lead also pass
 `--autocompact 330k`. That uses Claude Code's `--autocompact <auto|tokens>` flag (`330000`
