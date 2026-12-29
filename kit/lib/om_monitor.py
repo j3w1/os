@@ -1621,6 +1621,8 @@ def _dispatch_outcome(shown):
         lf_obj = lf if isinstance(lf, dict) else (json.loads(lf) if isinstance(lf, str) and lf.strip().startswith('{') else None)
     except ValueError:
         lf_obj = None
+    if ds not in ('completed', 'failed', 'cancelled', 'expired') and ws not in ('failed', 'stopped', 'abandoned'):
+        return (None, False)
     if ds == 'completed' and (ws == 'succeeded' or outcome == 'succeeded' or worker is None):
         return ('done', True)
     if ds == 'failed' and stage == 'settled' and isinstance(lf_obj, dict) and lf_obj.get('provenance') == 'worker_report':
