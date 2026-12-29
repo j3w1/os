@@ -175,8 +175,15 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
    access-proof command below. It proves the login and sudo before retiring either original
    policy. The mover checks the proven SSH inputs again before removing old files
    and publishing the wildcard. If it names a login conflict, keep the working
-   session open. A person must resolve the named file before the same return
-   can proceed. Both directions check for unexpected slice members and queued jobs at
+   session open. A new include link or an unsafe main file blocks return before
+   displacement. Have a person resolve the named conflict and repeat `--back`.
+   A changed or removed unmanaged regular include stays as found. Check the
+   notice and the SSH validation result. If a person edited the protected
+   `sshd_config`, return preserves the edit under `/var/lib/os-move` in a
+   root-only copy named by digest, reports its path and the original mode,
+   and restores the original configuration. The saved edit is inactive.
+
+   Both directions check for unexpected slice members and queued jobs at
    preflight, before stopping services and before stopping the empty slices. Each
    check names blockers and allows up to 100 seconds for them to finish. A failed
    or incomplete read stops the attempt.
@@ -309,6 +316,11 @@ resuming work. After a verified return, start Orca even if the undo log names
 role records left unchanged. The lead checks each named seat afterwards and
 reconciles it if necessary. A conflicting or new role stays intact while the
 rest of the installation returns. The log also names settings preserved aside.
+
+If the layout returns but the log names unrestored agent files, leave Orca
+stopped. Resolve the named files and repeat `--back`. The retry checks for
+Orca processes and finishes the agent files without stopping the recovered
+services or installing start guards again.
 
 **A restart during the move ends the attempt for that day.** After returning to
 the old version, a second attempt requires a separately approved restart on a

@@ -26,6 +26,7 @@ BASE = TREE.parent
 sys.path.insert(0, str(TREE / 'kit/lib'))
 sys.path.insert(1, str(TREE / 'tools'))
 import move_agents
+import om_admin_store as store
 import om_settings
 import om_protected_tree as protected
 import om_manage
@@ -319,9 +320,7 @@ def move_aside(path, target_name, aside=None, *, state=None, final_parent=None, 
                                      if path.parent.is_relative_to(b)), None)
             aside.append([str(path), str(dest)] + ([str(Path(final_parent) / dest.name)] if final_parent else []))
         if state is not None:
-            proof = state.setdefault('aside_sources', {}).setdefault(str(dest), [info.st_dev, info.st_ino])
-            require(_same_entry((info.st_dev, info.st_ino), *proof, path.parent.stat().st_dev,
-                                bool(state.get('boot')) and state['boot'] != boot_id()), f'Changed aside source: {path}')
+            state.setdefault('aside_sources', {})[str(dest)] = [info.st_dev, info.st_ino]
             save(state, 'aside', f'{path} -> {dest}')
     mutate(path, info, dest, fd=fd)
     label = 'Moved recreated path aside' if fd is not None else 'Moved path aside'
@@ -528,10 +527,9 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
 
 def check_open_ops(var=Path('/var/lib/ce-dev'), *, waiting=False):
     """Read-only check: stop before renaming when any admin operation is open, unknown, or unreadable."""
-    import om_admin_store as st
     errors, pending = [], []
     for path in _dir_items(Path(var) / 'admin/ops', errors, 'admin ops dir', 'op-*.json'):
-        if not st.OP_ID.fullmatch(path.name[:-len('.json')]):
+        if not store.OP_ID.fullmatch(path.name[:-len('.json')]):
             continue
         try:
             doc = json.loads(path.read_bytes())
@@ -539,8 +537,8 @@ def check_open_ops(var=Path('/var/lib/ce-dev'), *, waiting=False):
             errors.append(f'Unreadable admin operation {path.stem}: {type(exc).__name__}')
             continue
         state = doc.get('state') if isinstance(doc, dict) else None
-        if not isinstance(state, str) or state not in st.TERMINAL:
-            target = pending if state in st.STATES and state != 'unknown' else errors
+        if not isinstance(state, str) or state not in store.TERMINAL:
+            target = pending if state in store.STATES and state != 'unknown' else errors
             target.append(f'Open or unknown admin operation blocks move: {path.stem} (state={state})')
     require(not waiting or not errors, 'Open admin operation blocks move:\n' + '\n'.join(errors))
     return errors + pending
@@ -1112,7 +1110,7 @@ def backup(state):
     archive = BASE / 'before.tar'
     excl = tar_exclude_args(state['home'])
     service_barrier(False)
-    check_writers(Path(p[0]) for p in state['moves'] if not _is_run_path(p[0]))
+    check_writers([Path(p[0]) for p in state['moves'] if not _is_run_path(p[0])], forward=True)
     run('tar', '--acls', '--xattrs', '--one-file-system', '--sparse', *excl, '-cpf', archive, '-C', '/', '--', *roots)
     run('tar', '--acls', '--xattrs', '--compare', *excl, '-f', archive, '-C', '/')
     state['hermes_backup_verified'] = verify_hermes_backup(archive)
@@ -1148,9 +1146,7 @@ def stage_sshd_backup(state):
     info, raw = om_manage.read_regular_stable(SSH, require_single_link=True)
     mode = stat.S_IMODE(info.st_mode)
     name = f'original-sshd-{time.time_ns()}'
-    dest = BASE / name
-    om_manage.atomic(dest, raw.decode(), 0o600)
-    om_manage._sync_parent(dest)
+    store.write_atomic(BASE / name, raw)
     state['sshd_backup'] = {'name': name, 'sha256': hashlib.sha256(raw).hexdigest(), 'mode': mode}
     save(state, 'access', 'backup-ready')
 
@@ -1185,16 +1181,16 @@ def login_inputs(state, *, undo=False, probe=False):
         info, raw = om_manage.read_regular_stable(source, require_single_link=True)
         require(info is not None, f'Missing login file: {path}')
         inputs[path] = (raw, stat.S_IMODE(info.st_mode))
-    if probe:
-        return inputs
     for old, new in pairs.items():
-        require(undo or new not in inputs or inputs[new] == inputs[old], 'Login policy changed.')
-        require(old not in drops or all(inputs[p][0] != inputs[old][0] for p in set(drops) - {old, new}), 'Duplicate SSH policy.')
+        require(probe or undo or new not in inputs or inputs[new] == inputs[old], 'Login policy changed.')
+        if old.parent == folder:
+            digest = hashlib.sha256(inputs[old][0]).hexdigest() if old in inputs else state['ssh_inputs'][str(old)][0]
+            require(all(hashlib.sha256(inputs[p][0]).hexdigest() != digest for p in set(drops) - {old, new}), 'Duplicate SSH policy.')
     return inputs, pairs, drops
 
 def login_hashes(inputs, pairs):
     expected = {**inputs, **{b: inputs[a] for a, b in pairs.items()}}
-    return {str(p): [hashlib.sha256(data).hexdigest(), mode] for p, (data, mode) in expected.items()}
+    return {str(p): [hashlib.sha256(data).hexdigest(), mode, p.is_symlink()] for p, (data, mode) in expected.items()}
 
 def access(state):
     inputs, pairs, drops = login_inputs(state)
@@ -1207,9 +1203,7 @@ def access(state):
     require(raw.decode().splitlines().count(wildcard) == 1, 'Unexpected SSH include.')
     for old, new in pairs.items():
         if new not in inputs:
-            content, perms = inputs[old]
-            om_manage.atomic(new, content.decode(), perms)
-            om_manage._sync_parent(new)
+            store.write_atomic(new, *inputs[old])
     final = sorted({pairs.get(p, p) for p in drops})
     text = raw.decode().replace(wildcard, '\n'.join('Include ' + str(p) for p in final))
     publish_ssh(text, mode)
@@ -1263,8 +1257,7 @@ def start_guard(state, phase):
             if lifting:
                 mutate(path, info)
         elif not lifting:
-            om_manage.atomic(path, text, 0o644)
-            om_manage._sync_parent(path)
+            store.write_atomic(path, text.encode(), 0o644)
     checks = {}
     for unit in units:
         folder = UNITS / (unit + '.d')
@@ -1564,26 +1557,36 @@ def policy_directory(state, undo=False):
     elif exists(folder):
         move_aside(folder, '.os-return-browser-policies-' + str(time.time_ns()), state['aside'], state=state, final_parent=OLD)
 
-def check_proof(state, *, undo=False, final=False):
+def check_proof(state, *, undo=False, final=False, publish=False):
     if 'ssh_inputs' not in state:
-        return
+        return login_inputs(state, undo=True) if publish else None
     try:
+        restoring = 'files' in state.get('attempted', ()) and 'back-restore' not in state['done']
+        inputs, pairs, drops = login_inputs(state, undo=undo, probe=final or (undo and restoring and not publish))
         wanted = state['ssh_inputs']
-        managed = {p for pair in state['access'] for p in pair}
-        if undo or final:
-            inputs = login_inputs(state, probe=True)
-            wanted = {p: v for p, v in wanted.items() if Path(p).parent == SSH.with_name('sshd_config.d')
-                      and p not in ({a for a, _ in state['access']} if final else managed)}
-        else:
-            inputs, _, _ = login_inputs(state)
+        if final:
+            wanted = {p: v for p, v in wanted.items() if Path(p).parent == SSH.with_name('sshd_config.d') and Path(p) not in pairs}
         actual = login_hashes(inputs, {})
         for path in actual.keys() | wanted.keys():
-            if not undo or path not in managed:
-                require(actual.get(path) == wanted.get(path), f'SSH input changed: {path}')
+            if undo and (Path(path) in pairs or Path(path) in pairs.values()):
+                continue
+            if actual.get(path) != wanted.get(path):
+                require(undo and (not Path(path).is_symlink() or wanted.get(path, [False])[-1]), f'SSH input changed: {path}')
+                print(f'Leaving changed SSH input as found: {path}', file=sys.stderr)
+        info, raw = om_manage.read_regular_stable(SSH, require_single_link=True)
+        require(info and om_kit._owned(SSH, False), f'Unsafe login file: {SSH}')
+        digest, mode = hashlib.sha256(raw).hexdigest(), stat.S_IMODE(info.st_mode)
         if not undo:
-            info, raw = om_manage.read_regular_stable(SSH, require_single_link=True)
-            require(om_kit._owned(SSH, False) and stat.S_IMODE(info.st_mode) == state['sshd_backup']['mode']
-                    and hashlib.sha256(raw).hexdigest() == state['ssh_checked'], f'SSH config changed: {SSH}')
+            require(mode == state['sshd_backup']['mode'] and digest == state['ssh_checked'], f'SSH config changed: {SSH}')
+        elif publish and digest not in (state['sshd_backup']['sha256'], state.get('ssh_checked'), state.get('ssh_return')):
+            copy = BASE / ('edited-sshd-' + digest)
+            prior, data = om_manage.read_regular_stable(copy, require_single_link=True)
+            if prior is None:
+                store.write_atomic(copy, raw)
+            else:
+                require(om_kit._owned(copy, False) and stat.S_IMODE(prior.st_mode) == 0o600 and data == raw, f'Unsafe copy: {copy}')
+            print(f'{SSH} ({mode:04o}) saved at {copy}, your edit is not active', file=sys.stderr, flush=True)
+        return inputs, pairs, drops
     except (ValueError, OSError) as exc:
         raise ValueError(f'Login conflict: {exc}. Keep the current session open. A person must decide about the file.') from exc
 
@@ -1958,7 +1961,6 @@ def edit(state, source):
         om_manage._sync_parent(path)
 
 def reverse_edits(state):
-    import om_admin_store as store
     def warn(name):
         print(f'Left record as it is: {name}. Start Orca. The lead must check this seat afterwards.', file=sys.stderr, flush=True)
     def reverse(source, fields):
@@ -2099,21 +2101,22 @@ def return_plan(state, attempted, extra=()):
             watched.add(path)
     return watched, displaced, targets
 
-def check_writers(paths):
+def check_writers(paths, *, forward=False):
     writers = open_writers(list(paths))
     cwd = any(', cwd) -> ' in w for w in writers)
-    hint = 'stop them and retry --back'
-    if cwd:
+    hint = 'leave moved paths and wait for automatic return before retrying' if forward else 'stop them and retry --back'
+    if cwd and not forward:
         hint = ('stop them, ' if any(', cwd) -> ' not in w for w in writers) else '') + 'change to / and run it again'
     require(not writers, f'Unknown writers open below moved paths ({hint}): ' + '; '.join(writers))
 
 
 def back_preflight(state, attempted, *, automatic=False):
-    check_proof(state, undo=True)
-    if state.get('restored'):
-        return
     if not automatic:
         check_orca_processes(undo=True)
+    if state.get('restored'):
+        return
+    check_proof(state, undo=True)
+    if not automatic:
         check_slices(True)
     errors = []
     done = set(state.get('done', ()))
@@ -2204,8 +2207,6 @@ def back(state, *, automatic=False):
     attempted = set(state.get('reversing', state.get('attempted', ())))
     boot_changed = bool(state.get('boot')) and boot_id() != state['boot']
     back_preflight(state, attempted, automatic=automatic)
-    if state.get('restored'):
-        return finish_back(state, attempted, boot_changed, [])
     if 'reversing' not in state:
         state['reversing'] = list(state.get('attempted', ()))
         save(state, 'back', 'pending')
@@ -2220,6 +2221,8 @@ def back(state, *, automatic=False):
                 print('Cleared failed state of orca-serve.service.', file=sys.stderr, flush=True)
         require(orca_st in ('', 'inactive'), f'Orca state: {orca_st}. Run sudo systemctl stop orca-serve.service '
                 'under the approved shutdown procedure, then repeat the same --back command.')
+    if state.get('restored'):
+        return finish_back(state, attempted, boot_changed)
     installed_units = []
     if 'install' in attempted:
         installed_units = sorted({
@@ -2291,30 +2294,16 @@ def back(state, *, automatic=False):
         once(state, 'back-restore', lambda: restore(state))
         if 'install' in attempted and exists(Path('/var/lib/ce-dev/rollback')):
             print('Note: new entries added under /var/lib/ce-dev/rollback during the move were kept; the next ordinary release prunes them.', file=sys.stderr, flush=True)
-    agent_issues = []
-    if ('agents' in attempted or ('install' in attempted and state.get('agent_fields'))) and 'back-agents' not in state['done']:
-        state.setdefault('attempted', []).append('back-agents')
-        save(state, 'back-agents', 'pending')
-        def keep_agent(src, dst):
-            info = src.lstat()
-            require(src.is_relative_to(state['home']) and info.st_uid == src.parent.lstat().st_uid == state['uid']
-                    and not stat.S_ISLNK(info.st_mode), f'Unexpected agent file: {src}')
-            check_writers([src])
-            move_aside(src, dst.name, aside, state=state, info=info)
-        agent_issues = move_agents.main(state, 'back', on_aside=keep_agent) or []
-        if not agent_issues:
-            state['done'].append('back-agents')
-            save(state, 'back-agents', 'done')
-        else:
-            state['unrestored_agents'] = agent_issues
-            save(state, 'back-agents', 'incomplete')
     if 'access' in attempted:
         loaded = read_sshd_backup(state)
         if loaded is not None and state['access']:
             # While old and new drops coexist, switch to old explicit paths before removing the new ones.
-            _, pairs, drops = login_inputs(state, undo=True)
+            _, pairs, drops = check_proof(state, undo=True, publish=True)
             lines = '\n'.join('Include ' + str(p) for p in drops if p not in pairs.values())
-            publish_ssh(loaded[0].decode().replace('Include /etc/ssh/sshd_config.d/*.conf', lines), loaded[1])
+            text = loaded[0].decode().replace('Include /etc/ssh/sshd_config.d/*.conf', lines)
+            state['ssh_return'] = hashlib.sha256(text.encode()).hexdigest()
+            save(state, 'back-ssh', 'pending')
+            publish_ssh(text, loaded[1])
         if loaded is None:
             ssh_mutated = exists(SSH) and 'Include /etc/ssh/sshd_config.d/*.conf' not in SSH.read_text().splitlines()
             require(not ssh_mutated,
@@ -2339,15 +2328,28 @@ def back(state, *, automatic=False):
             if reset_units:
                 run('systemctl', 'reset-failed', *reset_units, check=False)
         run(BIN, 'host', 'update', 'integrity')
-    if not agent_issues:
-        state['restored'] = True
-        save(state, 'back-restored', 'done')
-    finish_back(state, attempted, boot_changed, agent_issues)
+    state['restored'] = True
+    save(state, 'back-restored', 'done')
+    finish_back(state, attempted, boot_changed)
 
-def finish_back(state, attempted, boot_changed, agent_issues):
-    if boot_changed and 'install' in attempted and state.get('om_tmpfiles_dirs'):
-        _rmdir_tmpfiles(state['om_tmpfiles_dirs'], om_sockets=True)
-    if 'stop' in attempted:
+def finish_back(state, attempted, boot_changed):
+    agent_issues = []
+    if ('agents' in attempted or ('install' in attempted and state.get('agent_fields'))) and 'back-agents' not in state['done']:
+        state.setdefault('attempted', []).append('back-agents')
+        save(state, 'back-agents', 'pending')
+        def keep_agent(src, dst):
+            info = src.lstat()
+            require(src.is_relative_to(state['home']) and info.st_uid == src.parent.lstat().st_uid == state['uid']
+                    and not stat.S_ISLNK(info.st_mode), f'Unexpected agent file: {src}')
+            check_writers([src])
+            move_aside(src, dst.name, state['aside'], state=state, info=info)
+        agent_issues = move_agents.main(state, 'back', on_aside=keep_agent) or []
+        if not agent_issues:
+            state['done'].append('back-agents')
+            save(state, 'back-agents', 'done')
+    if 'stop' in attempted and not state.get('unrestored_agents'):
+        if boot_changed and 'install' in attempted and state.get('om_tmpfiles_dirs'):
+            _rmdir_tmpfiles(state['om_tmpfiles_dirs'], om_sockets=True)
         if boot_changed:
             tmpfiles = [p for p in state.get('originals', ())
                         if Path(p).parent == TMPFILES and p.endswith('.conf') and exists(Path(p))]
@@ -2358,8 +2360,10 @@ def finish_back(state, attempted, boot_changed, agent_issues):
         if 'download_mount' in state:
             require(os.path.ismount(state['download_mount'][0]), 'Original Downloads mount missing.')
     if agent_issues:
+        state['unrestored_agents'] = agent_issues
         save(state, 'back', 'incomplete')
         raise ValueError('Rollback restored the layout, but left agent files unrestored: ' + ', '.join(agent_issues))
+    state.pop('unrestored_agents', None)
     save(state, 'back', 'done')
     # Keep a distinct record and backup for each attempt, including a second forward run.
     suffix = str(time.time_ns())
