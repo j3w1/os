@@ -479,6 +479,7 @@ class SeatReportTests(unittest.TestCase):
         os.environ.pop('POD_STATE_HOME', None)
         self.enterContext(patch.object(coord, 'stopped_analyst_twins', return_value=[]))
         self.claude_launches = self.enterContext(patch.object(sr.restart, 'live_claude_launches', return_value={}))
+        self.real_role_process = roles.standing_role_process
         self.role_process = self.enterContext(patch.object(sr.roles, 'standing_role_process', return_value=None))
         self.enterContext(patch.object(sr.restart, '_service', return_value={}))     # Orca is not running here.
         self.registry = CoordinatorRegistry(self.tmp)
@@ -738,10 +739,10 @@ class SeatReportTests(unittest.TestCase):
         self.assertEqual((gone_seat['status'], gone_seat['reason'], gone_seat['run_state']),
                          ('HELD', 'role_parked', 'ended'), gone_seat)
         self.assertIn('gone', gone_seat.get('detail') or '')
-        self.assertIn('reestablish', gone_seat.get('next_step') or '')
-        self.assertIn('not continued', gone_seat.get('next_step') or '')
+        self.assertIsNone(gone_seat['command'])
+        self.assertIsNone(gone_seat['next_step'])
         self.assertIn('Retained Run is gone (run_not_found).', gone_line)
-        self.assertIn('reestablish', gone_line)
+        self.assertNotIn('reestablish', gone_line)
 
         # Run ended (retired)
         ended_reply = (0, _envelope({'run': {'id': 'run_pod', 'coordinator_handle': None, 'consumer_generation': 1,
@@ -774,7 +775,9 @@ class SeatReportTests(unittest.TestCase):
         wt = row['worktree']
         one = _term('term_one', 'inc-one', wt)
         layouts = {'empty': [], 'shell': [_term('term_shell', 'inc-shell', wt, agent=None)],
-                   'agent': [one], 'two': [one, _term('term_two', 'inc-two', wt)]}
+                   'agent': [one], 'two': [one, _term('term_two', 'inc-two', wt)],
+                   'disconnected': [dict(one, connected=False, ptyId='pty-one')],
+                   'old handle': [_term('term_old', 'inc-old', '/other', connected=False, pty_id='pty-old')]}
         cases = (
             ('free', _run_reply('run_pod', None), 'Retained Run exists.', None),
             ('foreign', _run_reply('run_pod', 'term_elsewhere'), 'term_elsewhere', None),
@@ -798,7 +801,8 @@ class SeatReportTests(unittest.TestCase):
                         self.assertIn('parked', line.lower())
                         self.assertIn(detail, line)
                         self.assertNotIn('bring-back', line)
-                        self.assertEqual('reestablish' in line, name == 'gone' and not tabs)
+                        self.assertNotIn('reestablish', line)
+                        self.assertIsNone(seat['command'])
                         if tabs:
                             self.assertIn('inspect', seat['next_step'].lower())
                             self.assertIsNone(seat.get('command'))
@@ -810,6 +814,68 @@ class SeatReportTests(unittest.TestCase):
                             self.assertIn(('lead:pod', problem), [(s['seat'], s['reason']) for s in card['unstartable']])
                         else:
                             self.assertEqual(seat['status'], 'DUPLICATE' if layout == 'two' else 'HELD')
+
+    def test_364_parked_unfenced_process_keeps_conflict_and_run_observation(self):
+        from test_roles_thin import DirectorSeatRecovery764Tests
+
+        row = _start_real_role(self.store, 'lead', 'pod', handle='term_old', inc='inc-old', run_id='run_pod')
+        roles.RoleRecords(self.store).change('lead', 'pod', lambda r: r.update(state='parked'))
+        fixture = DirectorSeatRecovery764Tests()
+        fixture.proc = self.tmp / 'proc'
+        fixture.proc.mkdir()
+        exe = self.tmp / 'claude'
+        exe.touch()
+        fixture.add_proc(201, 100, exe=exe, cwd=row['worktree'], environ=[],
+                         cmdline=[str(exe), '--resume', row['provider_session']])
+        self.role_process.side_effect = functools.partial(self.real_role_process, proc=fixture.proc)
+        tab = _term('term_other', 'inc-other', row['worktree'])
+        for reply, state in ((_run_reply('run_pod', None), 'live'),
+                             ((1, _error_envelope('run_not_found'), b''), 'ended'),
+                             ((1, _error_envelope('orca_unavailable'), b''), 'unreadable')):
+            with self.subTest(state=state), patch.object(roles, 'agent_executable', return_value=str(exe)):
+                tr = MockTransport(terminals=[tab], runs={'run_pod': reply})
+                rc, out, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=tr)
+                report = json.loads(out)
+                seat = report['seats'][0]
+                self.assertEqual((rc, seat['status'], seat['reason']), (1, 'UNKNOWN', 'rebind_launch_unverified'))
+                self.assertIn('unfenced', seat['next_step'])
+                self.assertEqual((seat['record_state'], seat['run_state']), ('parked', state))
+                self.assertIsNone(seat['command'])
+                line, = [s for s in sr.format_report(report).splitlines() if 'pod lead' in s]
+                self.assertIn('parked', line.lower())
+                self.assertIn('Retained Run', line)
+                self.assertNotIn('reestablish', line)
+
+    def test_364_parked_lost_create_reply_requires_run_proof_before_inactivity(self):
+        from test_roles_thin import RunWriterNative
+
+        _start_real_role(self.store, 'lead', 'pod', handle='term_old', inc='inc-old', run_id='run_pod')
+        records = roles.RoleRecords(self.store)
+        row = records.change('lead', 'pod', lambda r: r.update(state='parked', boot_id=RT2))
+        native = RunWriterNative(row)
+        native.run.update(coordinator_handle=None, consumer_generation=row['run_generation'])
+        native.overrides[('terminal', 'show')] = lambda words: {
+            'ok': False, 'code': 'terminal_handle_stale', 'outage': False, '_meta': {'runtimeId': native.runtime}}
+        native.overrides[('terminal', 'create')] = lambda words: {}
+        lost = roles.lifecycle('bring-back', 'lead', 'pod', store=self.store, native=native)
+        self.assertEqual(lost['code'], 'role_create_unverified', lost)
+        saved = records.get('lead', 'pod')
+        self.assertEqual((saved['state'], saved['pending']['action']), ('parked', 'bring-back'))
+        for reply, state in (((1, _error_envelope('orca_unavailable'), b''), 'unreadable'),
+                             (_run_reply('run_pod', None, rt=RT2), 'mixed_runtime')):
+            with self.subTest(state=state):
+                tr = MockTransport(runs={'run_pod': reply})
+                rc, out, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=tr)
+                report = json.loads(out)
+                seat = report['seats'][0]
+                self.assertEqual((rc, report['complete'], seat['status']), (1, False, 'UNKNOWN'))
+                self.assertEqual((seat['record_state'], seat['run_state']), ('parked', state))
+                self.assertIn('Inspect pending operation', seat['next_step'])
+                self.assertIsNone(seat['command'])
+                card = self._card_check(tr)
+                self.assertFalse(card['ok'])
+                self.assertEqual([s['seat'] for s in card['unstartable']], ['lead:pod'])
+                self.assertEqual(card['inactive'], [])
 
     def _card_check(self, transport, *, snapshot=None):
         tabs = transport.terminals if snapshot is None else snapshot
