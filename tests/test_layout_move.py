@@ -5853,6 +5853,40 @@ class MoveTests(unittest.TestCase):
         m.access(state)
         self.assertEqual(seen, {'-t': ssh.read_bytes(), '-T': ssh.read_bytes()})
 
+    def test_a8_start_ready_mixed_files_only_descends_into_real_project_directories(self):
+        import json
+        import os
+        import om_start_ready
+        home = self.root / 'home'
+        folder = home / '.cache/ce-dev/claude-status/.start-ready'
+        project = folder / 'sample'
+        project.mkdir(parents=True)
+        for name in ('.lock', 'start-ready.lock', 'delivery-pressure.json', 'delivery-refusals.json',
+                     'delivery-weekly-counters.json', 'restart-issue-13.json', 'other-state'):
+            (folder / name).write_bytes(b'not an issue record\n')
+        valid = json.dumps(dict(schema=om_start_ready.RECORD_SCHEMA, project='sample', issue=13,
+                                task_slug='issue-13', state='running'))
+        def inspect():
+            return self.move.check_stored_formats(str(home), var=self.root / 'var', pm_dir=self.root / 'pm',
+                                                  tg_dir=self.root / 'telegram', hermes_home=self.root / 'hermes')
+        for location in (folder, project):
+            issue = location / 'issue-13.json'
+            issue.write_text(valid)
+            self.assertEqual(inspect(), [])
+            bad = location / 'issue-14.json'
+            bad.write_text('{"schema":"unknown"}')
+            self.assertTrue(any('Unknown schema' in e and str(bad) in e for e in inspect()))
+            bad.unlink()
+            bad.symlink_to(issue)
+            self.assertTrue(any(str(bad) in e for e in inspect()))
+            bad.unlink()
+        stray = folder / 'not-a-project'
+        stray.symlink_to(project)
+        self.assertTrue(any(str(stray) in e for e in inspect()))
+        stray.unlink()
+        os.mkfifo(stray)
+        self.assertTrue(any(str(stray) in e for e in inspect()))
+
     def test_a8_packaged_systemd_ssh_link_is_read_and_preserved_both_ways(self):
         import os
         import om_policy
