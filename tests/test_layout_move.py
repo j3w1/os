@@ -4857,6 +4857,114 @@ class MoveTests(unittest.TestCase):
         self.assertTrue((nonempty_dir / 'real.txt').is_file(), 'non-empty dir must NEVER be removed')
         self.assertIn(str(nonempty_dir), err3_buf.getvalue())
 
+    def _undo_finished_move(self, calls, *, orca='inactive', after_reset='inactive',
+                            sweep=None, sweep_state='inactive', reboot_dirs=None):
+        m = self.move
+        steps = ['access', 'login', 'stop', 'backup', 'files', 'install', 'records-verify', 'enable', 'start']
+        state = dict(home=str(self.root), boot='before', done=steps.copy(), attempted=steps.copy(),
+                     last=['forward', 'done'], moves=[], accounts=[], branches=[], edits=[], access=[],
+                     originals=[], targets=[], active=[], enabled=[], keep_enabled=['orca-serve.service'],
+                     units=[], records={}, om_tmpfiles_dirs=list(map(str, reboot_dirs or [])))
+        units = self.root / 'units'
+        units.mkdir(exist_ok=True)
+        if sweep:
+            state['units'] = [[m.SWEEPS[m.OM_SWEEPS.index(sweep)], sweep]]
+            (units / sweep).touch()
+
+        def system(*args, **kw):
+            nonlocal orca
+            calls.append(args)
+            if args == ('systemctl', 'reset-failed', 'orca-serve.service'):
+                orca = after_reset
+            if args[:4] == ('systemctl', 'show', '-p', 'ActiveState'):
+                return orca if args[-1] == 'orca-serve.service' else sweep_state
+            if 'UnitFileState' in args:
+                return 'enabled'
+            return ''
+
+        with patch.object(m, 'boot_id', return_value='after' if reboot_dirs else 'before'), \
+                patch.object(m, 'UNITS', units), patch.object(m, 'unit_pairs', return_value=[]), \
+                patch.object(m, 'back_preflight'), patch.object(m, 'open_writers', return_value=[]), \
+                patch.object(m, 'records', return_value={}), patch.object(m, 'restore'), \
+                patch.object(m, 'read_sshd_backup', return_value=None), patch.object(m, 'check_access'), \
+                patch.object(m.om_kit, '_owned', return_value=True), \
+                patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
+                patch.object(m, 'run', side_effect=system), patch.object(m.subprocess, 'run'):
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_finished_move_back_resets_only_failed_orca_and_rechecks_before_undo(self):
+        import io
+        unit = 'orca-serve.service'
+        reset = ('systemctl', 'reset-failed', unit)
+        read = ('systemctl', 'show', '-p', 'ActiveState', '--value', unit)
+        for initial in ('failed', 'inactive', '', 'active', 'activating', 'deactivating', 'reloading'):
+            calls = []
+            with self.subTest(initial=initial), patch('sys.stderr', new_callable=io.StringIO) as log:
+                if initial in ('failed', 'inactive', ''):
+                    self._undo_finished_move(calls, orca=initial)
+                    if initial == 'failed':
+                        self.assertEqual(calls[:3], [read, reset, read])
+                        self.assertRegex(log.getvalue(), r'Cleared failed state.*orca-serve\.service')
+                    self.assertIn(('systemctl', 'enable', unit), calls)
+                else:
+                    with self.assertRaisesRegex(ValueError, r'sudo systemctl stop orca-serve\.service.*--back'):
+                        self._undo_finished_move(calls, orca=initial)
+                    self.assertEqual(calls, [read])
+                self.assertEqual(calls.count(reset), int(initial == 'failed'))
+                self.assertNotIn(('systemctl', 'start', unit), calls)
+                self.assertNotIn(('systemctl', 'stop', unit), calls)
+        for current in ('failed', 'active', 'activating', 'deactivating'):
+            calls = []
+            with self.subTest(after_reset=current):
+                with self.assertRaisesRegex(ValueError, 'orca-serve.service'):
+                    self._undo_finished_move(calls, orca='failed', after_reset=current)
+                self.assertEqual(calls, [read, reset, read])
+
+    def test_back_allows_finished_failed_sweeps_but_refuses_busy_ones(self):
+        for unit in self.move.OM_SWEEPS:
+            for current in ('failed', 'inactive', '', 'active', 'activating', 'deactivating'):
+                calls = []
+                with self.subTest(unit=unit, state=current):
+                    if current in ('active', 'activating', 'deactivating'):
+                        with self.assertRaisesRegex(ValueError, 'Scheduled job did not finish: ' + unit):
+                            self._undo_finished_move(calls, sweep=unit, sweep_state=current)
+                        self.assertNotIn(('systemctl', 'stop', unit), calls)
+                    else:
+                        self._undo_finished_move(calls, sweep=unit, sweep_state=current)
+                        self.assertIn(('systemctl', 'reset-failed', unit), calls)
+
+    def test_back_after_reboot_only_unlinks_abandoned_recorded_sockets(self):
+        import io
+        import socket
+        m = self.move
+        dead, mixed, old, unknown = [self.root / name for name in
+                                     ('om-phone-api', 'om-admin', 'old', 'om-other')]
+        for directory in (dead, mixed, old, unknown):
+            directory.mkdir()
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(directory / 'adb.sock'))
+        (mixed / 'data').write_bytes(b'keep')
+        (mixed / 'link').symlink_to(old / 'adb.sock')
+        live = mixed / 'live socket'
+        with socket.socket(socket.AF_UNIX) as listener, patch('sys.stderr', new_callable=io.StringIO) as log:
+            listener.bind(str(live))
+            listener.listen()
+            self._undo_finished_move([], reboot_dirs=[mixed, dead])
+            self.assertFalse(dead.exists())
+            self.assertFalse((mixed / 'adb.sock').exists())
+            self.assertTrue(live.is_socket())
+            self.assertEqual((mixed / 'data').read_bytes(), b'keep')
+            self.assertTrue((mixed / 'link').is_symlink())
+            self.assertIn('Left non-empty tmpfiles directory after reboot: ' + str(mixed), log.getvalue())
+        m._rmdir_tmpfiles([str(old)])
+        self.assertTrue((old / 'adb.sock').is_socket())
+        self.assertTrue((unknown / 'adb.sock').is_socket())
+        with patch.object(m, 'PROC', self.root / 'missing-proc'):
+            self._undo_finished_move([], reboot_dirs=[unknown])
+        self.assertTrue((unknown / 'adb.sock').is_socket())
+
     def test_back_disables_orca_during_undo_and_never_rmdirs_unmoved_or_returned_old_dirs(self):
         import hashlib
         import io
