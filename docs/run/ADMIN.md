@@ -3351,8 +3351,8 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
 - **An agent's own one-shot wake.** `omctl tasks wake --at 2026-11-14T09:00:00+08:00` (an explicit
   timezone, within seven days), `omctl tasks wake --ci-run 123456789 [--repo OWNER/REPO]` (a GitHub
   Actions run in the caller's registered repository, or an explicit registered OS project/repository via
-  `--repo`), or `omctl tasks wake --dispatch disp_…` (one helper Dispatch; separate cap of eight waiting
-  helper wakes per Run, reporting `done`, `failed`, `refused`, `stopped without a report`, or
+  `--repo`), or `omctl tasks wake --dispatch ctx_… [--title TEXT]` (one helper Dispatch; separate cap of eight waiting
+  helper wakes per Run, reporting `done`, `failed`, `did not start`, `stopped without a report`, `ended, reason unknown`, or
   `end unknown, look at it` at seven days) submits `work.wake` over the authenticated native Orca admission socket into `watch.json`. When
   the time has come or the CI run has completed with any conclusion (success, failure, cancelled, or
   otherwise), Watch mails the caller's own bound Orca Run once via direct Orca orchestration mail

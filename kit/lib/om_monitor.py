@@ -1588,7 +1588,9 @@ def _wake_repository(req_repo, registered):
 
 
 HELPER_WAKE_CAP = 8
-_DISPATCH_ID = re.compile(r'disp_[A-Za-z0-9_-]{1,96}')
+_DISPATCH_ID = re.compile(r'ctx_[A-Za-z0-9_-]{1,96}')
+_DID_NOT_START_STAGES = frozenset(('agent_readiness', 'dispatch_input', 'worktree_create'))
+_STOPPED_STAGES = frozenset(('process_exited', 'process_stopped', 'abandoned', 'terminal_missing'))
 
 
 def _watch_dispatch(native, dispatch_id, timeout=WATCH_READ_S):
@@ -1601,53 +1603,40 @@ def _watch_dispatch(native, dispatch_id, timeout=WATCH_READ_S):
     res = reply.get('result') if isinstance(reply, dict) and reply.get('ok') else None
     if not isinstance(res, dict):
         return None
-    disp, worker = (res.get(k) if isinstance(res.get(k), dict) else {} for k in ('dispatch', 'worker'))
-    ids = {v for v in (disp.get('dispatchId'), disp.get('id'), worker.get('dispatchId')) if isinstance(v, str) and v}
-    return res if dispatch_id in ids else None
-
-
-def _dispatch_title(shown, fallback):
-    for section in ('task', 'dispatch', 'worker'):
-        part = shown.get(section)
-        if isinstance(part, dict) and isinstance(part.get('title'), str) and part['title'].strip():
-            return ' '.join(part['title'].split())[:160]
-    return fallback
+    disp, worker, proj = (res.get(k) if isinstance(res.get(k), dict) else {} for k in ('dispatch', 'worker', 'projection'))
+    return res if dispatch_id in {disp.get('id'), worker.get('dispatchId'), proj.get('dispatchId')} else None
 
 
 def _dispatch_outcome(shown):
-    """Classify a helper Dispatch from structured Orca/Pod facts only. Active or unproved returns (None, False)."""
-    disp, worker, task, obs = (shown.get(k) if isinstance(shown.get(k), dict) else {}
-                               for k in ('dispatch', 'worker', 'task', 'observation'))
-    ds, ws, wst = (str(x or '').strip().lower() for x in (disp.get('status'), worker.get('state'), worker.get('stage')))
-    ts, os_ = (str(x or '').strip().lower() for x in (task.get('status'), obs.get('status')))
-    raw = task.get('result')
-    robj = raw if isinstance(raw, dict) else None
-    if robj is None and isinstance(raw, str) and raw.strip().startswith('{'):
-        try:
-            parsed = json.loads(raw)
-            robj = parsed if isinstance(parsed, dict) else None
-        except ValueError:
-            robj = None
-    has_report = bool(robj)
-    ro, rk = (str((robj or {}).get(k) or '').strip().lower() for k in ('outcome', 'kind'))
-    fail = str(disp.get('lastFailure') or worker.get('failureReason') or worker.get('reason') or '').strip().lower()
-    refusal = next((p['refusal'] for p in (worker, disp) if isinstance(p.get('refusal'), dict)), None)
-    if (refusal and refusal.get('kind') == 'provider_refusal') or rk == 'provider_refusal' or ro == 'refused' or 'provider_refusal' in fail or fail == 'refused':
-        return ('refused', has_report)
-    if (ds == 'completed' and ws == 'succeeded') or (ds == 'completed' and ro == 'succeeded') or (ts == 'completed' and ro == 'succeeded'):
-        return ('done', has_report)
-    if (ds in ('completed', 'failed') and (ws == 'failed' or ts == 'failed' or ro == 'failed')) or (ts == 'failed' and has_report):
-        return ('failed', has_report)
-    if ds in ('cancelled', 'expired') or ws in ('stopped', 'abandoned') or (wst == 'process_exited' and os_ == 'exited'):
+    """Classify one helper Dispatch from real Orca worker-show facts only. Active or unproved returns (None, False)."""
+    disp = shown.get('dispatch') if isinstance(shown.get('dispatch'), dict) else {}
+    worker = shown.get('worker') if isinstance(shown.get('worker'), dict) else None
+    proj = shown.get('projection') if isinstance(shown.get('projection'), dict) else {}
+    pstage = proj.get('stage') if isinstance(proj.get('stage'), dict) else {}
+    ds, ws, stage, outcome = (str(x or '').strip().lower() for x in (
+        disp.get('status'), (worker or {}).get('state') or pstage.get('worker'),
+        (worker or {}).get('stage') or pstage.get('detail'), proj.get('outcome')))
+    lf = disp.get('lastFailure')
+    try:
+        lf_obj = lf if isinstance(lf, dict) else (json.loads(lf) if isinstance(lf, str) and lf.strip().startswith('{') else None)
+    except ValueError:
+        lf_obj = None
+    if ds == 'completed' and (ws == 'succeeded' or outcome == 'succeeded' or worker is None):
+        return ('done', True)
+    if ds == 'failed' and stage == 'settled' and isinstance(lf_obj, dict) and lf_obj.get('provenance') == 'worker_report':
+        return ('failed', True)
+    if stage in _DID_NOT_START_STAGES:
+        return ('did not start', False)
+    if ds in ('cancelled', 'expired') or ws in ('stopped', 'abandoned') or stage in _STOPPED_STAGES:
         return ('stopped without a report', False)
-    return (None, False)
+    return ('ended, reason unknown', False) if ds in ('completed', 'failed') else (None, False)
 
 
 def _dispatch_wake_text(row, ended):
-    title, disp_id = row.get('title') or row.get('task') or row['dispatch'], row['dispatch']
+    title, disp_id = row.get('title') or row['dispatch'], row['dispatch']
     cmd = f'`orca orchestration worker-show --dispatch {disp_id} --full`'
     nxt = (f'Read the result with {cmd} and accept it.' if ended == 'done' else
-           f'Inspect it with {cmd}.' if ended == 'end unknown, look at it' else
+           f'Inspect it with {cmd}.' if ended in ('end unknown, look at it', 'ended, reason unknown') else
            f'Inspect it with {cmd} and decide whether to retry.')
     return f'Helper: {title}\nEnded: {ended}\nDispatch: {disp_id}\nNext: {nxt}'
 
@@ -1665,7 +1654,7 @@ def schedule_wake(admin, req, who, peer, *, native=None):
     from om_peer import Refusal
     from om_admin_fam_pod import Native
     try:
-        c.checked_keys(req, {'v', 'op', 'sender'}, {'at', 'ci_run', 'repo', 'dispatch'})
+        c.checked_keys(req, {'v', 'op', 'sender'}, {'at', 'ci_run', 'repo', 'dispatch', 'title'})
     except ValueError as error:
         raise Refused(str(error)) from None
     if type(req['v']) is not int or req['v'] != 1 or req['op'] != 'work.wake':
@@ -1674,6 +1663,7 @@ def schedule_wake(admin, req, who, peer, *, native=None):
     if (not isinstance(who, dict) or who.get('kind') != 'orca-question' or peer is None
             or sum(k in req for k in ('at', 'ci_run', 'dispatch')) != 1
             or ('repo' in req and 'ci_run' not in req)
+            or ('title' in req and ('dispatch' not in req or not isinstance(req['title'], str)))
             or not isinstance(sender, dict) or set(sender) != {'handle', 'pane'}
             or not isinstance(sender.get('pane'), str) or not sender['pane']
             or not isinstance(sender.get('handle'), str)
@@ -1715,17 +1705,17 @@ def schedule_wake(admin, req, who, peer, *, native=None):
             elif 'dispatch' in req:
                 dispatch_id = req['dispatch']
                 if not isinstance(dispatch_id, str) or not _DISPATCH_ID.fullmatch(dispatch_id):
-                    raise Refused('That helper Dispatch ID is invalid.')
+                    raise Refused('That helper Dispatch ID is invalid (expected ctx_...).')
                 shown = _watch_dispatch(native, dispatch_id)
                 if shown is None:
                     raise Refused('That helper Dispatch was not found in local Orca.')
                 disp = shown.get('dispatch') if isinstance(shown.get('dispatch'), dict) else {}
-                worker = shown.get('worker') if isinstance(shown.get('worker'), dict) else {}
-                task = shown.get('task') if isinstance(shown.get('task'), dict) else {}
-                helper_run = disp.get('runId') or worker.get('runId')
-                task_id = disp.get('taskId') or task.get('id')
+                proj = shown.get('projection') if isinstance(shown.get('projection'), dict) else {}
+                helper_run = disp.get('runId') or proj.get('runId')
+                task_id = disp.get('taskId') or proj.get('taskId')
+                clean_title = ' '.join(req.get('title', '').split())[:160]
                 attempt = ':1'
-                row.update(dispatch=dispatch_id, title=_dispatch_title(shown, str(task_id or dispatch_id)),
+                row.update(dispatch=dispatch_id, title=clean_title or dispatch_id,
                            expires=now + 7 * 86400, admitted=float(now))
                 if isinstance(helper_run, str) and helper_run:
                     row['helper_run'] = helper_run
@@ -6124,7 +6114,7 @@ class Monitor:
         except Exception as error:
             done['problem'] = 'owner cards ' + type(error).__name__
             deferred_answers.update(key for key in rows if key.startswith(UNDELIVERED_CARD_PREFIX))
-        deadline, reads = admission_deadline(), detail_reads
+        deadline, reads, helper_reads = admission_deadline(), detail_reads, WATCH_READS
         for key in [k for k, at in watch['seen'].items()
                     if k.startswith(('wake:', 'wake-dropped:',
                                       'seat-blocked:', 'seat-blocked-dropped:', 'limit-menu:', 'limit-menu-dropped:',
@@ -6158,17 +6148,18 @@ class Monitor:
                     if row['expires'] <= now:
                         seen_mark = key + ':1'
                         text = _dispatch_wake_text(row, 'end unknown, look at it')
-                    elif reads > 0 and not (deadline and deadline - time.monotonic() < 50 + WATCH_READ_S):
-                        reads -= 1
+                    elif helper_reads > 0 and not (deadline and deadline - time.monotonic() < 50 + WATCH_READ_S):
+                        helper_reads -= 1
                         shown = _watch_dispatch(native, row['dispatch'], WATCH_READ_S)
-                        if shown is not None:
-                            ended, has_report = _dispatch_outcome(shown)
-                            if ended is not None:
-                                seen_mark = key + ':1'
-                                if row.get('helper_run') == row['run'] and ended in ('done', 'failed') and has_report:
-                                    save('rows', key, mark=seen_mark)
-                                else:
-                                    text = _dispatch_wake_text(row, ended)
+                        ended, has_report = _dispatch_outcome(shown) if shown is not None else (None, False)
+                        if ended is None:
+                            save('rows', key, {**row, 'checked': now})
+                        else:
+                            seen_mark = key + ':1'
+                            if row.get('helper_run') == row['run'] and ended in ('done', 'failed') and has_report:
+                                save('rows', key, mark=seen_mark)
+                            else:
+                                text = _dispatch_wake_text(row, ended)
                 elif row['expires'] <= now:
                     text = 'Your CI wake for run ' + row['ci_run'] + ' expired after seven days without a completed result.'
                 elif key in ci_results:
