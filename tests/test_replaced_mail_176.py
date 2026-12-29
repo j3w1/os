@@ -436,6 +436,26 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         _, later = fail_three()
         self.assertNotEqual(first['ref'], later['ref'])
 
+    def test_only_proved_removal_forgets_a_delivered_episode(self):
+        watch = {'rows': {}, 'seen': {}}
+        native = FakeNative({'run:run_prior': {'ok': False, 'code': 'orca_timeout'}})
+        roles = [dict(role='lead', state='running', run='run_current',
+                      runtime_history=[{'prior': {'run': 'run_prior'}}])]
+        for _ in range(3):
+            self._run_round(native, roles, watch)
+        key, = watch['rows']
+        save = self._make_save(watch, [])
+        save('rows', key, mark=key)
+        with patch.object(self.monitor, '_director_mail_runs', return_value=('run_dir', 'run_dir')), \
+                patch.object(RoleRecords, 'inspect_rows') as inventory:
+            inventory.return_value = {'ok': False, 'rows': []}
+            self.monitor.replaced_seat_mail_watch(native, watch, save, _letter, set(), now=NOW, former_coordinators={})
+            self.assertIn(key, watch['seen'])
+            inventory.return_value = {'ok': True, 'rows': []}
+            self.monitor.replaced_seat_mail_watch(native, watch, save, _letter, set(), now=NOW, former_coordinators={})
+            self.assertNotIn(key, watch['seen'])
+            self.assertNotIn('run:run_prior', watch['replaced_mail_reads'])
+
     def test_watch_json_preserves_replaced_mail_marks(self):
         def add_marks(watch):
             watch['seen']['replaced-mail:msg:run:run_old001:msg-1'] = NOW
