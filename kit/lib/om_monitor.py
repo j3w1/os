@@ -1587,6 +1587,71 @@ def _wake_repository(req_repo, registered):
     return _wake_repository_and_project(req_repo, registered)[0]
 
 
+HELPER_WAKE_CAP = 8
+_DISPATCH_ID = re.compile(r'disp_[A-Za-z0-9_-]{1,96}')
+
+
+def _watch_dispatch(native, dispatch_id, timeout=WATCH_READ_S):
+    """Read one local Orca worker Dispatch. Unreadable or mismatched answers return None."""
+    try:
+        reply = native.orca('orchestration', 'worker-show', '--environment', 'local',
+                            '--dispatch', dispatch_id, '--full', timeout=timeout, bounded_read=True)
+    except Exception:
+        return None
+    res = reply.get('result') if isinstance(reply, dict) and reply.get('ok') else None
+    if not isinstance(res, dict):
+        return None
+    disp, worker = (res.get(k) if isinstance(res.get(k), dict) else {} for k in ('dispatch', 'worker'))
+    ids = {v for v in (disp.get('dispatchId'), disp.get('id'), worker.get('dispatchId')) if isinstance(v, str) and v}
+    return res if dispatch_id in ids else None
+
+
+def _dispatch_title(shown, fallback):
+    for section in ('task', 'dispatch', 'worker'):
+        part = shown.get(section)
+        if isinstance(part, dict) and isinstance(part.get('title'), str) and part['title'].strip():
+            return ' '.join(part['title'].split())[:160]
+    return fallback
+
+
+def _dispatch_outcome(shown):
+    """Classify a helper Dispatch from structured Orca/Pod facts only. Active or unproved returns (None, False)."""
+    disp, worker, task, obs = (shown.get(k) if isinstance(shown.get(k), dict) else {}
+                               for k in ('dispatch', 'worker', 'task', 'observation'))
+    ds, ws, wst = (str(x or '').strip().lower() for x in (disp.get('status'), worker.get('state'), worker.get('stage')))
+    ts, os_ = (str(x or '').strip().lower() for x in (task.get('status'), obs.get('status')))
+    raw = task.get('result')
+    robj = raw if isinstance(raw, dict) else None
+    if robj is None and isinstance(raw, str) and raw.strip().startswith('{'):
+        try:
+            parsed = json.loads(raw)
+            robj = parsed if isinstance(parsed, dict) else None
+        except ValueError:
+            robj = None
+    has_report = bool(robj)
+    ro, rk = (str((robj or {}).get(k) or '').strip().lower() for k in ('outcome', 'kind'))
+    fail = str(disp.get('lastFailure') or worker.get('failureReason') or worker.get('reason') or '').strip().lower()
+    refusal = next((p['refusal'] for p in (worker, disp) if isinstance(p.get('refusal'), dict)), None)
+    if (refusal and refusal.get('kind') == 'provider_refusal') or rk == 'provider_refusal' or ro == 'refused' or 'provider_refusal' in fail or fail == 'refused':
+        return ('refused', has_report)
+    if (ds == 'completed' and ws == 'succeeded') or (ds == 'completed' and ro == 'succeeded') or (ts == 'completed' and ro == 'succeeded'):
+        return ('done', has_report)
+    if (ds in ('completed', 'failed') and (ws == 'failed' or ts == 'failed' or ro == 'failed')) or (ts == 'failed' and has_report):
+        return ('failed', has_report)
+    if ds in ('cancelled', 'expired') or ws in ('stopped', 'abandoned') or (wst == 'process_exited' and os_ == 'exited'):
+        return ('stopped without a report', False)
+    return (None, False)
+
+
+def _dispatch_wake_text(row, ended):
+    title, disp_id = row.get('title') or row.get('task') or row['dispatch'], row['dispatch']
+    cmd = f'`orca orchestration worker-show --dispatch {disp_id} --full`'
+    nxt = (f'Read the result with {cmd} and accept it.' if ended == 'done' else
+           f'Inspect it with {cmd}.' if ended == 'end unknown, look at it' else
+           f'Inspect it with {cmd} and decide whether to retry.')
+    return f'Helper: {title}\nEnded: {ended}\nDispatch: {disp_id}\nNext: {nxt}'
+
+
 def schedule_wake(admin, req, who, peer, *, native=None):
     """`tasks wake`: one waiting row for the caller's own Run. The pane and its Run are read from Orca, never taken
     from the request; the row goes into Watch's record under the admin store's bounded admission lock, so a running
@@ -1600,20 +1665,20 @@ def schedule_wake(admin, req, who, peer, *, native=None):
     from om_peer import Refusal
     from om_admin_fam_pod import Native
     try:
-        c.checked_keys(req, {'v', 'op', 'sender'}, {'at', 'ci_run', 'repo'})
+        c.checked_keys(req, {'v', 'op', 'sender'}, {'at', 'ci_run', 'repo', 'dispatch'})
     except ValueError as error:
         raise Refused(str(error)) from None
     if type(req['v']) is not int or req['v'] != 1 or req['op'] != 'work.wake':
         raise Refused('Unknown wake protocol.')
     sender = req['sender']
     if (not isinstance(who, dict) or who.get('kind') != 'orca-question' or peer is None
-            or ('at' in req) == ('ci_run' in req)
+            or sum(k in req for k in ('at', 'ci_run', 'dispatch')) != 1
             or ('repo' in req and 'ci_run' not in req)
             or not isinstance(sender, dict) or set(sender) != {'handle', 'pane'}
             or not isinstance(sender.get('pane'), str) or not sender['pane']
             or not isinstance(sender.get('handle'), str)
             or not re.fullmatch(r'term_[A-Za-z0-9-]{1,96}', sender['handle'])):
-        raise Refused('A wake needs this agent’s own live Orca pane and exactly one of --at and --ci-run.')
+        raise Refused('A wake needs this agent’s own live Orca pane and exactly one of --at, --ci-run and --dispatch.')
     peer.check()
 
     def _wake_allowed(control_state, run_id):
@@ -1647,6 +1712,25 @@ def schedule_wake(admin, req, who, peer, *, native=None):
                     row['due'] = None
                 if row['due'] is None or not math.isfinite(row['due']) or not now < row['due'] <= now + 7 * 86400:
                     raise Refused('Use an ISO 8601 time with an explicit timezone, in the next seven days.')
+            elif 'dispatch' in req:
+                dispatch_id = req['dispatch']
+                if not isinstance(dispatch_id, str) or not _DISPATCH_ID.fullmatch(dispatch_id):
+                    raise Refused('That helper Dispatch ID is invalid.')
+                shown = _watch_dispatch(native, dispatch_id)
+                if shown is None:
+                    raise Refused('That helper Dispatch was not found in local Orca.')
+                disp = shown.get('dispatch') if isinstance(shown.get('dispatch'), dict) else {}
+                worker = shown.get('worker') if isinstance(shown.get('worker'), dict) else {}
+                task = shown.get('task') if isinstance(shown.get('task'), dict) else {}
+                helper_run = disp.get('runId') or worker.get('runId')
+                task_id = disp.get('taskId') or task.get('id')
+                attempt = ':1'
+                row.update(dispatch=dispatch_id, title=_dispatch_title(shown, str(task_id or dispatch_id)),
+                           expires=now + 7 * 86400, admitted=float(now))
+                if isinstance(helper_run, str) and helper_run:
+                    row['helper_run'] = helper_run
+                if isinstance(task_id, str) and task_id:
+                    row['task'] = task_id
             else:
                 import om_hermes_broker as hb
                 ci_run = req['ci_run']
@@ -1682,11 +1766,18 @@ def schedule_wake(admin, req, who, peer, *, native=None):
                 row.update(ci_run=ci_run, repository=repository, expires=now + 7 * 86400, admitted=float(now))
                 if isinstance(project, str) and project:
                     row['project'] = project
-            key = 'wake:' + st.digest([run['id'], row.get('due'), row.get('ci_run')])[7:39]
+            key = ('wake:' + st.digest([run['id'], 'dispatch', row['dispatch']])[7:39]
+                   if 'dispatch' in row else
+                   'wake:' + st.digest([run['id'], row.get('due'), row.get('ci_run')])[7:39])
 
             def slots(watch):
                 return {k: r for k, r in watch['rows'].items()
-                        if r.get('run') == run['id'] and r['state'] == 'waiting' and r.get('finished') is not True}
+                        if r.get('run') == run['id'] and r['state'] == 'waiting'
+                        and 'dispatch' not in r and r.get('finished') is not True}
+
+            def dispatch_slots(watch):
+                return {k: r for k, r in watch['rows'].items()
+                        if r.get('run') == run['id'] and r['state'] == 'waiting' and 'dispatch' in r}
 
             finished = None                         # keys of this Run's finished CI runs, read only at the cap
 
@@ -1703,6 +1794,11 @@ def schedule_wake(admin, req, who, peer, *, native=None):
                     return 'fired'                  # this attempt's completion was mailed; a new attempt records anew
                 if attempt and _wake_dropped_mark(key + attempt) in watch['seen']:
                     return 'dropped'                # attempted and dropped without delivery proof; preserve at-most-once
+                if 'dispatch' in row:
+                    if len(dispatch_slots(watch)) >= HELPER_WAKE_CAP:
+                        raise Refused(f'This agent already has {HELPER_WAKE_CAP} waiting helper wakes; no wake was recorded.')
+                    rows[key] = row
+                    return 'recorded'
                 for k in (finished or set()) & slots(watch).keys():
                     rows[k]['finished'] = True
                 if len(held := slots(watch)) >= 4:
@@ -5587,6 +5683,12 @@ class Monitor:
                     and current.get('repository') == expected['repository']
                     and current.get('expires') == expected['expires'])
 
+        def same_waiting_dispatch(current, expected):
+            return (isinstance(current, dict) and current.get('state') == 'waiting'
+                    and current.get('epoch') == expected['epoch'] and current.get('run') == expected['run']
+                    and current.get('dispatch') == expected['dispatch']
+                    and current.get('expires') == expected['expires'])
+
         def timed_wake_text(row):
             return 'Your one-shot wake for ' + iso(row['due']) + ' is due.'
 
@@ -6052,6 +6154,21 @@ class Monitor:
                     save('rows', key)
                 elif 'due' in row:
                     text = timed_wake_text(row) if row['due'] <= now else None
+                elif 'dispatch' in row:
+                    if row['expires'] <= now:
+                        seen_mark = key + ':1'
+                        text = _dispatch_wake_text(row, 'end unknown, look at it')
+                    elif reads > 0 and not (deadline and deadline - time.monotonic() < 50 + WATCH_READ_S):
+                        reads -= 1
+                        shown = _watch_dispatch(native, row['dispatch'], WATCH_READ_S)
+                        if shown is not None:
+                            ended, has_report = _dispatch_outcome(shown)
+                            if ended is not None:
+                                seen_mark = key + ':1'
+                                if row.get('helper_run') == row['run'] and ended in ('done', 'failed') and has_report:
+                                    save('rows', key, mark=seen_mark)
+                                else:
+                                    text = _dispatch_wake_text(row, ended)
                 elif row['expires'] <= now:
                     text = 'Your CI wake for run ' + row['ci_run'] + ' expired after seven days without a completed result.'
                 elif key in ci_results:
@@ -6085,7 +6202,7 @@ class Monitor:
                             or ((dm := _wake_dropped_mark(seen_mark)) and dm in watch['seen'])
                         )
                     )
-                    if not suppressed_ci:
+                    if not suppressed_ci and 'dispatch' not in row:
                         if not lead_checked:
                             lead_run = self._dev_os_lead_run()
                             lead_checked = True
@@ -6099,23 +6216,27 @@ class Monitor:
                                 if len(pending_stale) > READY_WAKE_LIST:
                                     listing.append(f'{len(pending_stale) - READY_WAKE_LIST} more on Workboard')
                                 text += '\nStale waits\n' + '\n'.join(listing)
-                    mail_row = letter(row['run'], 'your wake', text)
+                    mail_row = letter(row['run'], 'helper ended' if 'dispatch' in row else 'your wake', text)
                     if stale_marks:
                         mail_row['stale_marks'] = list(stale_marks)
                     if seen_mark:
                         mail_row['mark'] = seen_mark
                         mail_row['wake'] = True
-                        mail_row['ci_run'] = row['ci_run']
-                        mail_row['repository'] = row['repository']
                         mail_row['run'] = row['run']
-                        mail_row['attempt'] = int(attempt_num)
-                        if isinstance(row.get('project'), str) and row['project']:
-                            mail_row['project'] = row['project']
+                        if 'dispatch' in row:
+                            mail_row['dispatch'] = row['dispatch']
+                        else:
+                            mail_row['ci_run'] = row['ci_run']
+                            mail_row['repository'] = row['repository']
+                            mail_row['attempt'] = int(attempt_num)
+                            if isinstance(row.get('project'), str) and row['project']:
+                                mail_row['project'] = row['project']
                         dropped_mark = _wake_dropped_mark(seen_mark)
+                        same_row = same_waiting_dispatch if 'dispatch' in row else same_waiting_ci
 
                         def queue_ci(w):
                             current = w['rows'].get(key)
-                            if not same_waiting_ci(current, row):
+                            if not same_row(current, row):
                                 return ('changed', copy.deepcopy(current), None)
                             if seen_mark in w['seen'] or (dropped_mark and dropped_mark in w['seen']):
                                 w['rows'].pop(key, None)

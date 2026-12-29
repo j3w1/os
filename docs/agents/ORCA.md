@@ -179,8 +179,8 @@ pane or incarnation, and the original launch receipt is bound to the old identit
 A restore without matching live proof stays `UNKNOWN`. The report only reads, and the wake check
 runs on events in the existing coordinator workflow.
 
-For a one-shot timed or CI-run completion wake without polling in an agent turn, an agent with its
-own bound Orca Run runs `omctl tasks wake --at TIME` or `omctl tasks wake --ci-run ID` (see
+For a one-shot timed, CI-run, or helper-Dispatch end wake without polling in an agent turn, an agent with its
+own bound Orca Run runs `omctl tasks wake --at TIME`, `omctl tasks wake --ci-run ID`, or `omctl tasks wake --dispatch DISPATCH_ID` (see
 [Watch](../run/ADMIN.md#monitoring-and-reports)). Admission verifies the native Orca peer, live local
 pane, bound Run and (for `--ci-run`) registered repository under the caller's admission budget and
 peer-liveness fence (including the store lock and pre-replace write check), and records the waiting

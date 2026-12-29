@@ -8557,6 +8557,11 @@ def dispatch_plan_review(worktree, plan_path, title, *, brief='', brief_file=Non
 
     if not dispatched.get('dispatch') or not dispatched.get('assignment'):
         raise Refused('challenger_dispatch_failed')
+    try:
+        from om_operation_cli import register_dispatch_wake
+        register_dispatch_wake(dispatched['dispatch'], timeout=15)
+    except Exception:
+        pass
 
     requested_route = str(dispatched.get('route') or '')
     effective_route = _observed_effective_route(

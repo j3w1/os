@@ -14,11 +14,19 @@ from om_telegram_relay import exchange
 LIMIT = 1024 * 1024
 
 
+def register_dispatch_wake(dispatch_id, *, timeout=180):
+    """Register a one-shot helper end-notice wake for the caller's own bound Orca Run."""
+    request = {'v': 1, 'op': 'work.wake', 'dispatch': dispatch_id,
+               'sender': {'handle': os.environ.get('ORCA_TERMINAL_HANDLE'), 'pane': os.environ.get('ORCA_PANE_KEY')}}
+    return exchange(SOCKET, request, timeout=timeout)
+
+
 def wake_main(argv=None):
     parser = argparse.ArgumentParser(prog='omctl tasks wake')
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument('--at')
     choice.add_argument('--ci-run')
+    choice.add_argument('--dispatch')
     parser.add_argument('--repo')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
@@ -28,6 +36,8 @@ def wake_main(argv=None):
                'pane': os.environ.get('ORCA_PANE_KEY')}}
     if args.at:
         request['at'] = args.at
+    elif args.dispatch:
+        request['dispatch'] = args.dispatch
     else:
         request['ci_run'] = args.ci_run
         if args.repo is not None:
@@ -40,8 +50,7 @@ def wake_main(argv=None):
     words = {'recorded': 'Wake recorded; OS mails your Run when it is due.',
              'waiting': 'That wake was already waiting; nothing changed.',
              'sending': 'That wake is due; its mail to your Run is being sent now.',
-             'fired': 'That wake already fired: this attempt of the CI run completed and its one mail to your Run '
-                      'is not sent again. Nothing was recorded; read the run, or set the wake again after a re-run.'}
+             'fired': 'That wake already fired; its one mail to your Run is not sent again.'}
     print(json.dumps(reply, ensure_ascii=False) if args.json else
           (words.get(reply.get('state'), 'Wake ' + str(reply.get('state'))) if reply.get('ok')
            else reply.get('message', 'Wake refused.')))

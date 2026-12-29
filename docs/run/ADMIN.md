@@ -3349,9 +3349,11 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   its original Run. Once the 4,096 retained episode marks are full, Watch reports the limit and
   keeps the marks to prevent duplicate notices.
 - **An agent's own one-shot wake.** `omctl tasks wake --at 2026-11-14T09:00:00+08:00` (an explicit
-  timezone, within seven days) or `omctl tasks wake --ci-run 123456789 [--repo OWNER/REPO]` (a GitHub
+  timezone, within seven days), `omctl tasks wake --ci-run 123456789 [--repo OWNER/REPO]` (a GitHub
   Actions run in the caller's registered repository, or an explicit registered OS project/repository via
-  `--repo`) submits `work.wake` over the authenticated native Orca admission socket into `watch.json`. When
+  `--repo`), or `omctl tasks wake --dispatch disp_…` (one helper Dispatch; separate cap of eight waiting
+  helper wakes per Run, reporting `done`, `failed`, `refused`, `stopped without a report`, or
+  `end unknown, look at it` at seven days) submits `work.wake` over the authenticated native Orca admission socket into `watch.json`. When
   the time has come or the CI run has completed with any conclusion (success, failure, cancelled, or
   otherwise), Watch mails the caller's own bound Orca Run once via direct Orca orchestration mail
   (`service:ce-dev`); CI completion wakes send `--type handoff` with run id, SHA (read in the status call),
