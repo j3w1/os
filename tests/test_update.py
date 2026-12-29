@@ -2403,6 +2403,29 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 self.assertNotIn('--resume-job', send.call_args.args[3])
                 self.assertIn(recover_cmd, send.call_args.args[3])
 
+                # Row 4b: FAILED_RESTORED -> _finish clears retry & says the earlier version is back
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'FAILED_RESTORED', 'phase': 'RESTORE', 'reason': 'affected_service_failed',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False, 'restore': None})
+                j4b = make_job(state='failed', step='lead capabilities')
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm4b'}) as send:
+                    jobs._finish(j4b)
+                self.assertIsNone(j4b['retry'])
+                self.assertNotIn('--resume-job', send.call_args.args[3])
+                self.assertIn('The earlier version is back.', send.call_args.args[3])
+
+                # Row 4c: FAILED -> _finish clears retry & names recorded reason and guide
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'FAILED', 'phase': 'RESTORE', 'reason': 'restore_failed',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False, 'restore': None})
+                j4c = make_job(state='failed', step='lead capabilities')
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm4c'}) as send:
+                    jobs._finish(j4c)
+                self.assertIsNone(j4c['retry'])
+                self.assertNotIn('--resume-job', send.call_args.args[3])
+                self.assertIn('restore_failed', send.call_args.args[3])
+                self.assertIn('docs/run/MAINTAIN.md', send.call_args.args[3])
+
                 # Row 5: owed controller (FORWARD) -> keeps its --resume-job retry
                 lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
                            'status': 'FORWARD', 'phase': 'FORWARD', 'reason': '',
