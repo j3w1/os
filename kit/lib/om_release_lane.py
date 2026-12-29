@@ -6,7 +6,6 @@ of the exchange ran. Recovery only moves forward to the recorded prior.
 """
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import json
 import os
@@ -26,18 +25,15 @@ from om_core import (BINDIR, INSTALLED, MANIFEST_FILE, RELEASE_FILE, ROLLBACK, V
                      atomic, fsync_directory, iso_now, os_version_key)
 
 INSTALL_LANE_ENABLED = False
+AUTO_RETURN_ENABLED = False
+PRIOR_RECOVER_PROTOCOL = 2
 RECORD = VAR / 'release-lane.json'
 MAX_RECORD_BYTES = 65536
 MAX_DETAIL = 160
-MAX_FAILURES = 128
-MAX_OBSERVED = 160
-MAX_EXCLUDED = 32
 MAX_UNITS = 128
 UNIT_OBSERVATION_TIMEOUT = 10
 # Fixed, closed delay exceeds the kit units' largest RestartSec (15 seconds).
 UNIT_SETTLE_SECONDS = 16
-HOST_LEVELS = ('PASS', 'INFO', 'NOT_TESTED', 'WARN', 'DRIFT', 'FAIL')
-NONBLOCKING_HOST_CHECKS = ('https-egress', 'preview:*', 'edge:*')
 ROOT_UID = 0
 SETTLED = frozenset(('COMPLETE', 'FAILED_RESTORED', 'FAILED', 'HOLD'))
 HEX = re.compile(r'[0-9a-f]{64}\Z')
@@ -156,6 +152,8 @@ def highest_attempted() -> str | None:
             rec = _read_record(path)
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             raise LaneHold('previous_lane_unsettled') from None
+        if path.name != 'release-lane-' + rec['transaction_id'] + '.json':
+            raise LaneHold('previous_lane_unsettled')
         best = _max_version(best, rec.get('highest_attempted_version'))
     return best
 
@@ -248,162 +246,138 @@ def identity(root):
     return claimed_identity(root)
 
 
-def _host_report():
-    done = subprocess.run([sys.executable, '-I', str(INSTALLED / 'bin/omctl'),
-                           'host', 'check', '--json', '--full', '--auth'],
-                          capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
-    if done.returncode not in (0, 1, 2) or len(done.stdout) > 1048576:
-        raise Unreadable('host_report_unreadable')
-    return json.loads(done.stdout)
-
-
-def baseline(*, hermes_checks=None):
-    report = _host_report()
-    if not isinstance(report, dict):
-        raise Unreadable('host_report_shape')
-    rows = report.get('checks')
-    if report.get('schema_version') != 2 or not isinstance(rows, list) or not rows or len(rows) > 2048:
-        raise Unreadable('host_report_shape')
-    levels, unit_details = {}, []
-    for row in rows:
-        if not isinstance(row, dict):
-            raise Unreadable('host_row_shape')
-        name, level = row.get('id'), row.get('level')
-        if not isinstance(name, str) or not IDENTIFIER.fullmatch(name):
-            raise Unreadable('host_check_identity')
-        if level not in HOST_LEVELS:
-            raise Unreadable('host_check_unknown')
-        # Host checks can emit one row per subject under the same id. Observe
-        # that check once, retaining its worst level and every failed unit.
-        if name not in levels or HOST_LEVELS.index(level) > HOST_LEVELS.index(levels[name]):
-            levels[name] = level
-        if name == 'failed-units' and level in ('FAIL', 'WARN', 'DRIFT'):
-            unit_details.append(row.get('detail'))
-    failures, coverage, observed, excluded = set(), set(), set(), {}
-    excluded_pass_count = 0
-    for name, level in levels.items():
-        if any(fnmatch.fnmatchcase(name, pattern) for pattern in NONBLOCKING_HOST_CHECKS):
-            if level == 'PASS':
-                excluded_pass_count += 1
-            else:
-                excluded[name] = level
-            continue
-        observed.add(name)
-        if level == 'NOT_TESTED':
-            coverage.add(name)
-        elif level in ('FAIL', 'WARN', 'DRIFT'):
-            if name == 'failed-units':
-                for detail in unit_details:
-                    if not isinstance(detail, str) or not detail.strip():
-                        raise Unreadable('failed_units_unknown')
-                    for line in detail.splitlines():
-                        words = line.lstrip(' ●*').split()
-                        if len(words) < 4 or len(words[0]) > 150 or not UNIT.fullmatch(words[0]) or words[2] != 'failed':
-                            raise Unreadable('failed_units_unknown')
-                        failures.add('unit:' + words[0])
-            else:
-                failures.add(name)
-    if len(failures | coverage) + len(excluded) > MAX_FAILURES or len(excluded) > MAX_EXCLUDED or len(observed) > MAX_OBSERVED:
-        raise Unreadable('baseline_bound')
+def prior_supports_recover(root) -> bool:
+    """True when the retained kit carries the A4 prior-copy recover entry point."""
+    script = pathlib.Path(root) / 'lib/om_release_lane.py'
     try:
-        probes = hermes_checks if hermes_checks is not None else _hermes_checks()
-    except Exception:
-        probes = {}
-    health = {}
-    for name in ('hermes', 'boundary'):
-        try:
-            status = probes[name]['status']
-        except Exception:
-            status = 'unknown'
-        health[name] = status if status in ('pass', 'fail', 'unknown') else 'unknown'
-    data = {'failing': sorted(failures), 'coverage': sorted(coverage), 'observed': sorted(observed),
-            'excluded': excluded, 'excluded_pass_count': excluded_pass_count,
-            **health}
-    return {**data, 'digest': digest(_json(data)), 'time': iso_now().isoformat()}
+        _protected(script)
+        return b'PRIOR_RECOVER_PROTOCOL = 2' in script.read_bytes()
+    except (OSError, ValueError):
+        return False
 
 
 def _check(status, reason):
     return {'status': status, 'detail': reason[:MAX_DETAIL]}
 
 
-def _hermes_checks():
-    import om_hermes as hermes
-    import om_hermes_update as update
-    import om_hermes_paths as paths
-    checks = {}
-    try:
-        target = update.pointer(paths.CURRENT)
-        if target is None:
-            raise Unreadable('hermes_target_unknown')
+def _default_command_check():
+    for sub in (('--version',), ('help',)):
         try:
-            result = update.wait_healthy(target)
-            status = {'PASS': 'pass', 'FAIL': 'fail'}.get(result.get('server'), 'unknown') if isinstance(result, dict) else 'unknown'
-        except ValueError:
-            status = 'fail' if update.running().get('state') in ('inactive', 'failed') else 'unknown'
-        checks['hermes'] = _check(status, 'hermes_' + status)
-    except Exception:
-        checks['hermes'] = _check('unknown', 'hermes_unreadable')
+            done = subprocess.run(
+                [sys.executable, '-I', str(INSTALLED / 'bin/omctl'), *sub],
+                capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return 'unknown', 'command_startup_unreadable'
+        if done.returncode != 0:
+            return 'fail', 'command_startup_failed'
+    return 'pass', 'command_ok'
+
+
+def _default_admission_check():
     try:
-        level, _ = hermes.boundary_state()
-        status = {'PASS': 'pass', 'FAIL': 'fail'}.get(level, 'unknown')
-        checks['boundary'] = _check(status, 'boundary_' + status)
+        from om_owner_requests import SOCKET
+        from om_telegram_relay import exchange
+        result = exchange(SOCKET, {'v': 1, 'op': 'operation.capabilities'}, timeout=30)
+    except (OSError, ValueError):
+        return 'fail', 'admission_failed'
     except Exception:
-        checks['boundary'] = _check('unknown', 'boundary_unreadable')
-    return checks
+        return 'unknown', 'admission_unreadable'
+    if isinstance(result, dict) and result.get('ok') is True and isinstance(result.get('capabilities'), list):
+        return 'pass', 'admission_ok'
+    return 'fail', 'admission_failed'
 
 
-def acceptance(record):
+def _check_services(record, tx):
+    """Check only kit-backed units touched by this release; report newly failed unrelated units."""
+    unrelated_failed = []
+    before_states = (record.get('unit_baseline') or {}).get('states')
+    try:
+        inventory = _kit_backed_units()
+        touched = _restarted_kit_units(tx, inventory) if tx is not None else set()
+        loaded = _loaded_unit_names()
+    except Exception:
+        return _check('unknown', 'unit_state_unreadable'), unrelated_failed
+    for unit in sorted(touched):
+        try:
+            state = _active_state(unit)
+        except Exception:
+            return _check('unknown', 'unit_state_unreadable'), unrelated_failed
+        if state in ('failed', 'inactive'):
+            return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
+        try:
+            health = _unit_health(unit)
+        except Exception:
+            return _check('unknown', 'unit_state_unreadable'), unrelated_failed
+        if health[:2] != ('active', 'running'):
+            return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
+    if isinstance(before_states, dict):
+        for unit in sorted(set(before_states) & loaded):
+            if unit in touched or before_states.get(unit) == 'failed':
+                continue
+            try:
+                if _active_state(unit) == 'failed':
+                    unrelated_failed.append(unit)
+            except Exception:
+                pass
+    return _check('pass', 'services_ok'), unrelated_failed
+
+
+def verdict(record, *, tx=None, child_exit=None, child_timed_out=False, child_stopped=True,
+            check_command=None, check_admission=None):
+    """Single post-exchange verdict across the five definite-failure classes."""
     checks = {}
+    if child_timed_out or (child_exit is not None and child_exit != 0):
+        if not child_stopped:
+            checks['child'] = _check('unknown', 'child_not_stopped')
+        else:
+            checks['child'] = _check('fail', 'child_timeout' if child_timed_out else f'child_exit_{child_exit}')
+    else:
+        checks['child'] = _check('pass', 'child_ok')
+
+    expected = record.get('candidate')
     try:
-        checks.update(_hermes_checks())
+        actual = claimed_identity(INSTALLED)
+        if expected is not None and actual != expected:
+            checks['identity'] = _check('fail', 'candidate_identity_mismatch')
+        else:
+            checks['identity'] = _check('pass', 'identity_ok')
+    except Unreadable:
+        checks['identity'] = _check('fail', 'candidate_identity_invalid')
     except Exception:
-        checks.update(hermes=_check('unknown', 'hermes_unreadable'),
-                      boundary=_check('unknown', 'boundary_unreadable'))
+        checks['identity'] = _check('unknown', 'identity_unreadable')
+
     try:
         import om_kit
         failures, partial = om_kit.integrity(INSTALLED)
-        checks['integrity'] = _check('unknown' if partial else 'fail' if failures else 'pass', 'installed_integrity')
+        checks['integrity'] = _check('unknown' if partial else 'fail' if failures else 'pass',
+                                     'integrity_partial' if partial else 'installed_integrity' if failures else 'integrity_ok')
     except Exception:
         checks['integrity'] = _check('unknown', 'integrity_unreadable')
-    try:
-        was = record['baseline']
-        data = {key: was[key] for key in ('failing', 'coverage', 'observed', 'excluded', 'excluded_pass_count', 'hermes')}
-        # Earlier journals have no boundary baseline; its failure stays unknown.
-        if 'boundary' in was:
-            data['boundary'] = was['boundary']
-        if digest(_json(data)) != was['digest']:
-            raise Unreadable('baseline_digest')
-        now = baseline(hermes_checks=checks)
-        unknown = ((set(now['coverage']) - set(was['coverage']))
-                   | (set(now['failing']) & set(was['coverage']))
-                   | (set(was['observed']) - set(now['observed'])))
-        if 'failed-units' in was['coverage']:
-            unknown.update(name for name in now['failing'] if name.startswith('unit:'))
-        new = set(now['failing']) - set(was['failing'])
-        unknown.update(name for name in new
-                       if ('failed-units' if name.startswith('unit:') else name) not in was['observed'])
-        status = 'unknown' if unknown else 'fail' if new else 'pass'
-        checks['host'] = {**_check(status, 'host_' + status), 'excluded': now['excluded'],
-                          'excluded_pass_count': now['excluded_pass_count'],
-                          'coverage_count': len(now['coverage'])}
-    except Exception:
-        checks['host'] = _check('unknown', 'host_unreadable')
-    was = record.get('baseline')
-    for name in ('hermes', 'boundary'):
-        if checks.get(name, {}).get('status') == 'fail' and (not isinstance(was, dict) or was.get(name) != 'pass'):
-            checks[name] = _check('unknown', name + '_baseline_unhealthy')
-    return checks
+
+    for name, fn in (('command', check_command or _default_command_check),
+                     ('admission', check_admission or _default_admission_check)):
+        try:
+            st, detail = fn()
+            checks[name] = _check(st if st in ('pass', 'fail', 'unknown') else 'unknown', detail)
+        except Exception:
+            checks[name] = _check('unknown', name + '_unreadable')
+
+    checks['services'], unrelated_failed = _check_services(record, tx)
+
+    unknown = next((c['detail'] for c in checks.values() if c['status'] == 'unknown'), None)
+    if unknown is not None:
+        return {'outcome': 'unknown', 'reason': unknown, 'checks': checks, 'unrelated_failed_units': unrelated_failed}
+    failed = next((c['detail'] for c in checks.values() if c['status'] == 'fail'), None)
+    if failed is not None:
+        return {'outcome': 'fail', 'reason': failed, 'checks': checks, 'unrelated_failed_units': unrelated_failed}
+    return {'outcome': 'pass', 'reason': '', 'checks': checks, 'unrelated_failed_units': unrelated_failed}
 
 
-def _run_acceptance(record):
-    names = ('integrity', 'host', 'hermes', 'boundary')
-    try:
-        checks = acceptance(record)
-    except Exception:
-        checks = {}
-    return {name: checks[name] if isinstance(checks, dict) and isinstance(checks.get(name), dict)
-            and checks[name].get('status') in ('pass', 'fail', 'unknown')
-            else _check('unknown', name + '_unreadable') for name in names}
+def verify_installed(tx, *, record=None, check_command=None, check_admission=None):
+    """Run the unified verdict for manual `host update apply` without triggering auto-return."""
+    rec = record if record is not None else {'candidate': None, 'unit_baseline': None}
+    return verdict(rec, tx=tx, check_command=check_command, check_admission=check_admission)
 
 
 def _finish(record, status, reason):
@@ -426,8 +400,9 @@ def _hold(record, reason):
     raise LaneHold(reason)
 
 
-HOLD_CLEAR_GUIDE = ('For a settled readable HOLD: verify the host or restore from rollback/kit-*, '
-                    'remove any verified .om-old-* leftover, then run sudo omctl host update apply.')
+HOLD_CLEAR_GUIDE = ('For a settled readable HOLD: fix the cause (or restore from rollback/kit-* and remove '
+                    'any verified .om-old-* leftover), then re-run sudo omctl host update apply '
+                    '(re-runs the verdict on the installed candidate with no second exchange).')
 UNREADABLE_CLEAR_GUIDE = ('Follow the manual journal procedure in docs/run/MAINTAIN.md (check regular-file '
                           'type, integrity and root:root 0600 permissions with sudo stat) before moving aside '
                           'with sudo mv --no-clobber /var/lib/om/release-lane.json '
@@ -507,7 +482,13 @@ def abort_before_exchange(prepared, prev_highest):
     """Settle a prepared record when Stop fires before exchange without counting the version."""
     record, _before = prepared
     record['highest_attempted_version'] = prev_highest
-    _finish(record, 'HOLD', 'stopped_before_exchange')
+    try:
+        _finish(record, 'HOLD', 'stopped_before_exchange')
+    except Unreadable as error:
+        if str(error) != 'lane_record_bound':
+            raise
+        record.pop('unit_baseline', None)
+        _finish(record, 'HOLD', 'stopped_before_exchange')
 
 
 def prepare(tx, *, candidate=None):
@@ -520,8 +501,8 @@ def prepare(tx, *, candidate=None):
         raise LaneHold('leftover_old_copy: ' + ', '.join(left[:4]))
     record = {'schema': 1, 'transaction_id': tx.id, 'status': 'PREPARE', 'phase': 'PREPARE',
               'prior': None, 'candidate': None, 'highest_attempted_version': prev_highest,
-              'interrupted': False, 'snapshot': None, 'baseline': None,
-              'checks': {}, 'reason': '', 'restore': None}
+              'interrupted': False, 'snapshot': None, 'prior_runner_sha256': None,
+              'prior_recover_capable': False, 'checks': {}, 'reason': '', 'restore': None}
     try:
         record['unit_baseline'] = _prepare_units()
     except Unreadable as error:
@@ -530,6 +511,15 @@ def prepare(tx, *, candidate=None):
         record['prior'] = identity(INSTALLED)
     except (OSError, ValueError, TypeError, KeyError):
         _hold(record, 'prior_snapshot_unverifiable')
+    runner = INSTALLED / 'lib/om_release_lane.py'
+    if runner.is_file():
+        try:
+            _protected(runner)
+            record['prior_runner_sha256'] = digest(runner.read_bytes())
+            record['prior_recover_capable'] = prior_supports_recover(INSTALLED)
+        except (OSError, ValueError):
+            record['prior_runner_sha256'] = None
+            record['prior_recover_capable'] = False
     if candidate is not None:
         try:
             record['candidate'] = identity(candidate)
@@ -537,10 +527,6 @@ def prepare(tx, *, candidate=None):
             _hold(record, 'candidate_unverifiable')
     cand_ver = (record['candidate'] or {}).get('version') or tx.to_version
     record['highest_attempted_version'] = _max_version(prev_highest, cand_ver)
-    try:
-        record['baseline'] = baseline()
-    except Exception:
-        _hold(record, 'baseline_unreadable')
     try:
         # Capture names, not mtimes: only a path created by this promotion may bind.
         before = {str(p) for p in ROLLBACK.glob('kit-*')}
@@ -931,8 +917,51 @@ def _restart_units(record):
             raise Unreadable('restore_unit_failed') from None
 
 
+def _touches_orca(tx) -> bool:
+    if getattr(tx, 'runtime_policy_staged', False) or (getattr(tx, 'changes', None) or {}).get('RUNTIME_POLICY'):
+        return True
+    if getattr(tx, 'pending_activation_unknown', False):
+        return True
+    if any('orca' in str(item).lower() for item in (getattr(tx, 'pending_activation', None) or ())):
+        return True
+    if 'orca' in str(getattr(tx, 'maintenance_scope', '') or '').lower():
+        return True
+    return False
+
+
+def hold_reason_for_return(record, tx) -> str | None:
+    """Return a durable HOLD reason when automatic return is forbidden or unproved, else None."""
+    if record.get('status') == 'RESTORE':
+        return 'active_restore'
+    if not record.get('restorable', bool(record.get('snapshot'))):
+        return 'no_retained_prior'
+    if not record.get('prior_recover_capable'):
+        return 'prior_recover_unsupported'
+    if _leftover_old_dirs(INSTALLED.parent):
+        return 'leftover_old_copy'
+    irreversible = _irreversible(tx)
+    if irreversible:
+        return 'irreversible_effect:' + irreversible
+    if _touches_orca(tx):
+        return 'orca_restart_required'
+    try:
+        snapshot = _snapshot(record)
+        if identity(snapshot) != record['prior'] or record.get('snapshot_manifest_sha256') != record['prior']['manifest_sha256']:
+            return 'prior_snapshot_unverified'
+        expected_runner = record.get('prior_runner_sha256')
+        runner = snapshot / 'lib/om_release_lane.py'
+        _protected(runner)
+        if not expected_runner or not HEX.fullmatch(expected_runner) or digest(runner.read_bytes()) != expected_runner:
+            return 'prior_snapshot_unverified'
+    except Exception:
+        return 'prior_snapshot_unverified'
+    if not AUTO_RETURN_ENABLED:
+        return 'auto_return_disabled'
+    return None
+
+
 def _finish_restored(record, *, observed=False):
-    """Post-exchange only: aliases, units, re-acceptance; never a kit move."""
+    """Post-exchange only: aliases, units, prior re-verification; never a second kit move."""
     try:
         if not observed and recovery_step(record) != 'restored_unaccepted':
             raise Unreadable('restored_identity')
@@ -940,10 +969,12 @@ def _finish_restored(record, *, observed=False):
         _checkpoint(record, 'aliases')
         _aliases(record)
         _restart_units(record)
-        _checkpoint(record, 'reaccept')
-        checks = _run_acceptance(record)
-        record['restore']['checks'] = _restored_checks(record, checks)
-        if any(c['status'] != 'pass' for c in checks.values()):
+        _checkpoint(record, 'reverify')
+        if identity(INSTALLED) != record['prior']:
+            return _finish(record, 'FAILED', 'restore_failed')
+        import om_kit
+        failures, partial = om_kit.integrity(INSTALLED)
+        if partial or failures:
             return _finish(record, 'FAILED', 'restore_failed')
         return _finish(record, 'FAILED_RESTORED', '')
     except Exception:
@@ -951,7 +982,7 @@ def _finish_restored(record, *, observed=False):
 
 
 def restore(record):
-    """Existing intent only. Post-exchange work belongs to a fresh retained runner."""
+    """Existing intent only: flushed exchange from the kept prior copy."""
     try:
         state = recovery_step(record)
     except Unreadable:
@@ -980,171 +1011,62 @@ def restore(record):
         return _finish(record, 'FAILED', 'restore_failed')
 
 
-def _resume_from_runner(record, *, json_output=False):
-    # Called only after the parent releases the transaction lock. exec replaces
-    # its cached modules and sys.path with the retained forward kit's own entry.
-    script = _snapshot(record) / 'lib/om_release_lane.py'
-    argv = [sys.executable, '-I', str(script), 'recover', '--transaction', record['transaction_id']]
-    if json_output:
-        argv.append('--json')
-    try:
-        os.execv(sys.executable, argv)
-    except OSError:
-        return _result(record, 'recovery_runner_unreadable', recovery='restored_unaccepted')
-    raise RuntimeError('recovery_exec_returned')
+def _invoke_prior_recover(snapshot, transaction_id):
+    return subprocess.run(
+        [sys.executable, '-I', str(snapshot / 'lib/om_release_lane.py'), 'recover',
+         '--transaction', transaction_id, '--json'],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300,
+    )
 
 
-def _restore_projection(record, checks):
-    projected = json.loads(_json(record))
-    restore = projected['restore']
-    restore['unit_progress'] = dict.fromkeys(restore['units'], 'running')
-    restore['unit_observations'] = dict.fromkeys(restore['units'], ['active', 'running', 10**20 - 1, 10**20 - 1])
-    restore['checks'] = checks
-    timestamp = '9999-12-31T23:59:59.999999+00:00'
-    projected.update(status='FAILED_RESTORED', reason='restore_failed', completed_at=timestamp,
-                     updated_at=timestamp)
-    return len(_json(projected)) + 1
-
-
-def _restore_record_bound(record):
-    """Every progress entry and a bounded verdict report must fit before exchange."""
-    # Reserve the maximum JSON escaping of every detail. Optional host-summary
-    # identities may be omitted later, but no verdict or detail is dropped.
-    checks = {name: _check('unknown', '\U00010000' * MAX_DETAIL)
-              for name in ('integrity', 'host', 'hermes', 'boundary')}
-    checks['host']['summary_omitted'] = True
-    if _restore_projection(record, checks) > MAX_RECORD_BYTES:
-        raise Unreadable('lane_record_bound')
-
-
-def _restored_checks(record, checks):
-    if _restore_projection(record, checks) <= MAX_RECORD_BYTES:
-        return checks
-    compact = {name: _check(check['status'], check['detail']) for name, check in checks.items()}
-    compact['host']['summary_omitted'] = True
-    return compact
-
-
-def _accept(record):
+def evaluate_and_settle(record, *, tx=None, child_exit=None, child_timed_out=False, child_stopped=True,
+                        check_command=None, check_admission=None):
+    """Run the unified verdict; settle COMPLETE, HOLD, or hand off to the kept prior copy."""
     record.update(status='ACCEPT', phase='ACCEPT')
     save(record)
-    checks = _run_acceptance(record)
-    record['checks'] = checks
-    if any(c['status'] == 'unknown' for c in checks.values()):
-        return _finish(record, 'HOLD', 'acceptance_unknown')
-    if all(c['status'] == 'pass' for c in checks.values()):
+    res = verdict(record, tx=tx, child_exit=child_exit, child_timed_out=child_timed_out,
+                  child_stopped=child_stopped, check_command=check_command, check_admission=check_admission)
+    record['checks'] = res['checks']
+    if res['unrelated_failed_units']:
+        record['unrelated_failed_units'] = res['unrelated_failed_units']
+    if res['outcome'] == 'unknown':
+        return _finish(record, 'HOLD', res['reason'] or 'verdict_unknown')
+    if res['outcome'] == 'pass':
         return _finish(record, 'COMPLETE', '')
-    tx = _transaction(record)
+    if tx is None:
+        try:
+            tx = _transaction(record)
+        except Exception:
+            return _finish(record, 'HOLD', 'transaction_unknown')
+    hold = hold_reason_for_return(record, tx)
+    if hold:
+        return _finish(record, 'HOLD', hold)
     try:
         inventory = _kit_backed_units()
         restarted = _restarted_kit_units(tx, inventory)
-    except Unreadable as error:
-        return _finish(record, 'HOLD', str(error))
-    except Exception:
-        return _finish(record, 'HOLD', 'irreversible_effect:units')
-    irreversible = _irreversible(tx, restarted_units=restarted)
-    if irreversible:
-        return _finish(record, 'HOLD', 'irreversible_effect:' + irreversible)
-    if not record.get('restorable', bool(record.get('snapshot'))):
-        return _finish(record, 'HOLD', 'no_retained_prior')
-    if not INSTALL_LANE_ENABLED:
-        return _result(record, 'lane_disabled')
-    try:
         units, left_as_before = _restore_units(record, inventory, restarted)
     except Unreadable as error:
         return _finish(record, 'HOLD', str(error))
     except Exception:
         return _finish(record, 'HOLD', 'irreversible_effect:units')
+    snapshot = _snapshot(record)
     record.update(status='RESTORE', phase='RESTORE', restore={
         'state': 'restore_intent_recorded', 'step': 'exchange', 'installed_path': str(INSTALLED),
-        'snapshot_path': record['snapshot'], 'failed_path': record['snapshot'],
-        'runner_path': record['snapshot'],
-        'runner_manifest_sha256': record['candidate']['manifest_sha256'],
-        'recovery_command': 'sudo python3 -I ' + str(_snapshot(record) / 'lib/om_release_lane.py')
+        'snapshot_path': str(snapshot), 'failed_path': str(snapshot), 'runner_path': str(snapshot),
+        'runner_sha256': record['prior_runner_sha256'],
+        'runner_manifest_sha256': record['prior']['manifest_sha256'],
+        'recovery_command': 'sudo python3 -I ' + str(snapshot / 'lib/om_release_lane.py')
                             + ' recover --transaction ' + record['transaction_id'],
-        'prior_inode': [_snapshot(record).stat().st_dev, _snapshot(record).stat().st_ino],
-        'candidate_inode': [INSTALLED.stat().st_dev, INSTALLED.stat().st_ino],
+        'prior_inode': _inode(snapshot), 'candidate_inode': _inode(INSTALLED),
         'prior_manifest_sha256': record['prior']['manifest_sha256'],
         'failed_manifest_sha256': record['candidate']['manifest_sha256'], 'checks': {},
         'units': units, 'left_as_before': left_as_before, 'unit_progress': {}})
-    try:
-        _restore_record_bound(record)
-    except Unreadable:
-        record['restore'] = None
-        return _finish(record, 'HOLD', 'lane_record_bound')
     save(record)
-    return restore(record)
-
-
-def _accept_locked(action):
-    record = load()
-    if record is None:
-        return _result(code='transaction_unknown')
-    if record['status'] in SETTLED:
-        return _result(record, 'already_settled')
-    try:
-        tx = _transaction(record)
-    except Exception:
-        if action == 'apply' and record['status'] in ('PREPARE', 'FORWARD', 'ACCEPT'):
-            return _finish(record, 'HOLD', 'transaction_unknown')
-        return _result(record, 'transaction_unknown')
-    if record['status'] == 'RESTORE':
-        try:
-            step = recovery_step(record)
-        except Unreadable:
-            return (_result(record, 'restore_failed') if action == 'plan'
-                    else _finish(record, 'FAILED', 'restore_failed'))
-        except Exception:
-            return _result(record, 'restore_state_unreadable')
-        return _result(record, recovery=step) if action == 'plan' else restore(record)
-    try:
-        installed = claimed_identity(INSTALLED)
-        if installed != record['candidate'] or installed['version'] != tx.to_version or \
-                not installed['commit'].startswith(tx.source_sha or '!'):
-            raise Unreadable('identity_mismatch')
-    except Exception:
-        return (_result(record, 'identity_mismatch') if action == 'plan'
-                else _finish(record, 'HOLD', 'identity_mismatch'))
-    if record.get('restorable', bool(record.get('snapshot'))):
-        try:
-            if identity(_snapshot(record)) != record['prior'] or \
-                    record['snapshot_manifest_sha256'] != record['prior']['manifest_sha256']:
-                raise Unreadable('prior_snapshot_missing')
-        except Exception:
-            return (_result(record, 'prior_snapshot_missing') if action == 'plan'
-                    else _finish(record, 'HOLD', 'prior_snapshot_missing'))
-    if action == 'plan':
-        return _result(record, recovery='accept')
-    result = _accept(record)
-    if result['status'] == 'COMPLETE':
-        import om_release
-        om_release.record_rollback_retention(tx, INSTALLED, ROLLBACK)
-    return result
-
-
-def accept(action, *, json_output=False):
-    """Read/act under the existing lock, then hand recovery to one code base."""
-    if os.geteuid() != 0:
-        return _result(code='record_requires_root')
-    if action == 'apply' and not INSTALL_LANE_ENABLED:
-        previous = load()
-        if previous is None or previous['status'] not in SETTLED | {'RESTORE'}:
-            return _result(code='lane_disabled')
-    import om_release
-    from om_core import HOSTS, require_host
-    if action == 'apply':
-        require_host(HOSTS['dev'])
-    try:
-        with om_release.transaction_lock('dev'):
-            result = _accept_locked(action)
-    except (BlockingIOError, ValueError) as error:
-        if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):
-            return _result(code='lock_busy')
-        raise
-    if action == 'apply' and result['recovery'] == 'restored_unaccepted':
-        return _resume_from_runner(result['record'], json_output=json_output)
-    return result
-
+    done = _invoke_prior_recover(snapshot, record['transaction_id'])
+    updated = load() or record
+    if updated.get('status') not in SETTLED:
+        return _finish(updated, 'FAILED', 'restore_failed' if done.returncode else 'recovery_incomplete')
+    return _result(updated)
 
 
 def _runner_record(transaction, kit):
@@ -1153,16 +1075,16 @@ def _runner_record(transaction, kit):
         return None, 'recovery_record_unreadable'
     if record['transaction_id'] != transaction:
         return record, 'recovery_transaction_mismatch'
-    restore = record.get('restore') or {}
-    if not isinstance(restore, dict):
+    restore_info = record.get('restore') or {}
+    if not isinstance(restore_info, dict):
         return record, 'recovery_state_unreadable'
-    if str(kit) != restore.get('runner_path'):
+    if str(kit) != restore_info.get('runner_path'):
         return record, 'recovery_runner_path_mismatch'
     return record, ''
 
 
 def recover(transaction, kit=None):
-    """The retained runner finishes only an observably post-exchange journal."""
+    """The kept prior copy executes the flushed swap back and finishes reconciliation."""
     if os.geteuid() != 0:
         return _result(code='recovery_root_required')
     kit = pathlib.Path(__file__).resolve().parents[1] if kit is None else pathlib.Path(kit)
@@ -1174,18 +1096,23 @@ def recover(transaction, kit=None):
     if record['status'] != 'RESTORE':
         return _result(record, 'recovery_state_invalid')
     try:
-        if recovery_step(record) != 'restored_unaccepted':
-            return _result(record, 'recovery_state_invalid')
+        step = recovery_step(record)
     except Exception:
         return _result(record, 'recovery_state_unreadable')
-    # Observation errors are retryable, not proof of a runner mismatch.
     try:
-        expected = record['restore']['runner_manifest_sha256']
-        if not HEX.fullmatch(expected):
-            return _result(record, 'recovery_runner_unreadable')
-        mismatch = digest((kit / MANIFEST_FILE).read_bytes()) != expected
-        if not mismatch:
-            mismatch = identity(kit) != record['candidate']
+        restore_info = record['restore']
+        expected_sha = restore_info.get('runner_sha256')
+        expected_manifest = restore_info.get('runner_manifest_sha256')
+        if expected_sha:
+            if not HEX.fullmatch(expected_sha):
+                return _result(record, 'recovery_runner_unreadable')
+            mismatch = digest((kit / 'lib/om_release_lane.py').read_bytes()) != expected_sha
+            if not mismatch and step == 'restore_intent_recorded':
+                mismatch = identity(kit) != record['prior']
+        else:
+            if not HEX.fullmatch(expected_manifest or ''):
+                return _result(record, 'recovery_runner_unreadable')
+            mismatch = digest((kit / MANIFEST_FILE).read_bytes()) != expected_manifest
     except Unreadable:
         mismatch = True
     except Exception:
@@ -1203,16 +1130,16 @@ def recover(transaction, kit=None):
             if current != record:
                 return _result(current, 'recovery_state_invalid')
             try:
-                if recovery_step(current) != 'restored_unaccepted':
-                    return _result(current, 'recovery_state_invalid')
+                step = recovery_step(current)
             except Exception:
                 return _result(current, 'recovery_state_unreadable')
             if mismatch:
                 return _finish(current, 'FAILED', 'recovery_runner_unverified')
-            try:
-                _transaction(current)
-            except Exception:
-                return _result(current, 'transaction_unknown')
+            if step == 'restore_intent_recorded':
+                res = restore(current)
+                if res['status'] in SETTLED:
+                    return res
+                current = load() or current
             return _finish_restored(current, observed=True)
     except (BlockingIOError, ValueError) as error:
         if isinstance(error, BlockingIOError) or 'Another operation' in str(error) or 'management lock' in str(error):

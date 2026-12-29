@@ -448,6 +448,26 @@ def _installed_transaction(commit):
     return receipt
 
 
+def _completed_transaction(commit):
+    """Read the completed dev transaction before release-sweep-ready.json is written."""
+    receipt = _installed_transaction(commit)
+    if receipt is not None:
+        return receipt
+    from om_kit import installed_release
+    from om_installed_release import SweepEnv, _completed_dev_tx
+
+    release = installed_release()
+    if release.get('state') != 'ok' or release.get('source_commit') != commit:
+        return None
+    receipt = _completed_dev_tx(SweepEnv(), release)
+    if receipt and str(release.get('version')).startswith('0.'):
+        digest = release.get('manifest_digest')
+        if (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                or receipt.get('manifest_sha256') != digest):
+            return None
+    return receipt
+
+
 def _install(job):
     from om_release import CONTROLLER_UNITS
     # Pre-import om_orca_update before swap so post-swap management_lock never mixes new code with frozen modules.
@@ -455,7 +475,7 @@ def _install(job):
     from om_hold import StageDHoldError
 
     commit = job['commit']
-    receipt = _installed_transaction(commit)
+    receipt = _completed_transaction(commit)
     if job.get('expected_base') and receipt is not None:
         raise TransactionChanged('The requested release was installed before the detached retry started.')
     if not job.get('resumes') and receipt is None:
@@ -473,12 +493,12 @@ def _install(job):
     if job.get('resumes'):
         _require_transaction(receipt, job['transaction'])
     elif receipt is None:
-        receipt = _installed_transaction(commit)
+        receipt = _completed_transaction(commit)
         for _ in range(5):
             if receipt is not None:
                 break
             time.sleep(1)
-            receipt = _installed_transaction(commit)
+            receipt = _completed_transaction(commit)
     if receipt is None:
         raise ValueError('The installed release or its D24 completion marker did not match the requested commit.')
     pinned = job.get('transaction') or receipt['id']
@@ -658,31 +678,65 @@ def _check_projects(job):
 
 
 def _check_capabilities(job):
+    import om_release_lane as lane
     from om_owner_requests import SOCKET
-    from om_release import RECORD, RECORD_LIMIT, _seat_admission_peer, read_release_receipt
+    from om_release import RECORD, RECORD_LIMIT, Transaction, _seat_admission_peer, read_release_receipt, write_sweep_ready
     from om_telegram_relay import exchange
 
     _save(job, step='tasks operation capabilities')
     with management_lock():
-        _require_transaction(_installed_transaction(job['commit']), job['transaction'])
-        # The worker may have imported om_release before the install replaced it.
-        # Preserve every field written by the installed transaction writer.
-        tx = read_release_receipt(RECORD, expected_uid=0, limit=RECORD_LIMIT)
-        _require_transaction(tx, job['transaction'])
-        tx['seat_admission_peer'] = {**_seat_admission_peer(os.getpid()), 'lead_run': job['run']}
-        core.atomic(RECORD, json.dumps(tx, indent=2) + '\n', 0o644)
+        _require_transaction(_completed_transaction(job['commit']), job['transaction'])
+        tx_raw = read_release_receipt(RECORD, expected_uid=0, limit=RECORD_LIMIT)
+        _require_transaction(tx_raw, job['transaction'])
+        tx_raw['seat_admission_peer'] = {**_seat_admission_peer(os.getpid()), 'lead_run': job['run']}
+        core.atomic(RECORD, json.dumps(tx_raw, indent=2) + '\n', 0o644)
+        cap_result = {}
+
+        def check_admission():
+            nonlocal cap_result
+            try:
+                cap_result = exchange(SOCKET, {'v': 1, 'op': 'operation.capabilities'}, timeout=60)
+            except (OSError, ValueError):
+                cap_result = {'ok': False, 'message': 'The installed OS admission socket did not answer.'}
+                return 'fail', 'admission_failed'
+            if cap_result.get('ok') is True and isinstance(cap_result.get('capabilities'), list):
+                return 'pass', 'admission_ok'
+            return 'fail', 'admission_failed'
+
         try:
-            result = exchange(SOCKET, {'v': 1, 'op': 'operation.capabilities'}, timeout=60)
-        except (OSError, ValueError):
-            result = {'ok': False, 'message': 'The installed OS admission socket did not answer.'}
+            tx = Transaction.load()
+            rec = lane.load()
+            if rec is not None and rec.get('transaction_id') == job['transaction'] and rec.get('status') not in lane.SETTLED:
+                settled = lane.evaluate_and_settle(rec, tx=tx, check_admission=check_admission)
+                passed = settled.get('status') == 'COMPLETE'
+                reason = settled.get('reason') or ''
+                unrelated = (settled.get('record') or {}).get('unrelated_failed_units') or []
+                held = settled.get('status') == 'HOLD'
+            elif tx is not None:
+                res = lane.verify_installed(tx, check_admission=check_admission)
+                passed = res.get('outcome') == 'pass'
+                reason = res.get('reason') or ''
+                unrelated = res.get('unrelated_failed_units') or []
+                held = res.get('outcome') == 'unknown'
+            else:
+                st, reason = check_admission()
+                passed, unrelated, held = st == 'pass', [], False
         finally:
-            tx['seat_admission_peer'] = None
-            core.atomic(RECORD, json.dumps(tx, indent=2) + '\n', 0o644)
-    if result.get('ok') is not True or not isinstance(result.get('capabilities'), list):
-        print(result.get('message') or 'The installed socket refused lead capabilities.', file=sys.stderr, flush=True)
-        return 1
-    print(json.dumps(result, indent=2), flush=True)
-    print(f"Lead capability readback passed ({len(result['capabilities'])} capabilities).", flush=True)
+            tx_raw['seat_admission_peer'] = None
+            core.atomic(RECORD, json.dumps(tx_raw, indent=2) + '\n', 0o644)
+        if unrelated:
+            _save(job, unrelated_failed_units=unrelated)
+        if not passed:
+            detail = cap_result.get('message') if reason == 'admission_failed' else reason
+            print(detail or 'Unified release verdict failed.', file=sys.stderr, flush=True)
+            if held:
+                _save(job, state='held', first_failure=(detail or reason or 'verdict_held')[:300])
+            return 1
+        if tx is not None:
+            write_sweep_ready(tx)
+    if cap_result:
+        print(json.dumps(cap_result, indent=2), flush=True)
+        print(f"Unified verdict passed ({len(cap_result.get('capabilities', []))} capabilities).", flush=True)
     return 0
 
 
@@ -708,6 +762,8 @@ def _mail_summary(job, state):
             lines.append('First FAIL: ' + detail)
     if job.get('project_advisory'):
         lines.append('Project check: ' + job['project_advisory'])
+    if job.get('unrelated_failed_units'):
+        lines.append('Unrelated failed units after install: ' + ', '.join(job['unrelated_failed_units']))
     return '\n'.join(lines)
 
 
@@ -770,6 +826,18 @@ def reconcile_mail(kind):
             _finish(job, timeout=5)
 
 
+def _director_fallback_run():
+    try:
+        from om_admin_store import Store
+        from om_roles_thin import RoleRecords
+        row = RoleRecords(Store()).get('director', PROJECT, strict=True)
+        if isinstance(row, dict) and row.get('state') == 'running' and isinstance(row.get('run'), str):
+            return row['run']
+    except Exception:
+        pass
+    return None
+
+
 def _finish(job, *, timeout=30):
     # ExecStopPost runs even when the worker is killed. Mark the send before dispatch,
     # and use the job UUID as Orca's request id so a replay describes the same mail.
@@ -777,6 +845,12 @@ def _finish(job, *, timeout=30):
     if mail and mail not in ('sending', 'unconfirmed'):
         return 0
     state = 'interrupted' if job['state'] in PENDING else job['state']
+    if state == 'interrupted':
+        try:
+            import om_release_lane as lane
+            lane.reconcile_interrupted()
+        except Exception:
+            pass
     notice = job.get('notice')
     if notice is None:
         retry = '\nRetry when clear: ' + job['retry'] if job.get('retry') else ''
@@ -787,12 +861,22 @@ def _finish(job, *, timeout=30):
     now = time.time()
     _save(job, state=state, mail='sending', mail_attempt=now, finished=job.get('finished') or now, notice=notice)
     from om_admin_fam_pod import send_to_run
+    orca = LocalOrca(timeout=timeout)
     try:
-        result = send_to_run(LocalOrca(timeout=timeout), job['run'], notice['subject'], notice['body'],
+        result = send_to_run(orca, job['run'], notice['subject'], notice['body'],
                              retry_request=str(uuid.UUID(supplied)),
                              require_message_receipt=True, wake=True)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         result = {'code': type(error).__name__}
+    if not result.get('message'):
+        fallback = _director_fallback_run()
+        if fallback and fallback != job['run']:
+            try:
+                result = send_to_run(orca, fallback, notice['subject'], notice['body'],
+                                     retry_request=str(uuid.UUID(supplied)),
+                                     require_message_receipt=True, wake=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                result = {'code': type(error).__name__}
     if not result.get('message'):
         print('Completion mail unconfirmed: ' + (result.get('code') or 'missing receipt'),
               file=sys.stderr, flush=True)

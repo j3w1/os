@@ -3329,6 +3329,19 @@ def read_sweep_ready(path=None, *, expected_uid=None):
     return marker
 
 
+def _should_write_sweep_ready_in_apply(tx, *, code: int, role: str, lane_prepared=None) -> bool:
+    """Gate release-sweep-ready.json behind the unified verdict (detached defers to frozen observer)."""
+    if code != 0 or role != 'dev' or tx.status != 'complete' or tx.pending_activation_unknown or not tx.source_commit:
+        return False
+    if os.environ.get('OM_DETACHED_RELEASE') == '1':
+        return False
+    if lane_prepared is not None:
+        settled = lane.evaluate_and_settle(lane_prepared[0], tx=tx)
+        return settled.get('status') == 'COMPLETE'
+    res = lane.verify_installed(tx)
+    return res.get('outcome') == 'pass'
+
+
 def write_sweep_ready(tx):
     """Publish the completion marker and dated install history together after the dev install succeeds."""
     marker = read_sweep_ready() or {}
@@ -3651,8 +3664,15 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
         if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
             record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
         if (code == 0 and role == 'dev' and tx.status == 'complete' and not tx.pending_activation_unknown
-                and tx.source_commit):
-            # The completion marker, written once after the release is accepted. The release reads,
-            # merge-ready and the Workboard trust it; the transaction journal also holds intermediate phases.
-            write_sweep_ready(tx)
+                and tx.source_commit and os.environ.get('OM_DETACHED_RELEASE') != '1'):
+            if _should_write_sweep_ready_in_apply(tx, code=code, role=role, lane_prepared=lane_prepared):
+                # The completion marker, written once after the unified verdict passes.
+                if lane_prepared is not None and not _in_layout_move():
+                    record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
+                write_sweep_ready(tx)
+            else:
+                echo('Unified release verdict did not pass; release-sweep-ready.json was not written. '
+                     'After fixing the cause, re-run sudo omctl host update apply '
+                     '(re-runs the verdict on the installed candidate with no second exchange).')
+                code = max(code, 1)
         return max(code, 1) if tx.pending_activation_unknown else code

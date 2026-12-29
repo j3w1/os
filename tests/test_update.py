@@ -1648,6 +1648,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
             }
             with (patch.object(jobs.core, 'VAR', root),
                   patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch('os.chown'),
                   patch.object(lane, 'RECORD', rec),
                   patch.object(lane, 'ROOT_UID', os.getuid()),
                   patch('om_admin_fam_pod.send_to_run', return_value={'message': 'msg_1'}) as send):
@@ -1657,6 +1658,83 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
             self.assertEqual(lane.load()['status'], 'HOLD')
             self.assertTrue(lane.load()['interrupted'])
             self.assertEqual(send.call_count, 1)
+
+    def test_rerun_same_version_apply_after_hold_runs_verdict_without_exchange_and_writes_marker(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tx_path = root / 'release-update-status.json'
+            ready = root / om_release.SWEEP_READY_NAME
+            rec = root / 'release-lane.json'
+            rollback = root / 'rollback'
+            rollback.mkdir()
+            installed = root / 'installed'
+            (installed / 'lib').mkdir(parents=True)
+            (installed / 'bin').mkdir(parents=True)
+            (installed / 'VERSION').write_text('5.0.2\n')
+            (installed / 'release.json').write_text(json.dumps({
+                'schema_version': 1, 'version': '5.0.2', 'source_commit': 'b' * 40,
+            }))
+            (installed / 'lib/om_release_lane.py').write_text('PRIOR_RECOVER_PROTOCOL = 2\n')
+            (installed / 'bin/omctl').write_text('#!/usr/bin/env python3\n')
+            (installed / 'bin/omctl').chmod(0o755)
+            manifest = {rel: lane.digest((installed / rel).read_bytes())
+                        for rel in ('VERSION', 'release.json', 'lib/om_release_lane.py', 'bin/omctl')}
+            (installed / 'SHA256SUMS').write_text(json.dumps(manifest))
+
+            # Prior settled HOLD record on disk for 5.0.2
+            with patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()):
+                lane.save({
+                    'schema': 1, 'transaction_id': '4' * 32, 'status': 'HOLD', 'phase': 'ACCEPT',
+                    'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': 'affected_service_failed',
+                    'snapshot': None, 'restorable': False, 'restore': None,
+                })
+
+            tx = om_release.Transaction(
+                '5' * 32, 'dev', '2026-12-28T10:05:00+00:00', from_version='5.0.2', to_version='5.0.2',
+                source_sha='b' * 40, source_commit='b' * 40, status='complete',
+                completed_at='2026-12-28T10:05:01+00:00', config_reconciled=True,
+                pending_activation_unknown=False, installed_release_changed=False,
+            )
+            with (patch.object(om_release, 'RECORD', tx_path),
+                  patch.object(lane, 'INSTALLED', installed),
+                  patch.object(lane, 'ROLLBACK', rollback),
+                  patch.object(lane, 'RECORD', rec),
+                  patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+                  patch.object(lane, '_prepare_units', return_value={'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {}}),
+                  patch.object(lane, 'identity', return_value=lane.claimed_identity(installed)),
+                  patch.object(lane, 'verdict', return_value={
+                      'outcome': 'pass', 'reason': '', 'checks': {}, 'unrelated_failed_units': [],
+                  }),
+                  patch('om_kit.INSTALLED_OWNER', os.getuid()),
+                  patch.dict(os.environ, {}, clear=False)):
+                os.environ.pop('OM_DETACHED_RELEASE', None)
+                prepared = lane.prepare(tx)
+                # No second exchange occurs; re-running verdict on installed candidate settles COMPLETE and allows marker
+                self.assertTrue(om_release._should_write_sweep_ready_in_apply(tx, code=0, role='dev', lane_prepared=prepared))
+                om_release.write_sweep_ready(tx)
+                self.assertEqual(lane.load()['status'], 'COMPLETE')
+                self.assertEqual(om_release.read_sweep_ready()['version'], '5.0.2')
+
+    def test_stage_d_hold_refuses_apply_and_never_writes_sweep_ready(self):
+        import tempfile
+        import om_hold
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tx_path = root / 'release-update-status.json'
+            ready = root / om_release.SWEEP_READY_NAME
+            with (patch.object(om_release, 'RECORD', tx_path),
+                  patch('om_hold.assert_no_hold', side_effect=om_hold.StageDHoldError('Release hold active'))):
+                with self.assertRaises(om_hold.StageDHoldError):
+                    om_release.apply('dev')
+            self.assertFalse(ready.exists())
 
 
 if __name__ == '__main__':

@@ -1051,33 +1051,6 @@ def _install_noted(source: pathlib.Path, install) -> int:
 
 # ---------- update ----------
 
-def host_update_accept(spec, rest, inv) -> int:
-    """Installed dev acceptance: no checkout handover or installer execution."""
-    ap = argparse.ArgumentParser(prog='omctl ' + spec.name)
-    ap.add_argument('action', nargs='?', choices=('plan', 'apply'), default='plan')
-    ap.add_argument('--json', action='store_true')
-    args = ap.parse_args(rest)
-    from omctl.model import Refused
-    if spec.path[-1] == 'plan' and args.action != 'plan':
-        raise Refused('accept plan is read-only; use host update accept apply.')
-    if args.action == 'apply' and os.geteuid() != 0:
-        raise Refused('Run host update accept apply with sudo.')
-    if args.action == 'apply':
-        import om_hold
-        om_hold.assert_no_hold('host.update.accept')
-    import om_release_lane
-    result = om_release_lane.accept(args.action, json_output=args.json)
-    if args.json:
-        print(json.dumps(result, sort_keys=True))
-    else:
-        print(result['status'] + (' ' + result['code'] if result['code'] else ''))
-        if result['recovery']:
-            print('Next recovery step: ' + result['recovery'])
-        if result.get('recovery_command'):
-            print('Recovery command: ' + result['recovery_command'])
-    return 0 if result['status'] == 'COMPLETE' or (args.action == 'plan' and not result['code']) else 1
-
-
 def update_parser() -> argparse.ArgumentParser:
     """The options `update plan|apply` accepts.
 

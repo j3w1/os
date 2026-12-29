@@ -1035,19 +1035,18 @@ The dev kit acceptance lane ships with `INSTALL_LANE_ENABLED = False`, separate 
 classification switch. Ordinary `host update apply` keeps its existing behavior while disabled:
 no lane verification, baseline, binding or journal. This lane covers dev and the kit only.
 
-Use `sudo omctl host update accept plan --json` for the detailed journal, and
-`sudo omctl host update accept apply --json` to act. The parent `host update accept` uses the
-registry's ordinary plan/apply gate: its bare command shows a generic plan; only the explicit
-`apply` word permits changes. Options may sit before or after that word. Reading the private
-journal requires root too: a non-root plan returns `record_requires_root` before opening the lock.
-Starting new acceptance while the switch is off returns `lane_disabled`; existing recovery and
-settled-result readback remain available.
-With the switch off, a release whose administrator migration changes nothing no longer rewrites
+Use `sudo omctl host update apply` to install and run the unified post-exchange verdict
+automatically (`release-sweep-ready.json` is written only after the verdict passes). Automatic
+return stays off by default (`AUTO_RETURN_ENABLED = False`). To restore manually from the kept
+prior copy after a `HOLD`, run
+`sudo python3 -I /var/lib/om/rollback/kit-<ns>/lib/om_release_lane.py recover --transaction <id>`.
+With the lane switch off, a release whose administrator migration changes nothing no longer rewrites
 state.json or republishes pub/status.json.
 
-With the switch on, the lane records a baseline, binds the exact prior kit and runs acceptance.
-Recorded kit-backed unit restarts are reversible. Restoration after a definite acceptance failure
-requires proof that every effect outside the kit is reversible or made no change, as detailed below.
+With the lane switch on, the lane binds the exact prior kit and runs the unified verdict (identity,
+integrity, command startup, local admission, and affected active services). Recorded kit-backed unit
+restarts are reversible. Restoration after a definite failure requires proof that every effect
+outside the kit is reversible or made no change, as detailed below.
 
 When enabled, a dev release verifies the current kit against its own manifest and captures a
 readable host-check baseline, Hermes health and boundary verdict before promotion. It also records
@@ -1243,7 +1242,7 @@ steps without deleting the journal or inventing missing identity fields:
    ```bash
    sudo chown root:root /var/lib/om/release-lane.json
    sudo chmod 0600 /var/lib/om/release-lane.json
-   sudo omctl host update accept plan --json
+   sudo cat /var/lib/om/release-lane.json
    ```
 
    If the repaired journal is readable and complete, follow its plan. The recorded retained-runner
