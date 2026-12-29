@@ -2028,12 +2028,14 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     self.assertEqual(v['outcome'], 'fail')
                     self.assertIn('affected_service_restarted', v['reason'])
                     slp.assert_called_once_with(lane.UNIT_SETTLE_SECONDS)
-                # Oneshot unit (real template: om-monitor.service): inactive+success passes; activating at 2nd read -> unknown HOLD; failed -> fail
+                # Oneshot unit (real template: om-monitor.service): inactive+success passes; activating/reloading/deactivating at 2nd read -> unknown HOLD; failed -> fail
                 tx_one = SimpleNamespace(id='7' * 32, relay=None, browser=None, browsers={},
                                          phases=[{'name': 'reconcile', 'restarted_units': ['om-monitor.service']}])
                 for reads, expected_outcome in (
                     ([('oneshot', 'activating', 'start', 'success', 0, 100), ('oneshot', 'inactive', 'dead', 'success', 0, 100)], 'pass'),
                     ([('oneshot', 'activating', 'start', 'success', 0, 100), ('oneshot', 'activating', 'start', 'success', 0, 100)], 'unknown'),
+                    ([('oneshot', 'activating', 'start', 'success', 0, 100), ('oneshot', 'reloading', 'reload', 'success', 0, 100)], 'unknown'),
+                    ([('oneshot', 'activating', 'start', 'success', 0, 100), ('oneshot', 'deactivating', 'stop', 'success', 0, 100)], 'unknown'),
                     ([('oneshot', 'activating', 'start', 'success', 0, 100), ('oneshot', 'inactive', 'dead', 'exit-code', 0, 100)], 'fail'),
                 ):
                     with (self.subTest(expected=expected_outcome),

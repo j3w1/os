@@ -2273,7 +2273,6 @@ def apply_replace_plan(entries, *, check=None, role: str = 'dev', on_progress=No
     if role == 'dev':
         import om_hold
         om_hold.assert_no_hold('release.replace')
-    pending_recover = []
     with transaction_lock(role):
         if role == 'dev':
             import om_hold
@@ -2863,7 +2862,6 @@ def recovery(role) -> int:
     if not inst.verified_source(KIT.parent):
         raise ValueError('Source checkout failed release verification; nothing repaired.')
     require_host(HOSTS[role])
-    pending_recover = []
     with transaction_lock(role):
         if role == 'dev':
             import om_hold
@@ -3677,13 +3675,19 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 if lane_prepared is not None and not _in_layout_move():
                     record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
                 write_sweep_ready(tx)
-            elif not (os.environ.get('OM_DETACHED_RELEASE') == '1' and (lane_prepared is not None or lane.INSTALL_LANE_ENABLED)):
+            elif not pending_recover and not (os.environ.get('OM_DETACHED_RELEASE') == '1' and (lane_prepared is not None or lane.INSTALL_LANE_ENABLED)):
                 echo('Unified release verdict did not pass; release-sweep-ready.json was not written. '
                      'After fixing the cause, re-run sudo omctl host update apply '
                      '(re-runs the verdict on the installed candidate with no second exchange).')
                 code = max(code, 1)
         result_code = max(code, 1) if tx.pending_activation_unknown else code
     if pending_recover:
-        lane.run_pending_recover(pending_recover[0])
+        res = lane.run_pending_recover(pending_recover[0])
+        if res.get('status') == 'FAILED_RESTORED':
+            echo(f"Automatic return restored prior version {((res.get('record') or {}).get('prior') or {}).get('version') or 'unknown'}.")
+        elif res.get('status') == 'RESTORE':
+            echo(f"Automatic return left in RESTORE ({res.get('code') or 'recovery_incomplete'}). Recovery command: {res.get('recovery_command') or ''}")
+        else:
+            echo(f"Automatic return settled {res.get('status')}: {res.get('reason') or ''}")
         return max(result_code, 1)
     return result_code

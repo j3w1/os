@@ -322,8 +322,8 @@ def _check_services(record, tx):
             utype, state, sub, res, restarts, started = _unit_state_and_result(unit)
         except Exception:
             return _check('unknown', 'unit_state_unreadable:' + unit), unrelated_failed
-        if state == 'activating':
-            return _check('unknown', 'unit_activating:' + unit), unrelated_failed
+        if state in ('activating', 'reloading', 'deactivating'):
+            return _check('unknown', f'unit_{state}:{unit}'), unrelated_failed
         if utype == 'oneshot':
             if state == 'failed' or (state == 'inactive' and res != 'success'):
                 return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
@@ -1053,10 +1053,13 @@ def run_pending_recover(result):
     if not isinstance(record, dict) or record.get('status') != 'RESTORE':
         return _result(record, 'recovery_state_invalid')
     snapshot = _snapshot(record)
-    done = _invoke_prior_recover(snapshot, record['transaction_id'])
+    try:
+        done = _invoke_prior_recover(snapshot, record['transaction_id'])
+    except (OSError, subprocess.SubprocessError):
+        done = None
     updated = load() or record
     if updated.get('status') == 'RESTORE':
-        code = 'lock_busy' if 'lock_busy' in (done.stdout or '') else 'recovery_incomplete'
+        code = 'lock_busy' if (done is not None and 'lock_busy' in (done.stdout or '')) else 'recovery_incomplete'
         return _result(updated, code, recovery='restore_intent_recorded')
     return _result(updated)
 

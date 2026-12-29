@@ -1032,7 +1032,9 @@ lane journal return to its instructions now. Otherwise, once the machine is stab
 ## Roll back
 
 The dev kit acceptance lane ships with `INSTALL_LANE_ENABLED = False`, separate from the install
-classification switch. Ordinary `host update apply` keeps its existing behavior while disabled:
+classification switch. `INSTALL_LANE_ENABLED` may be switched on only in a release **after** the one
+that first installs A4, because an older frozen release worker knows only `release-sweep-ready.json`.
+Ordinary `host update apply` keeps its existing behavior while disabled:
 no lane verification, baseline, binding or journal. This lane covers dev and the kit only.
 
 Use `sudo omctl host update apply` to install and run the unified post-exchange verdict
