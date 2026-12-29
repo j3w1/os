@@ -52,7 +52,6 @@ _SEAT_KEYS = (
     'handle', 'incarnation', 'pane_key', 'owner', 'winner', 'route', 'next_step', 'command',
     'stalled', 'unread_mail_count', 'oldest_unread_minutes', 'unread_mail',
 )
-STALLED_MAIL_MINUTES = 15
 
 
 def _same_path(a, b) -> bool:
@@ -553,12 +552,9 @@ def _coordinator_identity(tab: dict, term: dict, ws: dict, placement: list, pane
     return {'handle': tab['handle'], 'pane_key': pane, 'incarnation': tab['incarnation_id']}, None
 
 
-_parse_mail_timestamp = c.parse_mail_timestamp
-
-
 def _peek_coordinator_unread_mail(guard: _NativeGuard, run_id: str | None, handle: str | None = None, *,
                                   now: float | None = None,
-                                  stalled_minutes: int = STALLED_MAIL_MINUTES) -> dict:
+                                  stalled_minutes: int = c.STALLED_MAIL_MINUTES) -> dict:
     """Read-only peek of unread Run mail; returns stalled=True when unread mail age >= stalled_minutes.
 
     A read that fails is `unreadable`: it never says that there is no mail. `handle` is the tab that holds the Run:
@@ -583,17 +579,7 @@ def _peek_coordinator_unread_mail(guard: _NativeGuard, run_id: str | None, handl
     if not msgs:
         return empty
     now_ts = time.time() if now is None else float(now)
-    oldest_age = None
-    for msg in msgs:
-        if not isinstance(msg, dict):
-            continue
-        ts = _parse_mail_timestamp(msg.get('created_at') or msg.get('createdAt') or msg.get('at'))
-        if ts is not None:
-            age = max(0.0, now_ts - ts)
-            if oldest_age is None or age > oldest_age:
-                oldest_age = age
-    oldest_min = int(oldest_age // 60) if oldest_age is not None else None
-    stalled = bool(oldest_age is not None and oldest_age >= stalled_minutes * 60)
+    oldest_min, stalled = c.unread_mail_age(msgs, now_ts, stalled_minutes)
     return {
         'stalled': stalled,
         'unread_mail_count': len(msgs),

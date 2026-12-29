@@ -3312,6 +3312,14 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   operation and its result is still mailed, once.
   An operation admitted from a [confirmation card](#confirmation-cards) is mailed the same way, to the Run of
   the agent that asked for the card.
+- **Unread requests.** Watch checks the Runs of open Pod jobs and standing seats. After 15 minutes
+  from creation, an unread question, handoff, dispatch, decision gate, worker result or escalation
+  gets one notice to its sender. If the sender has gone, the project lead or Director gets it.
+  Watch leaves questions covered by the lead reminder on its own schedule. It sends no extra wake
+  to the reader. A partial read leaves delivery unknown.
+  For an open job without a reader, even a status message counts. Watch groups these by Run and
+  sender. Older mail from before installation gets only one summary per readerless Run, including
+  count and oldest age. Watch excludes its own notices and records delivery only on a verified receipt.
 - **Unread mail in a former mailbox.** When a Director, lead or Analyst got a new terminal or Run, or a coordinator
   a new terminal, Watch looks at the old one, reading only, and mails the running agent once how many messages wait
   there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch

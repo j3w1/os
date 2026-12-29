@@ -5976,6 +5976,42 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertIn('msg_ask', self.outcome.call_args.args[3])
         self.assertEqual(self.watch(300)['mailed'], 0)
 
+    def test_standing_seat_and_new_sender_tab_are_resolved_from_the_same_run(self):
+        self.put('msg_director', 'run_director', 'term_prior')
+        self.db.execute("INSERT INTO run_coordinator_handles VALUES ('run_coord','term_prior')")
+        self.db.commit()
+        self.assertEqual(self.watch(0)['mailed'], 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_coord')
+
+    def test_reader_return_does_not_repeat_a_grouped_warning(self):
+        self.put('msg_vacant', 'run_vacant')
+        self.assertEqual(self.watch(0)['mailed'], 1)
+        self.db.execute("UPDATE runs SET coordinator_handle=NULL, coordinator_pane_key=NULL WHERE id='run_coord'")
+        self.db.execute("UPDATE runs SET coordinator_handle='term_coord' WHERE id='run_vacant'")
+        self.db.commit()
+        self.assertEqual(self.watch(60)['mailed'], 0)
+
+    def test_partial_or_changed_inventory_never_proves_absence(self):
+        self.put('msg_vacant', 'run_vacant')
+        snapshot = self.inventory.return_value
+        self.inventory.side_effect = [None, snapshot, ('runtime-2', *snapshot[1:])]
+        self.assertEqual(self.watch(0)['unread_requests'], 'unknown')
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.outcome.assert_not_called()
+
+    def test_read_between_snapshot_and_confirmation_cancels_warning(self):
+        self.put('msg_late')
+        original = self.monitor._release_wait_rows
+        def consume(native):
+            self.db.execute('UPDATE messages SET read=1')
+            self.db.commit()
+            return original(native)
+        with patch.object(self.monitor, 'release_wait_watch', return_value=(
+                dict(rows=original(self.orca), dev_at=T0 - 3600), None)), \
+                patch.object(self.monitor, '_release_wait_rows', side_effect=consume):
+            self.assertEqual(self.watch(0)['mailed'], 0)
+        self.outcome.assert_not_called()
+
     def test_uncertain_receipt_reconciles_after_restart_without_second_send(self):
         self.put('msg_uncertain')
         self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
