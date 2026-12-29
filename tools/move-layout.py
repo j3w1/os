@@ -1693,7 +1693,7 @@ def edit(state, source):
 def reverse_edits(state):
     import om_admin_store as store
     def warn(name):
-        print(f'Left record as it is: {name}. Lead must reconcile before starting Orca.', file=sys.stderr, flush=True)
+        print(f'Left record as it is: {name}. Start Orca. The lead must check this seat afterwards.', file=sys.stderr, flush=True)
     def reverse(source, fields):
         path = Path(managed_name(source))
         if fields is None:

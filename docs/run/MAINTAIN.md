@@ -249,9 +249,10 @@ is refused in one sentence; `--back` works from every stop, also when `--back`
 itself was broken off (power, reboot, kill), any number of times — repeat the
 exact same `--back` command to continue cleanly from `move.json`. Keep the backup
 and log for diagnosis. Confirm the original release identity and integrity before
-resuming work. Review the undo log for settings preserved aside and role records
-left unchanged. Reconcile each named role before starting Orca. A conflicting or
-new role stays intact while the rest of the installation returns.
+resuming work. After a verified return, start Orca even if the undo log names
+role records left unchanged. The lead checks each named seat afterwards and
+reconciles it if necessary. A conflicting or new role stays intact while the
+rest of the installation returns. The log also names settings preserved aside.
 
 **A restart during the move ends the attempt for that day.** After returning to
 the old version, a second attempt requires a separately approved restart on a
