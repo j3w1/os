@@ -1214,22 +1214,26 @@ def check_admission_handlers(*, undo=False):
         patterns = admission_patterns(undo=undo)
         deadline = time.monotonic() + HANDLER_WAIT
         remaining = busy(5)
-        if undo and remaining:
-            print('Still running during rollback: ' + remaining, file=sys.stderr, flush=True)
-            return
         if remaining:
             print(f'Waiting up to {HANDLER_WAIT:g} seconds for requests: {remaining}', file=sys.stderr, flush=True)
         while remaining and (left := deadline - time.monotonic()) > 0:
             time.sleep(min(1, left))
             if (left := deadline - time.monotonic()) > 0:
-                remaining = busy(min(5, left))
+                try:
+                    remaining = busy(min(5, left))
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() < deadline:
+                        raise
+                    break  # Keep the last proven busy names at the deadline.
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if not undo:
             raise
         print(f'Cannot check admission handlers during rollback: {exc}', file=sys.stderr, flush=True)
         return
-    require(not remaining, f'Requests still busy: {remaining}. The rename is undoing itself and nothing was moved. '
-            'After undo finishes, wait a few minutes and start again with the move line.')
+    if remaining:
+        require(undo, f'Requests still busy: {remaining}. The rename is undoing itself and nothing was moved. '
+                'After undo finishes, wait a few minutes and start again with the move line.')
+        print('Still running during rollback: ' + remaining, file=sys.stderr, flush=True)
 
 def slice_inventory():
     return run('systemctl', 'show', '--all', '-p', 'Id,Slice,ActiveState,Job,ControlGroup', '*', read=True, timeout=15)
@@ -1271,7 +1275,8 @@ def stop_units(state, units, undo=False):
     for u in sweeps:
         require(unit_active(u) in (('', 'inactive', 'failed') if undo else ('inactive',)), 'Scheduled job did not finish: ' + u)
     var = DATA if undo and exists(DATA) else Path('/var/lib/ce-dev')
-    if problems := check_open_ops(var):
+    problems = check_open_ops(var)
+    if problems and not undo:
         raise ValueError('Open admin operation blocks move:\n' + '\n'.join(problems))
     services = [u for u in units if u.endswith(('.service', '.mount')) and u not in sweeps]
     if services:
@@ -1287,8 +1292,9 @@ def stop_units(state, units, undo=False):
             if not u.endswith('.slice'):
                 st = unit_active(u)
                 require(st not in ('active', 'activating', 'deactivating'), f'Unit did not stop: {u} ({st})')
-        if problems := check_open_ops(var):
-            raise ValueError('\n'.join(problems))
+        for problem in sorted(set(problems + check_open_ops(var))):
+            detail = problem.removeprefix('Open or unknown admin operation blocks move: ')
+            print('Open admin operation left as it is: ' + detail, file=sys.stderr, flush=True)
 
 def quiesce(state):
     stop_units(state, state['active'])
@@ -1701,6 +1707,8 @@ def reverse_edits(state):
             if raw is not None and hashlib.sha256(raw).hexdigest() != state['settings'][source]:
                 move_aside(path, f'.os-return-{path.name}-{time.time_ns()}', state['aside'], state=state)
             return
+        if not exists(path):
+            return warn(source)
         require(om_kit._owned(path, False), f'Untrusted role record: {path}')
         row = store.read_json(path, strict=True)
         if any(row.get(k) not in pair for k, pair in fields.items()):
