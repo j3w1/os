@@ -639,6 +639,7 @@ class IssueDisplayNameTests(unittest.TestCase):
         repo_root = pathlib.Path(__file__).resolve().parents[1]
         agents_js = (repo_root / 'kit/browser/ui/static/om-page-agents.js').read_text(encoding='utf-8')
         work_js = (repo_root / 'kit/browser/ui/static/om-work-pages.js').read_text(encoding='utf-8')
+        mcp_py = (repo_root / 'kit/bin/om-browser-mcp').read_text(encoding='utf-8')
         leading = re.search(r'const LEADING_ROLE_RE = /\^\(\?:([^)]+)\)', agents_js)
         self.assertIsNotNone(leading)
         leading_words = set(leading.group(1).split('|'))
@@ -646,15 +647,17 @@ class IssueDisplayNameTests(unittest.TestCase):
             self.assertIn(prefix, leading_words)
             self.assertRegex(agents_js, rf'\b{re.escape(prefix.lower())}\s*:\s*[\'"]coordinator[\'"]')
             self.assertRegex(work_js, rf'/\^\(\?:[^)]*\b{re.escape(prefix.lower())}\b[^)]*\)\\b/i')
+            self.assertIn(repr(prefix), mcp_py)
 
         conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
         conn.row_factory = sqlite3.Row
         conn.execute('CREATE TABLE runs (id TEXT, legacy INT, coordinator_handle TEXT, coordinator_pane_key TEXT)')
         conn.execute("INSERT INTO runs VALUES ('run_bound', 0, 'term_bound', 'tab1:leaf1')")
         row = Row(objective='issue-42', repository='j3w1/demo', worktree='/home/j3w1/worktrees/demo/issue-42',
                   branch='om/x', run='run_bound', target='main', opened='2026-12-01T00:00:00Z')
         worktrees = [
-            {'path': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1', 'agents': [
+            {'path': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1', 'hostId': 'local', 'agents': [
                 {'paneKey': 'tab1:leaf1', 'address': 'term_bound', 'hasLivePty': True},
                 {'paneKey': 'tab2:leaf2', 'address': 'term_dup', 'hasLivePty': True},
             ]},
@@ -667,7 +670,8 @@ class IssueDisplayNameTests(unittest.TestCase):
              'title': 'Operator │ neon/med │ #42', 'executionHostId': 'local', 'connected': True,
              'orphaned': False, 'incarnationId': 'inc2', 'tabId': 'tab2', 'leafId': 'leaf2'},
         ]
-        _bound, dups = rw.bound_coordinators([row], worktrees, terminals, conn, blocked_runs=set())
+        bound = rw.bound_coordinators([row], worktrees, terminals, conn, blocked_runs=set())
+        dups = rw.unbound_duplicates([row], bound, worktrees, terminals, conn)
         self.assertEqual(len(dups), 1)
         self.assertIn('term_dup', dups[0]['detail'])
 

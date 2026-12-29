@@ -22150,11 +22150,11 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertFalse(launch.is_worker_title('Operator │ neon/med │ #42'))
         for word in ('coordinator', 'operator'):
             with self.subTest(word=word):
-                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the {word} to neon/med', route, worktree))
-                self.assertTrue(launch._validate_owner_words_for_switch(f'use neon/med for the {word}', route, worktree))
-                self.assertFalse(launch._validate_owner_words_for_switch(f'the {word} says switch to neon/med', route, worktree))
-                self.assertFalse(launch._validate_owner_words_for_switch(f'should we switch the {word} to neon/med?', route, worktree))
-                self.assertFalse(launch._validate_owner_words_for_switch(f'do not switch the {word} to neon/med', route, worktree))
+                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the #42 {word} to neon/med', route, worktree))
+                self.assertTrue(launch._validate_owner_words_for_switch(f'use neon/med for the #42 {word}', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'the #42 {word} says switch to neon/med', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'should we switch the #42 {word} to neon/med?', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'do not switch the #42 {word} to neon/med', route, worktree))
                 self.assertFalse(launch._validate_owner_words_for_switch(f'switch other-repo {word} to neon/med', route, worktree))
                 self.assertFalse(launch._validate_owner_words_for_switch(f'switch #999 {word} to neon/med', route, worktree))
 
