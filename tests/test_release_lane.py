@@ -3648,5 +3648,272 @@ class RecordAndHoldA3Tests(unittest.TestCase):
                         self.assertIsNone(lane.highest_attempted())
 
 
+class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
+    """Red-first tests for #168 A4: unified verdict, bounded auto-return (switch OFF), a3.1/a3.2, accept removal."""
+
+    def _make_kit(self, root: pathlib.Path, version: str, commit: str, *, prior_protocol: bool = True):
+        (root / 'lib').mkdir(parents=True, exist_ok=True)
+        (root / 'bin').mkdir(parents=True, exist_ok=True)
+        (root / 'VERSION').write_text(version + '\n')
+        (root / 'release.json').write_text(json.dumps({
+            'schema_version': 1, 'version': version, 'source_commit': commit,
+        }))
+        lane_src = 'PRIOR_RECOVER_PROTOCOL = 2\n' if prior_protocol else '# legacy lane without prior recover\n'
+        (root / 'lib/om_release_lane.py').write_text(lane_src)
+        (root / 'bin/omctl').write_text('#!/usr/bin/env python3\nprint("omctl")\n')
+        (root / 'bin/omctl').chmod(0o755)
+        lines = []
+        for rel in sorted(('VERSION', 'release.json', 'lib/om_release_lane.py', 'bin/omctl')):
+            sha = hashlib.sha256((root / rel).read_bytes()).hexdigest()
+            lines.append(f'{sha}  {rel}')
+        (root / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
+        return root
+
+    def test_a3_1_abort_before_exchange_drops_unit_baseline_on_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = pathlib.Path(tmp) / 'release-lane.json'
+            record = {
+                'schema': 1, 'transaction_id': 'a' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
+                'unit_baseline': {'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {f'u{i}.service': 'active' for i in range(2500)}},
+            }
+            with patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()):
+                lane.abort_before_exchange((record, set()), '5.0.1')
+                saved = lane.load()
+                self.assertEqual(saved['status'], 'HOLD')
+                self.assertEqual(saved['reason'], 'stopped_before_exchange')
+                self.assertEqual(saved['highest_attempted_version'], '5.0.1')
+                self.assertNotIn('unit_baseline', saved)
+
+    def test_a3_2_highest_attempted_rejects_archive_filename_id_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            rec = base / 'release-lane.json'
+            rollback = base / 'rollback'
+            rollback.mkdir()
+            bad_archive = rollback / ('release-lane-' + 'a' * 32 + '.json')
+            bad_archive.write_text(json.dumps({
+                'schema': 1, 'transaction_id': 'b' * 32, 'status': 'COMPLETE',
+                'highest_attempted_version': '5.0.9', 'interrupted': False, 'reason': '',
+            }) + '\n')
+            bad_archive.chmod(0o600)
+            with (patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROLLBACK', rollback),
+                  patch.object(lane, 'ROOT_UID', os.getuid())):
+                with self.assertRaises(lane.LaneHold) as ctx:
+                    lane.highest_attempted()
+                self.assertEqual(str(ctx.exception), 'previous_lane_unsettled')
+
+    def test_auto_return_switch_off_by_default_holds_and_records_highest(self):
+        self.assertFalse(lane.AUTO_RETURN_ENABLED)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = self._make_kit(base / 'installed', '5.0.2', 'b' * 40)
+            snapshot = self._make_kit(base / 'rollback/kit-1', '5.0.1', 'a' * 40, prior_protocol=True)
+            rec = base / 'release-lane.json'
+            with (patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', base / 'rollback'),
+                  patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid())):
+                record = {
+                    'schema': 1, 'transaction_id': 'c' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                    'prior': lane.claimed_identity(snapshot),
+                    'candidate': lane.claimed_identity(installed),
+                    'highest_attempted_version': '5.0.2', 'interrupted': False,
+                    'snapshot': str(snapshot), 'restorable': True,
+                    'snapshot_manifest_sha256': lane.claimed_identity(snapshot)['manifest_sha256'],
+                    'prior_runner_sha256': lane.digest((snapshot / 'lib/om_release_lane.py').read_bytes()),
+                    'prior_recover_capable': True,
+                    'unit_baseline': {'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {}},
+                    'reason': '', 'restore': None,
+                }
+                lane.save(record)
+                tx = SimpleNamespace(
+                    id='c' * 32, role='dev', status='complete', to_version='5.0.2', source_sha='b' * 40,
+                    changes={}, runtime_policy_staged=False, maintenance=None, maintenance_scope='',
+                    pending_activation=[], pending_activation_unknown=False,
+                    relay=None, browser=None, browsers={},
+                    browser_engine={'state': 'current'}, hermes={'state': 'current', 'managed_changed': False},
+                    phases=[{'name': 'admin-migrate', 'effect': {'known': True, 'changed': False}}],
+                )
+                with (patch.object(lane, 'verdict', return_value={
+                          'outcome': 'fail', 'reason': 'command_startup_failed', 'checks': {}, 'unrelated_failed_units': [],
+                      }),
+                      patch.object(lane, '_exchange') as ex,
+                      patch('subprocess.run') as sub):
+                    result = lane.evaluate_and_settle(record, tx=tx)
+                self.assertEqual(result['status'], 'HOLD')
+                self.assertEqual(result['reason'], 'auto_return_disabled')
+                self.assertEqual(lane.load()['highest_attempted_version'], '5.0.2')
+                ex.assert_not_called()
+                sub.assert_not_called()
+
+    def test_unified_verdict_five_definite_failure_classes_and_unknown_holds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = self._make_kit(base / 'installed', '5.0.2', 'b' * 40)
+            with patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROOT_UID', os.getuid()):
+                cand = lane.claimed_identity(installed)
+                record = {
+                    'schema': 1, 'transaction_id': 'd' * 32, 'status': 'FORWARD',
+                    'candidate': cand, 'unit_baseline': {
+                        'boot_id': '0' * 32, 'monotonic_us': 10,
+                        'states': {'om-relay.service': 'active', 'unrelated-pre.service': 'failed',
+                                   'unrelated-new.service': 'active'},
+                    },
+                }
+                tx = SimpleNamespace(
+                    id='d' * 32, relay={'state': 'restarted'}, browser=None, browsers={}, phases=[],
+                )
+                # 1. Definite failure: candidate identity mismatch
+                bad_rec = {**record, 'candidate': {**cand, 'version': '5.0.9'}}
+                with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
+                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service', 'unrelated-pre.service', 'unrelated-new.service'}),
+                      patch.object(lane, '_active_state', side_effect=lambda u: 'failed' if u.startswith('unrelated-') else 'active'),
+                      patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
+                    v = lane.verdict(bad_rec, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
+                    self.assertEqual(v['outcome'], 'fail')
+                    self.assertEqual(v['checks']['identity']['status'], 'fail')
+                # 2. Definite failure: command startup failed
+                with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
+                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service'}),
+                      patch.object(lane, '_active_state', return_value='active'),
+                      patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
+                    v = lane.verdict(record, tx=tx, check_command=lambda: ('fail', 'command_startup_failed'), check_admission=lambda: ('pass', 'ok'))
+                    self.assertEqual(v['outcome'], 'fail')
+                    self.assertEqual(v['checks']['command']['status'], 'fail')
+                # 3. Definite failure: local admission failed
+                with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
+                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service'}),
+                      patch.object(lane, '_active_state', return_value='active'),
+                      patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
+                    v = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('fail', 'admission_failed'))
+                    self.assertEqual(v['outcome'], 'fail')
+                    self.assertEqual(v['checks']['admission']['status'], 'fail')
+                # 4. Definite failure: touched active service failed
+                with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
+                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service'}),
+                      patch.object(lane, '_active_state', return_value='failed'),
+                      patch.object(lane, '_unit_health', side_effect=lane.Unreadable('unit_health_unreadable'))):
+                    v = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
+                    self.assertEqual(v['outcome'], 'fail')
+                    self.assertEqual(v['checks']['services']['status'], 'fail')
+                # 5. Child timeout/crash: stopped -> definite fail; not confirmed stopped -> unknown (HOLD)
+                with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane, '_kit_backed_units', return_value=set()),
+                      patch.object(lane, '_loaded_unit_names', return_value=set())):
+                    v_stop = lane.verdict(record, tx=tx, child_timed_out=True, child_stopped=True,
+                                          check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
+                    self.assertEqual(v_stop['outcome'], 'fail')
+                    v_live = lane.verdict(record, tx=tx, child_timed_out=True, child_stopped=False,
+                                          check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
+                    self.assertEqual(v_live['outcome'], 'unknown')
+                # 6. Partial integrity -> unknown (HOLD)
+                with (patch('om_kit.integrity', return_value=([], True)),
+                      patch.object(lane, '_kit_backed_units', return_value=set()),
+                      patch.object(lane, '_loaded_unit_names', return_value=set())):
+                    v_part = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
+                    self.assertEqual(v_part['outcome'], 'unknown')
+                # 7. Pre-existing failed unit is no failure; newly failed untouched unit is named in unrelated_failed_units
+                with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane, '_kit_backed_units', return_value={'om-relay.service'}),
+                      patch.object(lane, '_loaded_unit_names', return_value={'om-relay.service', 'unrelated-pre.service', 'unrelated-new.service'}),
+                      patch.object(lane, '_active_state', side_effect=lambda u: 'failed' if u.startswith('unrelated-') else 'active'),
+                      patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
+                    v_ok = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
+                    self.assertEqual(v_ok['outcome'], 'pass')
+                    self.assertEqual(v_ok['unrelated_failed_units'], ['unrelated-new.service'])
+
+    def test_first_install_after_a4_old_prior_copy_without_recover_holds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = self._make_kit(base / 'installed', '5.0.2', 'b' * 40, prior_protocol=True)
+            old_prior = self._make_kit(base / 'rollback/kit-1', '5.0.1', 'a' * 40, prior_protocol=False)
+            rec = base / 'release-lane.json'
+            with (patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', base / 'rollback'),
+                  patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch.object(lane, 'AUTO_RETURN_ENABLED', True)):
+                self.assertFalse(lane.prior_supports_recover(old_prior))
+                self.assertTrue(lane.prior_supports_recover(installed))
+                record = {
+                    'schema': 1, 'transaction_id': 'e' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                    'prior': lane.claimed_identity(old_prior),
+                    'candidate': lane.claimed_identity(installed),
+                    'highest_attempted_version': '5.0.2', 'interrupted': False,
+                    'snapshot': str(old_prior), 'restorable': True,
+                    'snapshot_manifest_sha256': lane.claimed_identity(old_prior)['manifest_sha256'],
+                    'prior_runner_sha256': lane.digest((old_prior / 'lib/om_release_lane.py').read_bytes()),
+                    'prior_recover_capable': False,
+                    'unit_baseline': {'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {}},
+                    'reason': '', 'restore': None,
+                }
+                lane.save(record)
+                tx = SimpleNamespace(
+                    id='e' * 32, role='dev', status='complete', to_version='5.0.2', source_sha='b' * 40,
+                    changes={}, runtime_policy_staged=False, maintenance=None, maintenance_scope='',
+                    pending_activation=[], pending_activation_unknown=False,
+                    relay=None, browser=None, browsers={},
+                    browser_engine={'state': 'current'}, hermes={'state': 'current', 'managed_changed': False},
+                    phases=[{'name': 'admin-migrate', 'effect': {'known': True, 'changed': False}}],
+                )
+                with (patch.object(lane, 'verdict', return_value={
+                          'outcome': 'fail', 'reason': 'command_startup_failed', 'checks': {}, 'unrelated_failed_units': [],
+                      }),
+                      patch('subprocess.run') as sub):
+                    result = lane.evaluate_and_settle(record, tx=tx)
+                self.assertEqual(result['status'], 'HOLD')
+                self.assertEqual(result['reason'], 'prior_recover_unsupported')
+                sub.assert_not_called()
+
+    def test_hold_only_boundaries_never_auto_return(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = self._make_kit(base / 'installed', '5.0.2', 'b' * 40)
+            snapshot = self._make_kit(base / 'rollback/kit-1', '5.0.1', 'a' * 40, prior_protocol=True)
+            rec = base / 'release-lane.json'
+            with (patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', base / 'rollback'),
+                  patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch.object(lane, 'AUTO_RETURN_ENABLED', True)):
+                base_rec = {
+                    'schema': 1, 'transaction_id': 'f' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                    'prior': lane.claimed_identity(snapshot), 'candidate': lane.claimed_identity(installed),
+                    'highest_attempted_version': '5.0.2', 'interrupted': False,
+                    'snapshot': str(snapshot), 'restorable': True,
+                    'snapshot_manifest_sha256': lane.claimed_identity(snapshot)['manifest_sha256'],
+                    'prior_runner_sha256': lane.digest((snapshot / 'lib/om_release_lane.py').read_bytes()),
+                    'prior_recover_capable': True,
+                    'unit_baseline': {'boot_id': '0' * 32, 'monotonic_us': 1, 'states': {}},
+                    'reason': '', 'restore': None,
+                }
+                base_tx = dict(
+                    id='f' * 32, role='dev', status='complete', to_version='5.0.2', source_sha='b' * 40,
+                    changes={}, runtime_policy_staged=False, maintenance=None, maintenance_scope='',
+                    pending_activation=[], pending_activation_unknown=False,
+                    relay=None, browser=None, browsers={},
+                    browser_engine={'state': 'current'}, hermes={'state': 'current', 'managed_changed': False},
+                    phases=[{'name': 'admin-migrate', 'effect': {'known': True, 'changed': False}}],
+                )
+                cases = [
+                    ('orca_pending', {}, {'pending_activation': ['orca-serve.service']}),
+                    ('runtime_policy', {}, {'runtime_policy_staged': True}),
+                    ('maintenance', {}, {'maintenance': 'requested', 'maintenance_scope': 'system'}),
+                    ('one_way_migration', {}, {'phases': [{'name': 'admin-migrate', 'effect': {'known': True, 'changed': True}}]}),
+                    ('active_restore', {'status': 'RESTORE'}, {}),
+                ]
+                for label, rec_patch, tx_patch in cases:
+                    with self.subTest(case=label):
+                        reason = lane.hold_reason_for_return({**base_rec, **rec_patch}, SimpleNamespace(**{**base_tx, **tx_patch}))
+                        self.assertTrue(reason, f'expected HOLD reason for {label}')
+
+    def test_host_update_accept_removed_from_registry_and_om_kit(self):
+        import om_kit
+        from omctl.registry import REGISTRY
+        self.assertFalse(hasattr(om_kit, 'host_update_accept'))
+        paths = {spec.path for spec in REGISTRY}
+        self.assertNotIn(('host', 'update', 'accept'), paths)
+        self.assertNotIn(('host', 'update', 'accept', 'plan'), paths)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1561,5 +1561,103 @@ class DetachedInstallTests(unittest.TestCase):
                                           'controller_units': [MAIN.unit('-controller')]})
             self.assertEqual(om_release.Transaction.load().browser_controllers['main']['state'], 'unknown')
 
+
+class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
+    """Red-first tests for #168 A4: verdict-gated sweep-ready marker, marker gap, and frozen observer crash HOLD."""
+
+    def test_sweep_ready_marker_gap_reads_as_not_yet_never_missing_or_previous(self):
+        import os
+        import tempfile
+        from om_installed_release import SweepEnv, completed_dev_release, release_verdict_state
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tx_path = root / 'release-update-status.json'
+            ready_path = root / om_release.SWEEP_READY_NAME
+            # Previous version marker still on disk; new version transaction is complete on disk
+            ready_path.write_text(json.dumps({
+                'schema_version': 1, 'version': '5.0.1', 'source_commit': 'a' * 40, 'history': [],
+            }) + '\n')
+            tx_path.write_text(json.dumps({
+                'schema_version': 1, 'id': '1' * 32, 'role': 'dev', 'status': 'complete',
+                'to_version': '5.0.2', 'source_commit': 'b' * 40,
+                'config_reconciled': True, 'pending_activation_unknown': False,
+                'completed_at': '2026-12-28T10:00:00+00:00',
+            }) + '\n')
+            installed = {'version': '5.0.2', 'source_commit': 'b' * 40}
+            env = SweepEnv(release_status_file=tx_path, release_completion_file=ready_path)
+            with patch('om_kit.INSTALLED_OWNER', os.getuid()):
+                self.assertIsNone(completed_dev_release(env, installed))
+                self.assertEqual(release_verdict_state(env, installed), 'pending')
+                # Missing marker during gap also reads as pending, never missing
+                ready_path.unlink()
+                self.assertEqual(release_verdict_state(env, installed), 'pending')
+
+    def test_detached_apply_defers_sweep_ready_to_frozen_observer(self):
+        import io
+        import os
+        import tempfile
+        import contextlib
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ready = root / om_release.SWEEP_READY_NAME
+            tx_path = root / 'release-update-status.json'
+            tx = om_release.Transaction(
+                '2' * 32, 'dev', '2026-12-28T10:00:00+00:00',
+                to_version='5.0.2', source_commit='b' * 40,
+                status='complete', completed_at='2026-12-28T10:00:01+00:00',
+                config_reconciled=True, pending_activation_unknown=False,
+            )
+            with (patch.object(om_release, 'RECORD', tx_path),
+                  patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1'})):
+                # When detached, apply's post-record helper must NOT write sweep-ready before the frozen observer verdict
+                self.assertFalse(om_release._should_write_sweep_ready_in_apply(tx, code=0, role='dev'))
+                self.assertFalse(ready.exists())
+            with (patch.object(om_release, 'RECORD', tx_path),
+                  patch.dict(os.environ, {}, clear=False)):
+                os.environ.pop('OM_DETACHED_RELEASE', None)
+                with patch.object(lane, 'verify_installed', return_value={'outcome': 'fail', 'reason': 'command_startup_failed'}):
+                    self.assertFalse(om_release._should_write_sweep_ready_in_apply(tx, code=0, role='dev'))
+                with patch.object(lane, 'verify_installed', return_value={'outcome': 'pass', 'reason': ''}):
+                    self.assertTrue(om_release._should_write_sweep_ready_in_apply(tx, code=0, role='dev'))
+
+    def test_frozen_observer_crash_before_marker_holds_and_mails(self):
+        import os
+        import tempfile
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            job_dir = root / 'release-jobs' / 'install'
+            job_dir.mkdir(parents=True)
+            rec = root / 'release-lane.json'
+            ident = 'b' * 40 + '-' + '3' * 32
+            log = job_dir / (ident + '.log')
+            log.write_text('observer killed before verdict\n')
+            job = {
+                'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
+                'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'verdict',
+            }
+            (job_dir / (ident + '.json')).write_text(json.dumps(job) + '\n')
+            lane_rec = {
+                'schema': 1, 'transaction_id': '3' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
+            }
+            with (patch.object(jobs.core, 'VAR', root),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch.object(lane, 'RECORD', rec),
+                  patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch('om_admin_fam_pod.send_to_run', return_value={'message': 'msg_1'}) as send):
+                lane.save(lane_rec)
+                rc = jobs._finish(job)
+            self.assertEqual(rc, 0)
+            self.assertEqual(lane.load()['status'], 'HOLD')
+            self.assertTrue(lane.load()['interrupted'])
+            self.assertEqual(send.call_count, 1)
+
+
 if __name__ == '__main__':
     unittest.main()
