@@ -5545,6 +5545,9 @@ class Monitor:
                 previous = bucket.pop(key, None)
                 if stored is not None:
                     bucket[key] = copy.deepcopy(stored)
+                    if section == 'rows' and key.startswith('unread-action:') and not previous:
+                        for item in stored['replaced_mail_marks']:
+                            w['seen'][item + ':queued'] = stored['epoch']
                 elif section == 'standstill_search' and not bucket:
                     w.pop(section, None)
                 if previous and mark == key and key.startswith('standstill:'):
@@ -6344,7 +6347,7 @@ class Monitor:
         send_owed()      # what Watch owes goes before the slow tab checks; what they add goes after them (#1293)
         if self._watch_pane_checks is True or (self._watch_pane_checks is None and self._in_monitor_service()):
             try:
-                if release_waits and release_waits.get('rows') is not None and 'dev_at' in release_waits:
+                if release_waits and release_waits.get('rows') is not None:
                     self.unread_action_watch(native, watch, release_waits, save, letter, now, gone, done, deadline)
                 else:
                     done['unread_requests'] = 'unknown'
@@ -7289,21 +7292,31 @@ class Monitor:
         ref = st.digest([key, run, int(facts['at'])])[7:39]         # Orca replays an old request number: one per fault
         save('rows', key, dict(letter(run, 'Clean-up ended early' if facts['removed'] else 'Clean-up freed nothing', body, ref=ref), mark=key))
 
-    def _unread_actions(self, native, watch, jobs, installed, now):
+    @staticmethod
+    def _mail_role_available(role):
+        return role.get('state') == 'running' and not any(role.get(k) is not None for k in
+            ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
+
+    def _unread_actions(self, native, watch, jobs, now, *, baseline=None, outstanding=None):
         """Read exact Run deliveries in a single Orca snapshot. No body or subject enters a notice."""
         import om_lead_asks as asks
+        from om_admin_fam_git import repo_of
         from om_admin_fam_pod import SERVICE_SENDER
+        from om_pod_reads import _in
         from om_release_waits import bound_run_panes
+        from om_resume_stopped import _holder_runs_elsewhere
         from om_roles_thin import RoleRecords
 
         roles = RoleRecords(self.store).inspect_rows()
         if jobs is None or not roles['ok'] or roles.get('errors'):
             return None
+        epoch = self.store.state()['epoch']
         names, projects = {}, {}
+        registered = {r['project'] for r in roles['rows'] if r['role'] == 'lead'}
         for job in jobs.values():
             if job.run:
                 names.setdefault(job.run, []).append(job.objective)
-                projects[job.run] = job.repository.rpartition('/')[2]
+                projects[job.run] = next((p for p in registered if _in(job, repo_of(p))), None)
         standing = {r['run']: r for r in roles['rows'] if r.get('run')}
         for run, role in standing.items():
             names.setdefault(run, [role['project'] + ' lead' if role['role'] == 'lead' else role['role']])
@@ -7324,10 +7337,11 @@ class Monitor:
             if not runtime or len(paths) != len(tabs):
                 return None
             holders = dict(db.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0'))
-            seats = [(run, paths[h]) for run, h in holders.items() if h in paths]
+            active = {h: _holder_runs_elsewhere(h, tabs) for h in paths}
+            seats = [(run, paths[h]) for run, h in holders.items() if active.get(h)]
             bound = bound_run_panes(seats, trees, tabs, db)
             readers = {run for run, path in bound if run not in standing or (
-                standing[run]['state'] == 'running' and standing[run].get('terminal') == holders[run]
+                self._mail_role_available(standing[run]) and standing[run].get('terminal') == holders[run]
                 and standing[run].get('worktree') == path)}
             watched = {q['id'] for q in asks.project(db, lead, director, live_terminals=set(paths))} if lead else set()
             groups, leads = {}, {}
@@ -7342,26 +7356,36 @@ class Monitor:
                 msg['created_at'] = c._parse_utc_timestamp(msg['created_at'])
                 if not msg['created_at'] or not ident or not sender or not msg['type']:
                     return None
-                vacant = run in projects and holders[run] not in paths
-                old = msg['created_at'] < installed
-                if not vacant and (old or msg['type'] not in ('question', 'handoff', 'dispatch', 'decision_gate',
-                                                             'worker_done', 'escalation')):
-                    continue
                 if not c.unread_mail_age([msg], now)[1]:
                     continue
-                group = ('history',) if old else ('sender', sender) if vacant else ('message', ident)
-                key = 'unread-action:' + st.digest([run, *group])[7:39]
                 msg['mark'] = 'unread-action:' + st.digest([run, 'message', ident])[7:39]
-                if key in watch['seen'] or msg['mark'] in watch['seen'] or pending.get(msg['mark'], key) != key:
+                if outstanding is not None:
+                    outstanding.add(msg['mark'])
+                if baseline is not None:
+                    baseline.append(msg['mark'])
+                    continue
+                if msg['mark'] in watch['seen'] or watch['seen'].get(msg['mark'] + ':queued', epoch) != epoch:
+                    continue
+                live = active.get(holders[run], False)
+                if live is None or live and run not in readers and run not in standing:
+                    return None
+                vacant = run in projects and not live
+                if not vacant and msg['type'] not in ('question', 'handoff', 'dispatch', 'decision_gate',
+                                                       'worker_done', 'escalation'):
+                    continue
+                key = 'unread-action:' + st.digest([run, 'sender', sender])[7:39] if vacant else msg['mark']
+                if key in watch['seen'] or pending.get(msg['mark'], key) != key:
                     continue
                 senders = asks._sender_runs(db, sender)
                 targets = (senders & readers) - {run}
-                target = next(iter(targets)) if len(targets) == 1 and not old else None
+                target = next(iter(targets)) if len(targets) == 1 else None
                 if not target:
                     project = projects.get(next(iter(senders))) if len(senders) == 1 else None
                     project = project or projects.get(run)
                     if project and project not in leads:
-                        leads[project] = self._project_lead_run(project)
+                        leads[project] = self._project_lead_state(project)
+                        if leads[project] is None:
+                            return None
                     target = leads.get(project)
                     if target not in readers or target == run:
                         target = fallback
@@ -7374,34 +7398,50 @@ class Monitor:
         """Revalidate before sending and retain uncertain receipts across sweeps."""
         if deadline and deadline - time.monotonic() < 50:
             return
-        groups = self._unread_actions(native, watch, context['rows'], context['dev_at'], now)
-        pending = {k for k in watch['rows'] if k.startswith('unread-action:')}
-        if groups == {} and not pending:
-            return
-        fresh = groups and self._unread_actions(native, watch, self._release_wait_rows(native), context['dev_at'], now)
-        if fresh is None:
+        first = 'unread-action:initialized'
+        baseline = [] if first not in watch['seen'] else None
+        outstanding = set()
+        groups = self._unread_actions(native, watch, context['rows'], now, baseline=baseline, outstanding=outstanding)
+        if groups is None:
             done['unread_requests'] = 'unknown'
             return
-        keys = sorted(pending | groups.keys(), key=lambda k: watch['rows'].get(k, {}).get('checked', 0))
+        if baseline is not None:
+            save('seen', first, now, mark=baseline)
+            return
+        pending = {k for k in watch['rows'] if k.startswith('unread-action:')}
+        keys = sorted(pending | groups.keys(), key=lambda k: (watch['rows'].get(k, {}).get('checked', 0), k))
         for key in keys[:READY_WAKE_LIST]:
+            if deadline and deadline - time.monotonic() < 50:
+                break
             row = watch['rows'].get(key)
-            if (key not in fresh or groups.get(key) != fresh[key]
-                    or row and (row['to'] != 'run:' + fresh[key][0] or gone(row)
-                                or row.get('replaced_mail_marks') != [m['mark'] for m in fresh[key][2]])):
-                if row:
+            group = groups.get(key)
+            if row:
+                row = dict(row, checked=now)
+                save('rows', key, row)
+                if (not group or gone(row) or row['to'] != 'run:' + group[0]
+                        or row['replaced_mail_marks'] != [m['mark'] for m in group[2]]):
                     send = row.get('send') or {}
                     receipt = self.answer_alert_receipt(native, row, send, deadline=deadline) if send.get('retry_request') else False
-                    if receipt is True or receipt is False and send.get('disposition') != 'operation_unknown':
+                    if (receipt is True or outstanding.isdisjoint(row['replaced_mail_marks'])
+                            or receipt is False and send.get('disposition') != 'operation_unknown'):
                         save('rows', key, mark=key if receipt else None)
-                continue
-            target, name, batch, _ = fresh[key]
-            if not row:
+                    continue
+            else:
+                target, name, batch, _ = group
                 age = c.unread_mail_age(batch, now)[0]
                 body = f"{name} · {batch[0]['run_id']} · {len(batch)} unread · oldest {age}m · {batch[0]['id']}"
                 row = dict(letter(target, 'Unread request', body), mark=key, checked=now,
                            replaced_mail_marks=[m['mark'] for m in batch])
                 save('rows', key, row)
-            sent = self.watch_mail(native, key, copy.deepcopy(row), save, False, gone, deadline=deadline)
+
+            def still_due():
+                fresh = self._unread_actions(native, watch, self._release_wait_rows(native), now)
+                if fresh is None:
+                    done['unread_requests'] = 'unknown'
+                return fresh is not None and fresh.get(key) == group
+
+            sent = self.watch_mail(native, key, copy.deepcopy(row), save, False, gone,
+                                   deadline=deadline, still_due=still_due)
             if sent is not None:
                 done['mailed' if sent else 'dropped'] += 1
 
@@ -9156,10 +9196,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         run = director.get('run') if director else None
         if not isinstance(run, str) or not RUN.fullmatch(run):
             return None, None
-        available = (director.get('state') == 'running'
-                     and not any(director.get(key) is not None for key in
-                                 ('pending', 'exit_proof', 'retire_close', 'session_conflict')))
-        return run, run if available else None
+        return run, run if self._mail_role_available(director) else None
 
     def answer_alert_target(self):
         _, target = self._director_mail_runs()
@@ -10156,7 +10193,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         return None
 
     def watch_mail(self, native, key, row, save, final, gone, *, cancel_on_uncertain=False, deadline=None,
-                   charge_before_send=False):
+                   charge_before_send=False, still_due=None):
         """One step for one `sending` wake/op mail row through direct root -> Run send (R3)."""
         from om_admin_fam_pod import OUTAGE, SERVICE_SENDER, _sha, send_to_run
 
@@ -10308,6 +10345,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
                 return True
             # Keep frozen disposition on pending/unreadable/absent (absent can mean pruned; never replay blindly).
+            return None
+        # The intent is on disk. Do not reuse another message's snapshot while sending a batch.
+        if still_due is not None and (not still_due() or gone(row)):
+            if not existing:
+                row.pop('send', None)
+                save('rows', key, row)
             return None
         send_timeout = None
         send_deadline_ns = None

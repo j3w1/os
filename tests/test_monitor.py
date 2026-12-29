@@ -6115,6 +6115,20 @@ class WatchUnreadRequestsTests(WatchCase):
             self.assertEqual(self.watch(0)['mailed'], 0)
         self.outcome.assert_not_called()
 
+    def test_read_or_closed_job_ends_an_uncertain_warning(self):
+        self.put('msg_read_during_retry')
+        self.put('msg_job_closed', 'run_vacant')
+        self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None):
+            self.watch(0)
+            self.assertEqual(len(self.record()['rows']), 2)
+            self.db.execute("UPDATE messages SET read=1 WHERE id='msg_read_during_retry'")
+            self.db.commit()
+            self.orca.objectives.pop()
+            self.watch(60)
+        self.assertFalse(self.record()['rows'])
+        self.assertEqual(self.outcome.call_count, 2)
+
     def test_uncertain_receipt_reconciles_after_restart_without_second_send(self):
         self.put('msg_uncertain')
         self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
