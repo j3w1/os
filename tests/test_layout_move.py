@@ -6374,6 +6374,92 @@ class MoveTests(unittest.TestCase):
         os.mkfifo(stray)
         self.assertTrue(any(str(stray) in e for e in inspect()))
 
+    def test_interrupted_ssh_publication_leaves_no_candidate_after_return(self):
+        import copy
+        import json
+        import os
+        m, template = self.move, self._a8_state()
+        original = b'Port 22\nInclude /etc/ssh/sshd_config.d/*.conf\n'
+        policy = b'AllowUsers demo\n'
+        replace = os.replace
+        for index, phase in enumerate(('access', 'prepare_files', 'return-explicit', 'return-original'), 1):
+            with self.subTest(phase=phase):
+                state = copy.deepcopy(template)
+                ssh = self.root / phase / 'ssh/sshd_config'
+                drops = ssh.with_name('sshd_config.d')
+                drops.mkdir(parents=True)
+                old, new = drops / '00-ce-dev.conf', drops / '00-om.conf'
+                ssh.write_bytes(original)
+                old.write_bytes(policy)
+                (m.BASE / 'before.tar').write_bytes(b'archive')
+                state.update(done=[], attempted=[], access=[[str(old), str(new)]], ledger={},
+                             originals=[str(old)], targets=[str(new)])
+                def system(*args, **kw):
+                    if args[0] == 'tar':
+                        self.assertIn(str(old).lstrip('/'), args)
+                        old.write_bytes(policy)
+                    return ''
+                with patch.object(m, 'SSH', ssh), patch.object(m, 'checked_dir'), \
+                        patch.object(m, 'records', return_value={}), patch.object(m, 'run', new=system):
+                    pid = os.fork()
+                    if pid == 0:
+                        # An exception would run finally and remove the very file under test.
+                        try:
+                            publications = []
+                            def interrupt(src, dst):
+                                if dst == ssh:
+                                    publications.append(src)
+                                    if len(publications) == index:
+                                        os._exit(73)
+                                return replace(src, dst)
+                            with patch.object(os, 'replace', new=interrupt):
+                                m.once(state, 'access', lambda: m.access(state))
+                                m.once(state, 'files', lambda: m.prepare_files(state))
+                                m.back(state)
+                        finally:
+                            os._exit(2)
+                    self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 73)
+                    self.assertEqual(len(list(ssh.parent.glob('.os-move-sshd_config*'))), 1)
+                    pending = json.loads(m.JOURNAL.read_bytes())
+                    with patch.object(m, 'boot_id', return_value='third'):
+                        m.back(pending)
+                self.assertEqual(pending['last'], ['back', 'done'])
+                self.assertFalse(m.JOURNAL.exists())
+                self.assertEqual(ssh.read_bytes(), original)
+                self.assertEqual(old.read_bytes(), policy)
+                self.assertFalse(new.exists())
+                self.assertEqual(list(ssh.parent.glob('.os-move-sshd_config*')), [])
+
+    def test_ssh_candidate_replaces_links_without_writing_through_them(self):
+        import os
+        m = self.move
+        other = self.root / 'unrelated'
+        other.write_text('keep')
+        with patch.object(m, 'check_access'), patch.object(m, 'run'):
+            for kind in ('link', 'fifo', 'directory'):
+                ssh = self.root / kind / 'sshd_config'
+                ssh.parent.mkdir()
+                candidate = ssh.with_name('.os-move-sshd_config')
+                with self.subTest(kind=kind), patch.object(m, 'SSH', ssh):
+                    ssh.write_text('original')
+                    if kind == 'link':
+                        candidate.symlink_to(other)
+                    elif kind == 'fifo':
+                        os.mkfifo(candidate)
+                    else:
+                        candidate.mkdir()
+                    if kind == 'directory':
+                        with self.assertRaises(OSError):
+                            m.publish_ssh('changed', 0o600)
+                        self.assertTrue(candidate.is_dir())
+                        self.assertEqual(ssh.read_text(), 'original')
+                    else:
+                        m.publish_ssh('changed', 0o600)
+                        self.assertFalse(os.path.lexists(candidate))
+                        self.assertEqual(ssh.read_text(), 'changed')
+                        self.assertFalse(ssh.is_symlink())
+                    self.assertEqual(other.read_text(), 'keep')
+
     def test_a8_packaged_systemd_ssh_link_is_read_and_preserved_both_ways(self):
         import os
         import om_policy
