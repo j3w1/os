@@ -10259,6 +10259,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
         self.assertIn('Helper: Blind helper', body)
         self.assertIn('Ended: end unknown, look at it', body)
         self.assertIn('Dispatch: ctx_blind0000001', body)
+        self.orca.dispatches['ctx_blind0000001'] = self._helper_show('ctx_blind0000001')
         self.assertEqual(self.wake('term_lead', dispatch='ctx_blind0000001')['state'], 'fired')
 
     def test_helper_cap_is_separate_from_four_timer_ci_slots_and_refuses_loudly_at_eight(self):
@@ -10310,7 +10311,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
         self.assertEqual(self.wake('term_lead', dispatch='ctx_rest00000001', title='Survive restart')['state'], 'recorded')
         self.orca.pane('term_lead2', self.FIXTURE + '/lead')
         self.orca.run('run_lead', 'term_lead2')
-        self.monitor = mon.Monitor(self.monitor.root, store=self.store)
+        self.monitor = mon.Monitor(root=self.monitor.root, store=self.store)
         self.orca.dispatches['ctx_rest00000001'] = self._helper_show(
             'ctx_rest00000001', disp_status='completed', worker_state='succeeded',
             worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
