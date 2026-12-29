@@ -280,7 +280,7 @@ REFUSAL_HINTS = {
     'coordinator_launch_unproved': 'Start a direct Coordinator with `--worktree WT` so the launcher owns the newly created Orca pane and its single-use handoff.',
     'coordinator_quota_unreadable': 'Provider quota could not be verified; refusing to guess availability.',
     'coordinator_no_eligible_route': 'No step in the reserved coordinator fallback chain is currently eligible '
-    '(Standard: Neon med -> Sol med -> Opus med; Complex: Neon high -> Astra high -> Opus high).',
+    '(Standard: Neon med -> Astra med -> Opus med; Complex: Neon high -> Astra high -> Opus high).',
     'coordinator_active': 'An active or booting coordinator is already present in this worktree; refusing to displace it or create a duplicate pane.',
     'coordinator_tabs_unseen': 'This worktree has a tab that Watch has not looked at, so Watch started no coordinator.',
     'coordinator_old_tab_open': 'An old coordinator tab in this worktree could not be closed, so no second one was opened.',
@@ -5472,7 +5472,7 @@ def _valid_coordinator_run(value) -> bool:
 
 def _valid_coordinator_record(record):
     from ce_owner_requests import IDENT
-    from ce_roles_thin import coordinator_route_tier
+    from ce_roles_thin import recorded_coordinator_tiers
 
     if not isinstance(record, dict):
         return False
@@ -5483,7 +5483,7 @@ def _valid_coordinator_record(record):
         if not keys.issubset(record.keys()) or not (set(record.keys()) - keys).issubset(allowed_optional):
             return False
         if 'tier' in record and (record['tier'] not in ('standard', 'complex')
-                                 or record['tier'] != coordinator_route_tier(record.get('route'), recorded=True)):
+                                 or record['tier'] not in recorded_coordinator_tiers(record.get('route'))):
             return False
         if 'route_switch' in record and not _valid_coordinator_route_switch(record['route_switch']):
             return False
@@ -5967,7 +5967,7 @@ def write_coordinator_launch(path, binding, process, parent, route, placement, p
         'exception_card': exception_card,
     }
     # step_tier: a restart in place keeps the tier of a step that has left the chain since (#1288).
-    if tier := coordinator_route_tier(route) or step_tier:
+    if tier := step_tier or coordinator_route_tier(route):
         record['tier'] = tier
     if route_switch is not None:
         record['route_switch'] = dict(route_switch) if isinstance(route_switch, dict) else route_switch
@@ -6035,7 +6035,7 @@ def update_coordinator_launch_metadata(worktree, binding, *, provider_session=No
 
 def _valid_coordinator_handoff(record):
     from ce_owner_requests import IDENT
-    from ce_roles_thin import coordinator_route_tier
+    from ce_roles_thin import recorded_coordinator_tiers
 
     if (not isinstance(record, dict)
             or not _COORDINATOR_HANDOFF_KEYS.issubset(record.keys())
@@ -6051,10 +6051,13 @@ def _valid_coordinator_handoff(record):
             return False
         if 'route_switch' in record and record['reserved_tier'] != record['route_switch']['reserved_tier']:
             return False
-    if 'step_tier' in record and (
-            record['step_tier'] not in ('standard', 'complex')
-            or record['step_tier'] != coordinator_route_tier(record['route'], recorded=True)):
-        return False
+    if 'step_tier' in record:
+        step = record['step_tier']
+        switch = record.get('route_switch', {})
+        reserved = record.get('reserved_tier', switch.get('reserved_tier', step))
+        if (step not in ('standard', 'complex') or step not in recorded_coordinator_tiers(record['route'])
+                or (step != reserved and switch.get('in_chain') is not False)):
+            return False
     if 'resume_session' in record and (
             not isinstance(record['resume_session'], str)
             or UUID.fullmatch(record['resume_session']) is None):
@@ -10116,6 +10119,19 @@ def _assess_kept_coordinator_route(route, *, reserved_tier=None, now=None,
     }
 
 
+AMBIGUOUS_COORDINATOR_TIER = (
+    'Astra Medium was used by both coordinator tiers. Start again with the tier from the issue label.'
+)
+
+
+def _require_recovery_tier(route, tier):
+    from ce_roles_thin import recorded_coordinator_tiers
+
+    if tier is None and len(recorded_coordinator_tiers(route)) > 1:
+        raise Refused('coordinator_tier_conflict', detail=AMBIGUOUS_COORDINATOR_TIER)
+    return tier
+
+
 def select_coordinator_recovery_route(recorded_route, *, reserved_tier=None, refused_agents=(), refusal_kind=None,
                                       now=None, pod_config_reader=None,
                                       quota_reader=None, claude_reader=None):
@@ -10128,6 +10144,7 @@ def select_coordinator_recovery_route(recorded_route, *, reserved_tier=None, ref
         else (_route_reserved_tier(recorded_route) or coordinator_route_tier(recorded_route, recorded=True))
     )
 
+    _require_recovery_tier(recorded_route, tier)
     options = dict(now=now, pod_config_reader=pod_config_reader,
                    quota_reader=quota_reader, claude_reader=claude_reader)
     allow_kept = (
@@ -10373,7 +10390,7 @@ def _worktree_coordinator_panes(worktree, *, native=None, run_id=None, run_holde
 
 
 def _receipt_recovery_route(record, *, objective=None, run=None):
-    from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES, COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
+    from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES, coordinator_route_tier, recorded_coordinator_tiers
 
     route = record['route']
     if objective is not None and (
@@ -10384,6 +10401,7 @@ def _receipt_recovery_route(record, *, objective=None, run=None):
         run is not None and record.get('objective') == objective and record.get('run') == run
     )
     route_tier = coordinator_route_tier(route, recorded=True)
+    step = record.get('tier', record.get('step_tier'))
     rs = record.get('route_switch')
     if isinstance(rs, dict) and rs.get('reserved_tier') in ('standard', 'complex'):
         return _CoordinatorRecoveryRoute(
@@ -10392,16 +10410,16 @@ def _receipt_recovery_route(record, *, objective=None, run=None):
         )
     if record.get('reserved_tier') in ('standard', 'complex'):
         rec_tier = record['reserved_tier']
-        # The writer leaves `tier` out only for a route that was no chain step then, so j3w1 approved it (#1288).
-        # That holds after the chains change, except for a model that no current step uses (#1287).
-        in_use = any(step['model'] == route['model'] for chain in COORDINATOR_ROUTES_BY_TIER.values() for step in chain)
+        # A reservation alone cannot prove an exception for a step of that tier in an older release.
+        # A distinct recorded step tier still proves a previously approved cross-tier switch.
         return _CoordinatorRecoveryRoute(
             route, reserved_tier=rec_tier,
-            approved_out_of_chain=(approval_in_scope and record.get('tier') != rec_tier
-                                   and (in_use or route_tier != rec_tier)),
+            approved_out_of_chain=(approval_in_scope and step != rec_tier
+                                   and (rec_tier not in recorded_coordinator_tiers(route)
+                                        or step is not None)),
         )
-    if record.get('tier') in ('standard', 'complex'):
-        return _CoordinatorRecoveryRoute(route, reserved_tier=record['tier'])
+    if step in ('standard', 'complex'):
+        return _CoordinatorRecoveryRoute(route, reserved_tier=step)
     if 'tier' not in record and route_tier == 'complex':
         # A high-effort exception from before tiers belongs to the legacy Standard chain.
         legacy = dict(next(step for step in COORDINATOR_DEFAULT_ROUTES if step['agent'] == route['agent']))
@@ -10795,12 +10813,12 @@ def _verify_coordinator_replacement(worktree, expected_binding, expected_route, 
         worktree, expected_binding, dict(expected_route), receipt, native=native, deadline=deadline), None
 
 
-def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='main', skips=()):
+def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='main', skips=(), recorded_tier=None):
     """Have the launched coordinator open Pod with its own Orca Run."""
     from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
     route_str = f"{route['agent']}/{route['model']}/{route['effort']}"
-    tier = coordinator_route_tier(route, recorded=True) or 'standard'
+    tier = recorded_tier or coordinator_route_tier(route) or coordinator_route_tier(route, recorded=True) or 'standard'
     chain = COORDINATOR_ROUTES_BY_TIER[tier]
     step_index = chain.index(route) + 1 if route in chain else None
     route_desc = (
@@ -12277,18 +12295,18 @@ def _coordinator_reserved_tier(prior_pane, prior_route, *, infer=True):
     if route_tier is not None:
         return route_tier
     if infer:
-        return coordinator_route_tier(prior_route, recorded=True) or 'standard'
+        return _require_recovery_tier(prior_route, coordinator_route_tier(prior_route, recorded=True)) or 'standard'
     return None
 
 
 def _coordinator_resume_tier(prior_pane, prior_route, issue_tier):
     reserved = _route_reserved_tier(prior_route)
     if reserved is None and prior_pane is not None:
-        if 'reserved_tier' in prior_pane:
+        if prior_pane.get('reserved_tier') in ('standard', 'complex'):
             reserved = prior_pane['reserved_tier']
         else:
             reserved = _coordinator_reserved_tier(prior_pane, prior_route, infer=issue_tier is None)
-    return coordinator_issue_resume_tier(reserved, issue_tier)
+    return _require_recovery_tier(prior_route, coordinator_issue_resume_tier(reserved, issue_tier))
 
 
 def coordinator_issue_resume_tier(reserved, issue_tier):
@@ -13177,7 +13195,7 @@ def _coordinator_resume_prompt(objective_id, route, selection, *, prior_route=No
                                handover_commands=()):
     """Build concise continuation prompt instructing the resumed coordinator to run `pod resume`."""
     from ce_orca_names import short_effort, short_model
-    from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
+    from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier, recorded_coordinator_tiers
 
     route_str = f"{route['agent']}/{route['model']}/{route['effort']}"
     is_route_switch = handoff_reason == 'lead_route_switch' and isinstance(route_switch, dict)
@@ -13223,7 +13241,7 @@ def _coordinator_resume_prompt(objective_id, route, selection, *, prior_route=No
         decision = f"Coordinator resume tier: {tier}. Route: {route_str} ({why})."
         prior_line = (
             f"Previous step: {prior_route['agent']}/{prior_route['model']}/{prior_route['effort']}."
-            if coordinator_route_tier(prior_route, recorded=True) is not None else None
+            if recorded_coordinator_tiers(prior_route) else None
         )
 
     lines = [
@@ -15116,7 +15134,8 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
     from ce_admin_fam_pod import clean, terminal_inventory_snapshot
     from ce_admin_store import StoreError
     from ce_orca_resume import check_no_restored_role_session
-    from ce_roles_thin import RoleProblem, reassociate_run, run_seat_state, run_source_state, wake_waiting_mail
+    from ce_roles_thin import (RoleProblem, reassociate_run, recorded_coordinator_tiers, run_seat_state,
+                               run_source_state, wake_waiting_mail)
 
     run, begun = placed.run, view['begun']
     if row.problem is not None:
@@ -15199,6 +15218,12 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
                                             live_handle=live[0]['handle'] if len(live) == 1 else None, former=owned,
                                             sealed_source=(row.repository, row.branch))
         route, own = receipt['route'], receipt['terminal']
+        if len(recorded_coordinator_tiers(route)) > 1 and 'tier' not in receipt:
+            tier = _route_reserved_tier(_receipt_recovery_route(receipt))
+            if tier is None:
+                raise _hold_seat('coordinator_tier_conflict', AMBIGUOUS_COORDINATOR_TIER)
+            if 'route_switch' not in receipt:
+                receipt = dict(receipt, tier=tier)
         item['old_handle'] = own['handle']
         if len(live) > 1:
             named, live = live, _own_live_tabs(live, receipt, proc=proc)

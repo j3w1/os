@@ -1437,8 +1437,8 @@ def _eligible_prepared_restarts(
             if config is None:
                 config = sr._read_pod_config(sr_env)
             try:
-                _watch_restart_tier(number, env, pending.get('reserved_tier') or pending.get('tier', 'standard'))
-                sr._check_prepared_route(sr_env, pending['route'], config, reserved_tier=pending.get('reserved_tier'))
+                tier = _watch_restart_tier(number, env, sr._prepared_tier(pending))
+                sr._check_prepared_route(sr_env, pending['route'], config, reserved_tier=tier)
             except sr.StartReadyRefused as exc:
                 if exc.code in ('prepared_route_held',
                                 'coordinator_complex_label_required', 'coordinator_tier_conflict'):
@@ -1671,14 +1671,13 @@ def _prepare_watch_restart_once(
                 if start and priority.rank(start['priority']) < priority.rank(chosen['priority']):
                     return 0, {'ok': True, 'state': 'none'}
             if pending is not None:
-                _watch_restart_tier(chosen.get('number'), env, pending.get('reserved_tier') or pending.get('tier', 'standard'))
+                _watch_restart_tier(chosen.get('number'), env, sr._prepared_tier(pending))
                 sr._recheck_reserved_capacity(sr_env, pending, pod_rows, dir_fd=state_dir_fd)
                 return 0, {
                     'ok': True, 'state': 'prepared', 'objective': chosen['objective'], 'worktree': str(chosen_wt),
                     'run': chosen['run'], 'terminal': pending['terminal'], 'route': pending['route'],
                     **({'reserved_tier': pending['reserved_tier']} if pending.get('reserved_tier') in ('standard', 'complex') else {}),
-                    **({'recorded_tier': 'complex'} if pending.get('tier') == 'complex'
-                       and not sr._is_permanent_coordinator_route(pending['route']) else {}),
+                    **({'recorded_tier': pending['tier']} if pending.get('tier') else {}),
                 }
             pod_config = sr._read_pod_config(sr_env)
             holds = qh.parse_pod_config_holds(pod_config, now=now)
@@ -1890,7 +1889,8 @@ def submit_watch_restart(
         with sr._admission_attempt(sr_env, 'watch_restart', objective_id) as (fd, attempt):
             record = _read_watch_restart_records(fd, env=sr_env).get(objective_id, {})
             route = record.get('route')
-            recorded_tier = record.get('tier', 'standard')
+            reserved_tier = sr._prepared_tier(record)
+            recorded_tier = record.get('tier', reserved_tier)
             wt = _valid_watch_restart_worktree(
                 record.get('worktree'),
                 worktrees_root=sr_env.resolved_worktrees_root(),
@@ -1906,7 +1906,8 @@ def submit_watch_restart(
                 or record.get('terminal') != binding
                 or binding['worktreePath'] != str(wt)
                 # An approved route outside the current chains is recorded without a tier.
-                or recorded_tier not in (coordinator_route_tier(route), coordinator_route_tier(route, recorded=True))
+                or (recorded_tier is None and coordinator_route_tier(route) is not None)
+                or (recorded_tier is not None and not sr._is_permanent_coordinator_route(route, recorded_tier=recorded_tier))
             ):
                 return fail
             terminal = launch._local_call(native, 'terminal', 'show', '--terminal', handle, timeout=5).get('terminal')
@@ -1943,7 +1944,7 @@ def submit_watch_restart(
                     repo_slug=sr_env.repo_slug, worktree=str(wt),
                 )):
                     return {'ok': False, 'code': 'max_auto_handoffs_reached'}
-            sr._check_prepared_route(sr_env, route, sr._read_pod_config(sr_env), reserved_tier=record.get('reserved_tier'))
+            sr._check_prepared_route(sr_env, route, sr._read_pod_config(sr_env), reserved_tier=reserved_tier)
             sr._check_memory(sr_env)
             sr._check_pressure(sr_env, dir_fd=fd)
             wait_env = ResumeStoppedEnv(
@@ -2017,7 +2018,7 @@ def submit_watch_restart(
             except sr.StartReadyRefused:
                 return fail
             if issue_num is not None:
-                _watch_restart_tier(issue_num, wait_env, record.get('reserved_tier') or recorded_tier)
+                _watch_restart_tier(issue_num, wait_env, reserved_tier)
             attempt.admitted = True
             record.update(prompt_attempted=True, detail='Watch restart prompt submission is unconfirmed.')
             if is_refusal_handoff:
@@ -2032,6 +2033,8 @@ def submit_watch_restart(
             rec_reserved = record.get('reserved_tier') if record.get('reserved_tier') in ('standard', 'complex') else None
             if rec_reserved is None and raw_selection.get('reserved_tier') in ('standard', 'complex'):
                 rec_reserved = raw_selection['reserved_tier']
+            if rec_reserved is None:
+                rec_reserved = recorded_tier
             selection = {
                 'step_index': raw_selection.get('step_index', 1),
                 'skips': list(raw_selection.get('skips') or ()),

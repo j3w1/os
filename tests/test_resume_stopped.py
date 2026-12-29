@@ -4079,7 +4079,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         codex_bin.parent.mkdir(parents=True)
         codex_bin.write_bytes(b'\x7fELF' + b'\x00' * 32)
         codex_bin.chmod(0o755)
-        # Astra high is a Complex step today, Astra medium was one until #1288 and Astra low never was.
+        # Astra medium used to require approval for Standard. The old switch remains readable.
         cases = (('low', 'standard'), ('medium', 'standard'), ('high', 'standard'), ('low', 'complex'), ('medium', 'complex'))
         for number, (effort, reserved) in enumerate(cases, 1130):
             route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': effort}
@@ -4130,21 +4130,36 @@ class WatchRestartStoppedTests(unittest.TestCase):
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', self.root / 'status-1288'), \
                     patch.object(launch, 'boot_id', return_value='boot-1104'):
-                receipt(prior, 20, route_switch={
-                    'reason': 'lead_route_switch', 'in_chain': False, 'reserved_tier': reserved,
-                    'lead_run': self.lead_run, 'owner_words': f'Switch #{number} to Astra {effort}.'})
+                now_standard = (effort, reserved) == ('medium', 'standard')
+                # Write the old release's exact shape without a current step tier.
+                earlier = dict(roles_thin.COORDINATOR_ROUTES_BY_TIER, standard=())
+                with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', earlier):
+                    old = receipt(prior, 20, route_switch={
+                        'reason': 'lead_route_switch', 'in_chain': False, 'reserved_tier': reserved,
+                        'lead_run': self.lead_run, 'owner_words': f'Switch #{number} to Astra {effort}.'})
+                if now_standard:
+                    self.assertNotIn('tier', old)
+                    self.assertTrue(launch._valid_coordinator_record(old))
+                    self.assertTrue(launch._route_approved_out_of_chain(launch._receipt_recovery_route(old)))
                 env, sr_env = self._build_envs(
                     objectives=[row], seat_map={objective: {'state': 'dead'}}, pod_config=pod_config,
                     prepare_pane=prepare_pane, now=now)
                 code, prepared = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
                 self.assertEqual((code, prepared.get('state')), (0, 'prepared'), prepared)
-                self.assertEqual((prepared['route'], prepared['reserved_tier']), (route, reserved))
-                started = receipt(new, 21, reserved_tier=launched['reserved_tier'], objective=objective, run=run)
+                if now_standard:
+                    self.assertEqual(prepared['route'], route)
+                    self.assertNotIn('reserved_tier', prepared)
+                    self.assertNotIn('reserved_tier', launched)
+                    started = receipt(new, 21, objective=objective, run=run)
+                    self.assertEqual(started['tier'], 'standard')
+                else:
+                    self.assertEqual((prepared['route'], prepared['reserved_tier']), (route, reserved))
+                    started = receipt(new, 21, reserved_tier=launched['reserved_tier'], objective=objective, run=run)
 
                 # The monitor accepts the new pane only on this proof, and the next restart starts from it.
                 stored = launch._latest_stored_coordinator_receipt_route(wt, objective=objective, run=run)
                 self.assertEqual(dict(stored), route)
-                self.assertTrue(launch._route_approved_out_of_chain(stored))
+                self.assertEqual(launch._route_approved_out_of_chain(stored), not now_standard)
                 self.assertEqual(launch._route_reserved_tier(stored), reserved)
                 again = launch.select_coordinator_recovery_route(
                     stored, pod_config_reader=lambda: pod_config, quota_reader=sr_env.quota_reader,

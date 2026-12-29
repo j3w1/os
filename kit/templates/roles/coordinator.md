@@ -92,7 +92,7 @@ takeover path. Check on these events only.
 
 ## Routes
 - Model and effort: see [MODEL-STRATEGY.md](/usr/local/lib/ce-dev/docs/agents/MODEL-STRATEGY.md).
-- OS's launcher uses the issue's `deep` label to select the Complex chain (Neon high → Astra high → Opus high). Standard follows Neon medium → Sol medium → Opus medium. Open Complex work from its labeled issue. Record the reserved tier, route and any fallback reason with `pod record --decision` as directed by the launch or resume prompt. Record any relabeling you observe after reservation and keep the objective's original tier. Pod records the review profile and route with each dispatch.
+- OS's launcher uses the issue's `deep` label to select the Complex chain (Neon high → Astra high → Opus high). Standard follows Neon medium → Astra medium → Opus medium. Open Complex work from its labeled issue. Record the reserved tier, route and any fallback reason with `pod record --decision` as directed by the launch or resume prompt. Record any relabeling you observe after reservation and keep the objective's original tier. Pod records the review profile and route with each dispatch.
 - Follow the [route-change, Pod preference and quota rule](/usr/local/lib/ce-dev/docs/agents/ROLES.md#roles-and-fixed-routes).
 
 ## Workers

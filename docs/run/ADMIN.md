@@ -1498,9 +1498,10 @@ Create the task worktree with `omctl tasks add PROJECT TASK [BASE] apply`, then 
 launcher.
 
 The issue's `deep` label selects the Complex coordinator tier. Standard follows
-1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.2-sol/medium` → 3rd `claude/claude-opus-5-6/medium`.
+1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.3-astra/medium` → 3rd `claude/claude-opus-5-6/medium`.
 Complex follows `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high`.
-The earlier “no 4th no cards no astra no terra, just set these fallbacks” instruction still describes Standard.
+The earlier “no 4th no cards no astra no terra, just set these fallbacks” instruction predates
+#393 (Astra Medium routing). Standard now uses Astra Medium and keeps three steps with automatic fallback.
 For Complex work, j3w1 named Astra at step 2 in #1241 (Coordinator tier routing)
 and raised it to high in #1288 (Accepted model tables).
 See the [coordinator model routes](../agents/MODEL-STRATEGY.md#locked-option-a-standing--disposable-routes).
@@ -1591,6 +1592,9 @@ with a `deep` label, resume reports the conflict and the Complex chain before la
 Watch checks the issue before ranking starts and restarts, then checks again before sending the prompt.
 If a Standard reservation conflicts with a Complex label or marker, Watch skips it so other eligible
 work can proceed. Removing the label does not downgrade a recorded Complex reservation.
+Older Standard jobs on Sol Medium resume on an eligible current Standard step. Older Complex jobs
+can name Astra Medium. Recovery uses the saved tier or reservation, then the verified issue labels.
+If neither proves the tier for Astra Medium, recovery stops. Start again from the labeled issue.
 A previously prepared Watch start or restart can complete on Sol high after Watch verifies its exact receipt.
 On an idle coordinator, a verified lead can switch to an enabled route outside either chain, including Sol high,
 with exact owner words or a verified owner card.

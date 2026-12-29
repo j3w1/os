@@ -1955,6 +1955,18 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         self.assertFalse(json.loads(path.read_text()).get('prompt_attempted'))
 
     def test_prepared_complex_sol_receipt_survives_the_route_change(self):
+        self._check_prepared_complex_receipt('gpt-6.2-sol', 'high')
+
+    def test_prepared_complex_astra_medium_keeps_its_checks_and_prompt(self):
+        self._check_prepared_complex_receipt('gpt-6.3-astra', 'medium')
+
+    def test_untiered_prepared_astra_medium_cannot_default_to_standard(self):
+        route = start_ready._default_codex_route()
+        with self.assertRaisesRegex(start_ready.StartReadyRefused, 'issue label'):
+            start_ready._prepared_tier({'route': route})
+        self.assertEqual(start_ready._prepared_tier({'route': route, 'reserved_tier': 'complex'}), 'complex')
+
+    def _check_prepared_complex_receipt(self, model, effort):
         import ce_coordinator_launch as launch
         import ce_core as c
         import ce_roles_thin as roles
@@ -1964,7 +1976,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
                        worktreePath=str(worktree), tabId='tab_id', leafId='leaf_id', ptyId='pty_id')
         terminal = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
         placement = ['child_gen', 'parent_id', 'parent_gen']
-        route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
+        route = {'agent': 'codex', 'model': model, 'effort': effort}
         cache_root = self.root / 'legacy-coordinator-cache'
         with patch.object(c, 'HOME', self.root):
             real_path = launch.coordinator_status_path(worktree, binding['handle'])
@@ -1987,11 +1999,11 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             saved = dict(json.loads(path.read_text()), source='watch', terminal=binding, prepared=True,
                          tier='complex', route=route, worktree=str(worktree))
             path.write_text(json.dumps(saved), encoding='utf-8')
-            config = dict(_pod_config(), enabled=['codex/gpt-6.2-sol/high'], preferred=None, pinned=None)
+            config = dict(_pod_config(), enabled=[f'codex/{model}/{effort}'], preferred=None, pinned=None)
             env, _, _ = self._build_env(live_terminals=[terminal], pod_config=config)
             self.assertTrue(start_ready._prepared_watch_pane(saved, env, self.lead_run))
             with self.assertRaisesRegex(start_ready.StartReadyRefused, 'disabled in Pod config'):
-                start_ready._check_prepared_route(env, route, dict(config, enabled=[]))
+                start_ready._check_prepared_route(env, route, dict(config, enabled=[]), reserved_tier='complex' if effort == 'medium' else None)
             with self.assertRaisesRegex(start_ready.StartReadyRefused, 'paused or draining'):
                 start_ready._check_prepared_route(env, route, dict(config, paused_agents=['codex']))
             exhausted = _healthy_quota_snap(now=env.current_time(), codex_used=100, codex_extra={'enabled': False})
@@ -2916,10 +2928,10 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher.assert_not_called()
 
     def test_start_ready_falls_back_to_neon_and_opus_and_refuses_when_none_eligible(self):
-        codex_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        codex_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
 
-        # 1. Neon paused -> starts on Sol med (step 2) bound to issue #896 with verified receipt.
+        # 1. Neon paused -> starts on Astra med (step 2) bound to issue #896 with verified receipt.
         env_sol, _, launcher_sol = self._build_env(
             pod_config=_pod_config(paused=['agy-gemini']),
             launcher_return={

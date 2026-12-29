@@ -9,7 +9,7 @@ written to Git, GitHub, Orca, Pod, Workboard, Watch, or OS state.
 serializes execution under an exclusive lock, rechecks readiness/hold/Pod objective binding, enforces
 no duplicate start (including reservations and unknown effects before Pod opens), requires at least 2 free Pod build slots from proven active worker census
 and caps, no Pod `implement` role hold, an eligible step of the permanent coordinator fallback chain
-(`Neon` -> `Sol` -> `Opus` at the issue tier's effort), and available memory above the reviewed floor.
+(`Neon` -> `Astra` -> `Opus` at the issue tier's effort), and available memory above the reviewed floor.
 Refuses every pre-existing `issue-N` worktree path (regular path, symlink including dangling, dirty,
 or apparently safe) without attempting Git or Orca adoption, creates a fresh task worktree via
 `omctl tasks add`, and launches the selected coordinator with `Deliver #N` bound to
@@ -262,10 +262,22 @@ def _issue_url_matches(url: Any, repo: str, number: int) -> bool:
 
 def _is_permanent_coordinator_route(route: Any, *, recorded_tier=None) -> bool:
     """Match a current route, or a retired route of the proved reserved tier."""
-    from ce_roles_thin import coordinator_route_tier
+    from ce_roles_thin import coordinator_route_tier, recorded_coordinator_tiers
 
-    return (coordinator_route_tier(route) is not None
-            or (recorded_tier is not None and coordinator_route_tier(route, recorded=True) == recorded_tier))
+    if recorded_tier is None:
+        return coordinator_route_tier(route) is not None
+    return recorded_tier in ('standard', 'complex') and recorded_tier in recorded_coordinator_tiers(route)
+
+
+def _prepared_tier(record):
+    """Only unambiguous pre-tier records may default to Standard."""
+    import ce_coordinator_launch as launch
+    from ce_roles_thin import recorded_coordinator_tiers
+
+    tier = record.get('reserved_tier') or record.get('tier')
+    if tier is None and len(recorded_coordinator_tiers(record.get('route'))) > 1:
+        raise StartReadyRefused('coordinator_tier_conflict', launch.AMBIGUOUS_COORDINATOR_TIER)
+    return tier or record.get('tier', 'standard')
 
 
 def _default_codex_route() -> dict[str, str]:
@@ -2906,8 +2918,8 @@ def _watch_start_offer_detail(issues, open_by_issue, active_records, live_termin
         if config is None:
             config = _read_pod_config(env)
         try:
-            _fresh_issue_tier(item, env.project, reserved=record.get('tier', 'standard'))
-            _check_prepared_route(env, record['route'], config)
+            tier = _fresh_issue_tier(item, env.project, reserved=_prepared_tier(record))
+            _check_prepared_route(env, record['route'], config, reserved_tier=tier)
         except StartReadyRefused as exc:
             if _classify_refusal_non_start(exc.code) == 'held':
                 held_prepared.append((number, exc.code))
@@ -2995,8 +3007,9 @@ def _check_prepared_route(env, route, config, *, reserved_tier=None):
         if parsed_routes is None or not parsed_routes.has(route['agent'], route['model'], route['effort']):
             raise StartReadyRefused('prepared_route_held', 'The prepared coordinator route is disabled in Pod config.')
     if route['agent'] != 'claude' and not (
-            route_tier is None and route['agent'] == 'codex'
-            and coordinator_route_tier(route, recorded=True) == 'complex'):
+            route['agent'] == 'codex' and route_tier != 'complex'
+            and (reserved_tier or coordinator_route_tier(route, recorded=True)) == 'complex'
+            and _is_permanent_coordinator_route(route, recorded_tier='complex')):
         return
     quota = launch._read_coordinator_quota(quota_reader=env.quota_reader, now=now)
     claude_reading = None
@@ -3021,7 +3034,7 @@ def _watch_working_counts(env, active_records, pod_rows, open_by_issue, live_ter
 def _recheck_reserved_capacity(env, record, pod_rows, *, dir_fd=None):
     policy = _read_admission_policy(env)
     config = _read_pod_config(env)
-    _check_prepared_route(env, record['route'], config)
+    _check_prepared_route(env, record['route'], config, reserved_tier=_prepared_tier(record))
     _check_pod_build_slots(config, pod_rows, env=env)
     _check_memory(env, policy=policy)
     _check_pressure(env, dir_fd=dir_fd, policy=policy)
@@ -3068,7 +3081,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
     import ce_agents
     import ce_coordinator_launch as launch
     from ce_orca_names import ORCA_SNAPSHOT_LIMIT
-    from ce_roles_thin import RecordError, coordinator_route_tier, read_status_file
+    from ce_roles_thin import RecordError, read_status_file
 
     env = env if env is not None else StartReadyEnv(owner_uid=c.uidgid()[0], watch_reservation=True)
     fail = {'ok': False, 'code': 'watch_launch_unconfirmed'}
@@ -3088,13 +3101,13 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
             attempt.non_start_reason = 'watch_launch_unconfirmed'
             record = next((row for row in _read_state_records(fd, env=env) if row['issue'] == issue), {})
             route = record.get('route')
-            recorded_tier = record.get('tier', 'standard')
+            recorded_tier = _prepared_tier(record)
             if (record.get('source') != 'watch' or record.get('state') != 'unknown'
                     or record.get('prompt_attempted') or record.get('lead_run') != lead_run
                     or record.get('boot_id') != env.current_boot_id()
                     or record.get('terminal') != binding or binding['worktreePath'] != str(path)
                     or record.get('worktree') != str(path)
-                    or coordinator_route_tier(route, recorded=True) != recorded_tier):
+                    or recorded_tier is None or not _is_permanent_coordinator_route(route, recorded_tier=recorded_tier)):
                 attempt.response = dict(fail)
                 return attempt.response
             terminal = launch._local_call(native, 'terminal', 'show', '--terminal', handle, timeout=5).get('terminal')
@@ -3110,7 +3123,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
             if tree is None or tree.get('unverifiableTerminalCount') not in (None, 0) or receipt.get('placement') != placement:
                 attempt.response = dict(fail)
                 return attempt.response
-            _check_prepared_route(env, route, _read_pod_config(env))
+            _check_prepared_route(env, route, _read_pod_config(env), reserved_tier=recorded_tier)
             _check_memory(env)
             _check_pressure(env, dir_fd=fd)
             issues = _list_open_github_issues(env)
@@ -3123,6 +3136,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
             _write_state_record(fd, issue, record, env=env)
             prompt = launch._coordinator_start_prompt(
                 issue, route, lead_run=lead_run, target=DEFAULT_TARGET, skips=record.get('route_skips', ()),
+                recorded_tier=recorded_tier,
             )
             prompt_ok, prompt_err = launch._send_coordinator_prompt(
                 handle, prompt, agent=route['agent'], native=native, terminal_raw=terminal,
@@ -3406,8 +3420,7 @@ def _run_start_issue(issue_number: int, env: StartReadyEnv, *,
                 attempt.defer_weekly = True
                 return 0, {'ok': True, 'state': 'prepared', 'issue': issue_number,
                            'terminal': pending['terminal'], 'route': pending['route'],
-                           **({'recorded_tier': pending['tier']}
-                              if not _is_permanent_coordinator_route(pending['route']) else {}),
+                           **({'recorded_tier': pending['tier']} if pending.get('tier') else {}),
                            **damaged_payload}
             pod_config = _read_pod_config(env)
             holds = qh.parse_pod_config_holds(pod_config, now=env.current_time())

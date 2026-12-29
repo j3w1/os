@@ -2199,7 +2199,7 @@ def select_coordinator_route(chain=None, *, holds=None, quota_snapshot=None, cla
                              refused_agents=(), refusal_kind: str | None = None, now: float | None = None) -> dict:
     """Select the first eligible step in the permanent coordinator fallback chain (#863).
 
-    Order: 1st antigravity/gemini-4-neon/medium -> 2nd codex/gpt-6.2-sol/medium -> 3rd claude/claude-opus-5-6/medium.
+    Order: 1st antigravity/gemini-4-neon/medium -> 2nd codex/gpt-6.3-astra/medium -> 3rd claude/claude-opus-5-6/medium.
     When `refused_agents` names a step in the tier, every step up to and including that step is marked unavailable
     for this handoff while keeping the full tier and step numbers intact (never returning earlier).
     """

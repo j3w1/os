@@ -10724,6 +10724,10 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     prior_reserved = launch._route_reserved_tier(stored_prior)
                 except (OSError, ValueError, TypeError):
                     prior_reserved = None
+            try:
+                launch._require_recovery_tier(prior_route, prior_reserved)
+            except launch.Refused as exc:
+                return {'ok': False, 'code': exc.code, 'detail': exc.detail}
             req_payload = {
                 'worktree': str(worktree),
                 'objective': objective,

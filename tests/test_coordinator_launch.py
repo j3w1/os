@@ -11851,7 +11851,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
             roles_thin.COORDINATOR_DEFAULT_ROUTES,
             (
                 {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
-                {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+                {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
                 {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'},
             ),
         )
@@ -11871,7 +11871,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         ts = self._now()
         healthy = self._quota_snap(now=ts)
         for tier, effort, codex_model in (
-            ('standard', 'medium', 'gpt-6.2-sol'),
+            ('standard', 'medium', 'gpt-6.3-astra'),
             ('complex', 'high', 'gpt-6.3-astra'),
         ):
             expected = (
@@ -11891,21 +11891,21 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     self.assertEqual(sel['step_index'], step_index)
                     self.assertEqual(sel['selected'], route)
         profiles = json.loads((pathlib.Path(__file__).resolve().parents[1] / 'kit/templates/pod-profiles.json').read_text())['profiles']
-        self.assertTrue(profiles['review-fast'].startswith('review codex/gpt-6.2-sol/medium '))
+        self.assertTrue(profiles['review-fast'].startswith('review codex/gpt-6.3-astra/medium '))
         self.assertTrue(profiles['review-deep'].startswith('review codex/gpt-6.3-astra/high '))
         std_prompt = launch._coordinator_resume_prompt(
             'issue-1101',
             {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
             {'step_index': 1, 'skips': []},
         )
-        self.assertIn('(Neon med -> Sol med -> Opus med)', std_prompt)
+        self.assertIn('(Neon med -> Astra med -> Opus med)', std_prompt)
         complex_prompt = launch._coordinator_resume_prompt(
             'issue-1101',
             {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'},
             {'step_index': 2, 'skips': []},
         )
         self.assertIn('(Neon high -> Astra high -> Opus high)', complex_prompt)
-        self.assertIn('Neon med -> Sol med -> Opus med', launch.REFUSAL_HINTS['coordinator_no_eligible_route'])
+        self.assertIn('Neon med -> Astra med -> Opus med', launch.REFUSAL_HINTS['coordinator_no_eligible_route'])
 
     @verified_coordinator_parent
     def test_start_checks_complex_markers_before_selecting_a_route(self):
@@ -12111,6 +12111,9 @@ class CoordinatorFallback863Tests(unittest.TestCase):
 
         astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         self.assertIsNone(coordinator_route_tier(astra, recorded=True))
+        prompt = launch._coordinator_start_prompt(393, astra)
+        self.assertIn('step 2 of the permanent Standard coordinator fallback chain', prompt)
+        self.assertEqual(launch._coordinator_tab_title('os', astra, None), 'Coordinator │ astra/med')
         prior = launch._receipt_recovery_route({'route': astra})
         self.assertIsNone(launch._route_reserved_tier(prior))
         options = {'now': self._now(), 'quota_reader': self._quota_snap}
@@ -12164,12 +12167,12 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         labels = {tier: ['/'.join((r['agent'], r['model'], r['effort'])) for r in chain]
                   for tier, chain in COORDINATOR_ROUTES_BY_TIER.items()}
         self.assertEqual(labels, {
-            'standard': ['antigravity/gemini-4-neon/medium', 'codex/gpt-6.2-sol/medium', 'claude/claude-opus-5-6/medium'],
+            'standard': ['antigravity/gemini-4-neon/medium', 'codex/gpt-6.3-astra/medium', 'claude/claude-opus-5-6/medium'],
             'complex': ['antigravity/gemini-4-neon/high', 'codex/gpt-6.3-astra/high', 'claude/claude-opus-5-6/high'],
         })
         old = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
-        self.assertIsNone(coordinator_route_tier(old))
-        self.assertEqual(coordinator_route_tier(old, recorded=True), 'complex')
+        self.assertEqual(coordinator_route_tier(old), 'standard')
+        self.assertIsNone(coordinator_route_tier(old, recorded=True))
         for receipt in ({'route': old, 'tier': 'complex'},
                         {'route': old, 'route_switch': {'reserved_tier': 'complex', 'in_chain': True}}):
             with self.subTest(receipt=receipt), patch.object(
@@ -12528,7 +12531,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         self.assertFalse(r1['fallback'])
         self.assertEqual(r1['selected'], {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'})
 
-        # 2. Neon paused/drained + Codex weekly 0% WITH positive credits -> stays on step 2 Sol med!
+        # 2. Neon paused/drained + Codex weekly 0% WITH positive credits -> stays on step 2 Astra med!
         codex_credits = self._quota_snap(
             now=ts, codex_used=100,
             codex_extra={'enabled': True, 'unlimited': False, 'balance': 420.0, 'unit': 'credits'},
@@ -12554,12 +12557,12 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         self.assertEqual(r2['selected'], {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'})
         self.assertIn('codex_quota_and_credits_exhausted', r2['skips'][1]['reasons'])
 
-        # 4. Neon paused or drained in Pod -> step 2 Sol med.
+        # 4. Neon paused or drained in Pod -> step 2 Astra med.
         for hold in (self._holds(paused=('agy-gemini',)), self._holds(drained=('agy-gemini',))):
             r_hold = qh.select_coordinator_route(holds=hold, quota_snapshot=healthy, now=ts)
             self.assertTrue(r_hold['ok'])
             self.assertEqual(r_hold['step_index'], 2)
-            self.assertEqual(r_hold['selected'], {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'})
+            self.assertEqual(r_hold['selected'], {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'})
 
         # 5. Codex paused + Neon 0% (weekly or 5h) + Claude 40% remaining -> step 3 Opus med (no card).
         for snap in (
@@ -12916,8 +12919,8 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     raise AssertionError(argv)
                 return native
 
-            old_receipt = {'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
-                           'exception_card': None}
+            old_receipt = {'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
+                           'tier': 'standard', 'exception_card': None}
             new_receipt = {'route': {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
                            'exception_card': None, 'boot_id': 'boot-863'}
             healthy_snap = self._quota_snap(now=ts)
@@ -12966,7 +12969,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertEqual(ctx_nq.exception.code, 'coordinator_non_quota_failure')
                 self.assertEqual(closed_handles, [])
 
-                # 3. Idle coordinator already on step 1 (healthy) -> reuse_idle, no duplicate pane.
+                # 3. Idle coordinator already on step 2 (healthy) -> reuse_idle, no duplicate pane.
                 reused = launch.resume_coordinator(
                     wt, native=make_native(old_idle=True),
                     pod_status_reader=lambda _: {'objective': 'issue-863', 'state': 'open', 'run': 'run_863',
@@ -12979,7 +12982,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 self.assertEqual(closed_handles, [])
                 self.assertEqual(created_titles, [])
 
-                # 4. Last-turn quota refusal on Sol -> closes refused pane, launches Neon med (no card), sends pod resume!
+                # 4. Last-turn quota refusal on Astra -> closes refused pane, launches Neon med (no card), sends pod resume!
                 resumed = launch.resume_coordinator(
                     wt, native=make_native(old_idle=True),
                     pod_status_reader=lambda _: {
@@ -13224,17 +13227,17 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         # PoD#2: forward-only full-tier handoff, reserve checks, mixed quota + refusal, never return earlier.
         ts = self._now()
         healthy = self._quota_snap(now=ts)
-        # Step 1 (Neon) content-refused -> step 2 (Sol).
+        # Step 1 (Neon) content-refused -> step 2 (Astra).
         sel_s1 = qh.select_coordinator_route(
             holds=self._holds(), quota_snapshot=healthy,
             refused_agents=('antigravity',), refusal_kind='content_refusal', now=ts,
         )
         self.assertTrue(sel_s1['ok'])
         self.assertEqual(sel_s1['step_index'], 2)
-        self.assertEqual(sel_s1['selected'], {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'})
+        self.assertEqual(sel_s1['selected'], {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'})
         self.assertIn('last_turn_content_refusal', sel_s1['skips'][0]['reasons'])
 
-        # Step 2 (Sol) content-refused while Neon is healthy -> step 3 (Opus), NEVER back to Neon!
+        # Step 2 (Astra) content-refused while Neon is healthy -> step 3 (Opus), NEVER back to Neon!
         sel_s2 = qh.select_coordinator_route(
             holds=self._holds(), quota_snapshot=healthy,
             refused_agents=('codex',), refusal_kind='content_refusal', now=ts,
@@ -16127,12 +16130,15 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
     def test_recovery_keeps_profile_route_and_replaces_off_profile_effort(self):
         from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
-        neon, sol, _ = COORDINATOR_DEFAULT_ROUTES
+        neon, astra, _ = COORDINATOR_DEFAULT_ROUTES
         wt = pathlib.Path('/home/j3w1/worktrees/os/issue-1027')
         old = {'handle': 'term_old1027'}
         replacement = {'handle': 'term_new1027'}
         ts = self._now()
-        for recorded, expected in ((sol, sol), (dict(neon, effort='high'), dict(neon, effort='high')), (dict(neon, effort='xhigh'), neon)):
+        with self.assertRaisesRegex(launch.Refused, 'coordinator_tier_conflict'):
+            launch._coordinator_resume_tier({'route': astra}, astra, None)
+        saved = launch._receipt_recovery_route({'route': astra, 'tier': 'standard'})
+        for recorded, expected in ((saved, astra), (dict(neon, effort='high'), dict(neon, effort='high')), (dict(neon, effort='xhigh'), neon)):
             with self.subTest(recorded=recorded), \
                     patch.object(launch, '_normalize_coordinator_worktree', return_value=wt), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
