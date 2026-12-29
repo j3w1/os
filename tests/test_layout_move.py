@@ -5594,6 +5594,138 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(m.JOURNAL.exists())
         self.assertTrue(list(self.root.glob('returned-*.json')))
 
+    def test_shutdown_waits_for_both_sweeps_before_services_in_each_layout(self):
+        import io
+        m = self.move
+        for prefix in ('ce', 'om'):
+            timer, path, sock, sweep, service, group = [prefix + name for name in (
+                '-monitor.timer', '-projection.path', '-owner-requests.socket', '-monitor.service',
+                '-telegram-relay.service', '.slice')]
+            units = [timer, path, sock, sweep, service, group]
+            events, elapsed, active = [], [0], [True]
+            def barrier(args, **kw):
+                self.assertIn('After=' + sweep, args)
+                self.assertEqual(kw['timeout'], 300)
+                elapsed[0] += 61
+                events.append('sweep')
+                active[0] = False
+            def handlers(**kw):
+                events.append('handlers')
+                active[0] = True
+            def status(unit):
+                return 'activating' if unit == sweep and active[0] else 'inactive'
+            def read_ops(*args, **kw):
+                events.append('ops')
+                return []
+            def inventory(*args, **kw):
+                events.append('slice')
+                return 'Id=system.slice\nActiveState=active\nJob=\n'
+            self.slice_view.side_effect = inventory
+            with self.subTest(prefix=prefix), patch.object(m, 'unit_active', side_effect=status), \
+                    patch.object(m.subprocess, 'run', side_effect=barrier), \
+                    patch.object(m, 'control', side_effect=lambda action, us: events.extend(us)), \
+                    patch.object(m, 'check_admission_handlers', side_effect=handlers), \
+                    patch.object(m, 'check_open_ops', side_effect=read_ops), \
+                    patch.object(m, 'stop_hermes_install_units'), patch('sys.stderr', new_callable=io.StringIO) as log:
+                m.stop_units(dict(units=[[u, u] for u in units]), units, undo=prefix == 'om')
+            self.assertEqual(events, [timer, path, 'sweep', sock, 'handlers', 'sweep', timer, path,
+                                      'ops', 'slice', service, 'slice', group] + (['ops'] if prefix == 'om' else []))
+            self.assertEqual(elapsed[0], 122)
+            self.assertEqual(log.getvalue().count(sweep), 2)
+
+    def test_sweep_at_either_deadline_returns_without_stopping_the_monitor(self):
+        m, state = self.move, self._a8_state()
+        sweep = 'ce-monitor.service'
+        timer, socket = 'ce-monitor.timer', 'ce-owner-requests.socket'
+        state.update(active=[timer, socket, 'ce-telegram-relay.service'], boot='second',
+                     units=[[u, m.managed_name(u)] for u in (timer, socket, sweep)])
+        for during_handlers in (False, True):
+            current = dict(state, attempted=['access', 'login'], done=['access', 'login'])
+            active = [not during_handlers]
+            def barrier(args, **kw):
+                if active[0]:
+                    self.assertEqual(kw['timeout'], 300)
+                    raise subprocess.TimeoutExpired(args, 300)
+            def handlers(**kw):
+                active[0] = True
+            with self.subTest(during_handlers=during_handlers), patch.object(m, 'control') as control, \
+                    patch.object(m, 'unit_active', side_effect=lambda u: 'activating' if active[0] else 'inactive'), \
+                    patch.object(m, 'check_admission_handlers', side_effect=handlers), \
+                    patch.object(m.subprocess, 'run', side_effect=barrier), patch.object(m, 'backup') as backup:
+                with self.assertRaisesRegex(ValueError, 'Scheduled job did not finish: ' + sweep):
+                    m.forward(current, {})
+                self.assertEqual(current['last'], ['back', 'done'])
+                self.assertEqual([u for c in control.call_args_list if c.args[0] == 'stop' for u in c.args[1]],
+                                 [timer, socket] if during_handlers else [timer])
+                backup.assert_not_called()
+
+    def test_slice_preflight_finds_one_short_gap_in_changing_observers(self):
+        elapsed, _ = self._slice_clock()
+        def inventory(*args, **kw):
+            if elapsed[0] == 17.2:
+                return 'Id=system.slice\nActiveState=active\nJob=\n'
+            return self._slice_member('ce', f'hermes-observe-{self.slice_view.call_count:012x}')
+        self.slice_view.side_effect = inventory
+        self.move.check_slices(False)
+        self.assertEqual(elapsed[0], 17.2)
+
+    def test_open_operation_can_finish_before_shutdown_but_unknown_and_unreadable_refuse(self):
+        import io
+        m = self.move
+        var = self.root / 'var'
+        ops = var / 'admin/ops'
+        ops.mkdir(parents=True)
+        record = ops / 'op-aaaaaaaaaaaa.json'
+        second = ops / 'op-bbbbbbbbbbbb.json'
+        real = m.check_open_ops
+        def inspect(path, *args, **kw):
+            return real(var, *args, **kw)
+        for outcome in ('finish', 'persistent', 'unknown', 'future', 'unreadable', 'undo'):
+            elapsed = [0]
+            def advance(seconds):
+                elapsed[0] += seconds
+                self.assertLessEqual(elapsed[0], 100)
+                if outcome == 'finish' and elapsed[0] == 3:
+                    record.write_text('{"state":"succeeded"}')
+            record.write_text('{"state":"running"}')
+            second.unlink(missing_ok=True)
+            if outcome in ('unknown', 'future', 'unreadable'):
+                second.write_text('{' if outcome == 'unreadable' else '{"state":"' + outcome + '"}')
+            with self.subTest(outcome=outcome), patch.object(m, 'control') as control, \
+                    patch.object(m, 'check_open_ops', side_effect=inspect), \
+                    patch.object(m, 'check_admission_handlers'), patch.object(m, 'stop_hermes_install_units'), \
+                    patch.object(m.time, 'sleep', side_effect=advance), patch.object(m, 'unit_active', return_value='inactive'), \
+                    patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]), \
+                    patch('sys.stderr', new_callable=io.StringIO) as log:
+                if outcome in ('finish', 'undo'):
+                    service = ('om' if outcome == 'undo' else 'ce') + '-telegram-relay.service'
+                    m.stop_units({}, [service], undo=outcome == 'undo')
+                    control.assert_called_once_with('stop', [service])
+                    self.assertEqual(elapsed[0], 0 if outcome == 'undo' else 3)
+                    self.assertIn(record.stem, log.getvalue())
+                else:
+                    with self.assertRaisesRegex(ValueError, record.stem if outcome == 'persistent' else second.stem):
+                        m.stop_units({}, ['ce-telegram-relay.service'])
+                    self.assertEqual(elapsed[0], 100 if outcome == 'persistent' else 0)
+                    control.assert_not_called()
+
+    def test_environment_read_refusal_names_errno_and_program_without_retry(self):
+        import errno
+        folder = self.root / '123'
+        folder.mkdir()
+        for name in ('example', '?'):
+            comm = folder / 'comm'
+            if name == '?':
+                comm.unlink()
+            else:
+                comm.write_text(name + '\n')
+            with patch.object(pathlib.Path, 'read_bytes', side_effect=OSError(errno.EIO, 'input error')) as read:
+                with self.assertRaises(ValueError) as failure:
+                    list(self.move._terminal_processes(self.root))
+                for detail in ('123', 'EIO', name):
+                    self.assertIn(detail, str(failure.exception))
+                read.assert_called_once()
+
     def _slice_member(self, prefix, name):
         return f'Id={prefix}-{name}.service\nSlice={prefix}-hermes.slice\nActiveState=active\nJob=\n'
 
@@ -5602,8 +5734,8 @@ class MoveTests(unittest.TestCase):
         m = self.move
         elapsed = [0]
         def advance(seconds):
-            self.assertEqual(seconds, 1)
-            elapsed[0] += seconds
+            self.assertAlmostEqual(seconds, 0.2)
+            elapsed[0] = round(elapsed[0] + seconds, 6)
             self.assertLessEqual(elapsed[0], 100)
         self.enterContext(patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]))
         self.enterContext(patch.object(m.time, 'sleep', side_effect=advance))
@@ -5632,7 +5764,7 @@ class MoveTests(unittest.TestCase):
                 self.slice_view.side_effect = [first, second, clean, third, third, clean]
                 with patch.object(m, 'control', side_effect=control):
                     m.stop_units({}, [timer, service, group], undo=bool(undo))
-                self.assertEqual(stops, [(2, [timer]), (2, [service]), (4, [group])])
+                self.assertEqual(stops, [(0, [timer]), (0, [timer]), (0.4, [service]), (0.8, [group])])
                 self.assertEqual(len(log.getvalue().splitlines()), 2)
                 for name in (names[0], names[2]):
                     self.assertEqual(log.getvalue().count(name), 1)
@@ -5648,18 +5780,21 @@ class MoveTests(unittest.TestCase):
                     m.stop_units({}, [prefix + '-monitor.timer', prefix + '.slice'], undo=prefix == 'om')
                 self.assertEqual(elapsed[0], 100)
                 self.assertEqual(log.getvalue().count(prefix + '-foreign.service'), 1)
-                control.assert_not_called()
+                self.assertEqual([c.args for c in control.call_args_list], [('stop', [prefix + '-monitor.timer'])] * 2)
+                elapsed[0] = 0
+                control.reset_mock()
                 with self.assertRaisesRegex(ValueError, 'foreign'):
                     m.check_slices(prefix == 'om')
                 self.assertEqual(elapsed[0], 100)
+                control.assert_not_called()
 
     def test_slice_last_names_survive_deadline_timeout_and_slice_stays_running(self):
         m = self.move
         elapsed, log = self._slice_clock()
         clean = self.slice_view.return_value
         def inventory(timeout=15):
-            if elapsed[0] == 99:
-                self.assertEqual(timeout, 1)
+            if elapsed[0] == 99.8:
+                self.assertAlmostEqual(timeout, 0.2)
                 elapsed[0] += timeout
                 raise subprocess.TimeoutExpired('systemctl', timeout)
             if self.slice_view.call_count == 1:
@@ -5667,9 +5802,9 @@ class MoveTests(unittest.TestCase):
             return self._slice_member('ce', 'guest-' + str(elapsed[0]))
         self.slice_view.side_effect = inventory
         with patch.object(m, 'control') as control:
-            with self.assertRaisesRegex(ValueError, 'Busy slice members: ce-guest-98.service'):
+            with self.assertRaisesRegex(ValueError, 'Busy slice members: ce-guest-99.6.service'):
                 m.stop_units({}, ['ce-monitor.timer', 'ce.slice'])
-            control.assert_called_once_with('stop', ['ce-monitor.timer'])
+            self.assertEqual([c.args for c in control.call_args_list], [('stop', ['ce-monitor.timer'])] * 2)
         self.assertEqual(elapsed[0], 100)
         self.assertEqual(len(log.getvalue().splitlines()), 1)
         self.assertIn('ce-guest-0.service', log.getvalue())
@@ -5686,8 +5821,8 @@ class MoveTests(unittest.TestCase):
                     self.slice_view.side_effect = [*prior, error]
                     with self.assertRaises(expected):
                         m.stop_units({}, ['ce-monitor.timer'])
-                    self.assertEqual(elapsed[0], len(prior))
-                    control.assert_not_called()
+                    self.assertEqual(elapsed[0], 0.2 * len(prior))
+                    self.assertEqual([c.args for c in control.call_args_list], [('stop', ['ce-monitor.timer'])] * 2)
 
     def test_a8_foreign_members_and_pending_jobs_refuse_before_stopping_either_side(self):
         self.enterContext(patch.object(self.move, 'HANDLER_WAIT', 0))
@@ -5709,6 +5844,7 @@ class MoveTests(unittest.TestCase):
                         if prefix == 'ce':
                             with self.assertRaisesRegex(ValueError, 'agent-12'):
                                 m.preflight({})
+                            control.assert_not_called()
                             with self.assertRaises(ValueError) as err:
                                 m.quiesce(state)
                         else:
@@ -5716,12 +5852,15 @@ class MoveTests(unittest.TestCase):
                                 m.back(state)
                         for name in ('agent-12', 'hermes-chat-7', 'govr-aaaaaaaaaaaa-1'):
                             self.assertIn(prefix + '-' + name, str(err.exception))
-                        control.assert_not_called()
+                        self.assertEqual([c.args for c in control.call_args_list],
+                                         [('stop', ['ce-monitor.timer'])] * (2 if prefix == 'ce' else 0))
+                        control.reset_mock()
             for missing in ('', 'Id=ce-admin-12.service\nSlice=ce-workloads.slice\n'):
                 self.slice_view.return_value = missing
                 with self.assertRaisesRegex(ValueError, 'inventory|slice'):
                     m.quiesce(state)
-                control.assert_not_called()
+                self.assertEqual([c.args for c in control.call_args_list], [('stop', ['ce-monitor.timer'])] * 2)
+                control.reset_mock()
 
     def test_a8_sockets_and_operations_checked_before_stopping_services_or_slices(self):
         m, state = self.move, self._a8_state()
@@ -5731,7 +5870,8 @@ class MoveTests(unittest.TestCase):
         def control(action, units):
             if action == 'stop':
                 seen.extend(units)
-        def operations(*args):
+        self.enterContext(patch.object(m, 'HANDLER_WAIT', 0))
+        def operations(*args, **kw):
             seen.append('operations')
             return ['op-still-running']
         with patch.object(m, 'control', side_effect=control), \
@@ -5739,7 +5879,7 @@ class MoveTests(unittest.TestCase):
                 patch.object(m, 'check_open_ops', side_effect=operations), patch.object(m, 'backup') as backup:
             with self.assertRaisesRegex(ValueError, 'op-still-running'):
                 m.forward(state, {})
-        self.assertEqual(seen, [*names[:2], 'handlers', 'operations'])
+        self.assertEqual(seen, [*names[:2], 'handlers', names[0], 'operations'])
         backup.assert_not_called()
         self.assertEqual(state['last'], ['back', 'done'])
 
@@ -5747,6 +5887,7 @@ class MoveTests(unittest.TestCase):
         import io
         m = self.move
         real_check = m.check_open_ops
+        self.enterContext(patch.object(m, 'HANDLER_WAIT', 0))
         state = self._a8_state()
         ops = m.DATA / 'admin/ops'
         ops.mkdir(parents=True)
