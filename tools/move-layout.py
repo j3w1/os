@@ -83,10 +83,11 @@ RELEASE_STATE = (
 ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
 
 
-def run(*args, read=False, check=True, status=False):
+def run(*args, read=False, check=True, status=False, timeout=None):
     if status:
         return subprocess.run(args, env=ENV, cwd='/', check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-    return subprocess.run(args, env=ENV, cwd='/', check=check, text=True, stdout=subprocess.PIPE if read else None).stdout
+    return subprocess.run(args, env=ENV, cwd='/', check=check, text=True, timeout=timeout,
+                          stdout=subprocess.PIPE if read else None).stdout
 
 
 def require(condition, message):
@@ -150,14 +151,47 @@ def _tmpfiles_dirs(conf_paths, roots, *, restrict=False):
                         dirs.update(a for a in cur.parents if any(a == r or r in a.parents for r in rset))
     return sorted(map(str, dirs), key=lambda s: len(Path(s).parts), reverse=True)
 
-def _rmdir_tmpfiles(paths):
+def _unlink_stale_sockets(folder):
+    # A stopped socket unit can leave its node behind. Keep every bound path,
+    # including datagrams and sockets that have not yet called listen().
+    fd = om_manage._open_parent_nofollow(folder / 'entry')
+    try:
+        for name in os.listdir(fd):
+            info = os.lstat(name, dir_fd=fd)
+            if not stat.S_ISSOCK(info.st_mode):
+                continue
+            try:
+                rows = (PROC / 'net/unix').read_bytes().splitlines()
+            except OSError:
+                return
+            if not rows or not rows[0].startswith(b'Num'):
+                return
+            path = os.fsencode(folder / name)
+            for row in rows[1:]:
+                fields = row.split(None, 7)
+                if len(fields) < 7:
+                    return
+                if len(fields) == 8 and fields[7] == path:
+                    break
+            else:
+                current = os.lstat(name, dir_fd=fd)
+                if stat.S_ISSOCK(current.st_mode) and os.path.samestat(info, current):
+                    os.unlink(name, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def _rmdir_tmpfiles(paths, *, om_sockets=False):
     for raw in sorted(set(paths), key=lambda s: len(Path(s).parts), reverse=True):
         try:
-            if stat.S_ISDIR(Path(raw).lstat().st_mode):
+            folder = Path(raw)
+            if stat.S_ISDIR(folder.lstat().st_mode):
+                if om_sockets and any(p == 'om' or p.startswith('om-') for p in folder.parts):
+                    _unlink_stale_sockets(folder)
                 os.rmdir(raw)
         except FileNotFoundError:
             pass
-        except OSError:
+        except (OSError, ValueError):
             print(f'Left non-empty tmpfiles directory after reboot: {raw}', file=sys.stderr, flush=True)
 
 def _enable_with_kept(units, kept):
@@ -663,6 +697,7 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
 
 def preflight(proof):
     hold()
+    check_orca_processes()
     checked_dir(OLD)
     settings = om_settings.load(OLD / 'settings.toml', check_machine=True)
     om_settings.check_not_invented(settings)
@@ -1139,6 +1174,44 @@ def control(action, units):
         run('systemctl', action, *units)
 
 
+def check_admission_handlers(*, undo=False):
+    # Accept=yes handlers can outlive the listener before publishing an operation.
+    prefix = 'om' if undo else 'ce'
+    patterns = tuple(f'{prefix}-{name}@*.service' for name in ('gov-admission', 'owner-requests', 'hermes-broker'))
+
+    def busy():
+        listing = run('systemctl', 'list-units', '--all', '--plain', '--no-pager', '--no-legend',
+                      *patterns, read=True, timeout=5)
+        require(isinstance(listing, str), 'Cannot read admission handler state.')
+        instances = []
+        for line in listing.splitlines():
+            fields = line.lstrip('● ').split()
+            if not fields:
+                continue
+            require(len(fields) >= 4, 'Cannot read admission handler state.')
+            unit = fields[0]
+            if (fields[2] not in ('inactive', 'failed') and not unit.endswith('@.service')
+                    and any(fnmatch.fnmatchcase(unit, pattern) for pattern in patterns)):
+                instances.append(unit)
+        return instances
+
+    try:
+        if not busy():
+            return
+        time.sleep(15)
+        remaining = busy()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if not undo:
+            raise
+        print(f'Cannot check admission handlers during rollback: {exc}', file=sys.stderr, flush=True)
+        return
+    if remaining:
+        message = 'Still running after admission sockets stopped: ' + ', '.join(remaining)
+        if not undo:
+            raise ValueError(message + '. Let the request finish and retry.')
+        print(message, file=sys.stderr, flush=True)
+
+
 def quiesce(state):
     triggers = [u for u in state['active'] if u.endswith(('.timer', '.path'))]
     if triggers:
@@ -1157,6 +1230,8 @@ def quiesce(state):
     control('stop', [u for u in state['active'] if u not in triggers])
     if 'download_mount' in state:
         require(not os.path.ismount(state['download_mount'][0]), 'Downloads did not unmount.')
+    if state.get('units'):
+        check_admission_handlers()
     control('disable', [*state['enabled'], *state.get('keep_enabled', ())])
     state['boot'] = boot_id()
     state['records'] = records(state['home'], Path('/var/lib/ce-dev'))
@@ -1253,6 +1328,8 @@ def reconcile_hermes():
 def forward(state, proof):
     require('stop' not in state.get('attempted', ()),
             'Move already stopped services; run --back first, then start fresh.')
+    # Recheck after dispatch and after the fresh-login pause.
+    check_orca_processes()
     if 'access' not in state['done'] and state.get('home'):
         fmt_errs = check_stored_formats(state['home'])
         require(not fmt_errs, 'Stored format precheck failed:\n' + '\n'.join(fmt_errs))
@@ -1281,7 +1358,7 @@ def forward(state, proof):
         once(state, 'backup', lambda: backup(state))
     except Exception as exc:
         try:
-            back(state)
+            back(state, automatic=True)
         except Exception as back_exc:
             print(f'Automatic undo after early failure also failed ({back_exc}); run --back.',
                   file=sys.stderr, flush=True)
@@ -1336,9 +1413,8 @@ def git(state, folder, *args):
     return run('runuser', '-u', state['owner'], '--', 'git', '-C', folder, *args, read=True).strip()
 
 
-def proc_terminals():
-    found = set()
-    for entry in PROC.iterdir():
+def _terminal_processes(proc):
+    for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
         try:
@@ -1351,8 +1427,55 @@ def proc_terminals():
             raise ValueError(f'Cannot inspect process environment: {entry.name}') from None
         for item in raw.split(b'\0'):
             if item.startswith(b'ORCA_TERMINAL_HANDLE='):
-                found.add(item.split(b'=', 1)[1].decode('utf-8', 'surrogateescape'))
-    return found
+                yield int(entry.name), item.split(b'=', 1)[1].decode('utf-8', 'surrogateescape')
+
+
+def proc_terminals():
+    return {handle for _, handle in _terminal_processes(PROC)}
+
+
+def check_orca_processes(*, undo=False):
+    """KillMode=process can leave children behind even when the unit is inactive."""
+    import om_orca_proc as procs
+    group = procs._service().get('ControlGroup')
+    require(group == '' or (isinstance(group, str) and group.startswith('/') and
+            group.endswith('/orca-serve.service') and '..' not in group.split('/')),
+            'Cannot verify orca-serve.service ControlGroup.')
+    # PID 1 can drop ControlGroup after stop. Check both installed slice names
+    # across the rename as well as any group still reported by the service.
+    groups = {f'/{prefix}.slice/{prefix}-workloads.slice/orca-serve.service' for prefix in ('ce', 'om')}
+    if group:
+        groups.add(group)
+    require((procs.CGROUP / 'cgroup.controllers').is_file(), 'Cannot verify Orca cgroup hierarchy.')
+    inside = set()
+    for name in groups:
+        inside.update(procs.cgroup_pids(name))
+
+    def describe(pids):
+        programs = set()
+        for pid in pids:
+            try:
+                program = (procs.PROC / str(pid) / 'comm').read_text(errors='replace').strip()
+            except OSError:
+                program = f'pid {pid}'
+            programs.add(' '.join(program.split()))
+        return f'{len(pids)} Orca processes ({", ".join(sorted(programs))})'
+
+    try:
+        outside = {pid for pid, _ in _terminal_processes(procs.PROC)} - inside
+    except (OSError, ValueError) as exc:
+        if not undo:
+            raise
+        print(f'Cannot check terminal handles outside the Orca group: {exc}', file=sys.stderr, flush=True)
+        outside = set()
+    if undo and outside:
+        print(describe(outside) + ' outside the service group. Checking open writers separately.',
+              file=sys.stderr, flush=True)
+    remaining = inside if undo else inside | outside
+    if remaining:
+        step = 'WAY BACK' if undo else 'line 1'
+        raise ValueError(describe(remaining) + ' remain. Follow the approved DRAINED shutdown on the day page, '
+                         + step + ', then retry.')
 
 
 def orca_terminals(state):
@@ -1583,7 +1706,9 @@ def open_writers(roots):
     return hits
 
 
-def back_preflight(state, attempted):
+def back_preflight(state, attempted, *, automatic=False):
+    if not automatic:
+        check_orca_processes(undo=True)
     errors = []
     done = set(state.get('done', ()))
     need_restore = ('files' in attempted or 'install' in attempted
@@ -1692,10 +1817,10 @@ def stop_hermes_install_units():
                 + ', '.join(f'{u} ({st})' for u, st in stuck) + f'; stop it with `sudo systemctl stop {stuck[0][0]}` and retry --back.')
         time.sleep(0.5)
 
-def back(state):
+def back(state, *, automatic=False):
     attempted = set(state.get('reversing', state.get('attempted', ())))
     boot_changed = bool(state.get('boot')) and boot_id() != state['boot']
-    back_preflight(state, attempted)
+    back_preflight(state, attempted, automatic=automatic)
     om_dirs = (_tmpfiles_dirs(state.get('targets', ()), [b for _, b, *_ in state['moves']] + list(state.get('absent_targets', ())))
                if 'install' in attempted or 'files' in attempted else [])
     if om_dirs:
@@ -1711,7 +1836,13 @@ def back(state):
     # (1) Confirm Orca is inactive before stopping new units or reversing paths.
     if 'install' in attempted or any(s.startswith('move:') for s in attempted):
         orca_st = unit_active('orca-serve.service')
-        require(orca_st in ('', 'inactive'), f'Stop orca-serve.service before returning (state: {orca_st}).')
+        if orca_st == 'failed':
+            run('systemctl', 'reset-failed', 'orca-serve.service')
+            orca_st = unit_active('orca-serve.service')
+            if orca_st == 'inactive':
+                print('Cleared failed state of orca-serve.service.', file=sys.stderr, flush=True)
+        require(orca_st in ('', 'inactive'), f'Orca state: {orca_st}. Run sudo systemctl stop orca-serve.service '
+                'under the approved shutdown procedure, then repeat the same --back command.')
     installed_units = []
     if 'install' in attempted:
         installed_units = sorted({
@@ -1733,8 +1864,9 @@ def back(state):
                                     '/usr/bin/true'], env=ENV, timeout=60, check=True)
             for u in sweeps:
                 st = unit_active(u)
-                require(st in ('', 'inactive'), 'Scheduled job did not finish: ' + u)
+                require(st not in ('active', 'activating', 'deactivating'), 'Scheduled job did not finish: ' + u)
             control('stop', [u for u in installed_units if u.endswith('.socket')])
+            check_admission_handlers(undo=True)
             control('stop', [u for u in installed_units if u.endswith('.service')])
             slices = list(dict.fromkeys([*(u for u in installed_units if u.endswith('.slice')), *om_slice]))
             control('stop', slices)
@@ -1869,7 +2001,7 @@ def back(state):
                 run('systemctl', 'reset-failed', *reset_units, check=False)
         run(BIN, 'host', 'update', 'integrity')
     if boot_changed and state.get('om_tmpfiles_dirs'):
-        _rmdir_tmpfiles(state['om_tmpfiles_dirs'])
+        _rmdir_tmpfiles(state['om_tmpfiles_dirs'], om_sockets=True)
     if 'stop' in attempted:
         if boot_changed:
             tmpfiles = [p for p in state.get('originals', ())
