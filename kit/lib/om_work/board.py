@@ -3540,12 +3540,13 @@ def _agent_facts(read, data, roles, coordinators, pod, evidence, rows, now, *, g
                 and state in AGENT_STATES and status._dated(at) and at <= now):
             facts[node]['reported_status'] = {'state': state, 'note': _report_text(report).get('reason', ''), 'at': at}
 
+    from om_orca_names import COORDINATOR_TAB_PREFIXES
     direct_coordinators = {}
     for node, term in by_node.items():
         if halted() or remaining_budget() < status.MIN_READ_SECONDS:
             break
         if (not term or handles.get(term.get('handle'), (None,))[0] != node
-                or facts.get(node, {}).get('assigned_role') or not _text(term.get('title')).startswith('Coordinator')):
+                or facts.get(node, {}).get('assigned_role') or not _text(term.get('title')).startswith(COORDINATOR_TAB_PREFIXES)):
             continue
         direct, tree = _direct_coordinator_route(data, term)
         if direct is not None:
@@ -5690,11 +5691,14 @@ def _agents(data, pods, *, gaps=None, folder_aliases=None, role_neighbours=None)
 # The role a tab's own Orca title proves, as OS and Pod name worker tabs ("Coordinator", "Analyst · topic",
 # "Designer · topic · opus/high", "Reviewer (deep) │ ...").
 # only a title that starts with one of these words (with optional parenthesized modifier) proves one.
+from om_orca_names import COORDINATOR_TAB_PREFIXES as _COORDINATOR_TAB_PREFIXES
+
 TAB_ROLE = re.compile(
-    r'(Coordinator|Analyst|Designer|Builder|Implementer|Reviewer|Scout|Challenger|Tester)'
+    r'(' + '|'.join(_COORDINATOR_TAB_PREFIXES) + r'|Analyst|Designer|Builder|Implementer|Reviewer|Scout|Challenger|Tester)'
     r'(?:\s*\([^)\n]{1,24}\))?'
     r'(?:\Z|\s[·│|]\s)'
 )
+_COORDINATOR_TAB_ROLE_LOWER = frozenset(p.lower() for p in _COORDINATOR_TAB_PREFIXES)
 
 
 def _tab_role(row):
@@ -5702,7 +5706,8 @@ def _tab_role(row):
     worktree (the board's `who`), else '' (the page then says Agent)."""
     found = TAB_ROLE.match(_text(row.get('tab_title')))
     if found:
-        return found[1].lower()
+        role = found[1].lower()
+        return 'coordinator' if role in _COORDINATOR_TAB_ROLE_LOWER else role
     return 'coordinator' if row.get('who') == 'coordinator' else ''
 
 
@@ -8074,6 +8079,7 @@ _AGENTS_LOG_ROLE_MAP = {
     'director': 'director',
     'lead': 'lead',
     'coordinator': 'coordinator',
+    'operator': 'coordinator',
     'analyst': 'analyst',
     'designer': 'designer',
     'scout': 'scout',
