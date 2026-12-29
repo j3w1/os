@@ -6338,10 +6338,7 @@ class Monitor:
         send_owed()      # what Watch owes goes before the slow tab checks; what they add goes after them (#1293)
         if self._watch_pane_checks is True or (self._watch_pane_checks is None and self._in_monitor_service()):
             try:
-                if release_waits and release_waits.get('rows') is not None:
-                    self.unread_action_watch(native, watch, release_waits, save, letter, now, gone, done, deadline)
-                else:
-                    done['unread_requests'] = 'unknown'
+                self.unread_action_watch(native, watch, save, letter, now, gone, done, deadline)
             except Exception:
                 done['unread_requests'] = 'unknown'
                 done.setdefault('problem', 'unread requests unknown')
@@ -7278,7 +7275,7 @@ class Monitor:
         return role.get('state') == 'running' and not any(role.get(k) is not None for k in
             ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
 
-    def _unread_actions(self, native, watch, jobs, now, unclear, *, baseline=None, outstanding=None):
+    def _unread_actions(self, native, watch, now, unclear, *, baseline=None, outstanding=None):
         """Read exact Run deliveries in a single Orca snapshot. No body or subject enters a notice."""
         import om_lead_asks as asks
         from om_admin_fam_git import repo_of
@@ -7288,6 +7285,14 @@ class Monitor:
         from om_resume_stopped import _holder_runs_elsewhere
         from om_roles_thin import RoleRecords
 
+        observed = self._watch_pane_inventory_with_runtime(native)
+        if not observed:
+            return None
+        runtime, trees, tabs = observed
+        paths = {t['handle']: t['worktreePath'] for t in tabs if t['executionHostId'] == 'local'}
+        if not runtime or len(paths) != len(tabs):
+            return None
+        jobs = self._release_wait_rows(native)
         roles = RoleRecords(self.store).inspect_rows()
         if jobs is None or not roles['ok'] or roles.get('errors'):
             return None
@@ -7310,20 +7315,15 @@ class Monitor:
                 (run, 'run:' + run, SERVICE_SENDER))]
             if not unread:
                 return {}
-            observed = self._watch_pane_inventory_with_runtime(native)
-            if not observed:
-                return None
-            runtime, trees, tabs = observed
-            paths = {t['handle']: t['worktreePath'] for t in tabs if t['executionHostId'] == 'local'}
-            if not runtime or len(paths) != len(tabs):
-                return None
             holders = dict(db.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0'))
             active = {h: _holder_runs_elsewhere(h, tabs) for h in paths}
             seats = [(run, paths[h]) for run, h in holders.items() if active.get(h)]
             bound = bound_run_panes(seats, trees, tabs, db)
-            readers = {run for run, path in bound if run not in standing or (
-                self._mail_role_available(standing[run]) and standing[run].get('terminal') == holders[run]
-                and standing[run].get('worktree') == path)}
+            readers = {run: (runtime, tab['handle'], tab['incarnationId']) for (run, path), (tab, _) in bound.items()
+                       if run not in standing or (
+                           self._mail_role_available(standing[run]) and standing[run].get('terminal') == tab['handle']
+                           and standing[run].get('worktree') == path
+                           and standing[run].get('incarnation', tab['incarnationId']) == tab['incarnationId'])}
             watched = {q['id'] for q in asks.project(db, lead, director, live_terminals=set(paths))} if lead else set()
             groups, leads, batches = {}, {}, {}
             pending = {m: k for k, row in watch['rows'].items() if k.startswith('unread-action:')
@@ -7359,7 +7359,7 @@ class Monitor:
                 if key is None:
                     key = batches.setdefault((run, sender), msg['mark']) if vacant else msg['mark']
                 senders = asks._sender_runs(db, sender)
-                targets = (senders & readers) - {run}
+                targets = (senders & readers.keys()) - {run}
                 target = next(iter(targets)) if len(targets) == 1 else None
                 if not target:
                     project = projects.get(next(iter(senders))) if len(senders) == 1 else None
@@ -7374,17 +7374,17 @@ class Monitor:
                         target = fallback
                 if target in readers and target != run:
                     label = _truncate_utf8(', '.join(names[run]), 512)
-                    groups.setdefault(key, (target, label, [], runtime))[2].append(msg)
+                    groups.setdefault(key, (target, label, [], readers[target]))[2].append(msg)
             return groups
 
-    def unread_action_watch(self, native, watch, context, save, letter, now, gone, done, deadline):
+    def unread_action_watch(self, native, watch, save, letter, now, gone, done, deadline):
         """Revalidate before sending and retain uncertain receipts across sweeps."""
         if deadline and deadline - time.monotonic() < 50:
             return
         first = 'unread-action:initialized'
         baseline = [] if first not in watch['seen'] else None
         outstanding, unclear = set(), set()
-        groups = self._unread_actions(native, watch, context['rows'], now, unclear, baseline=baseline, outstanding=outstanding)
+        groups = self._unread_actions(native, watch, now, unclear, baseline=baseline, outstanding=outstanding)
         if groups is None or unclear:
             done['unread_requests'] = 'unknown'
         if groups is None:
@@ -7429,7 +7429,7 @@ class Monitor:
                 save('rows', key, row)
 
             def still_due():
-                fresh = self._unread_actions(native, watch, self._release_wait_rows(native), now, unclear)
+                fresh = self._unread_actions(native, watch, now, unclear)
                 if fresh is None:
                     done.setdefault('problem', 'unread requests unknown')
                 return fresh is not None and fresh.get(key) == group

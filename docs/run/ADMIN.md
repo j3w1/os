@@ -3323,7 +3323,9 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   forgets individual message marks after a complete read shows the message was read or the job closed.
   A failure affecting one seat leaves other checks running. Common read failures use the existing
   `monitor/watch` warning threshold. The first complete sweep treats already overdue messages as known.
-  Younger messages stay eligible. Watch checks each message and recipient immediately before sending.
+  Younger messages stay eligible. Even after a refused release, Watch discovers panes first, then
+  reads open jobs, standing seats and unread mail again just before each send. The final read and
+  send are separate operations. Mail can still be read in the milliseconds between them.
   A queued warning cannot cross an administration Stop. Only a verified receipt counts as delivery.
 - **Unread mail in a former mailbox.** When a Director, lead or Analyst got a new terminal or Run, or a coordinator
   a new terminal, Watch looks at the old one, reading only, and mails the running agent once how many messages wait
