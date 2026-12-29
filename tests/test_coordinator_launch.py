@@ -1861,6 +1861,41 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     patch.object(om_pod_reads, 'read_objective_log',
                                  return_value={'unsettled_assignments': [], 'accepted_dispatches': []}), \
                     patch.object(om_pod_reads, 'read_folder_objective_binding', side_effect=h['read_binding']):
+                # A bad header must stop the first close before even recording an attempt.
+                original = plan_file.read_bytes()
+                malformed = original + b'Status: **READY**\n'
+                plan_file.write_bytes(malformed)
+                with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as early:
+                    launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=pod_runner)
+                self.assertIn(self.TERM_A, h['terms'])
+                self.assertIn(workspace_id, workspaces)
+                self.assertEqual(seat['state'], 'open')
+                self.assertTrue(receipt.exists())
+                self.assertFalse((receipt.parent / launch._ANALYST_CLOSE_PENDING).exists())
+                self.assertEqual(plan_file.read_bytes(), malformed)
+                self.assertIn(str(plan_file), early.exception.detail)
+                self.assertIn('line 4', early.exception.detail)
+                self.assertIn('Status: Closed (YYYY-MM-DD, reason)', early.exception.detail)
+                self.assertNotIn('READY', early.exception.detail)
+
+                # A concurrent edit after preflight must still fail the final marker write.
+                def edit_after_drop(args, *, cwd):
+                    result = pod_runner(args, cwd=cwd)
+                    plan_file.write_bytes(malformed)
+                    return result
+
+                plan_file.write_bytes(original)
+                with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as late:
+                    launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=edit_after_drop)
+                self.assertEqual(late.exception.detail, early.exception.detail)
+                self.assertNotIn(self.TERM_A, h['terms'])
+                self.assertNotIn(workspace_id, workspaces)
+                self.assertEqual(seat['state'], 'dropped')
+                self.assertTrue(receipt.exists())
+                self.assertEqual(plan_file.read_bytes(), malformed)
+
+                # The same close finishes after correction, even with the seat already gone.
+                plan_file.write_bytes(original)
                 closed = launch.close_analyst(selector, 'j3w1 approved close', native=native, pod_runner=pod_runner)
                 self.assertEqual(closed['state'], 'dropped')
                 written = plan_file.read_text(encoding='utf-8')
