@@ -12362,7 +12362,6 @@ class CoordinatorFallback863Tests(unittest.TestCase):
     def test_restored_pane_uses_old_worktree_receipt_only_as_a_provider_hint(self):
         import ce_core as c
         import ce_roles_thin as roles
-        from test_coordinator_recovery_1166 import _binding, write_receipt
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'HOME', pathlib.Path(tmp)), \
                 patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
@@ -12372,23 +12371,30 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 patch.object(launch, '_terminal_is_idle', return_value=True):
             worktree = c.HOME / 'worktrees/theme/reused-worktree'
             worktree.mkdir(parents=True)
-            terminal = dict(_binding('term_restored', str(worktree)), executionHostId='local',
-                            connected=True, orphaned=False, agentIdentity='codex')
+            binding = dict(handle='term_restored', incarnationId='inc', ptyId='pty', tabId='tab', leafId='leaf',
+                           worktreeId='wt', worktreePath=str(worktree))
+            terminal = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
             route = roles.COORDINATOR_DEFAULT_ROUTES[1]
+
+            def archive(handle, objective, run):
+                proc = {'pid': 21, 'start_ticks': '3'}
+                launch.write_coordinator_launch(
+                    launch.coordinator_status_path(worktree, handle), dict(binding, handle=handle), proc, proc,
+                    route, ['inst', None, None], {'tty': 2, 'dev': 1, 'ino': 2, 'session': proc},
+                    '/usr/bin/codex', objective=objective, run=run)
+
             def scan():
                 pane, = launch._worktree_coordinator_panes(
                     worktree, run_holder=terminal['handle'], objective='issue-143', run_id='run_143',
                     inventory={'worktrees': []}, terminals=[terminal])
                 return pane
-            write_receipt(worktree, _binding('term_earlier', str(worktree)), route,
-                          objective='issue-142', run='run_142')
+            archive('term_earlier', 'issue-142', 'run_142')
             pane = scan()
             self.assertIsNone(pane['route'])
             self.assertEqual(pane['agent'], 'codex')
             self.assertIsNone(pane['reserved_tier'])
             self.assertIsNone(launch._route_reserved_tier(pane['route']))
-            write_receipt(worktree, _binding('term_own', str(worktree)), route,
-                          objective='issue-143', run='run_143')
+            archive('term_own', 'issue-143', 'run_143')
             self.assertEqual(scan()['route'], route)
 
     def test_shared_lists_replace_the_list_and_show_reads_of_one_seat(self):
@@ -16312,7 +16318,9 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                 self.assertEqual(res['action'], 'reuse_restored')
                 self.assertTrue(res['reused'])
                 self.assertEqual(res['terminal']['handle'], 'term_restored1')
-                self.assertEqual(res['route'], {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'})
+                with self.subTest(proof='agent only'):
+                    self.assertIsNone(res['route'])
+                    self.assertEqual(res['terminal']['agentIdentity'], 'antigravity')
                 self.assertTrue(res['prompt_sent'])
                 self.assertEqual(created, [])
                 self.assertEqual(len(sent), 1)
@@ -16350,6 +16358,28 @@ class CoordinatorNoDuplicate924Tests(unittest.TestCase):
                 self.assertEqual(res3['action'], 'reuse_restored')
                 self.assertTrue(res3['prompt_sent'])
                 self.assertEqual(len(sent), 2)
+
+
+                # This same unreceipted holder exhausts its quota. Only its own issue proves the tier.
+                status = dict(state='open', objective='issue-924', run='run_924', source='j3w1/os#924 Resume')
+                with patch.dict(os.environ, {'POD_STATE_HOME': str(root / 'pod-state')}):
+                    folder = ce_pod_reads.pod_objectives_home(home=root) / ce_pod_reads.key('j3w1/os')
+                    folder.mkdir(parents=True)
+                    row = dict(kind='objective', id='issue-924', run='run_924', repository='j3w1/os', worktree=str(wt),
+                               source=dict(kind='issue', number=924, repository='j3w1/os', title='Resume'))
+                    (folder / 'issue-924.jsonl').write_text(json.dumps(row) + '\n')
+                    for tier, labels in (('standard', []), ('complex', ['deep'])):
+                        with self.subTest(tier=tier), patch('ce_priority.read_issue', return_value={'labels': labels}), \
+                                patch.object(roles_thin, 'agent_executable', return_value='/usr/bin/codex'), \
+                                patch.object(launch, '_launch_coordinator_pane',
+                                             side_effect=lambda wt, route, **kw: {'route': route}):
+                            moved = launch.prepare_quota_resume(
+                                wt, objective='issue-924', run_id='run_924', prior_handle='term_restored1',
+                                prior_route=res3['route'], refused_agent='antigravity', refused_reason='usage limit reached',
+                                native=native, seen=tuple(all_terms), pod_status_reader=lambda _: status,
+                                pod_config_reader=self._holds, quota_reader=lambda: healthy_snap, now=ts)
+                            self.assertEqual(moved['route'], roles_thin.COORDINATOR_ROUTES_BY_TIER[tier][1])
+                            self.assertIsNone(moved['prior_route'])
 
             # 4. Explicit start --worktree also refuses duplicate launch when a restored pane exists.
             fake_codex = root / 'bin/codex'
