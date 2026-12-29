@@ -6097,6 +6097,203 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertEqual(pathlib.Path(first[0][1]).read_bytes(), b'keep')
 
+    def _a9_proved_login(self):
+        m, state = self.move, self._a8_state()
+        folder = m.SSH.with_name('sshd_config.d')
+        folder.mkdir(parents=True)
+        original = b'Include /etc/ssh/sshd_config.d/*.conf\n'
+        m.SSH.write_bytes(original)
+        old, new = folder / '00-ce-dev.conf', folder / '00-om.conf'
+        old.write_text('AllowUsers demo\n')
+        other = folder / '99-archlinux.conf'
+        other.write_text('# original\n')
+        state.update(access=[[str(old), str(new)]], ledger={}, targets=[str(new)])
+        self.enterContext(patch.object(m, 'checked_dir'))
+        m.access(state)
+        return m, state, original, old, other
+
+    def _a9_preserve_edit(self, *, after_files=False, interrupt=False):
+        import hashlib
+        import io
+        import json
+        import stat
+        m, state, original, old, other = self._a9_proved_login()
+        if after_files:
+            state['attempted'] += ['stop', 'files']
+            m.prepare_files(state)
+            self.assertFalse(old.exists())
+            self.enterContext(patch.object(m, 'restore', side_effect=lambda st: old.write_text('AllowUsers demo\n')))
+        edit = b'# owner edit\n' + m.SSH.read_bytes()
+        m.SSH.write_bytes(edit)
+        m.SSH.chmod(0o644)
+        if not after_files:
+            with self.assertRaisesRegex(ValueError, 'Login conflict'):
+                m.prepare_files(state)
+            self.assertTrue(old.exists())
+        digest = hashlib.sha256(edit).hexdigest()
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            if interrupt:
+                with patch.object(m, 'publish_ssh', side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                    m.back(state)
+                self.assertEqual(m.SSH.read_bytes(), edit)
+                self.assertEqual(len(list(m.BASE.glob('*' + digest + '*'))), 1)
+                state = json.loads(m.JOURNAL.read_bytes())
+            m.back(state)
+        self.assertEqual(m.SSH.read_bytes(), original)
+        self.assertFalse(m.JOURNAL.exists())
+        copies = [p for p in m.BASE.iterdir() if p.is_file() and p.read_bytes() == edit]
+        self.assertEqual(len(copies), 1)
+        self.assertIn(digest, copies[0].name)
+        self.assertEqual(stat.S_IMODE(copies[0].stat().st_mode), 0o600)
+        words = (str(m.SSH), str(copies[0]), '0644', 'your edit is not active')
+        self.assertTrue(any(all(w in line for w in words) for line in log.getvalue().splitlines()))
+
+    def test_a9_preserve_ssh_edit_after_access(self):
+        self._a9_preserve_edit()
+
+    def test_a9_preserve_ssh_edit_after_files(self):
+        self._a9_preserve_edit(after_files=True)
+
+    def test_a9_replay_after_copy_before_publish(self):
+        self._a9_preserve_edit(interrupt=True)
+
+    def test_a9_intermediate_return_configuration_is_journaled_before_publish(self):
+        import hashlib
+        import json
+        m, state, original, old, other = self._a9_proved_login()
+        publish = m.publish_ssh
+        def cut(text, mode):
+            publish(text, mode)
+            raise InterruptedError
+        with patch.object(m, 'publish_ssh', side_effect=cut), self.assertRaises(InterruptedError):
+            m.back(state)
+        digest = hashlib.sha256(m.SSH.read_bytes()).hexdigest()
+        saved = json.loads(m.JOURNAL.read_bytes())
+        self.assertIn(digest, saved.values())
+        m.back(saved)
+        self.assertFalse(list(m.BASE.glob('*' + digest + '*')))
+        self.assertEqual(m.SSH.read_bytes(), original)
+
+    def test_a9_unsafe_main_config_holds_before_displacement(self):
+        m, state, original, old, other = self._a9_proved_login()
+        src, dst = self.root / 'before', self.root / 'after'
+        dst.mkdir()
+        state['moves'] = [[str(src), str(dst), dst.stat().st_dev, dst.stat().st_ino]]
+        state['attempted'] += ['stop', 'move:' + str(src)]
+        with patch.object(m.om_kit, '_owned', side_effect=lambda p, d: p != m.SSH), \
+                self.assertRaisesRegex(ValueError, str(m.SSH)):
+            m.back(state)
+        self.assertTrue(dst.is_dir())
+        m.SSH.unlink()
+        m.SSH.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, str(m.SSH)):
+            m.back(state)
+        self.assertTrue(dst.is_dir())
+        self.assertTrue(m.SSH.is_symlink())
+        m.SSH.unlink()
+        m.SSH.write_bytes(original)
+        m.back(state)
+        self.assertTrue(src.is_dir())
+
+    def _a9_unmanaged_drop(self, removed):
+        import io
+        m, state, original, old, other = self._a9_proved_login()
+        if removed:
+            other.unlink()
+        else:
+            other.write_text('# owner change\n')
+        with self.assertRaisesRegex(ValueError, str(other)):
+            m.prepare_files(state)
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.back(state)
+        self.assertIn(str(other), log.getvalue())
+        self.assertEqual(m.SSH.read_bytes(), original)
+        self.assertFalse(m.JOURNAL.exists())
+        if removed:
+            self.assertFalse(other.exists())
+        else:
+            self.assertEqual(other.read_text(), '# owner change\n')
+
+    def test_a9_unmanaged_drop_changed(self):
+        self._a9_unmanaged_drop(False)
+
+    def test_a9_unmanaged_drop_removed(self):
+        self._a9_unmanaged_drop(True)
+
+    def test_a9_retry_agent_only_after_old_services_are_running(self):
+        import json
+        m, state, original, old, other = self._a9_proved_login()
+        state['attempted'] += ['stop', 'agents']
+        state['active'] = ['ce-monitor.timer']
+        m.UNITS.mkdir()
+        def system(*args, **kw):
+            if 'show' in args and 'ce-monitor.timer' in args:
+                return 'Id=ce-monitor.timer\nActiveState=active\n'
+            return ''
+        with patch.object(m, 'start_guard', wraps=self.real_guard) as guard, \
+                patch.object(m, 'run', side_effect=system), patch.object(m, 'control') as control, \
+                patch.object(m.move_agents, 'main', side_effect=[['CLAUDE.md'], []]) as agents:
+            with self.assertRaisesRegex(ValueError, 'CLAUDE.md'):
+                m.back(state)
+            control.assert_any_call('start', ['ce-monitor.timer'])
+            self.assertFalse(list(m.UNITS.rglob('*os-move-*')))
+            self.slice_view.return_value = 'Id=ce-monitor.timer\nActiveState=active\nJob=\n'
+            saved = json.loads(m.JOURNAL.read_bytes())
+            guard.reset_mock()
+            control.reset_mock()
+            with patch.object(m, 'check_orca_processes', side_effect=ValueError('live Orca')), \
+                    self.assertRaisesRegex(ValueError, 'live Orca'):
+                m.back(saved)
+            self.assertEqual(agents.call_count, 1)
+            m.back(saved)
+            self.assertEqual(agents.call_count, 2)
+            guard.assert_not_called()
+            control.assert_not_called()
+        self.assertFalse(list(m.UNITS.rglob('*os-move-*')))
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a9_link_after_restoration_does_not_prevent_service_restart(self):
+        import json
+        m, state, original, old, other = self._a9_proved_login()
+        state['attempted'].append('stop')
+        state['active'] = ['ce-monitor.timer']
+        with patch.object(m, 'lift_and_start', side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            m.back(state)
+        link = other.with_name('90-unexpected.conf')
+        link.symlink_to(other)
+        with patch.object(m, 'control') as control:
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+            control.assert_any_call('start', state['active'])
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a9_atomic_agent_edit_after_intent_before_rename(self):
+        import json
+        import os
+        m, state = self.move, self._a8_state()
+        name = m.move_agents.CODEX_POLICY
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'first')
+        state.update(uid=os.getuid(), agent_fields={name: {'absent': True}})
+        state['attempted'] += ['stop', 'agents']
+        class Cut(BaseException):
+            pass
+        with patch.object(m.om_manage, '_renameat2', side_effect=Cut), self.assertRaises(Cut):
+            m.back(state)
+        saved = json.loads(m.JOURNAL.read_bytes())
+        dest = pathlib.Path(saved['aside'][0][1])
+        self.assertFalse(dest.exists())
+        replacement = path.with_name('new-content')
+        replacement.write_bytes(b'owner edit')
+        replacement.replace(path)
+        ident = path.stat()
+        m.back(saved)
+        self.assertEqual(len(saved['aside']), 1)
+        self.assertEqual(dest.read_bytes(), b'owner edit')
+        self.assertEqual(saved['aside_sources'][str(dest)], [ident.st_dev, ident.st_ino])
+        self.assertFalse(m.JOURNAL.exists())
+
     def test_a9_ssh_drift_holds_return_before_displacement_until_owner_correction(self):
         m, state = self.move, self._a8_state()
         old, new = self.root / 'tree-before', self.root / 'tree-after'
