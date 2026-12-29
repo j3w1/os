@@ -190,10 +190,92 @@ class LegacyNames(unittest.TestCase):
 
 class MoveTests(unittest.TestCase):
     def setUp(self):
+        import om_orca_proc
         self.move = support.tool('move-layout')
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(self.move, 'BASE', self.root))
         self.enterContext(patch.object(self.move, 'JOURNAL', self.root / 'move.json'))
+        census = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.proc = census / 'proc'
+        self.groups = census / 'cgroup'
+        self.proc.mkdir()
+        self.groups.mkdir()
+        (self.groups / 'cgroup.controllers').touch()
+        self.service = dict(ControlGroup='', KillMode='process', ActiveState='inactive', MainPID='0')
+        self.enterContext(patch.object(om_orca_proc, '_service', return_value=self.service))
+        self.enterContext(patch.object(om_orca_proc, 'CGROUP', self.groups))
+        self.enterContext(patch.object(om_orca_proc, 'PROC', self.proc))
+
+    def test_orca_survivors_after_stop_block_move_and_manual_undo_before_writes(self):
+        import io
+        m = self.move
+        # KillMode=process left the main unit inactive with a child in a subgroup.
+        group = '/ce.slice/ce-workloads.slice/orca-serve.service'
+        self.service['ControlGroup'] = group
+        root = self.groups / group.lstrip('/')
+        child = root / 'agents'
+        child.mkdir(parents=True)
+        (root / 'cgroup.procs').write_text('')
+        (child / 'cgroup.procs').write_text('123\n')
+        process = self.proc / '123'
+        process.mkdir()
+        (process / 'comm').write_text('survivor\n')
+        (process / 'environ').write_bytes(b'HOME=/tmp\0')
+        state = dict(done=['access'], attempted=['access'], moves=[], accounts=[], branches=[], access=[])
+
+        def forward_refusal(reason):
+            with patch.object(m, 'hold'), patch.object(m, 'checked_dir', side_effect=ValueError('past census')), \
+                    self.assertRaisesRegex(ValueError, reason):
+                m.preflight({'commit': 'a' * 40})
+            self.assertFalse(m.JOURNAL.exists())
+
+        for active in ('failed', 'inactive'):
+            self.service['ActiveState'] = active
+            with self.subTest(active=active):
+                forward_refusal('1 .*survivor.*DRAINED')
+                with self.assertRaisesRegex(ValueError, '1 .*survivor.*DRAINED'):
+                    m.back_preflight(state, {'access'})
+                self.assertFalse(m.JOURNAL.exists())
+        # Even if systemd no longer reports a group, inspect both known slices.
+        self.service['ControlGroup'] = ''
+        (child / 'cgroup.procs').unlink()
+        forward_refusal('process list')
+        with self.assertRaisesRegex(ValueError, 'process list'):
+            m.back_preflight(state, {'access'})
+        (child / 'cgroup.procs').touch()
+        (process / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=term_external\0')
+        forward_refusal('1 .*survivor.*DRAINED')
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.back_preflight(state, {'access'})
+        self.assertIn('survivor', log.getvalue())
+        self.assertNotIn('term_external', log.getvalue())
+        (process / 'environ').unlink()
+        (process / 'environ').mkdir()
+        forward_refusal('process environment')
+        self.service.clear()
+        forward_refusal('ControlGroup')
+        with self.assertRaisesRegex(ValueError, 'ControlGroup'):
+            m.back_preflight(state, {'access'})
+
+    def test_orca_group_does_not_prevent_automatic_undo_after_early_failure(self):
+        import os
+        m = self.move
+        pid = os.getpid()
+        start = pathlib.Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        state = dict(home=str(self.root), original_login=[pid, start], done=['access', 'login'],
+                     attempted=['access', 'login'], access=[], moves=[], branches=[], accounts=[],
+                     enabled=[], active=[], units=[])
+
+        def failed_stop(_):
+            self.service.clear()  # systemd is no longer readable
+            raise ValueError('early stop failed')
+
+        with patch.object(m, 'quiesce', side_effect=failed_stop), patch.object(m, 'check_access'), \
+                patch.object(m, 'check_hermes_build_network', return_value=[]), \
+                patch.object(m, 'read_sshd_backup', return_value=None), patch.object(m, 'exists', return_value=False), \
+                patch.object(m, 'run'), self.assertRaisesRegex(ValueError, 'early stop failed'):
+            m.forward(state, {})
+        self.assertEqual(state['last'], ['back', 'done'])
 
     def test_registered_analyst_folder_is_not_a_move(self):
         self.assertEqual(launch.ANALYSTS_ROOT_REL, ('.local', 'share', 'ce-dev-analysts'))
