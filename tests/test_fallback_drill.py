@@ -22,6 +22,36 @@ def pool(remaining):
 
 
 class FallbackDrillTests(unittest.TestCase):
+    def test_coordinator_history_keeps_reservations_and_skips_ambiguous_launches(self):
+        import os
+        import pathlib
+        import tempfile
+        from unittest.mock import patch
+        from test_coordinator_recovery_1166 import _binding, write_receipt
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(drill.c, 'HOME', pathlib.Path(tmp)), \
+                patch.object(drill.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch.object(drill.roles, 'CLAUDE_STATUS_DIR', pathlib.Path(tmp) / 'status'):
+            wt = pathlib.Path(tmp) / 'worktrees/os/issue-393'
+            wt.mkdir(parents=True)
+            neon, astra, opus = self.tiers['standard']
+            sol = dict(astra, model='gpt-6.2-sol')
+
+            def launch(handle, route, **bound):
+                return write_receipt(wt, _binding(handle, str(wt)), route, **bound)
+
+            with patch.object(drill.roles, 'coordinator_route_tier', return_value=None):
+                launch('term_reserved', astra, reserved_tier='complex')
+                for step in (neon, sol, opus):
+                    launch('term_' + step['agent'], step)
+                unknown = launch('term_unknown', astra)
+            history, complete = drill._coordinator_history(unknown.stat().st_mtime + 1)
+            self.assertFalse(complete)
+            self.assertIn(('coordinator-complex', drill._label(astra)), history)
+            self.assertNotIn(('coordinator-standard', drill._label(astra)), history)
+            for step in (neon, sol, opus):
+                self.assertIn(('coordinator-standard', drill._label(step)), history)
+
     def setUp(self):
         self.tiers, self.projected = drill._coordinator_chains()
         self.config = {

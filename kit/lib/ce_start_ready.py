@@ -2988,7 +2988,13 @@ def _prepared_pane_live(record, live_terminals):
         return False
 
 
-def _check_prepared_route(env, route, config, *, reserved_tier=None):
+def _prepared_exception(record):
+    """Watch wrote an explicit null step and a reservation for an approved off-chain route."""
+    return ('tier' in record and record['tier'] is None
+            and record.get('reserved_tier') in ('standard', 'complex'))
+
+
+def _check_prepared_route(env, route, config, *, reserved_tier=None, prepared_exception=False):
     import ce_coordinator_launch as launch
     import ce_quota_handoff as qh
     from ce_orca_names import short_model
@@ -3002,7 +3008,8 @@ def _check_prepared_route(env, route, config, *, reserved_tier=None):
     held = set(holds['paused_agents']) | set(holds['soft_drained_agents'])
     if held.intersection(qh._coordinator_hold_targets(route)):
         raise StartReadyRefused('prepared_route_held', 'The prepared coordinator route is paused or draining.')
-    route_tier = coordinator_route_tier(route)
+    # Preserve the enablement and quota checks required at preparation, even after an upgrade.
+    route_tier = None if prepared_exception else coordinator_route_tier(route)
     if route_tier is None or (reserved_tier in ('standard', 'complex') and route_tier != reserved_tier):
         parsed_routes = pod_reads.routes(config)
         if parsed_routes is None or not parsed_routes.has(route['agent'], route['model'], route['effort']):
@@ -3036,7 +3043,8 @@ def _watch_working_counts(env, active_records, pod_rows, open_by_issue, live_ter
 def _recheck_reserved_capacity(env, record, pod_rows, *, dir_fd=None):
     policy = _read_admission_policy(env)
     config = _read_pod_config(env)
-    _check_prepared_route(env, record['route'], config, reserved_tier=_prepared_tier(record))
+    _check_prepared_route(env, record['route'], config, reserved_tier=_prepared_tier(record),
+                          prepared_exception=_prepared_exception(record))
     _check_pod_build_slots(config, pod_rows, env=env)
     _check_memory(env, policy=policy)
     _check_pressure(env, dir_fd=dir_fd, policy=policy)

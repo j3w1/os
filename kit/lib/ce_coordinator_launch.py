@@ -10055,7 +10055,7 @@ def _assess_kept_coordinator_route(route, *, reserved_tier=None, now=None,
         else (_route_reserved_tier(route) or route_tier)
     )
     chain = COORDINATOR_ROUTES_BY_TIER[tier]
-    outside_reserved_chain = (route_tier != tier)
+    outside_reserved_chain = route_tier != tier or _route_approved_out_of_chain(route)
 
     now = None if now is None else float(now)
     if outside_reserved_chain:
@@ -10408,13 +10408,16 @@ def _receipt_recovery_route(record, *, objective=None, run=None):
         )
     if record.get('reserved_tier') in ('standard', 'complex'):
         rec_tier = record['reserved_tier']
-        # A reservation alone cannot prove an exception for a step of that tier in an older release.
-        # A distinct recorded step tier still proves a previously approved cross-tier switch.
+        # An automatic relaunch of an approved exception writes the reservation but no
+        # switch. Its step differs from the reservation or was outside both chains then.
+        # Keep the Opus 5.5 expiry rule and never infer approval from a bare route hint.
+        codex_relaunch = (route.get('agent') == 'codex' and record.get('schema') == COORDINATOR_RECORD_SCHEMA
+                          and 'tier' not in record)
         return _CoordinatorRecoveryRoute(
             route, reserved_tier=rec_tier,
             approved_out_of_chain=(approval_in_scope and step != rec_tier
-                                   and (rec_tier not in recorded_coordinator_tiers(route)
-                                        or step is not None)),
+                                   and (step is not None or codex_relaunch
+                                        or rec_tier not in recorded_coordinator_tiers(route))),
         )
     if step in ('standard', 'complex'):
         return _CoordinatorRecoveryRoute(route, reserved_tier=step)
@@ -12300,7 +12303,9 @@ def _coordinator_reserved_tier(prior_pane, prior_route, *, infer=True):
 def _coordinator_resume_tier(prior_pane, prior_route, issue_tier):
     reserved = _route_reserved_tier(prior_route)
     if reserved is None and prior_pane is not None:
-        if prior_pane.get('reserved_tier') in ('standard', 'complex'):
+        # The pane scan already scoped this value to the objective and Run. An explicit
+        # None must not be overwritten by another job's raw receipt.
+        if 'reserved_tier' in prior_pane:
             reserved = prior_pane['reserved_tier']
         else:
             reserved = _coordinator_reserved_tier(prior_pane, prior_route, infer=issue_tier is None)
@@ -13195,9 +13200,13 @@ def _coordinator_resume_prompt(objective_id, route, selection, *, prior_route=No
     from ce_orca_names import short_effort, short_model
     from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier, recorded_coordinator_tiers
 
-    route_str = f"{route['agent']}/{route['model']}/{route['effort']}"
+    route_str = f"{route['agent']}/{route['model']}/{route['effort']}" if route else 'unknown'
     is_route_switch = handoff_reason == 'lead_route_switch' and isinstance(route_switch, dict)
-    if is_route_switch:
+    if route is None:
+        route_note = 'restored pane without a verified route'
+        decision = 'Coordinator resumed in the existing pane. Route unknown.'
+        prior_line = None
+    elif is_route_switch:
         scope, evidence = _route_switch_summary(route_switch)
         route_note = (
             f"lead-ordered route switch ({route_switch['reason']}, {scope}, "
@@ -13874,6 +13883,10 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
         if (prior_pane is not None and exited_agy is None and handoff_reason == 'idle_resume'
                 and (prior_route == selected_route
                      or (prior_route is None and prior_pane.get('agent') == selected_route['agent']))):
+            # Selecting a route does not change the model already running in a restored pane.
+            reused_route = dict(prior_route) if prior_route is not None else None
+            if reused_route is None:
+                selection = dict(selection, selected=None, step_index=None)
             _close_old_coordinator_tabs(wt, project, functools.partial(_local_call, native), beside=prior_pane['terminal'])
             closed_bare_shells = (
                 _close_stale_bare_shells(wt, bare_shells, keep_handles={prior_handle}, native=native)
@@ -13887,8 +13900,8 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
             prompt_sent = False
             if needs_resume_prompt and send_prompt:
                 prompt_text = _coordinator_resume_prompt(
-                    objective_id, selected_route, selection,
-                    prior_route=prior_route or selected_route, handoff_reason=handoff_reason,
+                    objective_id, reused_route, selection,
+                    prior_route=prior_route, handoff_reason=handoff_reason,
                     run_id=run_id, handover_commands=recorded_route_switch_handovers(wt, objective_id, run_id),
                 )
                 prompt_sent, _ = _send_coordinator_prompt(
@@ -13907,8 +13920,8 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                         'worktree': str(wt),
                         'objective': objective_id,
                         'run': run_id,
-                        'route': dict(selected_route),
-                        'prior_route': dict(prior_route) if isinstance(prior_route, dict) else dict(selected_route),
+                        'route': reused_route,
+                        'prior_route': reused_route,
                         'prior_terminal': prior_handle,
                         'handoff_reason': handoff_reason,
                         'refusal_reason': None,
@@ -13920,7 +13933,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                         'exception_card': None,
                     }
                 _record_coordinator_adoption(
-                    wt, prior_pane['terminal'], objective_id, selected_route, run=run_id,
+                    wt, prior_pane['terminal'], objective_id, reused_route, run=run_id,
                     lead_run=recorded_lead_run(wt, run_holder or prior_handle, objective_id=objective_id, run_id=run_id))
             return {
                 'ok': True,
@@ -13931,8 +13944,8 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                 'worktree': str(wt),
                 'objective': objective_id,
                 'run': run_id,
-                'route': dict(selected_route),
-                'prior_route': dict(prior_route) if isinstance(prior_route, dict) else dict(selected_route),
+                'route': reused_route,
+                'prior_route': reused_route,
                 'prior_terminal': prior_handle,
                 'handoff_reason': handoff_reason,
                 'refusal_reason': None,
@@ -15280,7 +15293,8 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             goes_on, implement_hold = _require_resumable_seat(
                 guard, sorted(placed.jobs, key=lambda job: job is not row), seat.project, view['eligibility'],
                 ran=pane is not None or noted or any(own_tabs.here(tab) and own_tabs.own(tab) for tab in rest))
-            if len(recorded_coordinator_tiers(route)) > 1 and 'tier' not in receipt and 'route_switch' not in receipt:
+            if (len(recorded_coordinator_tiers(route)) > 1 and 'tier' not in receipt and 'route_switch' not in receipt
+                    and not _route_approved_out_of_chain(_receipt_recovery_route(receipt, objective=row.objective, run=row.run))):
                 tier = receipt.get('reserved_tier') or view['eligibility'].get(('tier', row.repository, row.objective))
                 if tier is None:
                     raise _hold_seat('coordinator_tier_conflict', AMBIGUOUS_COORDINATOR_TIER)

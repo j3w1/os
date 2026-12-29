@@ -1438,7 +1438,8 @@ def _eligible_prepared_restarts(
                 config = sr._read_pod_config(sr_env)
             try:
                 tier = _watch_restart_tier(number, env, sr._prepared_tier(pending))
-                sr._check_prepared_route(sr_env, pending['route'], config, reserved_tier=tier)
+                sr._check_prepared_route(sr_env, pending['route'], config, reserved_tier=tier,
+                                         prepared_exception=sr._prepared_exception(pending))
             except sr.StartReadyRefused as exc:
                 if exc.code in ('prepared_route_held',
                                 'coordinator_complex_label_required', 'coordinator_tier_conflict'):
@@ -1894,7 +1895,7 @@ def submit_watch_restart(
             # Before Astra Medium joined Standard, Watch wrote a null step tier and a
             # separate reservation. The original receipt must still match both below.
             current_tier = coordinator_route_tier(route)
-            newly_in_chain = (current_tier is not None and current_tier == record.get('reserved_tier')
+            newly_in_chain = (sr._prepared_exception(record) and current_tier is not None
                               and coordinator_route_tier(route, recorded=True) is None)
             wt = _valid_watch_restart_worktree(
                 record.get('worktree'),
@@ -1949,7 +1950,8 @@ def submit_watch_restart(
                     repo_slug=sr_env.repo_slug, worktree=str(wt),
                 )):
                     return {'ok': False, 'code': 'max_auto_handoffs_reached'}
-            sr._check_prepared_route(sr_env, route, sr._read_pod_config(sr_env), reserved_tier=reserved_tier)
+            sr._check_prepared_route(sr_env, route, sr._read_pod_config(sr_env), reserved_tier=reserved_tier,
+                                     prepared_exception=sr._prepared_exception(record))
             sr._check_memory(sr_env)
             sr._check_pressure(sr_env, dir_fd=fd)
             wait_env = ResumeStoppedEnv(

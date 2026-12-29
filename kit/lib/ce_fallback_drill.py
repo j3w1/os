@@ -124,7 +124,13 @@ def _coordinator_history(now):
             continue
         label = _label(record['route'])
         if short_time(after.st_mtime, now):
-            key = ('coordinator-' + record.get('tier', 'standard'), label)
+            tier = record.get('tier') or launch._coordinator_reserved_tier({'receipt': record}, record['route'], infer=False)
+            if tier is None:
+                tier = roles.coordinator_route_tier(record['route'], recorded=True)
+            if tier is None:
+                complete = False
+                continue
+            key = ('coordinator-' + tier, label)
             latest[key] = max(after.st_mtime, latest.get(key, 0))
     return latest, complete
 
