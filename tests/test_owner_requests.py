@@ -4535,6 +4535,32 @@ class CoordinatorCardSuccessorTests(RoleAnswerCase):
                 self.assertNotEqual(self.deliver()['state'], 'delivered')
         self.assertEqual(self.deliver()['state'], 'delivered')
 
+    def test_job_or_holder_change_after_intent_keeps_the_answer_unsent(self):
+        self._bind_and_answer(self.card)
+        self.switch()
+        for change in ('wait', 'holder'):
+            def jobs(**kw):
+                if self.requests.get(self.card['id'])['delivery'].get('attempted_at'):
+                    if change == 'wait':
+                        return []
+                    self.native.runs['run_job']['consumer_generation'] += 1
+                return self.jobs
+            with self.subTest(change), patch.object(self.native, 'pod_objectives', side_effect=jobs):
+                self.assertTrue(q.is_orphaned_answer(self.deliver()))
+                self.assertFalse(any(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls))
+        self.assertEqual(self.deliver()['state'], 'delivered')
+
+    def test_wrong_seat_or_current_pane_cannot_receive_the_answer(self):
+        self._bind_and_answer(self.card)
+        self.switch()
+        run = self.native.runs['run_job']
+        seat = self.native.terminals['term_successor']
+        for obj, fields in ((seat, dict(worktreePath=self.wt + '-other')), (run, dict(legacy=1)),
+                            (run, dict(coordinator_pane_key='other:pane')), (run, dict(status='closed'))):
+            with patch.dict(obj, fields):
+                self.assertTrue(q.is_orphaned_answer(self.deliver()))
+        self.assertEqual(self.deliver()['state'], 'delivered')
+
     def test_sent_lost_receipt_then_switch_never_replays(self):
         answered = self._bind_and_answer(self.card)
         with patch('om_admin_fam_pod.send_to_run', return_value={'state': 'uncertain'}) as send:

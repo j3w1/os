@@ -12791,6 +12791,18 @@ def _shared_run_switch_warning(worktree, objective_id, run_id):
     return ' '.join(notes)
 
 
+def _owner_wait_ids(waits):
+    from om_owner_requests import IDENT
+
+    return sorted({value for wait in waits if wait.get('type') == 'owner'
+                   and isinstance(value := wait.get('value'), str) and IDENT.fullmatch(value)})
+
+
+def _owner_wait_note(cards):
+    return ('\nOwner cards awaiting an answer or delivery: ' + ', '.join(cards)
+            + '. Check Run mail. The card IDs alone grant no approval.') if cards else ''
+
+
 def _seat_objective_rows(worktree, objective_id, run_id):
     """Every open Pod objective on the Run for a --whole-seat switch, the given one first (#1286)."""
     try:
@@ -12869,7 +12881,7 @@ def _adopt_other_worktree_holder(prior_pane, run_id, *, native=None):
 def _verify_route_switch_close_boundary(wt, objective_id, prior_pane, *, run_id, run_holder,
                                         run_pane_key=None, status_reader=None, native=None,
                                         timeout=COORDINATOR_RECEIPT_CALL_TIMEOUT, seat_rows=(),
-                                        seat_status_reader=None, whole_seat=False):
+                                        seat_status_reader=None, whole_seat=False, owner_waits=None):
     """Immediately before governed close on `--route`, recheck objective, holder, incarnation, placement, idle & work."""
     from om_orca_names import ORCA_SNAPSHOT_LIMIT
 
@@ -12933,6 +12945,9 @@ def _verify_route_switch_close_boundary(wt, objective_id, prior_pane, *, run_id,
             raise Refused('coordinator_active',
                           detail=f'The objectives on Run {run_id} changed before close; refusing --whole-seat switch.')
     seat = [(row, _read_seat_status(row, run_id, status_reader=seat_status_reader)) for row in seat_rows]
+    if owner_waits is not None:
+        owner_waits[:] = _owner_wait_ids(wait for job in (fresh_status, *(s for _, s in seat))
+                                       for wait in (job or {}).get('waits') or () if isinstance(wait, dict))
     hold_reasons, handovers = [], []
     finished_dispatches = _route_switch_finished_dispatches(
         run_id, fresh_holder,
@@ -13511,7 +13526,8 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                     raise Refused(
                         'coordinator_active',
                         detail=(f'Seat objective {row.objective} has tier {seat_tier or "unknown"}, not '
-                                f'{issue_tier or "unknown"}; refusing --whole-seat switch.'),
+                                f'{issue_tier or "unknown"}; refusing --whole-seat switch. '
+                                'Switch the known-tier objective in the holder’s own worktree without --whole-seat.'),
                     )
             hold_reasons, handovers = [], []
             pending = _run_has_pending_work(run_obj)
@@ -13554,6 +13570,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
 
         exited_agy = None
         route_switch_handovers = []
+        owner_waits = _owner_wait_ids(w for w in status.get('waits') or () if isinstance(w, dict))
         if (explicit_route is None and prior_pane is not None and run_holder == prior_handle
                 and prior_pane.get('agent') == 'antigravity' and not prior_pane.get('booting')):
             exited_agy = _exited_agy_shell(prior_pane['terminal'], native=native)
@@ -13876,7 +13893,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                     run_id=run_id, handover_commands=recorded_route_switch_handovers(wt, objective_id, run_id),
                 )
                 prompt_sent, _ = _send_coordinator_prompt(
-                    prior_handle, prompt_text, agent=selected_route['agent'], native=native,
+                    prior_handle, prompt_text + _owner_wait_note(owner_waits), agent=selected_route['agent'], native=native,
                     dismiss_agy_notice=False,
                 )
                 if not prompt_sent:
@@ -13970,7 +13987,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                     wt, objective_id, prior_pane,
                     run_id=run_id, run_holder=run_holder, run_pane_key=run_pane_key,
                     status_reader=close_status_reader, native=native,
-                    seat_rows=seat_rows, seat_status_reader=pod_status_reader, whole_seat=whole_seat,
+                    seat_rows=seat_rows, seat_status_reader=pod_status_reader, whole_seat=whole_seat, owner_waits=owner_waits,
                 ) or []
             elif handoff_reason == 'content_refusal':
                 proof = _verify_content_refusal_close_boundary(
@@ -14010,7 +14027,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                     [oid for oid, _ in seat_targets], selected_route, route_switch,
                     run_id=run_id, prior_route=prior_route, handovers=route_switch_handovers,
                     handover_commands=seat_commands,
-                ),
+                ) + _owner_wait_note(owner_waits),
             }
             seat_note = (f' The seat holds {", ".join(oid for oid, _ in seat_targets)}; a plain resume names only one, '
                          f'so resume {objective_id} and tell its coordinator to run pod resume --objective ID for each.')
@@ -14143,7 +14160,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                     prior_route=prior_route, handoff_reason=handoff_reason, refusal_reason=clean_reason,
                     run_id=run_id, route_switch=route_switch, handovers=route_switch_handovers,
                     handover_commands=recorded_route_switch_handovers(wt, objective_id, run_id),
-                )
+                ) + _owner_wait_note(owner_waits)
             )
             prompt_deadline = max(confirm_deadline, time.monotonic() + COORDINATOR_PROMPT_SUBMIT_TIMEOUT)
             prompt_sent, prompt_error = _send_coordinator_prompt(
@@ -14196,6 +14213,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
             **launched,
             **route_switch_fields,
             **(seat_fields if not prompt_sent else {}),
+            'owner_waits': owner_waits,
             'ok': True,
             'confirmed': True,
             'receipt_verified': True,
@@ -15309,7 +15327,9 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             except RoleProblem as left:
                 notes.append(str(left).replace(', so nothing was started', ''))
         if code != 'already_live':
-            prompted, gap = _send_coordinator_prompt(pane['handle'], f'pod resume --objective {goes_on.objective}',
+            cards = _owner_wait_ids(vars(w) for job in placed.jobs if job.run == seat.run for w in job.waits or ())
+            prompt = f'pod resume --objective {goes_on.objective}' + _owner_wait_note(cards)
+            prompted, gap = _send_coordinator_prompt(pane['handle'], prompt,
                                                      agent=route['agent'], native=_orca_caller(adapter, seat.runtime))
             if not prompted:
                 notes.append(f'It was not told to run pod resume ({gap}).')
