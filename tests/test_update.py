@@ -1781,7 +1781,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                       patch('os.chown'),
                       patch('om_installed_release.SweepEnv', return_value=env),
                       patch.object(jobs, 'management_lock', return_value=contextlib.nullcontext()),
-                      patch.object(om_release, 'read_release_receipt', side_effect=lambda p, **kw: json.loads(pathlib.Path(p).read_text())),
+                      patch.object(om_release, 'read_release_receipt', side_effect=lambda p, **kw: json.loads(pathlib.Path(p).read_text()) if pathlib.Path(p).is_file() else None),
                       patch.object(om_release, '_seat_admission_peer', return_value={}),
                       patch('om_telegram_relay.exchange', return_value={'ok': True, 'capabilities': ['a']}),
                       contextlib.redirect_stdout(io.StringIO())):
@@ -1839,7 +1839,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch.object(om_release, 'activate_changed_services', side_effect=mark_restarted),
                   patch.object(om_release, 'browser_controller_restarts', return_value={}),
                   patch.object(om_release, '_record_controller_activation'),
-                  patch.object(om_release, 'read_release_receipt', side_effect=lambda p, **kw: json.loads(pathlib.Path(p).read_text())),
+                  patch.object(om_release, 'read_release_receipt', side_effect=lambda p, **kw: json.loads(pathlib.Path(p).read_text()) if pathlib.Path(p).is_file() else None),
                   patch.object(om_release, '_seat_admission_peer', return_value={}),
                   patch('om_telegram_relay.exchange', return_value={'ok': True, 'capabilities': ['a']}),
                   patch.object(lane, 'verify_installed', return_value={'outcome': 'pass', 'reason': '', 'unrelated_failed_units': []}),
@@ -1929,8 +1929,8 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   Harness(plan) as h, contextlib.redirect_stdout(buf)):
                 os.environ.pop('OM_DETACHED_RELEASE', None)
                 # Use real transaction_lock('dev') -> real om_orca_update.management() on lock_file
-                h.mocks['transaction_lock'].side_effect = lambda role: om_orca_update.management()
-                rc = om_release.apply('dev')
+                with patch.object(om_release, 'transaction_lock', side_effect=lambda role: om_orca_update.management()):
+                    rc = om_release.apply('dev')
                 self.assertEqual(rc, 1)
                 self.assertFalse(h.record.with_name(om_release.SWEEP_READY_NAME).exists())
             self.assertEqual(observed_unlocked, [True])
@@ -1970,7 +1970,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch('os.chown'),
                   patch.object(jobs, '_completed_transaction', return_value={'id': '8' * 32}),
-                  patch.object(om_release, 'read_release_receipt', side_effect=lambda p, **kw: json.loads(pathlib.Path(p).read_text())),
+                  patch.object(om_release, 'read_release_receipt', side_effect=lambda p, **kw: json.loads(pathlib.Path(p).read_text()) if pathlib.Path(p).is_file() else None),
                   patch.object(om_release, '_seat_admission_peer', return_value={}),
                   patch.object(lane, 'evaluate_and_settle', side_effect=fake_eval),
                   patch.object(lane, '_invoke_prior_recover', side_effect=check_jobs_unlocked),
