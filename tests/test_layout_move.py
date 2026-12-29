@@ -5651,6 +5651,162 @@ class MoveTests(unittest.TestCase):
                             m.back(state)
                         self.assertNotIn('back-records', state['done'])
 
+    def test_a9_interrupted_policy_writer_keeps_each_launcher_directory_intact(self):
+        import json
+        import os
+        import om_browser_launch as launch
+        import om_install
+        m, state = self.move, self._a8_state()
+        old, new = self.root / 'etc/ce-dev', self.root / 'etc/om'
+        original = old / 'browser-policies'
+        original.mkdir(parents=True)
+        (original / 'ce-browser.json').write_text('{}')
+        (original / 'ce-cert-window.json').write_text(om_install.CERT_WINDOW_CLOSED)
+        (original / '.ce-browser.json.previous').write_text('old writer')
+        before, folder_id = m.fingerprint(original), original.stat()
+        state.update(moves=[[str(old), str(new), old.stat().st_dev, old.stat().st_ino]], ledger={},
+                     originals=[str(original / 'ce-browser.json'), str(original / 'ce-cert-window.json')],
+                     targets=[str(new / 'browser-policies' / n) for n in ('om-browser.json', 'ce-cert-window.json')])
+        step = 'move:' + str(old)
+        m.once(state, step, lambda: m.rename(old, new, *state['moves'][0][2:]))
+        policy = new / 'browser-policies/om-browser.json'
+        with patch.object(m, 'OLD', old), patch.object(m, 'NEW', new), patch.object(m, 'records', return_value={}), \
+                patch.object(m, 'read_sshd_backup', return_value=(b'original', 0o600)), patch.object(m, 'publish_ssh'), \
+                patch.object(m.om_manage, 'STATE', self.root / 'install-files.json'):
+            m.once(state, 'files', lambda: m.prepare_files(state))
+            state['attempted'].append('install')
+            m.save(state, 'install', 'pending')
+            pid = os.fork()
+            if not pid:
+                try:
+                    replace = os.replace
+                    def cut(src, dst):
+                        if dst == policy:
+                            os._exit(73)
+                        return replace(src, dst)
+                    with patch.object(os, 'replace', new=cut):
+                        m.om_manage.managed_write(policy, '{"policy":true}')
+                finally:
+                    os._exit(2)
+            self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 73)
+            sibling, = policy.parent.glob('.om-browser.json.*')
+            with patch.object(launch, 'CHROMIUM_POLICY', policy):
+                accepted = launch.policy_folder_in_place(trusted_uid=os.getuid())
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+        with patch.object(launch, 'CHROMIUM_POLICY', original / 'ce-browser.json'):
+            self.assertTrue(launch.policy_folder_in_place(trusted_uid=os.getuid()))
+        self.assertTrue(accepted)
+        self.assertEqual(m.fingerprint(original), before)
+        self.assertTrue(os.path.samestat(folder_id, original.stat()))
+        self.assertEqual((folder_id.st_uid, folder_id.st_gid, folder_id.st_mode),
+                         (original.stat().st_uid, original.stat().st_gid, original.stat().st_mode))
+        preserved, = self.root.rglob(sibling.name)
+        self.assertNotEqual(preserved.parent, original)
+        self.assertEqual(preserved.read_text(), '{"policy":true}')
+
+    def test_a9_late_phone_service_from_real_listener_stops_before_snapshot(self):
+        m, state = self.move, self._a8_state()
+        text = (m.TREE / 'kit/templates/om-phone.service').read_text()
+        self.assertIn('Sockets=om-phone.socket', text)
+        self.assertNotIn('PartOf=om-phone.socket', text)
+        sock, service = 'ce-dev-phone.socket', 'ce-dev-phone.service'
+        state.update(active=[sock], units=[[sock, 'om-phone.socket'], [service, 'om-phone.service']])
+        running = {sock, service}
+        def control(action, names):
+            if action == 'stop':
+                running.difference_update(names)
+        def active(unit):
+            return 'active' if unit in running else 'inactive'
+        def inventory(*args):
+            return '\n\n'.join(f'Id={u}\nSlice=system.slice\nActiveState={active(u)}\nJob=' for u in (sock, service))
+        self.slice_view.side_effect = inventory
+        with patch.object(m, 'control', new=control), patch.object(m, 'unit_active', new=active), \
+                patch.object(m, 'records', side_effect=lambda *a: self.assertFalse(running) or {}):
+            m.quiesce(state)
+        self.assertEqual(state['active'], [sock])
+
+    def test_a9_displaced_old_directory_and_returned_hermes_home_refuse_writers(self):
+        import copy
+        m, template = self.move, self._a8_state()
+        pid = self.proc / '4432'
+        (pid / 'fd').mkdir(parents=True)
+        (pid / 'comm').write_text('shell')
+        for restored in (False, True):
+            for kind in ('cwd', 'fd/3'):
+                with self.subTest(restored=restored, kind=kind):
+                    root, state = self.root / f'run-{restored}-{kind[0]}', copy.deepcopy(template)
+                    old, new = root / 'ce-hermes', root / 'om-hermes'
+                    old.mkdir(parents=True)
+                    new.mkdir()
+                    source = old if restored else new
+                    marker = old / 'data'
+                    marker.write_text('unrelated live data')
+                    (pid / kind).unlink(missing_ok=True)
+                    (pid / ('fd/3' if kind == 'cwd' else 'cwd')).unlink(missing_ok=True)
+                    (pid / kind).symlink_to(old if kind == 'cwd' else marker)
+                    (m.BASE / 'before.tar').write_bytes(b'archive')
+                    state.update(moves=[[str(old), str(new), source.stat().st_dev, source.stat().st_ino]],
+                                 hermes_backup=[str(old)])
+                    state['attempted'] += ['stop', 'move:' + str(old), 'files', 'install']
+                    if restored:
+                        state['done'].append('back-move:' + str(old))
+                    with patch.object(m, 'restore') as restore, patch.object(m, 'records', return_value={}), \
+                            self.assertRaisesRegex(ValueError, '4432.*shell'):
+                        m.back(state)
+                    restore.assert_not_called()
+                    self.assertEqual(marker.read_text(), 'unrelated live data')
+                    (pid / kind).unlink()
+
+    def test_a9_admission_reactivated_after_drain_or_job_waiting_refuses_before_backup(self):
+        m, template = self.move, self._a8_state()
+        self.assertIn('om-hermes-broker.socket', (m.TREE / 'kit/templates/om-hermes.service').read_text())
+        sock, handler = 'ce-hermes-broker.socket', 'ce-hermes-broker@11.service'
+        template.update(active=[sock], units=[[sock, 'om-hermes-broker.socket']])
+        self.enterContext(patch.object(m, 'HANDLER_WAIT', 0))
+        for unit, active, job in [(sock, 'active', ''), (handler, 'inactive', '33')]:
+            with self.subTest(unit=unit):
+                drained = []
+                def inventory(*args):
+                    return (f'Id={unit}\nSlice=system.slice\nActiveState={active}\nJob={job}'
+                            if drained else 'Id=system.slice\nActiveState=active\nJob=')
+                self.slice_view.side_effect = inventory
+                with patch.object(m, 'check_admission_handlers', side_effect=lambda **kw: drained.append(True)), \
+                        patch.object(m, 'records') as records, self.assertRaisesRegex(ValueError, unit):
+                    m.quiesce(template)
+                records.assert_not_called()
+
+    def test_a9_replayed_installed_cleanup_never_follows_reused_root(self):
+        import copy
+        import om_install
+        m, template = self.move, self._a8_state()
+        self.assertIn('managed_write(str(AUTHORITY)', pathlib.Path(om_install.__file__).read_text())
+        for recorded in (False, True):
+            with self.subTest(done=recorded):
+                root, state = self.root / str(recorded), copy.deepcopy(template)
+                old, new = root / 'etc/ce-dev', root / 'etc/om'
+                old.mkdir(parents=True)
+                identity = old.stat()
+                (old / 'AGENTS.md').write_text('saved')
+                (m.BASE / 'before.tar').write_bytes(b'archive')
+                m.rename(old, new, identity.st_dev, identity.st_ino)
+                m.rename(new, old, identity.st_dev, identity.st_ino, aside=[])
+                new.mkdir()
+                stranger = new / 'AGENTS.md'
+                stranger.write_text('foreign')
+                foreign = stranger.stat()
+                state.update(moves=[[str(old), str(new), identity.st_dev, identity.st_ino]], targets=[str(stranger)])
+                state['attempted'] += ['stop', 'move:' + str(old), 'files', 'install']
+                state['reversing'] = list(state['attempted'])
+                state['done'] += ['back-stop', 'back-records']
+                if recorded:
+                    state['done'].append('back-move:' + str(old))
+                with patch.object(m, 'restore'), patch.object(m, 'records', return_value={}):
+                    m.back(state)
+                self.assertEqual(state['last'], ['back', 'done'])
+                self.assertEqual(stranger.read_text(), 'foreign')
+                self.assertEqual(stranger.stat().st_ino, foreign.st_ino)
+                self.assertEqual((old / 'AGENTS.md').read_text(), 'saved')
+
     def test_a8_empty_original_survives_reboot_before_forward_rename(self):
         import json
         m, state = self.move, self._a8_state()
