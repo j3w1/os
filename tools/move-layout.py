@@ -1106,7 +1106,7 @@ def check_access(candidate=None):
     require(not sshd_violations(run('sshd', '-T', *args, read=True)), 'Unexpected effective SSH policy.')
 
 def publish_ssh(text, mode):
-    candidate = SSH.with_name(f'.os-move-sshd_config-{time.time_ns()}')
+    candidate = SSH.with_name('.os-move-sshd_config')
     om_manage.atomic(candidate, text, mode)
     try:
         check_access(candidate)
