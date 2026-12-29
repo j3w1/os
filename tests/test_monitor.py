@@ -5908,6 +5908,21 @@ class WatchLeadAskBackstopTests(WatchCase):
         self.assertEqual(self.record()['rows'], {})
         self.assertFalse((self.store.root / 'watch.json.unreadable').exists())
 
+    def test_unknown_sender_at_final_read_defers_but_does_not_settle_notice(self):
+        self.ask('msg_direct', read=True, sender_run=None, has_run=False)
+        def uncertain(lead, director, *, ask_id=None):
+            rows = self.snapshot(lead, director, ask_id=ask_id)
+            if ask_id:
+                rows[0]['sender_unverified'] = True
+            return rows
+        self.read_asks.side_effect = uncertain
+        self.watch(1200)
+        self.outcome.assert_not_called()
+        self.assertIn('lead-ask:overdue:msg_direct', self.record()['rows'])
+        self.read_asks.side_effect = self.snapshot
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg-receipt'}
+        self.assertEqual(self.watch(1)['mailed'], 1)
+
     def test_answer_between_queueing_and_delivery_prevents_send(self):
         self.ask('msg_race')
 

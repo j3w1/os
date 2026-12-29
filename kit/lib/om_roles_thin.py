@@ -5280,7 +5280,7 @@ def settled_standing_role(record):
             and route is not None and route['agent'] in ('claude', 'codex') and record.get('requested_route') == route)
 
 
-def role_layout_warnings(record, observed, pane, run_holder, *, generation=None, run_pane_key=None):
+def role_layout_warnings(record, observed, pane, run_holder, *, generation=None, run_pane_key=None, inspect_only=False):
     """Compare optional Orca observations without granting or withholding standing-role identity."""
     pane = pane or {}
     warnings = []
@@ -5294,7 +5294,7 @@ def role_layout_warnings(record, observed, pane, run_holder, *, generation=None,
         warnings.append('Orca incarnation missing or different')
     if not run_holder or run_holder != observed.get('handle'):
         warnings.append('Orca Run holder missing or different')
-        if RUN.fullmatch(str(record.get('run'))):
+        if not inspect_only and RUN.fullmatch(str(record.get('run'))):
             warnings.append(f"To bind an existing retained Run, run orca orchestration run-use --id {record['run']} "
                             "from this seat's own pane")
     if run_pane_key and run_pane_key != pane_layout:

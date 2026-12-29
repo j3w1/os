@@ -1640,6 +1640,10 @@ output with `orca_cli_no_dead_agent_prune`. Retiring those rows requires an Orca
 session by ID after verifying it has no place or live process ([Orca #62600](https://github.com/stablyai/orca/issues/62600)).
 The roles report uses connected terminal panes as its live inventory. A Pod job that a standing role runs on its own
 Run and in its own folder has no row of its own: the row of that role names it (`jobs`).
+A verified coordinator shows its job count (`job_count`). A job with a PR, only a recorded merge wait and
+a verified vacant Run shows the PR it is waiting to merge. An uncertain holder still needs inspection.
+For a parked lead the report shows whether its Run exists, ended, is missing or could not be read.
+Inspect any pending operation or uncertain retirement even when Orca is offline.
 When resuming after an idle
 seat on an unavailable step or a last-turn provider quota or content refusal, `resume` cleanly retires the idle/refused pane first,
 opens the replacement on the next eligible step in the same worktree with no card, verifies the replacement pane is
@@ -3310,6 +3314,11 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
   receipts of the same worktree and objective, the newest eight. Those receipts are in the cache folder
   `~/.cache/om/claude-status`: once they are deleted, Watch no longer knows the old terminals.
+  Watch reports a read failure with its cause after three consecutive failed reads. A successful read resets
+  the count. With less than two seconds left, Watch starts the next pass with the deferred mailbox.
+  A parked lead receives no standstill mail. Watch sends findings about its open jobs to the Director.
+  If the terminal list is unavailable, reminders for previously read questions from senders without a Run
+  wait for a complete read. Unread mail remains visible.
 - **An idle agent with unread mail.** A running lead, or the coordinator of an objective Pod lists as
   open, whose mail has been unread for ten minutes while its terminal has shown no output for ten
   minutes: one mail per stuck episode to the next role up (a coordinator's repository lead; a lead's

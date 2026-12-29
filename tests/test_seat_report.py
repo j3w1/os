@@ -3039,6 +3039,18 @@ class SeatReportTests(unittest.TestCase):
                              ('started-for', 'BACK', tab['handle'], base + 'home'), seat)
             self.assertEqual(seat['detail'], 'also holds job-one, job-two')
             self.assertEqual(seat['job_count'], 3)
+            twin = _term('term_second302', 'inc-second', base + 'home', agent='codex',
+                         worktree_id=tree['id'], pty_id='pty-second')
+            coord.write_coordinator_launch(
+                coord.coordinator_status_path(pathlib.Path(base + 'home'), twin['handle']),
+                coord.coordinator_terminal_binding(twin), proc, proc,
+                {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}, [instance, None, None],
+                {'tty': 1, 'dev': 1, 'ino': 2, 'session': proc}, '/usr/bin/codex', objective='started-for')
+            duplicate = MockTransport(terminals=[tab, twin], worktrees=[tree], runs={run: _run_reply(run, tab['handle'])},
+                                      objectives_payload={'schema': 'pod-objectives/v1', 'objectives': jobs})
+            _, out, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=duplicate)
+            conflict, = json.loads(out)['seats']
+            self.assertEqual((conflict['status'], conflict['siblings']), ('DUPLICATE', [twin['handle']]))
             waiting = dict(_pod_row('merge-only', 'j3w1/os', base + 'home', 'run_merge302'), pr=302)
             wait = dict(objective='merge-only', type='parked', value='waiting-for-merge', at=1798400000)
             tr = MockTransport(terminals=[tab], worktrees=[tree], runs={
