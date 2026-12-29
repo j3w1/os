@@ -3855,6 +3855,31 @@ class WatchMailboxReceiptTests(WatchCase):
             return original(*words, **kwargs)
         self.enterContext(patch.object(self.orca, 'orca', side_effect=lookup))
 
+    def test_final_afk_wakes_with_absent_receipts_keep_their_dropped_marks(self):
+        def prepare(native, watch, save, letter, now, epoch, *args, active, **kwargs):
+            active['checked'] = True
+            for kind in ('select', 'claim'):
+                key = f'pod-afk-{kind}:fixture'
+                if key not in watch['rows']:
+                    row = dict(letter('run_coord', 'Pod AFK ' + kind, 'fixture'), mark=key, afk_meta={'late': True})
+                    save('rows', key, row)
+                active['rows'][key] = 'run:run_coord'
+        with patch.object(self.monitor, '_wake_pod_afk_cards', side_effect=prepare), \
+                patch.object(self.monitor, '_pod_afk_mail_still_valid', return_value=True) as valid, \
+                patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
+            self.watch(1)
+            self.assertEqual(len(self.record()['rows']), 2)
+            valid.return_value = False
+            self.watch(1)
+            self.assertEqual(len(self.record()['rows']), 2)
+            receipt.return_value = False
+            self.watch(1)
+        self.assertFalse(self.record()['rows'])
+        for kind in ('select', 'claim'):
+            self.assertIn(f'pod-afk-{kind}-dropped:fixture', self.record()['seen'])
+        self.assertEqual(self.outcome.call_count, 2)
+
     def test_late_failure_alert_receipt_survives_parking_and_resume(self):
         self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former'}}]
         self.fail_inbox('run:run_former')
@@ -4705,6 +4730,41 @@ class WatchStandstillTests(WatchCase):
             with self.subTest(text=text):
                 self.logs[0]['source'] = dict(kind='text', text=text)
                 self.assertIsNone(mon.standstill_logs(6)['jobs'][0][4])
+
+    def test_unsettled_standstill_retries_once_after_a_day_even_for_an_undated_row(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_after_a_day'}]
+        key = 'standstill:fixture:lead'
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=False):
+            self.watch(0)
+            marks = self.record()['rows'][key]['standstill_marks']
+            mon.watch_change(self.store, lambda w: w['rows'][key].pop('checked', None))
+            self.roles[1]['state'] = 'parked'
+            self.watch(1)
+            self.watch(23 * 3600)
+            self.assertFalse(self.notices('run_director'))
+            self.assertIn(key, self.record()['rows'])
+            self.watch(2 * 3600)
+            self.assertEqual(len(self.notices('run_director')), 1)
+            self.assertTrue(set(marks) <= self.record()['seen'].keys())
+            self.watch(3600)
+        self.assertEqual(self.outcome.call_count, 2)
+        self.assertFalse(self.record()['rows'])
+
+    def test_standstill_pending_receipt_on_the_same_target_expires_after_a_day(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_fresh'}]
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None):
+            self.watch(0)
+            self.watch(23 * 3600)
+            self.assertEqual(self.outcome.call_count, 1)
+            self.watch(2 * 3600)
+            self.assertEqual(self.outcome.call_count, 2)
+            self.watch(3600)
+        self.assertEqual(self.outcome.call_count, 2)
+        self.assertFalse(self.record()['rows'])
 
     def test_last_moment_parking_preserves_the_attempt_until_a_late_receipt(self):
         self.logs[0]['last_at'] = self.stamp(T0 - 4000)
