@@ -242,9 +242,22 @@ def fingerprint(folder):
                     result[str(path.relative_to(folder))] = hashlib.file_digest(stream, 'sha256').hexdigest()
     return result
 
-def records(home, var):
+def records(home, var, moves=None, boot_changed=False):
+    def current(old):
+        pair = next((row for row in moves or () if row[0] == str(old)), ())
+        if moves is None or (not pair and not exists(old) and not exists(old.with_name(mapped(old.name)))):
+            return old
+        require(len(pair) == 4, f'Missing saved directory identity: {old}')
+        parent_dev = old.parent.stat().st_dev
+        for path in (Path(pair[1]), old):
+            with contextlib.suppress(FileNotFoundError):
+                info = path.lstat()
+                if stat.S_ISDIR(info.st_mode) and _same_entry((info.st_dev, info.st_ino), *pair[2:], parent_dev, boot_changed):
+                    return path
+        raise ValueError(f'Saved directory identity missing at {old} and {pair[1]}')
+    tg = current(var.with_name(var.name.split('-')[0] + '-telegram'))
+    var = current(var)
     root = var / 'admin'
-    tg = var.parent / (var.name.split('-')[0] + '-telegram')
     result = {}
     for key, path in (('watch.json', root / 'watch.json'), ('owner-requests', root / 'owner-requests'),
                       ('monitor', var / 'monitor'), ('telegram', tg), ('pod', Path(home) / '.local/state/pod')):
@@ -304,7 +317,9 @@ def rename(old, new, dev, ino, *, aside=None, state=None, final_parent=None, boo
                 return None
             return info.st_dev, info.st_ino
         a, b = entry(old.name), entry(new.name)
-        if a is None and _same_entry(b, dev, ino, parent_dev, boot_changed):
+        if (a is None or inspect_only or aside is not None) and _same_entry(b, dev, ino, parent_dev, boot_changed):
+            if a is not None and not inspect_only:
+                print(f'Original already at {new}. Left unrelated path untouched: {old}', file=sys.stderr, flush=True)
             return
         require(_same_entry(a, dev, ino, parent_dev, boot_changed), f'Unexpected source (missing or inode changed): {old} -> {new}')
         if inspect_only:
@@ -1966,8 +1981,8 @@ def back(state, *, automatic=False):
         hint = ('stop them, ' if has_other else '') + 'change to / and run it again'
     require(not writers, f'Unknown writers open below moved paths ({hint}): ' + '; '.join(writers))
     if need_restore or any(s.startswith('move:') for s in attempted):
-        var = DATA if exists(DATA) else Path('/var/lib/ce-dev')
-        once(state, 'back-records', lambda: state.update(back_records=records(state['home'], var)))
+        once(state, 'back-records', lambda: state.update(back_records=records(
+            state['home'], DATA.with_name('ce-dev'), state['moves'], boot_changed)))
     if 'install' in attempted:
         once(state, 'back-creators-off', lambda: retire_creators(state, undo=True))
     reverse_edits(state)
