@@ -1669,8 +1669,10 @@ starts one replacement pane on the named route on the same objective and Run, ve
 Record each pending owner card with `pod record --wait owner:REQUEST` on the job that asked.
 On a switch, the result and resume prompt list those IDs, including the other jobs in a
 `--whole-seat` switch. A restarted coordinator sees them again when it resumes. Read Run mail
-for the answer before acting. An ID alone grants no approval. If the whole seat has an unknown
-tier, switch the known-tier objective from the holder's own worktree without `--whole-seat`.
+for the answer before acting. An ID alone grants no approval. For a whole-seat switch, verified text
+jobs count as Standard when comparing jobs. The holder keeps its reserved tier. Restore unreadable
+Pod source and retry `--whole-seat`. If Standard and Complex jobs share the Run, finish the jobs
+of one tier before switching the rest.
 A step of the seat's own chain needs no approval. `--words` given there may be general ("run all work at full speed")
 and are recorded as said; general words that say anything more are refused, so leave them out. For a route outside the
 chain they must name this coordinator and the route. Never reword them. A refusal, a condition, or

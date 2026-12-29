@@ -13520,15 +13520,20 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                     detail=f'Holder pane {prior_handle} placement could not be verified; refusing --route switch.',
                 )
             seat = [(row, _read_seat_status(row, run_id, status_reader=pod_status_reader)) for row in seat_rows]
+            # Only a verified text source returns no tier with a source string. Keep the holder’s reservation.
+            primary = issue_tier or ('standard' if isinstance(status.get('source'), str) else None)
             for row, seat_status in seat:
                 seat_tier, _ = _coordinator_objective_tier_inputs(pathlib.Path(row.worktree), seat_status)
-                if seat_tier != issue_tier:
-                    raise Refused(
-                        'coordinator_active',
-                        detail=(f'Seat objective {row.objective} has tier {seat_tier or "unknown"}, not '
-                                f'{issue_tier or "unknown"}; refusing --whole-seat switch. '
-                                'Switch the known-tier objective in the holder’s own worktree without --whole-seat.'),
-                    )
+                if seat_tier is None and isinstance(seat_status.get('source'), str):
+                    seat_tier = 'standard'
+                if seat_tier != primary:
+                    remedy = ('Finish the jobs of one tier before switching the rest.' if seat_tier and primary else
+                              'Restore readable Pod source and retry. A switch without --whole-seat cannot move this seat.')
+                    raise Refused('coordinator_active', detail=(
+                        f'Seat objective {row.objective} has tier {seat_tier or "unknown"}, '
+                        f'{objective_id} has {primary or "unknown"}. Refusing --whole-seat. {remedy}'))
+            if whole_seat and not primary:
+                raise Refused('coordinator_active', detail='Restore readable Pod source and retry --whole-seat.')
             hold_reasons, handovers = [], []
             pending = _run_has_pending_work(run_obj)
             if not pending:
@@ -13901,7 +13906,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                         'ok': False,
                         'confirmed': False,
                         'receipt_verified': prior_pane.get('receipt') is not None,
-                        'action': 'reuse_unconfirmed',
+                        'action': 'reuse_unconfirmed', 'owner_waits': owner_waits,
                         'code': 'coordinator_resume_unconfirmed',
                         'detail': f'Restored coordinator pane {prior_handle} did not accept pod resume --objective {objective_id}.',
                         'reused': False,
@@ -13928,7 +13933,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                 'confirmed': True,
                 'receipt_verified': prior_pane.get('receipt') is not None,
                 'action': 'reuse_restored' if needs_resume_prompt else 'reuse_idle',
-                'reused': True,
+                'reused': True, 'owner_waits': owner_waits,
                 'worktree': str(wt),
                 'objective': objective_id,
                 'run': run_id,
@@ -14104,6 +14109,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
             }
             if route_switch is not None else {}
         )
+        route_switch_fields['owner_waits'] = owner_waits
         if verified_receipt is None:
             reason_parts = [p for p in (receipt_error, wait_reason) if p]
             detail = (
@@ -14213,7 +14219,6 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
             **launched,
             **route_switch_fields,
             **(seat_fields if not prompt_sent else {}),
-            'owner_waits': owner_waits,
             'ok': True,
             'confirmed': True,
             'receipt_verified': True,

@@ -1532,8 +1532,10 @@ def _coordinator_orphan(row):
             or not _eligible_orphan_ordinary(row, row.get('epoch')) or row['delivery'].get('attempted_at')
             or row['delivery'].get('mail') or row['source'].get('role_seat')):
         return False
+    from om_core import HOME
     old, thread = row['source'].get('observed') or {}, row['thread']
     return (not _role_seat_for_path(old, thread['project']) and thread.get('host') == 'local'
+            and old.get('worktreePath') == str(HOME / 'worktrees' / thread['project'] / thread['task'])
             and thread.get('terminal') == old.get('handle') and thread.get('incarnation') == old.get('incarnationId')
             and bool(RUN_ID.fullmatch(row['source'].get('answer_run') or '')))
 
@@ -6318,7 +6320,7 @@ class Service:
         """Re-verify right before send that target_run is still held by this exact live terminal and generation."""
         if type(expected_generation) is not int or expected_generation < 0:
             raise Refused('The sender terminal current Run generation could not be verified; nothing sent.')
-        verify_sender({'handle': live['handle']}, native, check_pane=False, recorded=live)
+        current = verify_sender({'handle': live['handle']}, native, check_pane=False, recorded=live)
         cur_run, cur_row = answer_run_detail(native, live['handle'])
         shown = native.orca('orchestration', 'run-show', '--id', target_run)
         shown_run = (shown.get('result') or {}).get('run') if isinstance(shown, dict) and shown.get('ok') is True and isinstance(shown.get('result'), dict) else None
@@ -6336,6 +6338,7 @@ class Service:
         if (type(shown_gen) is not int or type(cur_gen) is not int
                 or shown_gen != expected_generation or cur_gen != expected_generation):
             raise Refused('The sender terminal Run binding generation changed before send; nothing sent.')
+        return current, cur_row, shown_run, shown.get('_meta')
 
     def _carry_terminal_pending_runs(self, live, old_run, new_run, *, project, task, role_seat, epoch, exclude):
         """Carry other pending cards of this verified terminal+seat over to its new Run (keeping source immutable)."""
@@ -6381,7 +6384,6 @@ class Service:
         """Called under the delivery lock. A recorded owner wait identifies a job even on a shared Run."""
         import subprocess
         from om_peer import Refusal
-        import om_core as c
         import om_coordinator_launch as launch
         import om_pod_reads as pod
         from om_admin_fam_git import repo_of
@@ -6391,14 +6393,16 @@ class Service:
                 or state.get('mode') != 'normal' or row.get('epoch') != state.get('epoch')):
             return row
         old, run = row['source']['observed'], row['source']['answer_run']
-        project, task = row['thread']['project'], row['thread']['task']
+        project = row['thread']['project']
         path = pathlib.Path(old['worktreePath'])
-        if path.parent != c.HOME / 'worktrees' / project or path.name != task:
-            return row
         native = self._native(project)
         retry = now + (60 if now - row['answered_at'] < 86400 else 3600)
         self.requests.update(row['id'], lambda r: r['delivery'].update(next_check_at=retry) if r == row else None)
         expected = (row.get('pod_card') or {}).get('objective')
+        typed = ((row.get('afk') or {}).get('pod') or {}).get('objective')
+        if typed and expected and typed != expected:
+            return row
+        expected = expected or typed
 
         proof_errors = (OSError, ValueError, KeyError, TypeError, AttributeError, launch.Refused,
                         Refusal, subprocess.TimeoutExpired, st.StoreError)
@@ -6444,7 +6448,7 @@ class Service:
         except proof_errors:
             return row
 
-        return self._mail(row, successor=(live, holder, objective, job, proof_errors))
+        return self._mail(row, successor=(live, holder, objective, job, proof_errors, proof['orca_runtime']))
 
     def _mail(self, row, *, payload=None, verify_post_intent=False, successor=None):
         """Direct root -> Run delivery for owner answers and confirm card outcomes (replaces Path B in R3)."""
@@ -6541,7 +6545,7 @@ class Service:
         ordinary = _eligible_orphan_ordinary(row, self.admin.state().get('epoch'))
         proof_errors = (SeatMismatch, SenderChanged, Refused)
         if successor:
-            source, holder, objective, job, proof_errors = successor
+            source, holder, objective, job, proof_errors, runtime = successor
         sender = {'handle': source['handle']}
         rebound_from = None
         recovered_send = bool(successor) or verify_post_intent or bool(row['delivery'].get('prior_failed_mails'))
@@ -6566,9 +6570,9 @@ class Service:
             elif recovered_send:
                 self._verify_run_pane_and_generation(live, run_row)
                 self._confirm_live_run_binding(live, native, run, run_row.get('consumer_generation'))
+        except (proof_errors if successor else ()):
+            return row
         except SenderChanged:
-            if successor:
-                return row
             preserve = (initial and not followup and row.get('kind') == 'question' and row.get('decision') is None
                         and not row.get('answer_in_tab') and row.get('answer') is not None
                         and _valid_role_seat((row.get('source') or {}).get('role_seat')))
@@ -6576,13 +6580,9 @@ class Service:
                                         final=True, send_refused='sender_changed',
                                         detail='the recorded agent identity changed; nothing new sent')
         except SeatMismatch as error:
-            if successor:
-                return row
             return self.requests.settle(row['id'], row['state'], final=True,
                                         send_refused=error.code, detail=str(error))
-        except proof_errors as error:
-            if successor:
-                return row
+        except Refused as error:
             if (initial and not followup and row.get('kind') == 'question' and row.get('decision') is None
                     and not is_ship_confirm(row) and not row.get('answer_in_tab') and row.get('answer') is not None):
                 proof = prove_sender_terminal_gone(native, source, now=self.requests.clock())
@@ -6622,14 +6622,12 @@ class Service:
             self.requests.update(row['id'], intent)
         except Refused:
             return self.requests.get(row['id'])
-        state = self.admin.state()
-        if state.get('mode') != 'normal' or row.get('epoch') is not None and row['epoch'] != state.get('epoch'):
+        if not successor:
+            state = self.admin.state()
+        if not successor and (state.get('mode') != 'normal' or row.get('epoch') is not None and row['epoch'] != state.get('epoch')):
             def not_sent(current):
                 current.update(state='superseded')
                 current['delivery'].pop('attempted_at', None)
-                if successor:
-                    current['delivery'].pop('successor', None)
-                    current['delivery'].pop('mail', None)
                 current['delivery'].update(final=True, detail='administration changed before send; nothing sent')
             return self.requests.update(row['id'], not_sent)
 
@@ -6638,10 +6636,29 @@ class Service:
             # so re-verify the live terminal holder and consumer_generation immediately before send_to_run
             # (after durable intent and admin state checks) to narrow the race window as tightly as Orca allows.
             try:
-                if successor and (not prove_sender_terminal_gone(native, row['source']['observed'])
-                                  or job() != objective or self.requests.clock() - row['answered_at'] >= 86400):
-                    raise Refused('The coordinator handover changed before delivery.')
-                self._confirm_live_run_binding(live, native, run, run_row.get('consumer_generation'))
+                if successor:
+                    state = self.admin.state()
+                    if state.get('mode') != 'normal' or state.get('epoch') != row.get('epoch'):
+                        raise Refused('Administration changed during handover.')
+                    proof = prove_sender_terminal_gone(native, row['source']['observed'])
+                    if not proof or proof['orca_runtime'] != runtime or job() != objective:
+                        raise Refused('The coordinator handover changed before delivery.')
+                binding = self._confirm_live_run_binding(live, native, run, run_row.get('consumer_generation'))
+                if successor:
+                    current, active, shown, observed = binding
+                    if current != source or (observed or {}).get('runtimeId') != runtime:
+                        raise Refused('The successor pane or runtime changed.')
+                    self._verify_run_pane_and_generation(current, active)
+                    self._verify_run_pane_and_generation(current, shown)
+                with self.admin.store.lock():
+                    latest = self.requests._read(row['id'], strict=True)
+                    state = self.admin.state()
+                    tapped = tapped_first()
+                    must_abort = (tapped or state.get('mode') != 'normal' or latest['state'] in SETTLED
+                                  or row.get('epoch') is not None and row['epoch'] != state.get('epoch')
+                                  or latest['delivery'].get('invalidated') or latest['delivery'].get('final'))
+                if successor and not 0 <= self.admin.wall() - row['answered_at'] < 86400:
+                    raise Refused('Answer outside the one-day handover window.')
             except proof_errors as error:
                 def rollback_unsent(current):
                     if current['delivery'].get('receipt') is not None:
@@ -6690,19 +6707,6 @@ class Service:
                         current['state'] = 'answered'
                         cdel['detail'] = text(str(error), 400)
                 return self.requests.update(row['id'], rollback_unsent)
-            # Recheck current request and control state together under the store lock (control after read)
-            # so a concurrent Stop or close cannot slip between them before transport send.
-            with self.admin.store.lock():
-                latest = self.requests._read(row['id'], strict=True)
-                state = self.admin.state()
-                tapped = tapped_first()
-                must_abort = (
-                    tapped or state.get('mode') != 'normal'
-                    or (row.get('epoch') is not None and row['epoch'] != state.get('epoch'))
-                    or latest['state'] in SETTLED
-                    or bool(latest['delivery'].get('invalidated'))
-                    or bool(latest['delivery'].get('final'))
-                )
             if must_abort:
                 def abort_before_send(current):
                     if current['delivery'].get('receipt') is not None:

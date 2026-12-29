@@ -4651,6 +4651,38 @@ class CoordinatorCardSuccessorTests(RoleAnswerCase):
         self.assertNotIn('attempted_at', row['delivery'])
         self.assertFalse(any(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls))
 
+    def test_unreadable_locked_request_before_transport_does_not_strand_intent(self):
+        self._bind_and_answer(self.card)
+        self.switch()
+        read = self.service.requests._read
+        def fail_once(ident, *, strict=False):
+            row = read(ident, strict=strict)
+            if strict and row['delivery'].get('attempted_at'):
+                raise st.StoreError('temporarily unreadable')
+            return row
+        with patch.object(self.service.requests, '_read', side_effect=fail_once):
+            row = self.deliver()
+        self.assertTrue(q.is_orphaned_answer(row))
+        self.assertNotIn('attempted_at', row['delivery'])
+        self.assertEqual(self.deliver()['state'], 'delivered')
+
+    def test_final_run_show_requires_unchanged_runtime_and_pane(self):
+        self._bind_and_answer(self.card)
+        self.switch()
+        original = self.native.orca
+        for fault in ('runtime', 'pane'):
+            def orca(*words, **kw):
+                reply = original(*words, **kw)
+                if words[:2] == ('orchestration', 'run-show') and self.requests.get(self.card['id'])['delivery'].get('attempted_at'):
+                    if fault == 'runtime':
+                        reply['_meta']['runtimeId'] = 'changed'
+                    else:
+                        reply['result']['run']['coordinator_pane_key'] = 'new:different'
+                return reply
+            with self.subTest(fault), patch.object(self.native, 'orca', side_effect=orca):
+                self.assertTrue(q.is_orphaned_answer(self.deliver()))
+        self.assertEqual(self.deliver()['state'], 'delivered')
+
     def test_job_or_holder_change_after_intent_keeps_the_answer_unsent(self):
         self._bind_and_answer(self.card)
         self.switch()
