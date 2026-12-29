@@ -346,7 +346,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks show-request` | Read an answered ordinary request as its verified sender or current role seat. | `--json` | j3w1 |
 | `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
 | `omctl tasks status` | The generated OS status status view, read from its cache. | `--json` | j3w1 |
-| `omctl tasks wake` | Mail this agent’s own Run once, at a time or when a CI run ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--json` | j3w1 |
+| `omctl tasks wake` | Mail this agent’s own Run once, at a time, when a CI run ends, or when a helper Dispatch ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--dispatch <ID>`, `--json` | j3w1 |
 
 **Common tasks**
 
@@ -362,7 +362,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Mark one of j3w1's board steps done. | `omctl tasks board step done reboot-dev --note 'rebooted' --json` |
 | Take one of j3w1's board steps off the board. | `omctl tasks board step drop reboot-dev --note 'not needed' --json` |
 | List j3w1's board steps, open ones first. | `omctl tasks board step list --json` |
-| Mail this agent’s own Run once, at a time or when a CI run ends. | `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json` |
+| Mail this agent’s own Run once, at a time, when a CI run ends, or when a helper Dispatch ends. | `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json` |
 | Request a typed operation as this verified native caller. | `omctl tasks operation request --json` |
 | Read the exact existing operation of this native caller. | `omctl tasks operation show op-0123456789ab --json` |
 | List typed operations available to this verified native caller. | `omctl tasks operation capabilities --json` |
@@ -412,7 +412,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `tasks board step done`: `omctl tasks board step done reboot-dev --note 'rebooted' --json`
 - `tasks board step drop`: `omctl tasks board step drop reboot-dev --note 'not needed' --json`
 - `tasks board step list`: `omctl tasks board step list --json`
-- `tasks wake`: `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json`, `omctl tasks wake --ci-run 123456789 --json`, `omctl tasks wake --ci-run 123456789 --repo j3w1/os --json`
+- `tasks wake`: `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json`, `omctl tasks wake --ci-run 123456789 --json`, `omctl tasks wake --ci-run 123456789 --repo j3w1/os --json`, `omctl tasks wake --dispatch disp_123456789 --json`
 - `tasks operation request`: `omctl tasks operation request --json`
 - `tasks operation show`: `omctl tasks operation show op-0123456789ab --json`
 - `tasks operation capabilities`: `omctl tasks operation capabilities --json`
@@ -1442,7 +1442,7 @@ omctl tasks board step list --json
 
 #### tasks wake
 
-Mail this agent’s own Run once, at a time or when a CI run ends.
+Mail this agent’s own Run once, at a time, when a CI run ends, or when a helper Dispatch ends.
 
 ```bash
 omctl tasks wake [OPTIONS]
@@ -1461,6 +1461,7 @@ omctl tasks wake [OPTIONS]
 | `--at <ISO-8601-time>` | Self-set wake time with explicit timezone, within seven days. |
 | `--ci-run <ID>` | Self-set wake when this GitHub Actions run in the caller’s registered repository (or --repo) completes (any conclusion, mailed once via Watch with run id, SHA, conclusion and failing jobs). |
 | `--repo <repository>` | Registered OS project name or owner/repo slug for --ci-run when outside that project’s worktree. |
+| `--dispatch <ID>` | Self-set wake when this local Orca helper Dispatch ends (done, failed, refused, stopped without a report, or end unknown at seven days; separate cap of 8 per Run). |
 | `--json` | Print the supported machine-readable result. |
 
 **Examples**
@@ -1469,6 +1470,7 @@ omctl tasks wake [OPTIONS]
 omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json
 omctl tasks wake --ci-run 123456789 --json
 omctl tasks wake --ci-run 123456789 --repo j3w1/os --json
+omctl tasks wake --dispatch disp_123456789 --json
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
