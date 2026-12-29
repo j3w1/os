@@ -7344,7 +7344,7 @@ class Monitor:
                 self._mail_role_available(standing[run]) and standing[run].get('terminal') == holders[run]
                 and standing[run].get('worktree') == path)}
             watched = {q['id'] for q in asks.project(db, lead, director, live_terminals=set(paths))} if lead else set()
-            groups, leads = {}, {}
+            groups, leads, batches = {}, {}, {}
             pending = {m: k for k, row in watch['rows'].items() if k.startswith('unread-action:')
                        for m in row.get('replaced_mail_marks', ())}
             for msg in unread:
@@ -7373,9 +7373,10 @@ class Monitor:
                 if not vacant and msg['type'] not in ('question', 'handoff', 'dispatch', 'decision_gate',
                                                        'worker_done', 'escalation'):
                     continue
-                key = 'unread-action:' + st.digest([run, 'sender', sender])[7:39] if vacant else msg['mark']
-                if pending.get(msg['mark'], key) != key:
-                    continue
+                # Keep the original batch frozen. Group only newly due messages by Run and sender.
+                key = pending.get(msg['mark'])
+                if key is None:
+                    key = batches.setdefault((run, sender), msg['mark']) if vacant else msg['mark']
                 senders = asks._sender_runs(db, sender)
                 targets = (senders & readers) - {run}
                 target = next(iter(targets)) if len(targets) == 1 else None
