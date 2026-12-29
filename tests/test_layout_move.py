@@ -5921,8 +5921,10 @@ class MoveTests(unittest.TestCase):
             self.assertFalse(any(u.endswith('.mount') for u in units))
             for path in guards:
                 self.assertIn('ConditionPathExists=!', path.read_text())
+            template = json.dumps(state)
             for phase in ('triggers', 'services', 'lift'):
                 with self.subTest(phase=phase):
+                    state = json.loads(template)
                     m.start_guard(state, 'triggers')
                     m.start_guard(state, 'services')
                     saved = m.save
@@ -5980,6 +5982,149 @@ class MoveTests(unittest.TestCase):
                     m.prepare_files(state)
                 self.assertTrue(old.exists())
                 self.assertEqual(new.read_bytes(), old.read_bytes())
+
+    def test_a9_queued_build_is_stopped_with_a_shared_deadline(self):
+        m, calls = self.move, []
+        jobs = {'om-hermes-build-aabbccddeeff.service': {'Job': '7', 'ActiveState': 'inactive'}}
+        def system(*args, **kw):
+            calls.append(args)
+            self.assertGreater(kw['timeout'], 0)
+            self.assertLessEqual(kw['timeout'], 10)
+            if args[:2] == ('systemctl', 'stop'):
+                self.assertEqual(args[-1], next(iter(jobs)))
+                jobs.clear()
+            return ''
+        with patch.object(m, 'active_units', side_effect=lambda timeout: jobs), patch.object(m, 'run', new=system):
+            m.stop_hermes_install_units()
+        self.assertFalse(jobs)
+        self.assertEqual(sum('stop' in c for c in calls), 1)
+
+    def test_a9_replaced_parent_cannot_redirect_an_unlink(self):
+        m = self.move
+        root = self.root / 'om'
+        root.mkdir()
+        child = root / 'AGENTS.md'
+        child.write_text('original')
+        info, expected = child.stat(), (root, root.stat())
+        moved = self.root / 'moved'
+        root.rename(moved)
+        root.mkdir()
+        # Even a link to the expected child cannot substitute for the original parent.
+        child.hardlink_to(moved / child.name)
+        with self.assertRaisesRegex(ValueError, 'parent'):
+            m.mutate(child, info, root=expected)
+        self.assertTrue(child.exists())
+        self.assertEqual((moved / child.name).read_text(), 'original')
+
+    def test_a9_start_failure_after_lift_names_unit_and_does_not_rearm(self):
+        import io
+        m = self.move
+        with patch.object(m, 'control', side_effect=subprocess.CalledProcessError(1, 'systemctl')), \
+                patch('sys.stderr', new_callable=io.StringIO) as err, self.assertRaises(subprocess.CalledProcessError):
+            m.lift_and_start({}, ['om-hermes.service'])
+        self.assertIn('om-hermes.service', err.getvalue())
+        m.start_guard.assert_called_once_with({}, 'lift')
+
+    def test_a9_returned_admin_root_has_no_second_lock_or_scan(self):
+        import om_admin_store
+        m, state = self.move, self._a8_state()
+        old, new = m.DATA.with_name('ce-dev'), m.DATA
+        old.mkdir(parents=True)
+        state.update(moves=[[str(old), str(new), old.stat().st_dev, old.stat().st_ino]], fields={})
+        state['attempted'] += ['stop', 'move:' + str(old), 'files', 'install']
+        state['reversing'] = list(state['attempted'])
+        state['done'] += ['back-stop', 'back-records']
+        foreign = new / 'admin'
+        foreign.mkdir(parents=True)
+        with patch.object(m, 'restore'):
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertFalse(om_admin_store.Store(foreign).lock_path.exists())
+        self.assertEqual(list(foreign.iterdir()), [])
+
+    def test_a9_agent_aside_reuses_the_destination_after_journal_interruption(self):
+        import json
+        import os
+        m, state = self.move, self._a8_state()
+        name = m.move_agents.CODEX_POLICY
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'keep')
+        state.update(uid=os.getuid(), agent_fields={name: {'absent': True}})
+        state['attempted'] += ['stop', 'agents']
+        class Cut(BaseException):
+            pass
+        with patch.object(m.om_manage, '_renameat2', side_effect=Cut), self.assertRaises(Cut):
+            m.back(state)
+        saved = json.loads(m.JOURNAL.read_bytes())
+        first = list(saved['aside'])
+        self.assertEqual(len(first), 1)
+        self.assertTrue(path.is_file())
+        m.back(saved)
+        self.assertEqual(saved['aside'], first)
+        self.assertFalse(path.exists())
+        self.assertEqual(pathlib.Path(first[0][1]).read_bytes(), b'keep')
+
+    def test_a9_ssh_drift_holds_return_before_displacement_until_owner_correction(self):
+        m, state = self.move, self._a8_state()
+        old, new = self.root / 'tree-before', self.root / 'tree-after'
+        folder = m.SSH.with_name('sshd_config.d')
+        folder.mkdir(parents=True)
+        m.SSH.write_bytes(b'Include /etc/ssh/sshd_config.d/*.conf\n')
+        drop = folder / '00-ce-dev.conf'
+        drop.write_text('AllowUsers demo\n')
+        state.update(access=[[str(drop), str(folder / '00-om.conf')]], ledger={})
+        self.enterContext(patch.object(m, 'checked_dir'))
+        m.access(state)
+        checked = m.SSH.read_bytes()
+        new.mkdir()
+        state['moves'] = [[str(old), str(new), new.stat().st_dev, new.stat().st_ino]]
+        state['targets'] = [state['access'][0][1]]
+        state['attempted'] += ['stop', 'move:' + str(old), 'files']
+        injected = folder / '50-unexpected.conf'
+        injected.symlink_to(drop)
+        with self.assertRaisesRegex(ValueError, '50-unexpected.conf'):
+            m.back(state)
+        self.assertTrue(new.is_dir())
+        self.assertFalse(old.exists())
+        self.assertTrue(injected.is_symlink())
+        self.assertEqual(m.SSH.read_bytes(), checked)
+        injected.unlink()
+        m.back(state)
+        self.assertTrue(old.is_dir())
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a9_refuses_open_certificate_before_stopping_units(self):
+        m, state = self.move, self._a8_state()
+        etc = self.root / 'etc/ce-dev'
+        folder = etc / 'browser-policies'
+        folder.mkdir(parents=True)
+        (folder / 'ce-cert-window.json').write_text('{"SSLErrorOverrideAllowedForOrigins":["https://example.test"]}')
+        with patch.object(m, 'OLD', etc), patch.object(m, 'control') as control, \
+                self.assertRaisesRegex(ValueError, 'certificate window'):
+            m.quiesce(state)
+        control.assert_not_called()
+
+    def test_a9_tar_entry_rechecks_late_writer_and_queued_phone(self):
+        m, state = self.move, self._a8_state()
+        old = self.root / 'home/ce-dev-phone'
+        old.mkdir(parents=True)
+        state.update(moves=[[str(old), str(old.with_name('om-phone')), old.stat().st_dev, old.stat().st_ino]])
+        self.enterContext(patch.object(m, 'check_backup_space', return_value=[]))
+        self.enterContext(patch.object(m, 'verify_hermes_backup', return_value={}))
+        pid = self.proc / '5115'
+        (pid / 'fd').mkdir(parents=True)
+        (pid / 'comm').write_text('writer')
+        for job in (False, True):
+            if job:
+                (pid / 'fd/7').unlink()
+                self.slice_view.return_value = 'Id=ce-dev-phone.service\nSlice=system.slice\nActiveState=inactive\nJob=33'
+            else:
+                (pid / 'fd/7').symlink_to(old / 'data')
+            with self.subTest(job=job), patch.object(m, 'run') as cmd:
+                with self.assertRaisesRegex(ValueError, 'ce-dev-phone.service' if job else '5115'):
+                    m.backup(state)
+                self.assertFalse(any(c.args[0] == 'tar' for c in cmd.call_args_list))
 
     def test_a8_empty_original_survives_reboot_before_forward_rename(self):
         import json
@@ -6202,6 +6347,7 @@ class MoveTests(unittest.TestCase):
                 return 'Id=system.slice\nActiveState=active\nJob=\n'
             self.slice_view.side_effect = inventory
             with self.subTest(prefix=prefix), patch.object(m, 'unit_active', side_effect=status), \
+                    patch.object(m, 'managed_jobs', return_value={}), \
                     patch.object(m.subprocess, 'run', side_effect=barrier), \
                     patch.object(m, 'control', side_effect=lambda action, us: events.extend(us)), \
                     patch.object(m, 'check_admission_handlers', side_effect=handlers), \
@@ -6321,6 +6467,7 @@ class MoveTests(unittest.TestCase):
         self.enterContext(patch.object(m.time, 'sleep', side_effect=advance))
         self.enterContext(patch.object(m, 'check_open_ops', return_value=[]))
         self.enterContext(patch.object(m, 'stop_hermes_install_units'))
+        self.enterContext(patch.object(m, 'managed_jobs', return_value={}))
         self.enterContext(patch.object(m, 'check_admission_handlers'))
         self.enterContext(patch.object(m, 'unit_active', return_value='inactive'))
         return elapsed, self.enterContext(patch('sys.stderr', new_callable=io.StringIO))
