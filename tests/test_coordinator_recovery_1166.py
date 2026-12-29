@@ -578,15 +578,30 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
         self.assertBack(item, 'fenced_in_place')
         self.assertEqual(self.desk.last_handoff['step_tier'], 'complex')
 
+    def test_restart_in_place_keeps_an_approved_cross_tier_watch_receipt(self):
+        for effort, step, reserved in (('high', 'complex', 'standard'), ('medium', 'standard', 'complex')):
+            with self.subTest(effort=effort):
+                self.setUp()
+                route = dict(CODEX, effort=effort)
+                self.restored(route, reserved_tier=reserved)
+                old = roles.read_status_file(cl.coordinator_status_path(self.worktree, OLD))
+                self.assertNotIn('route_switch', old)
+                self.assertEqual((old['tier'], old['reserved_tier']), (step, reserved))
+                screen = self.desk.screen
+                with patch.object(self.desk, 'screen', side_effect=lambda handle: [
+                        line.replace('astra medium', f'astra {effort}') for line in screen(handle)]):
+                    _, item = self.recover()
+                self.assertBack(item, 'fenced_in_place')
+                receipt = roles.read_status_file(cl.coordinator_status_path(self.worktree, PANE))
+                self.assertEqual((receipt['route'], receipt['tier'], receipt['reserved_tier']), (route, step, reserved))
+                again = cl._receipt_recovery_route(receipt, objective='issue-1166', run=RUN)
+                self.assertTrue(cl._route_approved_out_of_chain(again))
+                self.assertEqual(cl._route_reserved_tier(again), reserved)
+
     def test_1288_a_handoff_names_only_the_tier_that_its_route_had(self):
         astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         binding = _binding(PANE, str(self.worktree))
         path = cl.coordinator_handoff_path(self.worktree, PANE)
-        with self.assertRaises(cl.Refused):
-            cl._write_coordinator_handoff(path, binding, astra, '/usr/bin/codex', 'Coordinator',
-                                          ticket='a' * 32, worktree=self.worktree,
-                                          step_tier='standard', reserved_tier='complex')
-        self.assertFalse(path.exists())
         for route, tier, valid in ((astra, 'complex', True), (astra, 'standard', True), (astra, 'other', False),
                                    (dict(astra, effort='low'), 'complex', False)):
             with self.subTest(route=route, tier=tier):

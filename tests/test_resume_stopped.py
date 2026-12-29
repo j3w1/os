@@ -4071,6 +4071,12 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(q_dis['reason'], 'prepared_route_held', q_dis)
 
     def test_1288_watch_restarts_an_approved_astra_route_outside_the_chain_and_keeps_the_approval(self):
+        self._watch_astra_restart(prepared_before_upgrade=False)
+
+    def test_watch_submits_standard_astra_medium_prepared_before_upgrade(self):
+        self._watch_astra_restart(prepared_before_upgrade=True)
+
+    def _watch_astra_restart(self, *, prepared_before_upgrade):
         import ce_core as c
         import ce_coordinator_launch as launch
         import ce_roles_thin as roles_thin
@@ -4082,6 +4088,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
         codex_bin.chmod(0o755)
         # Astra medium used to require approval for Standard. The old switch remains readable.
         cases = (('low', 'standard'), ('medium', 'standard'), ('high', 'standard'), ('low', 'complex'), ('medium', 'complex'))
+        if prepared_before_upgrade:
+            cases = (('medium', 'standard'),)
         for number, (effort, reserved) in enumerate(cases, 1130):
             route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': effort}
             objective, run = f'issue-{number}', f'run_coord{number}'
@@ -4133,7 +4141,9 @@ class WatchRestartStoppedTests(unittest.TestCase):
                     patch.object(launch, 'boot_id', return_value='boot-1104'):
                 now_standard = (effort, reserved) == ('medium', 'standard')
                 # Write the old release's exact shape without a current step tier.
-                earlier = dict(roles_thin.COORDINATOR_ROUTES_BY_TIER, standard=())
+                neon, astra, opus = roles_thin.COORDINATOR_DEFAULT_ROUTES
+                earlier = dict(roles_thin.COORDINATOR_ROUTES_BY_TIER,
+                               standard=(neon, dict(astra, model='gpt-6.2-sol'), opus))
                 with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', earlier):
                     old = receipt(prior, 20, route_switch={
                         'reason': 'lead_route_switch', 'in_chain': False, 'reserved_tier': reserved,
@@ -4145,6 +4155,21 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 env, sr_env = self._build_envs(
                     objectives=[row], seat_map={objective: {'state': 'dead'}}, pod_config=pod_config,
                     prepare_pane=prepare_pane, now=now)
+                if prepared_before_upgrade:
+                    with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', earlier):
+                        code, prepared = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
+                        self.assertEqual((code, prepared.get('reserved_tier')), (0, 'standard'), prepared)
+                        started = receipt(new, 21, reserved_tier=launched['reserved_tier'], objective=objective, run=run)
+                    record = json.loads((self.state_dir / f'restart-{objective}.json').read_text())
+                    self.assertIsNone(record['tier'])
+                    self.assertNotIn('tier', started)
+                    with patch.object(launch, 'coordinator_workspace', return_value=({}, placement)):
+                        result = rs.submit_watch_restart(objective, self.lead_run, new, sr.watch_receipt_digest(started),
+                                                         sr_env=sr_env, native=native)
+                    self.assertEqual(result, {'ok': True, 'objective': objective, 'state': 'restarted'})
+                    self.assertEqual(len(prompts), 1)
+                    self.assertIn('Coordinator resume tier: standard', prompts[0][prompts[0].index('--text') + 1])
+                    continue
                 code, prepared = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
                 self.assertEqual((code, prepared.get('state')), (0, 'prepared'), prepared)
                 if now_standard:
