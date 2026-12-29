@@ -4071,12 +4071,18 @@ class WatchRestartStoppedTests(unittest.TestCase):
             self.assertEqual(q_dis['reason'], 'prepared_route_held', q_dis)
 
     def test_1288_watch_restarts_an_approved_astra_route_outside_the_chain_and_keeps_the_approval(self):
-        self._watch_astra_restart(prepared_before_upgrade=False)
+        self._watch_astra_restart()
 
-    def test_watch_submits_standard_astra_medium_prepared_before_upgrade(self):
-        self._watch_astra_restart(prepared_before_upgrade=True)
+    def test_watch_submits_approved_steps_prepared_before_upgrade(self):
+        self._watch_astra_restart(upgrade='submit')
 
-    def _watch_astra_restart(self, *, prepared_before_upgrade):
+    def test_approved_steps_survive_two_recoveries_after_upgrade(self):
+        self._watch_astra_restart(upgrade='recover')
+
+    def test_prepared_exceptions_still_require_enabled_unpaused_quota_after_upgrade(self):
+        self._watch_astra_restart(upgrade='eligibility')
+
+    def _watch_astra_restart(self, *, upgrade=None):
         import ce_core as c
         import ce_coordinator_launch as launch
         import ce_roles_thin as roles_thin
@@ -4088,10 +4094,12 @@ class WatchRestartStoppedTests(unittest.TestCase):
         codex_bin.chmod(0o755)
         # Astra medium used to require approval for Standard. The old switch remains readable.
         cases = (('low', 'standard'), ('medium', 'standard'), ('high', 'standard'), ('low', 'complex'), ('medium', 'complex'))
-        if prepared_before_upgrade:
-            cases = (('medium', 'standard'),)
-        for number, (effort, reserved) in enumerate(cases, 1130):
-            route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': effort}
+        routes = [('gpt-6.3-astra', effort, tier) for effort, tier in cases]
+        if upgrade:
+            routes = [('gpt-6.3-astra', 'medium', 'standard'), ('gpt-6.3-astra', 'medium', 'complex'),
+                      ('gpt-6.2-sol', 'high', 'standard'), ('gpt-6.2-sol', 'high', 'complex')]
+        for number, (model, effort, reserved) in enumerate(routes, 1130):
+            route = {'agent': 'codex', 'model': model, 'effort': effort}
             objective, run = f'issue-{number}', f'run_coord{number}'
             wt = self._make_worktree(objective)
             self._write_objective_log(objective, number)
@@ -4113,7 +4121,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             shown = {**new, 'executionHostId': 'local', 'connected': True, 'orphaned': False, 'agentIdentity': 'codex'}
             pod_config = {
                 'path': '/home/j3w1/.config/pod/config.yaml', 'status': 'ok',
-                'enabled': [f'codex/gpt-6.3-astra/{effort}', 'codex/gpt-6.2-sol/medium', 'antigravity/gemini-4-neon/medium',
+                'enabled': [f'codex/{model}/{effort}', 'codex/gpt-6.2-sol/medium', 'antigravity/gemini-4-neon/medium',
                             'antigravity/gemini-4-neon/high', 'claude/claude-opus-5-6/medium', 'claude/claude-opus-5-6/high'],
                 'preferred': None, 'pinned': None, 'paused_agents': [], 'paused_meta': {}, 'soft_drained_agents': [],
                 'role_holds': [], 'max_active_workers': 24, 'max_active_workers_by_role': {'implement': 16, 'review': 8},
@@ -4135,7 +4143,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                     prompts.append(args)
                 return replies[args[:2]]
 
-            with self.subTest(effort=effort, reserved=reserved), patch.object(c, 'HOME', self.root), \
+            with self.subTest(model=model, effort=effort, reserved=reserved), patch.object(c, 'HOME', self.root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', self.root / 'status-1288'), \
                     patch.object(launch, 'boot_id', return_value='boot-1104'):
@@ -4147,7 +4155,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', earlier):
                     old = receipt(prior, 20, route_switch={
                         'reason': 'lead_route_switch', 'in_chain': False, 'reserved_tier': reserved,
-                        'lead_run': self.lead_run, 'owner_words': f'Switch #{number} to Astra {effort}.'})
+                        'lead_run': self.lead_run, 'owner_words': f'Switch #{number} to {model} {effort}.'})
                 if now_standard:
                     self.assertNotIn('tier', old)
                     self.assertTrue(launch._valid_coordinator_record(old))
@@ -4156,20 +4164,52 @@ class WatchRestartStoppedTests(unittest.TestCase):
                     objectives=[row], seat_map={objective: {'state': 'dead'}}, pod_config=pod_config,
                     prepare_pane=prepare_pane, now=now)
                 record_path = self.state_dir / f'restart-{objective}.json'
-                if prepared_before_upgrade:
+                if upgrade:
                     with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', earlier):
                         code, prepared = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
-                        self.assertEqual((code, prepared.get('reserved_tier')), (0, 'standard'), prepared)
+                        self.assertEqual((code, prepared.get('reserved_tier')), (0, reserved), prepared)
                         started = receipt(new, 21, reserved_tier=launched['reserved_tier'], objective=objective, run=run)
                     record = json.loads(record_path.read_text())
                     self.assertIsNone(record['tier'])
                     self.assertNotIn('tier', started)
+                    self.assertEqual((started['route'], started['reserved_tier']), (route, reserved))
+                    if upgrade == 'recover':
+                        for index in (1, 2):
+                            saved = launch._receipt_recovery_route(started, objective=objective, run=run)
+                            selected = launch.select_coordinator_recovery_route(
+                                saved, pod_config_reader=lambda: pod_config, quota_reader=sr_env.quota_reader,
+                                claude_reader=sr_env.claude_reader, now=now)
+                            self.assertEqual((selected['selected'], selected['reserved_tier']), (route, reserved))
+                            if index == 1:
+                                carried = reserved if roles_thin.coordinator_route_tier(route) != reserved else None
+                                started = receipt(bind('again'), 22, reserved_tier=carried, objective=objective, run=run)
+                        record_path.unlink()
+                        continue
+
+                    def submit(digest):
+                        return rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native)
+
                     with patch.object(launch, 'coordinator_workspace', return_value=({}, placement)):
-                        result = rs.submit_watch_restart(objective, self.lead_run, new, sr.watch_receipt_digest(started),
-                                                         sr_env=sr_env, native=native)
+                        digest = sr.watch_receipt_digest(started)
+                        if upgrade == 'eligibility':
+                            from test_start_ready import _healthy_quota_snap
+                            empty = _healthy_quota_snap(now=now, codex_used=100, codex_extra={'enabled': False})
+                            for change, quota in (({'enabled': []}, sr_env.quota_reader),
+                                                  ({'paused_agents': ['codex']}, sr_env.quota_reader),
+                                                  ({}, lambda: empty)):
+                                with patch.dict(pod_config, change), patch.object(sr_env, 'quota_reader', quota):
+                                    self.assertEqual(submit(digest).get('code'), 'prepared_route_held')
+                                    self.assertFalse(prompts)
+                                    self.assertFalse(json.loads(record_path.read_text()).get('prompt_attempted'))
+                            record_path.unlink()
+                            continue
+                        self.assertFalse(submit(sr.watch_receipt_digest(dict(started, run='run_other')))['ok'])
+                        self.assertFalse(prompts)
+                        result = submit(digest)
                     self.assertEqual(result, {'ok': True, 'objective': objective, 'state': 'restarted'})
                     self.assertEqual(len(prompts), 1)
-                    self.assertIn('Coordinator resume tier: standard', prompts[0][prompts[0].index('--text') + 1])
+                    self.assertIn(f'Coordinator resume tier: {reserved}', prompts[0][prompts[0].index('--text') + 1])
+                    record_path.unlink()
                     continue
                 code, prepared = rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env)
                 self.assertEqual((code, prepared.get('state')), (0, 'prepared'), prepared)

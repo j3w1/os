@@ -524,6 +524,38 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
 class CoordinatorRecovery1166Tests(CoordinatorDesk):
     """Boot and restart recovery of one open objective, on real receipts, handoffs, argv proofs and Run readbacks."""
 
+    def test_live_receipt_from_another_job_never_reserves_the_new_jobs_tier(self):
+        self.desk.pane(PANE, str(self.worktree))
+        for effort, issue_tier in (('medium', 'complex'), ('high', 'standard')):
+            with self.subTest(effort=effort):
+                path = self.live_receipt(route=dict(CODEX, effort=effort), objective='issue-1165', run=OTHER_RUN)
+                receipt = roles.read_status_file(path)
+                route = cl._receipt_recovery_route(receipt, objective='issue-1166', run=RUN)
+                pane = {'route': route, 'receipt': receipt, 'reserved_tier': cl._route_reserved_tier(route)}
+                self.assertIsNone(pane['reserved_tier'])
+                self.assertEqual(cl._coordinator_resume_tier(pane, route, issue_tier), issue_tier)
+
+    def test_agent_only_codex_adoption_does_not_claim_the_selected_model(self):
+        desk = self.desk
+        desk.pane(PANE, str(self.worktree))
+        desk.provider(PANE, ['/usr/bin/codex', 'resume', SESSION], scope=False)
+        desk.run(RUN, PANE, 4)
+        status = {'state': 'open', 'objective': 'issue-1166', 'run': RUN, 'coordinator_refusals': []}
+        native = lambda *words, **_: desk.orca(*words, write=True)['result']
+        selection = dict(selected=CODEX, reserved_tier='standard', step_index=2)
+        with patch.object(cl, '_coordinator_objective_tier_inputs', return_value=('standard', ())), \
+                patch.object(cl, 'select_coordinator_recovery_route', return_value=selection), \
+                patch('ce_orca_names.orca', side_effect=native):
+            result = cl.resume_coordinator(self.worktree, pod_status_reader=lambda _: status, wait_ms=0)
+        self.assertEqual(result['action'], 'reuse_restored')
+        marker = roles.read_status_file(cl.coordinator_adopted_path(self.worktree, PANE))
+        self.assertEqual((result['route'], result['prior_route'], marker['route']), (None, None, None))
+        self.assertIsNone(result['selection']['selected'])
+        prompt, = desk.sent()
+        self.assertIn('pod resume --objective issue-1166', prompt)
+        self.assertNotIn('gpt-6.3-astra', prompt)
+        self.assertNotIn('Previous step', prompt)
+
     def test_an_unfenced_restored_coordinator_comes_back_fenced_in_its_own_tab_with_its_run(self):
         for route in (CLAUDE, CODEX):
             with self.subTest(agent=route['agent']):
