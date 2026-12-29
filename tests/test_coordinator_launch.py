@@ -15595,7 +15595,7 @@ esac
             wt = root / 'worktrees/os/issue-896'
             wt.mkdir(parents=True)
             status_root = root / 'status'
-            route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+            route = roles_thin.COORDINATOR_DEFAULT_ROUTES[1]
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
@@ -15617,7 +15617,7 @@ esac
             wt = root / 'worktrees/os/issue-896'
             wt.mkdir(parents=True)
             status_root = root / 'status'
-            route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+            route = roles_thin.COORDINATOR_DEFAULT_ROUTES[1]
             binding = {
                 'handle': 'term_new-coord-896',
                 'incarnationId': 'inc_896',
@@ -15631,7 +15631,7 @@ esac
                 'ok': True,
                 'worktree': str(wt),
                 'terminal': dict(binding),
-                'title': 'Coord · Sol M · issue-896',
+                'title': 'Coordinator │ astra/med',
                 'route': dict(route),
                 'exception_card': None,
             }
@@ -17070,6 +17070,7 @@ class LeadOrderedCoordinatorRouteSwitch1095Tests(unittest.TestCase):
             'enabled': list(enabled) if enabled is not None else [
                 'codex/gpt-6.2-sol/medium',
                 'codex/gpt-6.2-sol/high',
+                'codex/gpt-6.3-astra/medium',
                 'codex/gpt-6.3-astra/high',
                 'antigravity/gemini-4-neon/medium',
                 'antigravity/gemini-4-neon/high',
@@ -18017,7 +18018,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
         cases = (
             (
                 'codex_paused',
-                'codex/gpt-6.2-sol/medium',
+                'codex/gpt-6.3-astra/medium',
                 {'paused_agents': ['codex']},
                 self._healthy_quota(now),
                 'coordinator_no_eligible_route',
@@ -18025,7 +18026,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
             ),
             (
                 'codex_soft_drained',
-                'codex/gpt-6.2-sol/medium',
+                'codex/gpt-6.3-astra/medium',
                 {'soft_drained_agents': ['codex']},
                 self._healthy_quota(now),
                 'coordinator_no_eligible_route',
@@ -18033,7 +18034,7 @@ class BatchA5CoordinatorLaunchRegressionTests(unittest.TestCase):
             ),
             (
                 'codex_quota_and_credits_exhausted',
-                'codex/gpt-6.2-sol/medium',
+                'codex/gpt-6.3-astra/medium',
                 {},
                 self._healthy_quota(now, codex_pct=0.0, codex_credits=False),
                 'coordinator_no_eligible_route',

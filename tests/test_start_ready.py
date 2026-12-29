@@ -4353,7 +4353,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'leafId': 'leaf_961', 'ptyId': 'pty_961',
         }
         live = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
-        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding, route=sol_route)))
+        path.write_text(json.dumps(dict(record, source='watch', prepared=True, terminal=binding, route=sol_route, tier='standard')))
 
         # 1. Live prepared Codex pane when Codex is paused -> queue_state='held', NEVER 'empty'!
         paused_cfg = _pod_config(paused=['codex'])

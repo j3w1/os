@@ -29,7 +29,7 @@ import ce_start_ready as ready  # noqa: E402
 from test_seat_report import RT1, CoordinatorRegistry, OrcaRuns  # noqa: E402
 
 CLAUDE = {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'}
-CODEX = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+CODEX = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
 SESSION = '11111111-1111-4111-8111-111111111111'
 OTHER_SESSION = '22222222-2222-4222-8222-222222222222'
 RUN, OTHER_RUN = 'run_seat1166', 'run_other1166'
@@ -115,7 +115,7 @@ class Desk(OrcaRuns):
         if pane['agentIdentity'] == 'codex':
             argv = self.processes[handle]['argv']
             session = argv[argv.index('resume') + 1] if 'resume' in argv else SESSION
-            return ['\u203a' + (' ' + draft if draft else ''), f'gpt-6.2-sol medium \u00b7 {session} \u00b7 100% left']
+            return ['\u203a' + (' ' + draft if draft else ''), f'gpt-6.3-astra medium \u00b7 {session} \u00b7 100% left']
         return [RULE, '\u276f' + (' ' + draft if draft else ''), RULE, '  status']
 
     def typed(self, handle, text):
@@ -548,16 +548,13 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
 
     def fence_a_former_complex_step(self, code):
         astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
-        earlier = {'standard': (CODEX,), 'complex': (astra,)}
+        earlier = {'standard': (dict(CODEX, model='gpt-6.2-sol'),), 'complex': (astra,)}
         with patch.object(roles, 'COORDINATOR_ROUTES_BY_TIER', earlier):
             self.restored(astra)
         old = roles.read_status_file(cl.coordinator_status_path(self.worktree, OLD))
         self.assertEqual((old['tier'], 'reserved_tier' in old), ('complex', False))
         self.assertEqual(roles.coordinator_route_tier(astra), 'standard')
-        screen = self.desk.screen
-        with patch.object(self.desk, 'screen', side_effect=lambda handle: [
-                line.replace('gpt-6.2-sol', 'gpt-6.3-astra') for line in screen(handle)]):
-            _, item = self.recover()
+        _, item = self.recover()
         self.assertBack(item, code)
         self.assertEqual(self.desk.last_handoff['step_tier'], 'complex')
         self.assertIn('Coordinator │ astra/med', self.desk.last_handoff['title'])
@@ -569,13 +566,17 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
         self.assertFalse(cl._route_approved_out_of_chain(again))
         self.assertEqual(cl.coordinator_issue_resume_tier(cl._route_reserved_tier(again), 'complex'), 'complex')
 
-    def test_untiered_astra_medium_restart_holds_before_exit(self):
-        astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
-        with patch.object(roles, 'COORDINATOR_ROUTES_BY_TIER', {'standard': (CODEX,)}):
-            self.restored(astra)
-        _, item = self.recover()
+    def test_untiered_astra_medium_restart_requires_the_bound_issue_before_exit(self):
+        with patch.object(roles, 'COORDINATOR_ROUTES_BY_TIER', {'standard': ()}):
+            self.restored(CODEX)
+        with patch.object(ready, '_objective_issue_number', return_value=None):
+            _, item = self.recover()
         self.assertEqual(item['code'], 'coordinator_tier_conflict')
         self.assertEqual(self.desk.sent(), [])
+        self.desk.issues[1166]['labels'].append({'name': 'deep'})
+        _, item = self.recover()
+        self.assertBack(item, 'fenced_in_place')
+        self.assertEqual(self.desk.last_handoff['step_tier'], 'complex')
 
     def test_1288_a_handoff_names_only_the_tier_that_its_route_had(self):
         astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}

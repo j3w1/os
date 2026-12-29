@@ -120,13 +120,13 @@ class OneCoordinatorTabTests(unittest.TestCase):
                                        refused_reason='You have hit your usage limit.', prior_route=dict(SOL), **options, **self.readers())
 
     def watch_restart(self, **options):
-        return cl.prepare_watch_restart_pane(self.wt, dict(SOL), objective='issue-1095', run_id='run_1095', wait_ms=0,
+        return cl.prepare_watch_restart_pane(self.wt, dict(roles.COORDINATOR_DEFAULT_ROUTES[1]), objective='issue-1095', run_id='run_1095', wait_ms=0,
                                              native=self.native, **options)
 
     def guarded_start(self, **options):
         """What `start --worktree` and `start-ready` call."""
         with patch.object(cl, '_worktree_open_objective_run', return_value=None):
-            return cl.start_guarded_coordinator(self.wt, dict(SOL), issue_number=1095, wait_ms=0, send_prompt=False,
+            return cl.start_guarded_coordinator(self.wt, dict(roles.COORDINATOR_DEFAULT_ROUTES[1]), issue_number=1095, wait_ms=0, send_prompt=False,
                                                 native=self.native, **options)
 
     CALLERS = (('route_switch', True), ('guarded_start', False))

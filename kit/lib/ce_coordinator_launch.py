@@ -14706,6 +14706,7 @@ def _require_resumable_objective(guard, row, project, cache, *, ran=False):
     import ce_resume_stopped as stopped
     import ce_start_ready as ready
     from ce_hermes_broker import pod_command
+    from ce_roles_thin import coordinator_issue_tier
 
     def run_cmd(args, *, timeout):
         rc, out, err = guard.call(pod_command(*args[1:]) if args[0] == 'pod' else args, timeout=timeout)
@@ -14724,6 +14725,7 @@ def _require_resumable_objective(guard, row, project, cache, *, ran=False):
             issue = stopped._fetch_issue(number, env, issues)
             if issue is None or not isinstance(issue.get('labels'), list):
                 raise _hold_seat('github_unavailable', f'The labels of issue #{number} could not be read.')
+            cache['tier', row.repository, row.objective] = coordinator_issue_tier(issue)
             if labels := ready.hold_or_wait_labels(issue['labels']):
                 raise _hold_seat(ready.HOLD_LABEL if ready.HOLD_LABEL in labels else labels[0],
                                  f'Issue #{number} is on hold, so its coordinator is not resumed.')
@@ -15218,12 +15220,6 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
                                             live_handle=live[0]['handle'] if len(live) == 1 else None, former=owned,
                                             sealed_source=(row.repository, row.branch))
         route, own = receipt['route'], receipt['terminal']
-        if len(recorded_coordinator_tiers(route)) > 1 and 'tier' not in receipt:
-            tier = _route_reserved_tier(_receipt_recovery_route(receipt))
-            if tier is None:
-                raise _hold_seat('coordinator_tier_conflict', AMBIGUOUS_COORDINATOR_TIER)
-            if 'route_switch' not in receipt:
-                receipt = dict(receipt, tier=tier)
         item['old_handle'] = own['handle']
         if len(live) > 1:
             named, live = live, _own_live_tabs(live, receipt, proc=proc)
@@ -15286,6 +15282,11 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             goes_on, implement_hold = _require_resumable_seat(
                 guard, sorted(placed.jobs, key=lambda job: job is not row), seat.project, view['eligibility'],
                 ran=pane is not None or noted or any(own_tabs.here(tab) and own_tabs.own(tab) for tab in rest))
+            if len(recorded_coordinator_tiers(route)) > 1 and 'tier' not in receipt and 'route_switch' not in receipt:
+                tier = receipt.get('reserved_tier') or view['eligibility'].get(('tier', row.repository, row.objective))
+                if tier is None:
+                    raise _hold_seat('coordinator_tier_conflict', AMBIGUOUS_COORDINATOR_TIER)
+                seat = dataclasses.replace(seat, receipt=dict(receipt, tier=tier))
             check_no_restored_role_session(adapter, str(worktree), readable=True)       # Before any close, /exit or start.
 
             orca, adapter = adapter.orca, copy.copy(adapter)

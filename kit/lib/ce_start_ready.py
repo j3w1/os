@@ -276,7 +276,8 @@ def _prepared_tier(record):
 
     tier = record.get('reserved_tier') or record.get('tier')
     if tier is None and len(recorded_coordinator_tiers(record.get('route'))) > 1:
-        raise StartReadyRefused('coordinator_tier_conflict', launch.AMBIGUOUS_COORDINATOR_TIER)
+        raise StartReadyRefused('coordinator_tier_conflict', launch.AMBIGUOUS_COORDINATOR_TIER,
+                                {'message': launch.AMBIGUOUS_COORDINATOR_TIER})
     return tier or record.get('tier', 'standard')
 
 
@@ -3006,10 +3007,11 @@ def _check_prepared_route(env, route, config, *, reserved_tier=None):
         parsed_routes = pod_reads.routes(config)
         if parsed_routes is None or not parsed_routes.has(route['agent'], route['model'], route['effort']):
             raise StartReadyRefused('prepared_route_held', 'The prepared coordinator route is disabled in Pod config.')
-    if route['agent'] != 'claude' and not (
-            route['agent'] == 'codex' and route_tier != 'complex'
-            and (reserved_tier or coordinator_route_tier(route, recorded=True)) == 'complex'
-            and _is_permanent_coordinator_route(route, recorded_tier='complex')):
+    retired_complex_codex = (
+        route['agent'] == 'codex' and (route_tier is None or (route_tier == 'standard' and reserved_tier == 'complex'))
+        and _is_permanent_coordinator_route(route, recorded_tier='complex')
+    )
+    if route['agent'] != 'claude' and not retired_complex_codex:
         return
     quota = launch._read_coordinator_quota(quota_reader=env.quota_reader, now=now)
     claude_reading = None

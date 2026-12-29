@@ -20136,6 +20136,23 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             self.assertEqual(len(out_esc.get('errors', [])), 1, out_esc)
             self.assertEqual(out_esc['errors'][0]['code'], 'coordinator_resume_unconfirmed')
 
+            # No saved tier and no issue evidence in the quota sweep. Stop before asking for a replacement.
+            captured_req.clear()
+            unproved = dict(pane, route={'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
+                            reserved_tier=None)
+            with patch.object(mon.c, 'HOME', root), \
+                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root / 'empty-status'), \
+                    patch.object(launch, '_is_registered_repo', return_value=True), \
+                    patch.object(launch, '_worktree_coordinator_panes', return_value=[unproved]), \
+                    patch('ce_admin_fam_pod.Native', FakeNative), \
+                    patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
+                held = m._run_coordinator_quota_fallback(
+                    relay_admin, {}, quota_snapshot={'codex': {'status': 'ok'}}, claude_reading=None, now=now,
+                )
+            self.assertEqual(held['errors'][0]['code'], 'coordinator_tier_conflict')
+            self.assertEqual(captured_req, {})
+
 
 
 class BatchA7MonitorRegressionTests(MonitorCase):

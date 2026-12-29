@@ -2536,7 +2536,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 'schema': sr.RECORD_SCHEMA, 'project': sr_env.project, 'repository': sr_env.repo_slug, 'issue': 905,
                 'worktree': str(start_path), 'state': 'unknown', 'source': 'watch', 'prepared': True,
                 'terminal': binding, 'terminal_handle': binding['handle'], 'incarnation_id': binding['incarnationId'],
-                'boot_id': sr_env.current_boot_id(), 'lead_run': self.lead_run, 'route': sr._default_codex_route(),
+                'boot_id': sr_env.current_boot_id(), 'lead_run': self.lead_run, 'tier': 'standard', 'route': sr._default_codex_route(),
             })
         self.assertEqual(rs.prepare_watch_restart(self.lead_run, env=env, sr_env=sr_env),
                          (0, {'ok': True, 'state': 'none'}))
@@ -2931,7 +2931,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
         }
         shown = dict(binding, executionHostId='local', connected=True, orphaned=False, agentIdentity='codex')
         placement = ['child_gen', 'parent_id', 'parent_gen']
-        receipt = {'placement': placement}
+        receipt = {'placement': placement, 'tier': 'standard', 'route': sr._default_codex_route()}
         saved = {
             'schema': rs.WATCH_RESTART_RECORD_SCHEMA,
             'source': 'watch',
@@ -2943,7 +2943,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
             'boot_id': 'boot-test-883',
             'started_at': 1_800_000_000.0,
             'route': sr._default_codex_route(),
-            'selection': {'step_index': 1, 'skips': []},
+            'tier': 'standard',
+            'selection': {'step_index': 2, 'skips': []},
             'terminal': binding,
             'terminal_handle': binding['handle'],
             'incarnation_id': binding['incarnationId'],
