@@ -4611,16 +4611,43 @@ class WatchStandstillTests(WatchCase):
         self.assertIn('missing lead', self.notices('run_director')[0])
         self.assertFalse(self.notices())
 
-    def test_only_an_explicit_part_of_one_local_issue_claims_it(self):
-        for text, expected in (('Part 1b of #12. Also see #45.', 12),
-                               ('Fixture #12 (Sample job) part 1b. Also see #45.', 12),
-                               ('Part 2 of j3w1/fixture#12', 12),
-                               ('Part 2 of elsewhere/demo#12', None),
-                               ('See #12 and #45', None),
-                               ('Part 1 of #12 and part 2 of #45', None)):
+    def test_only_a_typed_issue_source_claims_work(self):
+        self.assertEqual(mon.standstill_logs(6)['jobs'][0][4], 12)
+        for text in ('Part 1b of #12. Also see #45.', 'Fixture #12 (Sample job) part 1b.',
+                     'Part 2 of j3w1/fixture#12', 'Part 2 of elsewhere/demo#12', 'See #12 and #45',
+                     'Part 1 of #12 and part 2 of #45', 'Update docs after part 1 of #12 (API changes) lands'):
             with self.subTest(text=text):
                 self.logs[0]['source'] = dict(kind='text', text=text)
-                self.assertEqual(mon.standstill_logs(6)['jobs'][0][4], expected)
+                self.assertIsNone(mon.standstill_logs(6)['jobs'][0][4])
+
+    def test_uncertain_standstill_receipt_follows_the_item_across_parking(self):
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(0)
+        self.assertEqual(len(self.notices()), 1)
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.roles[1]['state'] = 'parked'
+            self.watch(1)
+            self.assertFalse(self.notices('run_director'))
+            receipt.return_value = True
+            self.watch(1)
+            self.assertFalse(self.notices('run_director'))
+            self.roles[1]['state'] = 'running'
+            self.watch(3600)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertFalse(self.record()['rows'])
+
+    def test_unparking_does_not_repeat_director_item_when_receipt_arrives(self):
+        self.roles[1]['state'] = 'parked'
+        self.logs[0]['last_at'] = self.stamp(T0 - 4000)
+        self.outcome.return_value = {'state': 'uncertain'}
+        self.watch(0)
+        self.assertEqual(len(self.notices('run_director')), 1)
+        self.roles[1]['state'] = 'running'
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=True):
+            self.watch(1)
+        self.assertFalse(self.notices())
+        self.assertFalse(self.record()['rows'])
 
     def test_parked_lead_has_no_missing_alarm_but_quiet_jobs_still_reach_director(self):
         self.watch(0)

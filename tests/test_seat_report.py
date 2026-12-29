@@ -3212,6 +3212,19 @@ class SeatReportTests(unittest.TestCase):
             self.assertEqual(seat_prior['detail'], 'live_coordinator_launch_unproved', seat_prior)
             self.assertEqual(seat_prior['handles'], [rogue_tab['handle']], seat_prior)
 
+    def test_waiting_display_does_not_relax_shared_folder_card_gate(self):
+        path = str(sr.c.HOME / 'worktrees/os/shared')
+        tree = dict(_git_wt('repo-os', path, RT2), branch='refs/heads/orca/task')
+        jobs = [dict(_pod_row(name, 'j3w1/os', path, 'run_' + name), pr=pr)
+                for name, pr in (('first', 51), ('second', 52))]
+        wait = dict(objective='first', type='issue', value='17', at=1798400000)
+        for waits in ([], [wait]):
+            tr = MockTransport(worktrees=[tree], runs={j['run']: _run_reply(j['run'], None) for j in jobs},
+                               objectives_payload={'schema': 'pod-objectives/v1', 'objectives': jobs, 'waits': waits})
+            card = self._card_check(tr)
+            self.assertFalse(card['ok'], card)
+            self.assertEqual([s['reason'] for s in card['unstartable']], ['ambiguous_worktree_join'] * 2)
+
     def test_waiting_without_agent_needs_recorded_wait_pr_and_proved_vacancy(self):
         run = 'run_merge302'
         path = str(sr.c.HOME / 'worktrees/os/merge-case')

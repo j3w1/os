@@ -870,6 +870,8 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
             watch.pop('unread_worker_pending_reports', None)
             watch.pop('bad_address_scan', None)
             watch.pop('idle_lead_cursor', None)
+            for obsolete in ('replaced_mail_cursor', 'replaced_mail_run_cursor', 'replaced_mail_next'):
+                watch.pop(obsolete, None)
             for name in ('rows', 'seen'):
                 watch[name] = {key: value for key, value in watch[name].items()
                                if not key.startswith((
@@ -1102,15 +1104,6 @@ def standstill_logs(timeout, live_runs=None):
         if log['closed'] and (not log['run'] or live_runs is not None and log['run'] not in live_runs):
             continue
         issue = source.get('number') if source.get('repository') == repo else None
-        if source.get('kind') == 'text' and pod.SLUG.fullmatch(repo):
-            # Claim only a declared part of this repository's issue. Other references are dependencies.
-            text = source['text']
-            parts = re.findall(r'\bpart\s+[0-9]+[a-z]?\s+of\s+([\w./-]*)#([1-9][0-9]{0,8})\b', text, re.I)
-            title = rf"^{re.escape(repo.split('/')[1])} #([1-9][0-9]{{0,8}}) (?:\([^()]+\) )?part [0-9]+[a-z]?\b"
-            if match := re.match(title, text, re.I):
-                parts.append((repo, match[1]))
-            if len(parts) == 1 and parts[0][0].lower() in ('', repo.lower()):
-                issue = int(parts[0][1])
         head = None
         if not log['closed'] and log['worktree'] and log['branch']:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -5957,7 +5950,7 @@ class Monitor:
             self.lead_asks_watch(watch, save, letter, now, quiet)
         except Exception as error:
             done['problem'] = 'Lead asks ' + type(error).__name__
-        former = {}
+        former = None
         try:
             former = self._former_coordinator_terminals(native)
         except Exception as error:
@@ -6204,6 +6197,14 @@ class Monitor:
                     continue
                 if key.startswith(('standstill:', 'unread-action:')):
                     continue  # Each group needs a fresh read before retry.
+                if key.startswith('replaced-mail:unreadable:') and row.get('failure_box'):
+                    current = watch.get('replaced_mail_reads', {}).get(row['failure_box'])
+                    if not current or current[2] != row['ref']:
+                        # A good read ended this episode. Check the old receipt without replay or a new mark.
+                        send = row.get('send') or {}
+                        if not send or self.answer_alert_receipt(native, row, send, deadline=deadline) is not None:
+                            save('rows', key)
+                        continue
                 launch_alert = key.startswith(('director-launch:', 'lead-mail-hook:'))
                 launch = director_launch if key.startswith('director-launch:') else lead_launch
                 if launch_alert and launch is None and not gone(row):
@@ -6240,6 +6241,8 @@ class Monitor:
                         deliver_pod_afk(key)
                         continue
                     final = not director_alert and row['reads'] > WATCH_TRIES
+                    if row.get('failure_box') and row.get('send', {}).get('disposition') == 'operation_unknown':
+                        final = False  # Reconcile the same receipt until the episode ends.
                     save('rows', key, row)
                     if lead_ask_alert:
                         valid = False if gone(row) else self.lead_ask_notice_valid(key, row, watch, now)
@@ -6670,6 +6673,8 @@ class Monitor:
         except (OSError, ValueError, st.StoreError):
             director = None
 
+        unresolved = set()
+
         def notices(project, reading):
             lead, items, problem = reading
             prefix = 'standstill:' + project + ':'
@@ -6694,7 +6699,7 @@ class Monitor:
                     hourly = prefix + 'hourly'
                     for identity, text in sorted(items.items(), key=lambda pair: pair[0].startswith('list:')):
                         mark = prefix + 'item:' + identity
-                        if mark in seen:
+                        if mark in seen or mark in unresolved:
                             continue
                         if identity.startswith('list:'):
                             if identity.startswith('list:red:') and prefix + 'item:' + identity[5:] not in seen:
@@ -6764,20 +6769,29 @@ class Monitor:
             elif project in search_ok and project in watch.get('standstill_search', {}):
                 save('standstill_search', project)
         desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
-        for key in sorted(set(pending) | desired.keys(), reverse=True):
-            row = watch['rows'].get(key)
+        # Resolve the previous destination before giving any of its items to another Run.
+        held = set()
+        for key in pending:
+            row = watch['rows'][key]
             target, marks, body = desired.get(key, (None, [], ''))
-            if row and (row['to'] != 'run:' + str(target) or row.get('standstill_marks') != marks
-                        or row['body'] != body or gone(row)):
-                if row.get('send'):
-                    receipt = self.answer_alert_receipt(native, row, row['send'])
-                    if receipt is None or not receipt and row['send'].get('disposition') == 'operation_unknown':
-                        continue
-                    if receipt:
-                        save('rows', key, mark=key)
-                        continue
-                save('rows', key)
-                row = None
+            if (row['to'] == 'run:' + str(target) and row.get('standstill_marks') == marks
+                    and row['body'] == body and not gone(row)):
+                continue
+            if row.get('send'):
+                receipt = self.answer_alert_receipt(native, row, row['send'], deadline=deadline)
+                if receipt is None or not receipt and row['send'].get('disposition') == 'operation_unknown':
+                    unresolved.update(row.get('standstill_marks', ()))
+                    held.add(key)
+                    continue
+                if receipt:
+                    save('rows', key, mark=key)
+                    held.add(key)
+                    continue
+            save('rows', key)
+        desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
+        for key in sorted(desired.keys() - held, reverse=True):
+            row = watch['rows'].get(key)
+            target, marks, body = desired[key]
             if target:
                 if not row:
                     row = dict(letter(target, 'Standstill · ' + key.split(':')[1], body),
@@ -7519,7 +7533,7 @@ class Monitor:
                 os.close(base)
             observed = Monitor._watch_pane_inventory(native)
             if observed is None:
-                return {}
+                return None
             folders = {row.get('handle'): row.get('worktreePath') for row in observed[1]}
             with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
                 runs = conn.execute('SELECT id, coordinator_handle FROM runs WHERE legacy = 0 ORDER BY created_at, rowid')
@@ -7527,7 +7541,7 @@ class Monitor:
                          if folders.get(handle) and isinstance(run, str) and roles.RUN.fullmatch(run)]
                 bound = bound_run_panes(seats, *observed, conn)
         except (OSError, ValueError, KeyError, sqlite3.Error, SweepRefused, Refusal):       # KeyError: no owner account.
-            return {}
+            return None
         former = {}
         for handle, (run, folder) in {pane['handle']: seat for seat, (pane, _) in bound.items()}.items():   # Its newest Run.
             try:
@@ -7609,7 +7623,7 @@ class Monitor:
 
         ordered_runs = list(run_candidates.items())
         ordered_terms = list(term_candidates.items())
-        if not ordered_runs and not ordered_terms and not watch.get('replaced_mail_failures'):
+        if not ordered_runs and not ordered_terms and not watch.get('replaced_mail_reads'):
             return
         in_flight_marks: set[str] = set()
         for queued_row in watch['rows'].values():
@@ -7618,59 +7632,36 @@ class Monitor:
                     if isinstance(item, str):
                         in_flight_marks.add(item)
 
-        # Check all former Run mailboxes first in every pass when under the cap; if former Runs reach
-        # READY_WAKE_LIST, rotate through them via replaced_mail_run_cursor and reserve 1 slot for tabs.
-        run_cursor = watch.get('replaced_mail_run_cursor')
-        run_keys = [mb for mb, _ in ordered_runs]
-        if len(ordered_runs) >= READY_WAKE_LIST:
-            run_start = (run_keys.index(run_cursor) + 1) % len(ordered_runs) if run_cursor in run_keys else 0
-            rotated_runs = ordered_runs[run_start:] + ordered_runs[:run_start]
-            term_slots = 1 if ordered_terms else 0
-            run_slots = READY_WAKE_LIST - term_slots
-        else:
-            rotated_runs = ordered_runs
-            run_slots = len(ordered_runs)
-            term_slots = max(0, READY_WAKE_LIST - run_slots)
-
-        cursor = watch.get('replaced_mail_cursor')
-        term_keys = [mb for mb, _ in ordered_terms]
-        term_start = (term_keys.index(cursor) + 1) % len(ordered_terms) if cursor in term_keys else 0
-        rotated_terms = ordered_terms[term_start:] + ordered_terms[:term_start]
-        to_check = rotated_runs[:run_slots] + rotated_terms[:term_slots]
-        # Resume at the first deferred address even when the Run list fits the count limit.
-        deferred = watch.get('replaced_mail_next')
-        for index, (box, _) in enumerate(to_check):
-            if box == deferred:
-                to_check = to_check[index:] + to_check[:index]
-                break
-        failed = watch.get('replaced_mail_failures')
-        failures = {box: count for box, count in failed.items()
-                    if (box in run_candidates or box in term_candidates)
-                    and type(count) is int and 1 <= count <= 3} if isinstance(failed, dict) else {}
-        deferred = None
+        # One least-recently-read order. Break ties for new addresses with a slot for a terminal.
+        addresses = (ordered_runs[:READY_WAKE_LIST - 1] + ordered_terms[:1]
+                     + ordered_runs[READY_WAKE_LIST - 1:] + ordered_terms[1:])
+        complete = former_coordinators is not None and not quiet and director_target is not None
+        previous = watch.get('replaced_mail_reads', {})
+        reads = {box: v for box, v in previous.items()
+                 if (not complete or box in run_candidates or box in term_candidates)
+                 and isinstance(v, list) and len(v) == 3 and type(v[0]) in (float, int) and math.isfinite(v[0])
+                 and type(v[1]) is int and 0 <= v[1] <= 3 and isinstance(v[2], str)} if isinstance(previous, dict) else {}
+        order = sorted(addresses, key=lambda entry: reads.get(entry[0], [0])[0])
+        last = max(now, max((v[0] for v in reads.values()), default=0))
         deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
-        last_checked_run = None
-        last_checked_term = None
-
-        for mailbox, recipient in to_check:
+        for mailbox, recipient in order[:READY_WAKE_LIST]:
             remaining = deadline - time.monotonic()
             if remaining < 2:
-                deferred = mailbox
                 break
             call_timeout = min(5, int(remaining))
             reply = native.orca(
                 'orchestration', 'inbox', '--terminal', mailbox, '--limit', '200', '--full',
                 timeout=call_timeout, bounded_read=True,
             )
-            if mailbox in run_candidates:
-                last_checked_run = mailbox
-            elif mailbox in term_candidates:
-                last_checked_term = mailbox
             parsed = _parse_replaced_inbox(reply)
-            unrd_key = 'replaced-mail:unreadable:' + mailbox
+            _, streak, episode = reads.get(mailbox, [0, 0, ''])
+            last = math.nextafter(last, math.inf)
             if parsed is None:
-                failures[mailbox] = min(3, failures.get(mailbox, 0) + 1)
-                if failures[mailbox] == 3 and unrd_key not in watch['rows'] and unrd_key not in watch['seen']:
+                episode = episode or secrets.token_hex(16)
+                streak = min(3, streak + 1)
+                reads[mailbox] = [last, streak, episode]
+                unrd_key = 'replaced-mail:unreadable:' + mailbox + ':' + episode
+                if streak == 3 and unrd_key not in watch['rows'] and unrd_key not in watch['seen']:
                     cause = 'unknown form'
                     if isinstance(reply, dict) and reply.get('ok') is False:
                         code = reply.get('code') or reply.get('error')
@@ -7683,17 +7674,19 @@ class Monitor:
                     )
                     mail_row = dict(
                         letter(recipient, f'Replaced mailbox could not be read: {mailbox}', body,
-                               ref=st.digest([unrd_key, recipient, now])[7:39]),
-                        mark=unrd_key,
+                               ref=episode),
+                        mark=unrd_key, failure_box=mailbox,
                     )
                     save('rows', unrd_key, mail_row)
                 continue
 
-            failures.pop(mailbox, None)
-            if unrd_key in watch['seen']:
-                save('seen', unrd_key)
-            if unrd_key in watch['rows'] and not watch['rows'][unrd_key].get('send'):
-                save('rows', unrd_key)
+            reads[mailbox] = [last, 0, '']
+            if episode:
+                unrd_key = 'replaced-mail:unreadable:' + mailbox + ':' + episode
+                if unrd_key in watch['seen']:
+                    save('seen', unrd_key)
+                if unrd_key in watch['rows'] and not watch['rows'][unrd_key].get('send'):
+                    save('rows', unrd_key)
             unread, hit_cap = parsed
             new_unread = [
                 item for item in unread
@@ -7724,18 +7717,9 @@ class Monitor:
             save('rows', batch_key, mail_row)
             in_flight_marks.update(msg_marks)
 
-        cursor_updates = {}
-        if failures != watch.get('replaced_mail_failures', {}):
-            cursor_updates['replaced_mail_failures'] = failures
-        if deferred != watch.get('replaced_mail_next'):
-            cursor_updates['replaced_mail_next'] = deferred
-        if len(ordered_runs) >= READY_WAKE_LIST and last_checked_run is not None and last_checked_run != run_cursor:
-            cursor_updates['replaced_mail_run_cursor'] = last_checked_run
-        if last_checked_term is not None and last_checked_term != cursor:
-            cursor_updates['replaced_mail_cursor'] = last_checked_term
-        if cursor_updates:
-            watch_change(self.store, lambda w: w.update(cursor_updates), now)
-            watch.update(cursor_updates)
+        if reads != previous:
+            watch_change(self.store, lambda w: w.update(replaced_mail_reads=reads), now)
+            watch['replaced_mail_reads'] = reads
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""
@@ -10317,7 +10301,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     send['disposition'] = 'wake_unproved'
             save('rows', key)
             return delivered
-        reconcile_unknown = pod_afk_wake or key.startswith(('standstill:', 'unread-action:'))
+        reconcile_unknown = pod_afk_wake or key.startswith(('standstill:', 'replaced-mail:unreadable:', 'unread-action:'))
         if reconcile_unknown and existing and send.get('disposition') == 'operation_unknown':
             receipt_ok = self.answer_alert_receipt(native, row, send, deadline=deadline)
             if receipt_ok is True:

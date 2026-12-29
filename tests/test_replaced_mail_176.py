@@ -396,6 +396,46 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         self.assertEqual(self._run_round(native, roles, watch), [])
         self.assertEqual(len(self._run_round(native, roles, watch)), 1)
 
+    def test_two_reads_per_pass_are_fair_across_runs_and_terminals(self):
+        for count in (1, 16):
+            watch = {'rows': {}, 'seen': {}}
+            native = FakeNative({})
+            history = [{'prior': {'run': f'run_old{i}'}} for i in range(count)]
+            history += [{'prior': {'terminal': f'term_old{i}'}} for i in range(3)]
+            roles = [dict(role='lead', state='running', run='run_current', runtime_history=history)]
+            for _ in range(count + 4):
+                with patch.object(mon.time, 'monotonic', side_effect=[0, 0, 4.5, 9]):
+                    self._run_round(native, roles, watch)
+            boxes = [args[3] for args in native.calls]
+            self.assertEqual(len(set(boxes)), count + 3)
+            self.assertTrue(all(boxes.count(b) >= 2 for b in set(boxes)), boxes)
+
+    def test_lost_failure_alert_receipt_does_not_obscure_a_later_episode(self):
+        watch = {'rows': {}, 'seen': {}}
+        roles = [dict(role='lead', state='running', run='run_current',
+                      runtime_history=[{'prior': {'run': 'run_prior'}}])]
+        native = FakeNative({'run:run_prior': {'ok': False, 'code': 'orca_timeout'}})
+        def fail_three():
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            (key, row), = self._run_round(native, roles, watch)
+            return key, row
+        key, first = fail_three()
+        save = self._make_save(watch, [])
+        with patch.object(fam_pod, 'send_to_run', return_value={'state': 'failed', 'code': 'operation_unknown'}), \
+                patch.object(self.monitor, 'answer_alert_receipt', return_value=None):
+            self.assertIsNone(self.monitor.watch_mail(native, key, first, save, False, lambda _: False))
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            self.assertEqual(watch['rows'][key]['ref'], first['ref'])
+        native.responses.clear()
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=True):
+            self._run_round(native, roles, watch)
+            if key in watch['rows']:
+                self.monitor.watch_mail(native, key, watch['rows'][key], save, False, lambda _: False)
+        native.responses['run:run_prior'] = {'ok': False, 'code': 'orca_timeout'}
+        _, later = fail_three()
+        self.assertNotEqual(first['ref'], later['ref'])
+
     def test_watch_json_preserves_replaced_mail_marks(self):
         def add_marks(watch):
             watch['seen']['replaced-mail:msg:run:run_old001:msg-1'] = NOW

@@ -850,8 +850,6 @@ after ten minutes, unowned issues and unowned pull requests without checks. A jo
 it has no running worker, active check on its head, or open card. Changing a note or wait does
 not earn a second notice. Messages start with `Watch: Standstill`. After an hour without a
 complete check, Watch reports the gap to the lead and Director, then reports recovery.
-A text objective that declares a single local issue as its parent, such as `Part 1b of #12`,
-counts as work on that issue. Mentioning an issue alone does not claim it.
 
 #### Work requests
 
@@ -1644,7 +1642,7 @@ The roles report uses connected terminal panes as its live inventory. A Pod job 
 Run and in its own folder has no row of its own: the row of that role names it (`jobs`).
 A verified coordinator shows its job count (`job_count`). A job alone on a verified vacant Run
 with a PR, recorded waits and no unaccepted assignments shows the PR and those waits as written.
-An uncertain holder still needs inspection.
+An uncertain holder still needs inspection. The card check retains its shared-folder block.
 For a parked lead the report shows whether its Run exists, ended, is missing or could not be read.
 Inspect any pending operation or uncertain retirement even when Orca is offline.
 When resuming after an idle
@@ -3326,7 +3324,8 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   receipts of the same worktree and objective, the newest eight. Those receipts are in the cache folder
   `~/.cache/om/claude-status`: once they are deleted, Watch no longer knows the old terminals.
   Watch reports a read failure with its cause after three consecutive failed reads. A successful read resets
-  the count. With less than two seconds left, Watch starts the next pass with the deferred mailbox.
+  the count. Watch reads the least recently checked addresses first across Runs and terminals.
+  With less than two seconds left it defers the next read without counting a failure.
   A parked lead receives no standstill mail. Watch sends findings about its open jobs to the Director.
   If the terminal list is unavailable, reminders for previously read questions from senders without a Run
   wait for a complete read. Unread mail remains visible.
