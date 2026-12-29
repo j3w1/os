@@ -101,6 +101,19 @@ class FormerCoordinatorMailTests(unittest.TestCase):
         self.assertTrue(all(call[:3] == ('orchestration', 'inbox', '--terminal') for call in native.calls))
         return queued, [call[3] for call in native.calls]
 
+    def test_inventory_gap_keeps_two_failed_former_terminal_reads(self):
+        self.receipt('term_old', run='run_job')
+        self.receipt('term_new', run='run_job')
+        self.open_tab('term_new', 'run_job')
+        bad = {'term_old': None}
+        self.assertEqual(self.sweep(bad)[0], [])
+        self.assertEqual(self.sweep(bad)[0], [])
+        with patch.object(mon.Monitor, '_watch_pane_inventory', return_value=None):
+            self.assertEqual(self.sweep(bad), ([], []))
+        queued, read = self.sweep(bad)
+        self.assertEqual(read, ['term_old'])
+        self.assertEqual(len(queued), 1)
+
     def test_a_resumed_coordinator_hears_once_of_mail_in_its_former_terminal(self):
         self.receipt('term_old', run='run_job')
         self.receipt('term_new', run='run_job')
