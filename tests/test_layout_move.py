@@ -5594,8 +5594,33 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(m.JOURNAL.exists())
         self.assertTrue(list(self.root.glob('returned-*.json')))
 
+    def test_sweep_cleanup_resets_only_failed_forward_projections_and_names_monitor_once(self):
+        import io
+        m = self.move
+        for undo, sweeps in ((False, m.SWEEPS), (True, m.OM_SWEEPS)):
+            monitor, projection, inputs = sweeps
+            for failed in ((monitor,), (projection,), (inputs,), sweeps):
+                states = {u: 'failed' if u in failed else 'inactive' for u in sweeps}
+                resets = []
+                def run(*args, **kw):
+                    self.assertEqual(args[:2], ('systemctl', 'reset-failed'))
+                    self.assertEqual(len(args), 3)
+                    resets.append(args[2])
+                    states[args[2]] = 'inactive'
+                with self.subTest(undo=undo, failed=failed), patch.object(m, 'run', side_effect=run), \
+                        patch.object(m, 'control'), patch.object(m, 'unit_active', side_effect=states.get), \
+                        patch.object(m.subprocess, 'run'), patch.object(m, 'check_admission_handlers'), \
+                        patch.object(m, 'check_open_ops', return_value=[]), patch.object(m, 'stop_hermes_install_units'), \
+                        patch('sys.stderr', new_callable=io.StringIO) as log:
+                    m.stop_units(dict(units=list(zip(m.SWEEPS, m.OM_SWEEPS))), list(sweeps), undo=undo)
+                self.assertEqual(resets, [] if undo else [u for u in failed if u != monitor])
+                if monitor in failed:
+                    self.assertEqual(states[monitor], 'failed')
+                    self.assertEqual(log.getvalue().count(monitor), 1)
+
     def test_projection_stopped_with_timer_may_be_failed_but_must_be_settled(self):
         m = self.move
+        self.enterContext(patch.object(m, 'run', return_value=''))
         for undo, sweeps in ((False, m.SWEEPS), (True, m.OM_SWEEPS)):
             for unit in sweeps[1:]:
                 timer = unit.removesuffix('.service') + '.timer'
