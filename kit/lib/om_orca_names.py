@@ -354,7 +354,7 @@ def title_problems(title: str | None, seat: str, *, route: str | None = None, wo
         elif any(is_branch_slug(word) for word in job.split()):
             problems.append('raw name')
         else:
-            for shown in (*_ACCEPTED_TAB_PREFIXES[seat], workspace, repo):
+            for shown in (segments[0], workspace, repo):
                 shown = ' '.join(str(shown or '').split())
                 if shown and re.search(rf'(?<![\w.-]){re.escape(shown)}(?![\w.-])', job, re.I):
                     problems.append('repeats ' + shown)

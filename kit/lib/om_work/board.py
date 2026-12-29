@@ -2556,8 +2556,11 @@ def _coordinator_objective_facts(terminals, pod, rows, facts, run_holder, contex
             }
             job = f'#{issue}' + (f' +{len(active) - 1}' if len(active) > 1 else '')
             current_title = pane['title']
-            model, effort = current_title.split(' │ ')[1].split('/')
+            prefix, route_part = current_title.split(' │ ')[:2]
+            model, effort = route_part.split('/')
             title = tab_title('coordinator', model=model, effort=effort, topic=job)
+            if prefix != 'Coordinator' and title.startswith('Coordinator │ '):
+                title = prefix + title[len('Coordinator'):]
             card = current_title.split(' │ ')[-1]
             if card.startswith('⚑ '):
                 title += ' │ ' + card

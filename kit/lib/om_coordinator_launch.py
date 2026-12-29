@@ -11754,7 +11754,7 @@ def _has_coordinator_switch_target(text):
 _CARD_WIRE_TAG_RE = re.compile(r'<[^>]*>')
 _CARD_ALLOWED_EXACT_TAG_RE = re.compile(r'^</?(?:b|i|code)>$')
 _NEUTRAL_SWITCH_LABEL_PAT = (
-    r'(?:route\s+switch|coordinator\s+route\s+switch|coordinator\s+switch|model\s+switch|switch)'
+    rf'(?:route\s+switch|{_COORDINATOR_WORD_PAT}\s+route\s+switch|{_COORDINATOR_WORD_PAT}\s+switch|model\s+switch|switch)'
 )
 _ROUTE_PHRASE_PAT = (
     r'(?:(?:codex|claude|antigravity|agy)/[a-z0-9._-]+/(?:low|med|medium|high|xhigh|max)|'
@@ -11804,16 +11804,16 @@ def _valid_card_subject_for_worktree(subject, worktree, *, objective=None):
     """Verify a card heading binds strictly to THIS worktree's project/task/objective/issue with bounded neutral labels only."""
     if not subject:
         return True
-    if subject.lower() in ('coordinator route switch', 'route switch'):
+    if re.fullmatch(rf'(?:{_COORDINATOR_WORD_PAT}\s+)?route\s+switch', subject, re.I):
         return True
     try:
         scope_pat = _scope_clause_pattern(worktree, objective=objective)
     except (ValueError, KeyError, TypeError):
         return False
     pat = (
-        r'^(?:(?:coordinator\s+)?(?:route\s+switch|switch)\s*[:—–-]\s*)?'
+        rf'^(?:(?:{_COORDINATOR_WORD_PAT}\s+)?(?:route\s+switch|switch)\s*[:—–-]\s*)?'
         rf'{scope_pat}'
-        r'(?:\s+coordinator(?:\s+route\s+switch)?)?$'
+        rf'(?:\s+{_COORDINATOR_WORD_PAT}(?:\s+route\s+switch)?)?$'
     )
     return re.fullmatch(pat, subject, re.I) is not None
 
@@ -12011,7 +12011,7 @@ def _is_valid_switch_answer(answer, route, *, worktree, objective=None, options=
         return False
     aff_route_re = re.compile(
         r'^(?:(?:yes|yep|yeah|ok|okay|approve|approved|confirm|confirmed|authorize|authorized|go\s+ahead|proceed|do\s+it)[,:\s]+)?'
-        r'(?:(?:switch(?:ing)?|move|put|set|use|run)\s+(?:(?:the\s+)?coordinator\s+)?(?:to|on|onto)?\s*)?'
+        rf'(?:(?:switch(?:ing)?|move|put|set|use|run)\s+(?:(?:the\s+)?{_COORDINATOR_WORD_PAT}\s+)?(?:to|on|onto)?\s*)?'
         rf'{_ROUTE_PHRASE_PAT}'
         rf'(?:\s+(?:for|on)\s+{scope_pat})?'
         r'(?:\s+now)?$',
