@@ -149,6 +149,7 @@ move from a checkout, the installed kit or a folder that the move will rename.
 Keep a tested independent console available. Keep the original SSH session open.
 Save handovers for all seats. Complete the approved shutdown of Orca and all jobs
 first. Keep every other update and configuration writer stopped until verification.
+Nobody changes system files, SSH, sudo or units during the move.
 
 1. Follow the archive and build proof checks above. On a protected filesystem,
    prepare the verified tree at `/var/lib/os-move/tree`. Its parent must be root-owned
@@ -185,8 +186,12 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
 
    Both directions check for unexpected slice members and queued jobs at
    preflight, before stopping services and before stopping the empty slices. Each
-   check names blockers and allows up to 100 seconds for them to finish. A failed
-   or incomplete read stops the attempt.
+   check names blockers and allows up to 100 seconds for them to finish.
+   That wait also covers old Hermes builds, boundary probes and snapshots
+   outside the slices. The boundary probe normally finishes well inside the
+   wait. The mover never stops these old helpers. If one is still busy, wait
+   for it and any automatic return to finish before following the retry
+   instructions below. A failed or incomplete read stops the attempt.
 
    Before stopping timers and paths, the mover blocks new starts of both layouts'
    triggers. Existing sweeps can still use their sockets. After the first sweep
@@ -288,6 +293,16 @@ directory, including interrupted writes, is preserved separately at the path
 reported in the log. A failed service start after release is reported by name.
 Keep the log for the lead.
 
+Before removing new configuration files, return compares them with the
+installed inventory. If the digest differs or cannot be read, it keeps a
+private copy named by digest under `/var/lib/os-move`. The log names each
+source and copy. If there is no space, keep the originals in place and
+resolve the space problem before repeating `--back`. Return parks each live
+Hermes directory once, even when archive extraction needs another attempt.
+If the journal was already retired when recovery stopped, `--back` says
+“No move in progress.” Check the returned journal and archive together.
+A later backup preserves a leftover `before.tar` as `before-orphan-<number>.tar`.
+
 Before shutdown, retry the first command only if access has not finished. Use
 `--prove-access` once after a fresh login. If the machine restarted at that pause,
 use `--back`. Once shutdown begins, never resume a stopped forward move. If the
@@ -317,10 +332,17 @@ role records left unchanged. The lead checks each named seat afterwards and
 reconciles it if necessary. A conflicting or new role stays intact while the
 rest of the installation returns. The log also names settings preserved aside.
 
+The installer may leave one extra line in each of `.bashrc`, `.profile`,
+`.bash_profile` and `.zprofile` after return. It sources
+`/etc/profile.d/om.sh` only when readable. Verify that file is absent and
+record any differences in these four files before accepting the return.
+
 If the layout returns but the log names unrestored agent files, leave Orca
 stopped. Resolve the named files and repeat `--back`. The retry checks for
-Orca processes and finishes the agent files without stopping the recovered
-services or installing start guards again.
+Orca processes and finishes the agent files. On the same boot it leaves
+recovered services running. After a restart it repeats startup and verifies
+the mount again. Check the logged locations of preserved wrapper edits and
+plugin files.
 
 **A restart during the move ends the attempt for that day.** After returning to
 the old version, a second attempt requires a separately approved restart on a

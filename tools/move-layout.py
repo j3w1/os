@@ -71,6 +71,7 @@ HERMES_BUILD_HOSTS = (
 LOCK_WAIT = 15.0
 HANDLER_WAIT = 100.0  # Per slice check or handler group. Some requests have longer unit limits.
 HERMES_INSTALL_UNIT = re.compile(r'om-hermes-(?:build|probe)-[0-9a-f]{12}\.service\Z')
+OLD_HERMES_HELPER = re.compile(r'ce-hermes(?:-build|-probe|-snap)-[0-9a-f]{12}\.service\Z')
 HERMES_STOP_WAIT = 105.0
 KEEP_ENABLED = ('orca-serve.service',)
 WRITABLE_MAP = {
@@ -1094,6 +1095,8 @@ def backup(state):
     # Do not descend through unrelated mounts or copy transient sockets.
     roots = [n.lstrip('/') for n in archive_roots(names) if exists(Path(n))]
     archive = BASE / 'before.tar'
+    if exists(archive):
+        mutate(archive, archive.lstat(), BASE / f'before-orphan-{time.time_ns()}.tar')
     excl = tar_exclude_args(state['home'])
     service_barrier(False)
     check_writers([Path(p[0]) for p in state['moves'] if not _is_run_path(p[0])], forward=True)
@@ -1134,7 +1137,6 @@ def stage_sshd_backup(state):
     name = f'original-sshd-{time.time_ns()}'
     store.write_atomic(BASE / name, raw)
     state['sshd_backup'] = {'name': name, 'sha256': hashlib.sha256(raw).hexdigest(), 'mode': mode}
-    save(state, 'access', 'backup-ready')
 
 def read_sshd_backup(state):
     meta = state.get('sshd_backup')
@@ -1187,13 +1189,14 @@ def access(state):
     raw, mode = loaded
     wildcard = 'Include /etc/ssh/sshd_config.d/*.conf'
     require(raw.decode().splitlines().count(wildcard) == 1, 'Unexpected SSH include.')
+    final = sorted({pairs.get(p, p) for p in drops})
+    text = raw.decode().replace(wildcard, '\n'.join('Include ' + str(p) for p in final))
+    state['ssh_checked'] = hashlib.sha256(text.encode()).hexdigest()
+    save(state, 'access', 'backup-ready')
     for old, new in pairs.items():
         if new not in inputs:
             store.write_atomic(new, *inputs[old])
-    final = sorted({pairs.get(p, p) for p in drops})
-    text = raw.decode().replace(wildcard, '\n'.join('Include ' + str(p) for p in final))
     publish_ssh(text, mode)
-    state['ssh_checked'] = hashlib.sha256(text.encode()).hexdigest()
     state['login_after'] = time.clock_gettime(time.CLOCK_BOOTTIME)
     state['boot'] = boot_id()
 
@@ -1368,7 +1371,8 @@ def active_units(timeout=15):
 
 def managed_jobs():
     owned = guarded_units()
-    return {u: row for u, row in active_units().items() if re.sub(r'@.+\.', '@.', u) in owned}
+    return {u: row for u, row in active_units().items()
+            if OLD_HERMES_HELPER.fullmatch(u) or re.sub(r'@.+\.', '@.', u) in owned}
 
 def service_barrier(undo, *, stopping=False):
     jobs = managed_jobs()
@@ -1385,7 +1389,8 @@ def slice_members(undo, empty, timeout):
     foreign = []
     for unit, row in active_units(timeout).items():
         parent = row.get('Slice', '')
-        if parent == prefix + '.slice' or parent.startswith(prefix + '-') or row.get('ControlGroup', '').startswith('/' + prefix + '.slice/'):
+        if OLD_HERMES_HELPER.fullmatch(unit) or parent == prefix + '.slice' or parent.startswith(prefix + '-') or (
+                row.get('ControlGroup', '').startswith('/' + prefix + '.slice/')):
             if not (unit in allowed and (not empty or unit.endswith('.slice'))
                     or undo and not empty and HERMES_INSTALL_UNIT.fullmatch(unit)):
                 foreign.append(unit)
@@ -1396,7 +1401,7 @@ def slice_members(undo, empty, timeout):
 def check_slices(undo, *, empty=False):
     foreign = wait_busy(lambda timeout: slice_members(undo, empty, timeout), 15, 'slice members', 0.2)
     require(not foreign, 'Busy slice members: ' + foreign +
-            '. Let them finish or arrange an approved stop, then retry.')
+            '. For old Hermes helpers wait, then the same line again. Otherwise let them finish or arrange an approved stop.')
 
 def wait_sweeps(sweeps, undo, warned, *, final=False):
     if not sweeps:
@@ -1543,12 +1548,13 @@ def policy_directory(state, undo=False):
     elif exists(folder):
         move_aside(folder, '.os-return-browser-policies-' + str(time.time_ns()), state['aside'], state=state, final_parent=OLD)
 
-def keep_copy(copy, raw):
+def keep_copy(copy, raw, notice):
     prior, data = om_manage.read_regular_stable(copy, require_single_link=True)
     if prior is None:
         store.write_atomic(copy, raw)
     else:
         require(om_kit._owned(copy, False) and stat.S_IMODE(prior.st_mode) == 0o600 and data == raw, f'Unsafe copy: {copy}')
+    print(f'{notice} {copy}', file=sys.stderr, flush=True)
 
 def check_proof(state, *, undo=False, final=False, publish=False):
     if 'ssh_inputs' not in state:
@@ -1573,8 +1579,7 @@ def check_proof(state, *, undo=False, final=False, publish=False):
             require(mode == state['sshd_backup']['mode'] and digest == state['ssh_checked'], f'SSH config changed: {SSH}')
         elif publish and digest not in (state['sshd_backup']['sha256'], state.get('ssh_checked'), state.get('ssh_return')):
             copy = BASE / ('edited-sshd-' + digest)
-            keep_copy(copy, raw)
-            print(f'{SSH} ({mode:04o}) saved at {copy}, your edit is not active', file=sys.stderr, flush=True)
+            keep_copy(copy, raw, f'{SSH} ({mode:04o}), your edit is not active. Saved at')
         return inputs, pairs, drops
     except (ValueError, OSError) as exc:
         raise ValueError(f'Login conflict: {exc}. Keep the current session open. A person must decide about the file.') from exc
@@ -1998,8 +2003,11 @@ def restore(state):
     if hermes_backup and ('install' in attempted or 'hermes-config' in attempted):
         aside = state.setdefault('aside', [])
         for folder in ('/home/ce-hermes', '/var/lib/ce-dev/hermes'):
-            if folder in hermes_backup and exists(Path(folder)):
-                move_aside(Path(folder), '.os-return-hermes-state-' + str(time.time_ns()), aside, state=state)
+            if folder in hermes_backup and folder not in state.get('parked', ()):
+                if exists(Path(folder)):
+                    move_aside(Path(folder), '.os-return-hermes-state-' + str(time.time_ns()), aside, state=state)
+                state.setdefault('parked', []).append(folder)
+                save(state, 'back-park:' + folder, 'done')
         files.update(hermes_backup)
     if 'install' in attempted:
         present = set(state.get('release_state', ()))
@@ -2235,12 +2243,23 @@ def back(state, *, automatic=False):
             once(state, 'back-mount-disable', lambda: control('disable', present))
         if 'mount' in attempted:
             path = state['download_mount'][1]
+            if os.path.ismount(path) and 'back-mount' in state['done']:
+                state['done'].remove('back-mount')
             once(state, 'back-mount', lambda: control('stop', mounts if os.path.ismount(path) else present))
             require(not os.path.ismount(path), 'New Downloads mount is still busy.')
 
     watched, displaced, targets = return_plan(state, attempted, (str(UNITS / u) for u in installed_units))
     check_writers(watched)
     if 'cleanup_ids' not in state:
+        ledger = {}
+        if DATA in watched and om_kit._owned(DATA / 'install-files.json', False):
+            with contextlib.suppress(OSError, ValueError, store.StoreError):
+                ledger = store.read_json(DATA / 'install-files.json', strict=True)
+        for path in targets:
+            _, raw = om_manage.read_regular_stable(path, require_single_link=True)
+            digest = hashlib.sha256(raw).hexdigest()
+            if not isinstance(ledger, dict) or ledger.get(str(path)) != digest:
+                keep_copy(BASE / ('return-copy-' + digest), raw, f'{path} saved at')
         state['cleanup_ids'] = {str(p): [i.st_ino, i.st_ctime_ns, p.parent.stat().st_ino] for p, (i, _) in targets.items()}
         save(state, 'back-targets', 'done')
     if need_restore or any(s.startswith('move:') for s in attempted):
@@ -2327,7 +2346,7 @@ def finish_back(state, attempted, boot_changed):
             move_aside(src, dst.name, state['aside'], state=state, info=info)
         agent_issues = once(state, 'back-agents', lambda: move_agents.main(state, 'back', on_aside=keep_agent),
                             retry_on_issues=True)
-    if 'stop' in attempted and not state.get('unrestored_agents'):
+    if 'stop' in attempted and state.get('started_boot') != boot_id():
         if boot_changed and 'install' in attempted and state.get('om_tmpfiles_dirs'):
             _rmdir_tmpfiles(state['om_tmpfiles_dirs'], om_sockets=True)
         if boot_changed:
@@ -2339,6 +2358,7 @@ def finish_back(state, attempted, boot_changed):
         lift_and_start(state, state['active'])
         if 'download_mount' in state:
             require(os.path.ismount(state['download_mount'][0]), 'Original Downloads mount missing.')
+        state['started_boot'] = boot_id()
     if agent_issues:
         state['unrestored_agents'] = agent_issues
         save(state, 'back', 'incomplete')

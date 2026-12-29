@@ -441,6 +441,8 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None):
         return
     path = new if mode == 'back' else old
     if not os.path.lexists(path):
+        if mode == 'back' and not os.path.lexists(old):
+            raise ValueError('plugin missing at both names')
         return
     if path.resolve() != path:
         raise ValueError('unknown plugin')
@@ -456,7 +458,18 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None):
                     st = item.lstat()
                     if (stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
                             and st.st_nlink == 1 and st.st_uid in (0, uid)):
-                        item.unlink()
+                        import sys
+                        dest = path.with_name(f'.os-back-aside-{item.name}-{time.time_ns()}')
+                        fd = managed._open_parent_nofollow(item)
+                        try:
+                            if not os.path.samestat(st, os.lstat(item.name, dir_fd=fd)):
+                                raise ValueError('plugin sibling changed')
+                            managed._renameat2(fd, item.name, os.path.relpath(dest, folder), managed._RENAME_NOREPLACE)
+                            os.fsync(fd)
+                            managed._sync_parent(dest)
+                        finally:
+                            os.close(fd)
+                        print(f'Preserved plugin sibling {item} at {dest}', file=sys.stderr, flush=True)
     if sorted(p.name for p in path.iterdir()) != ['plugin.json', 'rules']:
         raise ValueError('unknown plugin')
     if sorted(p.name for p in (path / 'rules').iterdir()) != ['AGENTS.md']:
@@ -516,37 +529,58 @@ def pod_config(home, uid, fields, mode, warn):
             warn('pod_config')
 
 
-def neon_wrapper(home, rel, uid, fields, mode, warn):
+def neon_wrapper(home, rel, uid, fields, mode, warn, state=None, on_aside=None):
     path = home / rel
     info, raw = read(path, uid)
-    if raw is None:
-        return
-    text = raw.decode('utf-8')
     if mode == 'plan':
-        if len(raw) > 512 or not any(m in text for m in ('# Managed by ce-devbox', '# Managed by ce-devctl')):
+        if raw is None or len(raw) > 512:
+            return
+        text = raw.decode('utf-8')
+        if not any(m in text for m in ('# Managed by ce-devbox', '# Managed by ce-devctl')):
             return
         if 'from ce_auth import neon_exec' not in text:
             raise ValueError('unrecognized neon wrapper')
         fields['neon_sha'] = hashlib.sha256(raw).hexdigest()
         fields['neon_orig'] = text
+        fields['neon_mode'] = stat.S_IMODE(info.st_mode)
+        fields['neon_gid'] = info.st_gid
         return
+    orig = fields['neon_orig']
+    updated = (orig
+               .replace('# Managed by ce-devbox.', '# Managed by omctl.')
+               .replace('# Managed by ce-devctl.', '# Managed by omctl.')
+               .replace("'/usr/local/lib/ce-devbox/lib'", "'/usr/local/lib/om/lib'")
+               .replace("'/usr/local/lib/ce-dev/lib'", "'/usr/local/lib/om/lib'")
+               .replace('from ce_auth import neon_exec', 'from om_auth import neon_exec'))
     if mode == 'forward':
-        if hashlib.sha256(raw).hexdigest() != fields.get('neon_sha'):
+        if raw is None or hashlib.sha256(raw).hexdigest() != fields['neon_sha']:
             raise ValueError('neon wrapper changed')
-        updated = (text
-                   .replace('# Managed by ce-devbox.', '# Managed by omctl.')
-                   .replace('# Managed by ce-devctl.', '# Managed by omctl.')
-                   .replace("'/usr/local/lib/ce-devbox/lib'", "'/usr/local/lib/om/lib'")
-                   .replace("'/usr/local/lib/ce-dev/lib'", "'/usr/local/lib/om/lib'")
-                   .replace('from ce_auth import neon_exec', 'from om_auth import neon_exec'))
         if '/ce-dev' in updated or 'ce_auth' in updated:
             raise ValueError('neon wrapper rewrite incomplete')
         write(path, info, raw, updated)
         return
-    if mode == 'back':
-        orig = fields.get('neon_orig')
-        if orig is not None and raw != orig.encode('utf-8'):
-            write(path, info, raw, orig)
+    if mode != 'back' or raw == orig.encode():
+        return
+    if raw == updated.encode():
+        write(path, info, raw, orig)
+        return
+    if raw is not None:
+        move_agent_aside(path, state, on_aside)
+    # A previous return may have stopped just after the aside. Create without replacing a new arrival.
+    parent = managed._open_parent_nofollow(path)
+    try:
+        temp = '.layout-' + secrets.token_hex(12)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(orig.encode())
+            stream.flush()
+            os.fchown(fd, uid, fields['neon_gid'])
+            os.fchmod(fd, fields['neon_mode'])
+            os.fsync(fd)
+        managed._renameat2(parent, temp, path.name, managed._RENAME_NOREPLACE)
+        os.fsync(parent)
+    finally:
+        os.close(parent)
 
 
 def main(state, mode, on_aside=None):
@@ -571,7 +605,7 @@ def main(state, mode, on_aside=None):
                     pod_config(home, uid, fields, mode, warn)
             elif rel in NEON_WRAPPERS:
                 if mode != 'installed':
-                    neon_wrapper(home, rel, uid, fields, mode, warn)
+                    neon_wrapper(home, rel, uid, fields, mode, warn, state, on_aside)
             elif rel in POLICY_LINES:
                 policy_lines(home, rel, uid, fields, mode, state, warn, on_aside)
             elif rel == CODEX_POLICY:
