@@ -10233,6 +10233,22 @@ class WatchDispatchWakeTests(WatchWakeTests):
         self.assertEqual(self.outcome.call_count, 1)
         self.assertIn('Ended: done', self.outcome.call_args.args[4])
 
+    def test_starting_and_non_terminal_stages_stay_active_until_dispatch_or_worker_is_terminal(self):
+        active_forms = [
+            ('ctx_st_ar0000001', dict(disp_status='dispatched', worker_state='starting', worker_stage='agent_readiness')),
+            ('ctx_st_wc0000002', dict(disp_status='dispatched', worker_state='starting', worker_stage='worktree_create')),
+            ('ctx_st_di0000003', dict(disp_status='dispatched', worker_state='ready', worker_stage='dispatch_input')),
+            ('ctx_st_pe0000004', dict(disp_status='dispatched', worker_state='ready', worker_stage='process_exited')),
+        ]
+        for disp_id, kwargs in active_forms:
+            with self.subTest(disp_id=disp_id):
+                self.orca.dispatches[disp_id] = self._helper_show(disp_id, **kwargs)
+                self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'recorded')
+                self.watch()
+                self.assertEqual(self.outcome.call_count, 0)
+                self.assertEqual(len(self.record()['rows']), 1)
+                mon.watch_change(self.store, lambda w: w['rows'].clear(), self.clock())
+
     def test_unreadable_helper_mails_end_unknown_after_seven_days(self):
         self.orca.dispatches['ctx_blind0000001'] = self._helper_show('ctx_blind0000001')
         self.assertEqual(self.wake('term_lead', dispatch='ctx_blind0000001', title='Blind helper')['state'], 'recorded')
