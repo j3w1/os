@@ -3945,6 +3945,8 @@ def _sanitize_diag_token(raw: str, limit: int) -> str:
 
 def _standing_census_diag(proc: pathlib.Path, pid: int, start_ticks: str | None, *, budget) -> tuple[str, str]:
     """Report names only if the same process survived both diagnostic reads."""
+    from om_coordinator_launch import Refused
+
     unknown = ('unknown', 'unknown')
     if not start_ticks or budget.clock() >= budget.deadline:
         return unknown
@@ -3952,12 +3954,14 @@ def _standing_census_diag(proc: pathlib.Path, pid: int, start_ticks: str | None,
     try:
         raw_comm = budget.call((pdir / 'comm').read_text, encoding='ascii', errors='replace')
         comm = _sanitize_diag_token(raw_comm.removesuffix('\n'), 15)
+    except (RoleProblem, Refused):
+        return unknown
     except (OSError, ValueError, subprocess.TimeoutExpired):
         comm = 'unknown'
     try:
         group = _proc_v2_cgroup(pdir, budget=budget)
         current = budget.call(_stat_identity, pdir, pid, allow_exiting=True)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, RoleProblem, Refused, subprocess.TimeoutExpired):
         return unknown
     if current['start_ticks'] != start_ticks:
         return unknown
