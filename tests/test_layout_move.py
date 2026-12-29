@@ -5119,9 +5119,11 @@ class MoveTests(unittest.TestCase):
                 'om-secrets-relay@8.service loaded active running Relay\n'
                 'ce-owner-requests@4.service loaded active running Old layout\n'
                 'om-gov-admission-other@5.service loaded active running Other\n')
-        with patch('sys.stderr', new_callable=io.StringIO) as log, patch.object(self.move.time, 'sleep') as delay:
+        with patch('sys.stderr', new_callable=io.StringIO) as log, patch.object(self.move.time, 'sleep') as delay, \
+                patch.object(self.move.time, 'monotonic', side_effect=lambda: sum(c.args[0] for c in delay.call_args_list)):
             self._undo_finished_move([], handlers=busy)
-        delay.assert_not_called()
+        self.assertEqual(sum(c.args[0] for c in delay.call_args_list), 100)
+        self.assertIn('Still running during rollback: om-owner-requests@1.service', log.getvalue())
         for name in ('om-gov-credential@6', 'om-secrets-broker@7', 'om-secrets-relay@8'):
             self.assertIn(name, log.getvalue())
         for name in ('om-owner-requests@1', 'om-hermes-broker@2', 'om-gov-admission@3'):
@@ -5131,6 +5133,31 @@ class MoveTests(unittest.TestCase):
         with patch('sys.stderr', new_callable=io.StringIO) as log:
             self._undo_finished_move([], handlers=subprocess.CalledProcessError(1, 'systemctl'))
         self.assertIn('admission', log.getvalue())
+
+    def test_undo_handler_finishes_early_and_deadline_timeout_preserves_names(self):
+        import io
+        m = self.move
+        busy = 'om-owner-requests@9.service loaded active running Request\n'
+        with patch.object(m, 'run', side_effect=[busy, '']), patch.object(m.time, 'sleep') as delay, \
+                patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.check_admission_handlers(undo=True)
+        delay.assert_called_once_with(1)
+        self.assertNotIn('Still running during rollback', log.getvalue())
+        for undo in (False, True):
+            unit = 'om-owner-requests@9.service' if undo else 'ce-owner-requests@9.service'
+            replies = [busy.replace('om-owner-requests@9.service', unit), subprocess.TimeoutExpired('systemctl', 1)]
+            with self.subTest(undo=undo), patch.object(m, 'run', side_effect=replies), \
+                    patch.object(m.time, 'monotonic', side_effect=[0, 98, 99, 100]), \
+                    patch.object(m.time, 'sleep'), patch('sys.stderr', new_callable=io.StringIO) as log:
+                if undo:
+                    m.check_admission_handlers(undo=True)
+                    self.assertIn('Still running during rollback: ' + unit, log.getvalue())
+                else:
+                    with self.assertRaisesRegex(ValueError, 'Requests still busy: ' + unit + '.*wait a few minutes'):
+                        m.check_admission_handlers()
+        with patch.object(m, 'run', side_effect=subprocess.TimeoutExpired('systemctl', 5)), \
+                self.assertRaises(subprocess.TimeoutExpired):
+            m.check_admission_handlers()
 
     def test_finished_move_back_resets_only_failed_orca_and_rechecks_before_undo(self):
         import io
@@ -5619,6 +5646,70 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(seen, [*names[:2], 'handlers', 'operations'])
         backup.assert_not_called()
         self.assertEqual(state['last'], ['back', 'done'])
+
+    def test_a8_undo_preserves_unsettled_and_unreadable_ops_but_refuses_live_executor(self):
+        import io
+        m = self.move
+        real_check = m.check_open_ops
+        state = self._a8_state()
+        ops = m.DATA / 'admin/ops'
+        ops.mkdir(parents=True)
+        old = m.DATA.with_name('ce-dev')
+        records = {'op-aaaaaaaaaaaa.json': b'{"state":"unknown"}\n',
+                   'op-bbbbbbbbbbbb.json': b'{"state":"running"}\n'}
+        for name, raw in records.items():
+            (ops / name).write_bytes(raw)
+        state.update(moves=[[str(old), str(m.DATA), m.DATA.stat().st_dev, m.DATA.stat().st_ino]],
+                     units=[['ce-gov.slice', 'om-gov.slice']])
+        state['attempted'] += ['stop', 'backup', 'move:' + str(old), 'files', 'install']
+        m.UNITS.mkdir()
+        (m.UNITS / 'om-gov.slice').touch()
+        self.slice_view.return_value = 'Id=om-govr-aaaaaaaaaaaa-1.service\nActiveState=active\nJob=\nSlice=om-gov.slice\n'
+        read = pathlib.Path.read_bytes
+        def denied(p):
+            if p == ops / 'op-bbbbbbbbbbbb.json':
+                raise PermissionError('unreadable op')
+            return read(p)
+        with patch.object(m, 'check_open_ops', real_check), patch.object(pathlib.Path, 'read_bytes', denied), \
+                patch.object(m, 'control') as control, patch('sys.stderr', new_callable=io.StringIO) as log:
+            with self.assertRaisesRegex(ValueError, 'om-govr-aaaaaaaaaaaa-1.service'):
+                m.back(state)
+            control.assert_not_called()
+            self.slice_view.return_value = 'Id=om-gov.slice\nActiveState=active\nJob=\nControlGroup=/om.slice/om-gov.slice\n'
+            self.assertEqual(len(real_check(m.DATA)), 2)
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        for name, raw in records.items():
+            self.assertEqual((old / 'admin/ops' / name).read_bytes(), raw)
+            self.assertRegex(log.getvalue(), 'Open admin operation left as it is: .*' + name[:-5])
+
+    def test_a8_missing_role_warns_but_unsafe_role_still_refuses(self):
+        import io
+        import os
+        m = self.move
+        source = str(self.root / 'var/lib/ce-dev/admin/roles/director.json')
+        with patch.object(m, 'DATA', self.root / 'var/lib/om'):
+            current = m.DATA / 'admin/roles/director.json'
+            current.parent.mkdir(parents=True)
+            for kind in ('link', 'foreign', 'writable', 'missing'):
+                state = dict(done=[], reversing=['install'], fields={source: {'branch': ['old', 'new']}})
+                current.unlink(missing_ok=True)
+                if kind == 'link':
+                    current.symlink_to('missing')
+                elif kind != 'missing':
+                    current.write_text('{"branch":"new"}')
+                    current.chmod(0o666 if kind == 'writable' else 0o600)
+                owner = os.geteuid() + 1 if kind == 'foreign' else os.geteuid()
+                with self.subTest(kind=kind), patch.object(m.om_kit, 'PROTECTED_OWNER', owner), \
+                        patch('sys.stderr', new_callable=io.StringIO) as log:
+                    if kind != 'missing':
+                        with self.assertRaisesRegex(ValueError, 'Untrusted role record'):
+                            m.reverse_edits(state)
+                    else:
+                        m.reverse_edits(state)
+                        self.assertIn('Left record as it is: ' + source, log.getvalue())
+                        self.assertIn('back-edit:' + source, state['done'])
+                        self.assertFalse(current.exists())
 
     def test_a8_current_role_fields_survive_interrupted_return_conflict_and_new_record(self):
         import io
