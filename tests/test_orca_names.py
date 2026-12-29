@@ -671,7 +671,7 @@ class IssueDisplayNameTests(unittest.TestCase):
              'orphaned': False, 'incarnationId': 'inc2', 'tabId': 'tab2', 'leafId': 'leaf2'},
         ]
         bound = rw.bound_coordinators([row], worktrees, terminals, conn, blocked_runs=set())
-        dups = rw.unbound_duplicates([row], bound, worktrees, terminals, conn)
+        dups = list(rw.unbound_duplicates([row], bound, worktrees, terminals, conn))
         self.assertEqual(len(dups), 1)
         self.assertIn('term_dup', dups[0]['detail'])
 
