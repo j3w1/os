@@ -279,6 +279,113 @@ class AnalystPlanTests(unittest.TestCase):
                 ),
             )
 
+    def _publication_plan(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())))
+        folder = root / 'os' / 'analysts' / 'publish'
+        folder.mkdir(parents=True)
+        plan = folder / 'PLAN.md'
+        plan.write_bytes(b'Original plan\n')
+
+        def close():
+            return analyst_plans.mark_plan_closed(root, 'os', 'publish', owner_uid=os.getuid())
+
+        return root, plan, close
+
+    def test_389_save_after_final_stat_is_preserved_and_retry_closes_the_new_plan(self):
+        for rename in (False, True):
+            with self.subTest(rename=rename):
+                _, plan, close = self._publication_plan()
+                original_stat = os.stat
+                edit = b'Updated text!\n'  # Same size as the original.
+                saved = False
+
+                def save_after_stat(name, *args, **kwargs):
+                    nonlocal saved
+                    info = original_stat(name, *args, **kwargs)
+                    if not saved and name == 'PLAN.md' and kwargs.get('dir_fd') is not None:
+                        saved = True
+                        target = plan.with_name('editor-save') if rename else plan
+                        target.write_bytes(edit)
+                        if rename:
+                            target.replace(plan)
+                    return info
+
+                with patch.object(os, 'stat', save_after_stat):
+                    with self.assertRaisesRegex(ValueError, 'plan_modified_concurrently'):
+                        close()
+                self.assertTrue(saved)
+                self.assertEqual(plan.read_bytes(), edit)
+                self.assertEqual(list(plan.parent.iterdir()), [plan])
+                self.assertEqual(close(), 'marked')
+                self.assertTrue(plan.read_bytes().endswith(edit))
+                self.assertEqual(close(), 'already_closed')
+
+    def test_389_two_saves_survive_even_at_the_exchange_back(self):
+        import om_manage
+
+        exchange = om_manage._renameat2_exchange
+        for when in ('after publish', 'during restore', 'during restore in place'):
+            with self.subTest(when=when):
+                _, plan, close = self._publication_plan()
+                calls = 0
+
+                def save_at_exchange(*args):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        plan.write_bytes(b'First edit\n')
+                    elif when == 'during restore':
+                        newer = plan.with_name('editor-save')
+                        newer.write_bytes(b'Second edit\n')
+                        newer.replace(plan)
+                    elif when == 'during restore in place':
+                        plan.write_bytes(b'Second edit\n')
+                    exchange(*args)
+                    if calls == 1 and when == 'after publish':
+                        plan.write_bytes(b'Second edit\n')
+
+                with patch.object(om_manage, '_renameat2_exchange', save_at_exchange):
+                    with self.assertRaisesRegex(ValueError, 'plan_modified_concurrently') as conflict:
+                        close()
+                self.assertEqual(calls, 1 if when == 'after publish' else 2)
+                kept, = plan.parent.glob('.PLAN.md.*')
+                self.assertIn(str(kept), str(conflict.exception))
+                self.assertEqual({plan.read_bytes(), kept.read_bytes()}, {b'First edit\n', b'Second edit\n'})
+                if when == 'after publish':
+                    self.assertEqual(plan.read_bytes(), b'Second edit\n')
+
+    def test_389_interrupted_exchange_leaves_an_ignored_displaced_plan(self):
+        import om_manage
+
+        root, plan, close = self._publication_plan()
+        exchange = om_manage._renameat2_exchange
+
+        def interrupted(*args):
+            exchange(*args)
+            raise SystemExit
+
+        with patch.object(om_manage, '_renameat2_exchange', interrupted), self.assertRaises(SystemExit):
+            close()
+        kept, = plan.parent.glob('.PLAN.md.*')
+        self.assertEqual(kept.read_bytes(), b'Original plan\n')
+        self.assertTrue(analyst_plans.plan_closed(root, 'os', 'publish', owner_uid=os.getuid()))
+        self.assertEqual(analyst_plans.read_open_plans(root, owner_uid=os.getuid()), [])
+        self.assertEqual(analyst_plans.plan_backfill_closed(root, owner_uid=os.getuid(), live_plans=set())['would_mark'], [])
+        self.assertEqual(close(), 'already_closed')
+        self.assertEqual(kept.read_bytes(), b'Original plan\n')
+
+    def test_389_unsupported_exchange_leaves_the_original_and_no_stage(self):
+        import errno
+
+        _, plan, close = self._publication_plan()
+        for error in (OSError(errno.EOPNOTSUPP, 'unsupported'), ValueError('renameat2 unavailable')):
+            with self.subTest(error=error), patch('om_manage._renameat2_exchange', side_effect=error):
+                with self.assertRaises(type(error)):
+                    close()
+                self.assertEqual(plan.read_bytes(), b'Original plan\n')
+                self.assertEqual(list(plan.parent.iterdir()), [plan])
+
     def test_1200_mark_plan_closed_updates_workboard_and_rejects_concurrent_edit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
