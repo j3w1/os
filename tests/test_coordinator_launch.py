@@ -6072,7 +6072,8 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                     patch('om_core.uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
                     patch.object(launch, '_is_registered_repo', side_effect=lambda r: r in ('demo', 'other-repo')), \
-                    patch.object(launch, 'analyst_pane_matches', return_value=True):
+                    patch.object(launch, 'analyst_pane_matches', return_value=True), \
+                    patch('om_operation_cli.register_dispatch_wake', return_value={'ok': True, 'state': 'recorded', 'wake': 'wake:test'}):
                 # a179.5: Missing/no terminal MUST refuse BEFORE any plan/brief read or Pod preview/dispatch!
                 with patch.dict(os.environ, {}, clear=False), \
                         patch.object(launch, '_read_plan_receipt', side_effect=AssertionError('must not read plan before seat proof')):
@@ -8859,7 +8860,8 @@ class Item44ReviewA189RegressionTests(unittest.TestCase):
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.TERM_A, 'POD_STATE_HOME': str(pod_state)}, clear=False), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'analyst_pane_matches', return_value=True), \
-                    patch.object(launch, 'read_analyst_launch', side_effect=lambda *a, **k: state['rec']):
+                    patch.object(launch, 'read_analyst_launch', side_effect=lambda *a, **k: state['rec']), \
+                    patch('om_operation_cli.register_dispatch_wake', return_value={'ok': True, 'state': 'recorded', 'wake': 'wake:test'}):
                 # 1. Delivery flip during dry-run (both initial rewrite and later JSONL entry) MUST fail closed with ZERO real dispatch!
                 for label, mutator, expected_code in (
                     ('delivery_flip_initial', lambda: write_own_log(delivery='merge'), 'analyst_pod_open_failed'),

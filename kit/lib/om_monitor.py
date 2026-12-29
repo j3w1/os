@@ -823,7 +823,9 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
             return (text('to', 'ref', 'subject', 'body') and type(row.get('reads', 0)) is int
                     and isinstance(row.get('send', {}), dict))
         return row.get('state') == 'waiting' and text('run') and (
-            number('due') if 'due' in row else text('ci_run', 'repository') and number('expires'))
+            number('due') if 'due' in row else
+            (text('dispatch') and number('expires')) if 'dispatch' in row else
+            text('ci_run', 'repository') and number('expires'))
 
     lock = st.admission_lock(store) if (admission and blocking) else store.lock(_blocking=blocking)
     with lock:
