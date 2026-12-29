@@ -5594,7 +5594,103 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(m.JOURNAL.exists())
         self.assertTrue(list(self.root.glob('returned-*.json')))
 
+    def _slice_member(self, prefix, name):
+        return f'Id={prefix}-{name}.service\nSlice={prefix}-hermes.slice\nActiveState=active\nJob=\n'
+
+    def _slice_clock(self):
+        import io
+        m = self.move
+        elapsed = [0]
+        def advance(seconds):
+            self.assertEqual(seconds, 1)
+            elapsed[0] += seconds
+            self.assertLessEqual(elapsed[0], 100)
+        self.enterContext(patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]))
+        self.enterContext(patch.object(m.time, 'sleep', side_effect=advance))
+        self.enterContext(patch.object(m, 'check_open_ops', return_value=[]))
+        self.enterContext(patch.object(m, 'stop_hermes_install_units'))
+        self.enterContext(patch.object(m, 'check_admission_handlers'))
+        self.enterContext(patch.object(m, 'unit_active', return_value='inactive'))
+        return elapsed, self.enterContext(patch('sys.stderr', new_callable=io.StringIO))
+
+    def test_slice_waits_at_both_stops_until_first_clean_inventory_each_way(self):
+        m = self.move
+        elapsed, log = self._slice_clock()
+        clean = self.slice_view.return_value
+        for undo, prefix in enumerate(('ce', 'om')):
+            with self.subTest(prefix=prefix):
+                elapsed[0] = 0
+                log.seek(0)
+                log.truncate()
+                stops = []
+                timer, service, group = prefix + '-monitor.timer', prefix + '-relay.service', prefix + '.slice'
+                def control(action, units):
+                    self.assertEqual(action, 'stop')
+                    stops.append((elapsed[0], units))
+                names = [f'hermes-task-{n:012x}' for n in range(3)]
+                first, second, third = (self._slice_member(prefix, name) for name in names)
+                self.slice_view.side_effect = [first, second, clean, third, third, clean]
+                with patch.object(m, 'control', side_effect=control):
+                    m.stop_units({}, [timer, service, group], undo=bool(undo))
+                self.assertEqual(stops, [(2, [timer]), (2, [service]), (4, [group])])
+                self.assertEqual(len(log.getvalue().splitlines()), 2)
+                for name in (names[0], names[2]):
+                    self.assertEqual(log.getvalue().count(name), 1)
+
+    def test_slice_persistent_blocker_refuses_each_way_with_no_stop_and_one_budget(self):
+        m = self.move
+        elapsed, log = self._slice_clock()
+        for prefix in ('ce', 'om'):
+            with self.subTest(prefix=prefix), patch.object(m, 'control') as control:
+                elapsed[0] = 0
+                self.slice_view.return_value = self._slice_member(prefix, 'foreign')
+                with self.assertRaisesRegex(ValueError, 'Busy slice members: ' + prefix + '-foreign.service'):
+                    m.stop_units({}, [prefix + '-monitor.timer', prefix + '.slice'], undo=prefix == 'om')
+                self.assertEqual(elapsed[0], 100)
+                self.assertEqual(log.getvalue().count(prefix + '-foreign.service'), 1)
+                control.assert_not_called()
+                with self.assertRaisesRegex(ValueError, 'foreign'):
+                    m.check_slices(prefix == 'om')
+                self.assertEqual(elapsed[0], 100)
+
+    def test_slice_last_names_survive_deadline_timeout_and_slice_stays_running(self):
+        m = self.move
+        elapsed, log = self._slice_clock()
+        clean = self.slice_view.return_value
+        def inventory(timeout=15):
+            if elapsed[0] == 99:
+                self.assertEqual(timeout, 1)
+                elapsed[0] += timeout
+                raise subprocess.TimeoutExpired('systemctl', timeout)
+            if self.slice_view.call_count == 1:
+                return clean
+            return self._slice_member('ce', 'guest-' + str(elapsed[0]))
+        self.slice_view.side_effect = inventory
+        with patch.object(m, 'control') as control:
+            with self.assertRaisesRegex(ValueError, 'Busy slice members: ce-guest-98.service'):
+                m.stop_units({}, ['ce-monitor.timer', 'ce.slice'])
+            control.assert_called_once_with('stop', ['ce-monitor.timer'])
+        self.assertEqual(elapsed[0], 100)
+        self.assertEqual(len(log.getvalue().splitlines()), 1)
+        self.assertIn('ce-guest-0.service', log.getvalue())
+
+    def test_slice_wait_inventory_failure_is_immediate_even_after_a_busy_read(self):
+        m = self.move
+        elapsed, _ = self._slice_clock()
+        for error, expected in [('Id=ce-unreadable.service', ValueError),
+                                (OSError('inventory unavailable'), OSError),
+                                (subprocess.TimeoutExpired('systemctl', 15), subprocess.TimeoutExpired)]:
+            for prior in ([], [self._slice_member('ce', 'foreign')]):
+                with self.subTest(error=error, prior=bool(prior)), patch.object(m, 'control') as control:
+                    elapsed[0] = 0
+                    self.slice_view.side_effect = [*prior, error]
+                    with self.assertRaises(expected):
+                        m.stop_units({}, ['ce-monitor.timer'])
+                    self.assertEqual(elapsed[0], len(prior))
+                    control.assert_not_called()
+
     def test_a8_foreign_members_and_pending_jobs_refuse_before_stopping_either_side(self):
+        self.enterContext(patch.object(self.move, 'HANDLER_WAIT', 0))
         m, state = self.move, self._a8_state()
         state.update(active=['ce-monitor.timer', 'ce.slice'], enabled=[], units=[['ce.slice', 'om.slice']])
         state['attempted'] += ['stop', 'backup', 'install']
