@@ -1336,9 +1336,10 @@ details as warnings. An unfenced provider must exit normally before j3w1 resumes
 session with `adopt-this-tab`. For a foreign provider session, inspect which session occupies the
 role worktree before recovering the retained session. Operations that close a terminal still verify
 the exact target.
-A lead whose retained Run is missing can still report `BACK` with a Run warning when its process
-is verified. Without process proof, the missing Run makes the report incomplete with
-`rebind_native_unavailable` and the underlying `run_not_found` readback.
+If Orca confirms a missing Run for a verified live lead, the report shows `HELD`.
+For a running lead without process proof, a confirmed missing Run makes the report incomplete
+with `rebind_native_unavailable` and `run_not_found`. A parked lead's status alone does not
+tell you whether its Run still exists.
 For a Pod coordinator, each `TWIN` row names an extra proved coordinator pane and the current Run
 holder, with their handles, pane keys and incarnations. A pane with missing or contradictory
 evidence may leave the objective row `UNKNOWN`. See [coordinator wakes and seat reporting](../agents/ORCA.md#coordinator-wakes-and-seat-reporting).
