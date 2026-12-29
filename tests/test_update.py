@@ -2089,10 +2089,10 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch('om_kit.protected_identity', return_value={'commit': 'b' * 40, 'origin': 'checkout'}),
                   patch('om_kit.require_release_base'),
                   patch.dict(os.environ, {}, clear=False),
-                  Harness(plan) as h, contextlib.redirect_stdout(io.StringIO())):
+                  Harness(plan), contextlib.redirect_stdout(io.StringIO())):
                 os.environ.pop('OM_DETACHED_RELEASE', None)
-                h.mocks['integrity'].return_value = (['Managed configuration changed: /etc/foo'], False)
-                self.assertEqual(om_release.apply('dev'), 1)
+                with patch('om_kit.integrity', return_value=(['Managed configuration changed: /etc/foo'], False)):
+                    self.assertEqual(om_release.apply('dev'), 1)
                 self.assertEqual(lane.load()['status'], 'HOLD')
                 self.assertEqual(lane.load()['reason'], 'config_drift')
             # a1.4: _settle_job_lane_on_failure settles child nonzero and projects_check_failed to HOLD
