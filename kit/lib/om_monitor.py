@@ -7519,9 +7519,8 @@ class Monitor:
         if complete:
             prefix = 'replaced-mail:unreadable:'
             active = {prefix + box + ':' + episode for box, (_, _, episode) in reads.items() if episode}
-            for mark in watch['seen'].keys() - active:
-                if mark.startswith(prefix):
-                    save('seen', mark)
+            for mark in {k for k in watch['seen'] if k.startswith(prefix)} - active:
+                save('seen', mark)
         order = sorted(addresses, key=lambda entry: reads.get(entry[0], [0])[0])
         last = max(now, max((v[0] for v in reads.values()), default=0))
         deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
