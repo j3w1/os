@@ -878,7 +878,7 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
                                    'late-ci-wake', 'empty-queue:', 'empty-queue-dropped:', 'sidebar-placement:', 'sidebar-placement-dropped:',
                                    'unread-worker-wake:', 'unread-worker-wake-failed:', 'unread-worker-wake-failed-dropped:',
                                    'worker-refusal:', 'worker-refusal-dropped:',
-                                   'bad-address:', 'bad-address-dropped:',
+                                   'bad-address:', 'bad-address-dropped:', 'replaced-mail:unreadable:',
                                    'idle-lead:', 'idle-lead-dropped:', 'idle-check:', 'idle-check-dropped:',
                                ))}
             kept = {'rows': {key: row for key, row in watch['rows'].items() if whole(key, row)},
@@ -5954,13 +5954,15 @@ class Monitor:
             self.lead_asks_watch(watch, save, letter, now, quiet)
         except Exception as error:
             done['problem'] = 'Lead asks ' + type(error).__name__
-        former = None
+        former = {}
         try:
             former = self._former_coordinator_terminals(native)
         except Exception as error:
             done['problem'] = 'Former coordinator mail ' + type(error).__name__
         try:
-            self.replaced_seat_mail_watch(native, watch, save, letter, quiet, now=now, former_coordinators=former)
+            problem = self.replaced_seat_mail_watch(native, watch, save, letter, quiet, now=now, former_coordinators=former)
+            if problem:
+                done.setdefault('problem', problem)
         except Exception as error:
             done['problem'] = 'Replaced seat mail ' + type(error).__name__
 
@@ -6201,13 +6203,6 @@ class Monitor:
                     continue
                 if key.startswith(('standstill:', 'unread-action:')):
                     continue  # Each group needs a fresh read before retry.
-                if key.startswith('replaced-mail:unreadable:') and not row.get('failure_box'):
-                    try:
-                        if row.get('send'):
-                            self.answer_alert_receipt(native, row, row['send'], deadline=deadline)
-                    finally:
-                        save('rows', key)  # Pre-streak warnings are obsolete, never replay them.
-                    continue
                 launch_alert = key.startswith(('director-launch:', 'lead-mail-hook:'))
                 launch = director_launch if key.startswith('director-launch:') else lead_launch
                 if launch_alert and launch is None and not gone(row):
@@ -6244,9 +6239,6 @@ class Monitor:
                         deliver_pod_afk(key)
                         continue
                     final = not director_alert and row['reads'] > WATCH_TRIES
-                    if row.get('failure_box'):
-                        current = watch.get('replaced_mail_reads', {}).get(row['failure_box'])
-                        final = final or not current or current[2] != row['ref']
                     save('rows', key, row)
                     if lead_ask_alert:
                         valid = False if gone(row) else self.lead_ask_notice_valid(key, row, watch, now)
@@ -6328,7 +6320,7 @@ class Monitor:
                         sent = self.watch_mail(native, key, row, save, final, gone)
                 except Exception as error:
                     sent, done['problem'] = None, 'mail ' + type(error).__name__
-                    if final and not row.get('failure_box'):
+                    if final:
                         durable = watch['rows'].get(key)
                         attempted = (isinstance(durable, dict) and isinstance(durable.get('send'), dict)
                                      and bool(durable['send'].get('retry_request')))
@@ -6544,14 +6536,13 @@ class Monitor:
         inventory = RoleRecords(self.store).inspect_rows()
         roles = inventory['rows']
         leads = {}
-        parked = set()
         for role in roles:
             run, project = role.get('run'), role.get('project')
             if (role['role'] == 'lead' and role['state'] == 'parked'
                     and not any(role.get(k) for k in ('pending', 'retire_close', 'session_conflict'))
                     and not any(e.get('project') == project for e in inventory['errors'])
                     and role.get('worktree') == placement('lead', project)['worktree']):
-                parked.add(project)
+                leads[project] = role
             if (role['role'] == 'lead' and role['state'] == 'running'
                     and not any(role.get(k) for k in ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
                     and isinstance(run, str) and RUN.fullmatch(run)
@@ -6559,22 +6550,21 @@ class Monitor:
                     and SLUG.fullmatch(f'{c.OWNER}/{project}')
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 leads[project] = role
-        parked.difference_update(leads)
         if only is not None:
-            parked.intersection_update(only)
             leads = {p: lead for p, lead in leads.items() if p in only}
         known = {k.split(':')[1] for k in seen if k.startswith('standstill:') and k.endswith((':complete', ':since'))}
         known.update(e['project'] for e in inventory['errors'] if e.get('project'))
         known.update(r['project'] for r in roles if r['role'] == 'lead' and r['state'] == 'running')
-        result = {p: (None, {}, 'missing lead') for p in known - leads.keys() - parked}
+        result = {p: (None, {}, 'missing lead') for p in known - leads.keys()}
         proved = set()
         source = 'Orca'
         try:
-            if leads or parked:
+            if leads:
                 panes = self._watch_pane_inventory(native)
                 with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
-                    seats = bound_run_panes([(r['run'], r['worktree']) for r in leads.values()], *panes, conn)
-                    proved = {p for p, r in leads.items() if _exact_role_pane(
+                    running = {p: r for p, r in leads.items() if r['state'] == 'running'}
+                    seats = bound_run_panes([(r['run'], r['worktree']) for r in running.values()], *panes, conn)
+                    proved = {p for p, r in running.items() if _exact_role_pane(
                         seats.get((r['run'], r['worktree']), (None,))[0], r)}
                     handles = {t['handle'] for t in panes[1] if t.get('executionHostId') == 'local'}
                     live_runs = [run for run, h in conn.execute(
@@ -6587,9 +6577,9 @@ class Monitor:
             # A Pod repository name alone does not prove a local project (origins can be renamed).
             if only is None:
                 for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known}:
-                    if (project := _resolve_wake_project(slug)) and project not in leads and project not in parked:
+                    if (project := _resolve_wake_project(slug)) and project not in leads:
                         result[project] = None, {}, 'missing lead'
-            if not leads and not parked:
+            if not leads:
                 return result
             logs = _watch_standstill_logs(native, deadline=deadline, live_runs=live_runs)
             if not logs['ok']:
@@ -6601,9 +6591,8 @@ class Monitor:
                      and card.get('kind') in ('question', 'decision') and effective_state(card, now) == 'open' and isinstance(card.get('source'), dict)]
             source = 'Orca'
             with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
-                # Empty target means an intentional pause. None still means missing or unproved.
-                for project in [*leads, *sorted(parked)]:
-                    run = '' if project in parked else leads[project]['run']
+                for project, lead in leads.items():
+                    run = '' if lead['state'] == 'parked' else lead['run']
                     if run and project not in proved:
                         result[project] = None, {}, 'lead binding'
                         continue
@@ -6621,7 +6610,7 @@ class Monitor:
                             own = {repo, f'{c.OWNER}/{project}'}
                             own.update(key(slug) for slug in list(own))
                             project_rows = [row for row in jobs if row.repository in own]
-                            if project in parked and not project_rows and not own.intersection(logs['problems']):
+                            if not run and not project_rows and not own.intersection(logs['problems']):
                                 result[project] = run, {}, None
                                 continue
                             owned_prs = {row.pr for row in project_rows if row.pr}
@@ -6656,14 +6645,12 @@ class Monitor:
                         )
                         if deadline is not None and time.monotonic() >= deadline:
                             items, error = {}, 'time budget'
-                        if project in parked:
+                        if not run:
                             items = {k: v for k, v in items.items() if k.startswith(('list:quiet:', 'loop:', 'held:'))}
                         result[project] = run, items, error
                     except Exception:
                         result[project] = run, {}, source
         except Exception:
-            for project in parked:
-                result.setdefault(project, ('', {}, source))
             for project, lead in leads.items():
                 result.setdefault(project, (lead['run'] if project in proved else None, {}, source))
         return result
@@ -6678,33 +6665,35 @@ class Monitor:
         except (OSError, ValueError, st.StoreError):
             director = None
 
-        unresolved, held = set(), set()
-
         def notices(project, reading):
             lead, items, problem = reading
             prefix = 'standstill:' + project + ':'
             last = seen.get(prefix + 'complete')
             failed = problem and now - (last or seen.get(prefix + 'since', now)) >= 3600
             for role, target in (('lead', lead), ('director', director and director[4:])):
+                # Keep the same item group across parking. Only the address changes.
+                delegated = role == 'lead' and lead == ''
+                if delegated:
+                    target = director and director[4:]
                 if not target:
                     continue
                 key = prefix + role
                 lines, marks = [], []
                 failure, recovery = key + ':failure', key + ':recovery'
                 notified = seen.get(failure, 0) > seen.get(recovery, 0)
-                if failed and not notified:
+                if not delegated and failed and not notified:
                     detail = problem if ':' in problem else f'{problem} unknown'
                     lines.append(f"Check failed — {detail}. Last complete check "
                                  + (format_china_time(last, now) if last else 'unavailable'))
                     marks.append(failure)
-                elif not problem and notified:
+                elif not delegated and not problem and notified:
                     lines.append('Check recovered at ' + format_china_time(now, now))
                     marks.append(recovery)
-                if role == 'lead' or lead == '':
+                if role == 'lead':
                     hourly = prefix + 'hourly'
                     for identity, text in sorted(items.items(), key=lambda pair: pair[0].startswith('list:')):
                         mark = prefix + 'item:' + identity
-                        if mark in seen or mark in unresolved:
+                        if mark in seen:
                             continue
                         if identity.startswith('list:'):
                             if identity.startswith('list:red:') and prefix + 'item:' + identity[5:] not in seen:
@@ -6774,31 +6763,25 @@ class Monitor:
             elif project in search_ok and project in watch.get('standstill_search', {}):
                 save('standstill_search', project)
         desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
-        for key in pending:
-            row = watch['rows'][key]
-            if 'checked' not in row:
-                save('rows', key, dict(row, checked=now))
-            expired = now - row.get('checked', now) >= 86400
-            target, marks, body = desired.get(key, (None, [], ''))
-            if (not expired and row['to'] == 'run:' + str(target) and row.get('standstill_marks') == marks
-                    and row['body'] == body and not gone(row)):
-                continue
-            receipt = self.watch_mail(native, key, copy.deepcopy(row), save, True, gone, deadline=deadline)
-            if receipt is None and expired:
-                save('rows', key)  # After one day prefer a possible repeat to permanent silence.
-                continue
-            if receipt is None:
-                unresolved.update(row.get('standstill_marks', ()))
-            if receipt is not False:
-                held.add(key)
-        desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
-        for key in sorted(desired.keys() - held, reverse=True):
+        for key in sorted(set(pending) | desired.keys(), reverse=True):
             row = watch['rows'].get(key)
-            target, marks, body = desired[key]
+            target, marks, body = desired.get(key, (None, [], ''))
+            if row and row.get('send') and 'checked' not in row:
+                row = dict(row, checked=now)
+                save('rows', key, row)
+            expired = row and row.get('send') and now - row['checked'] >= 86400
+            if row and (expired or row['to'] != 'run:' + str(target) or row.get('standstill_marks') != marks
+                        or row['body'] != body or gone(row)):
+                receipt = self.watch_mail(native, key, copy.deepcopy(row), save, True, gone, deadline=deadline)
+                if receipt is None and expired:
+                    save('rows', key)  # After one day prefer a possible repeat to permanent silence.
+                elif receipt is not False:
+                    continue
+                row = None
             if target:
                 if not row:
                     row = dict(letter(target, 'Standstill · ' + key.split(':')[1], body),
-                               mark=key, standstill_marks=marks, wake=True, checked=now)
+                               mark=key, standstill_marks=marks, wake=True)
                     save('rows', key, row)
                 sent = self.watch_mail(native, key, copy.deepcopy(row), save, False, gone, deadline=deadline)
                 if sent is not None:
@@ -7547,23 +7530,19 @@ class Monitor:
         import om_coordinator_launch as launch
         import om_roles_thin as roles
 
-        started, complete = {}, True
+        started = {}
         directory = roles.status_directory(launch.coordinator_status_path(folder, 'term_any').parent)
         try:
             for name in os.listdir(directory):
                 if name.endswith('.coordinator'):
-                    try:
+                    with contextlib.suppress(OSError, ValueError, RecursionError):
                         record = roles.read_status_entry(directory, name)
                         if launch._valid_coordinator_record(record) and record['terminal']['worktreePath'] == folder:
                             at = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mtime
                             started[record['terminal']['handle']] = record.get('objective'), at
-                    except (FileNotFoundError, ValueError, RecursionError):
-                        continue
-                    except OSError:
-                        complete = False
         finally:
             os.close(directory)
-        return started, complete
+        return started
 
     @staticmethod
     def _former_coordinator_terminals(native):
@@ -7590,7 +7569,7 @@ class Monitor:
                 os.close(base)
             observed = Monitor._watch_pane_inventory(native)
             if observed is None:
-                return None
+                return {}
             folders = {row.get('handle'): row.get('worktreePath') for row in observed[1]}
             with contextlib.closing(_open_orca_db_ro(_default_orca_db())) as conn:
                 runs = conn.execute('SELECT id, coordinator_handle FROM runs WHERE legacy = 0 ORDER BY created_at, rowid')
@@ -7598,12 +7577,11 @@ class Monitor:
                          if folders.get(handle) and isinstance(run, str) and roles.RUN.fullmatch(run)]
                 bound = bound_run_panes(seats, *observed, conn)
         except (OSError, ValueError, KeyError, sqlite3.Error, SweepRefused, Refusal):       # KeyError: no owner account.
-            return None
-        former, complete = {}, True
+            return {}
+        former = {}
         for handle, (run, folder) in {pane['handle']: seat for seat, (pane, _) in bound.items()}.items():   # Its newest Run.
             try:
-                started, ok = Monitor._coordinator_starts(folder)
-                complete &= ok
+                started = Monitor._coordinator_starts(folder)
             except (OSError, ValueError, Refused):
                 continue                                # A standing seat's folder holds no coordinator.
             job = started.get(handle, (None,))[0]
@@ -7611,7 +7589,7 @@ class Monitor:
             gone.sort(key=lambda old: started[old][1], reverse=True)
             for old in gone[:FORMER_COORDINATOR_TERMINALS]:
                 former.setdefault(old, run)
-        return former, complete
+        return former
 
     def replaced_seat_mail_watch(self, native, watch, save, letter, quiet, now=None, *, former_coordinators=None):
         """Report unread mail left in former mailboxes of replaced or re-bound standing seats (#176), and after them in
@@ -7646,10 +7624,6 @@ class Monitor:
         except (RecordError, OSError, ValueError, st.StoreError):
             director_target = None
 
-        complete = former_coordinators is not None
-        if isinstance(former_coordinators, tuple):
-            former_coordinators, complete = former_coordinators
-        complete = complete and quiet.isdisjoint(former_coordinators.values())
         run_candidates: dict[str, str] = {}
         term_candidates: dict[str, str] = {}
         for row in rows:
@@ -7662,7 +7636,6 @@ class Monitor:
                 else director_target
             )
             if not isinstance(recipient, str) or not RUN.fullmatch(recipient) or recipient in quiet:
-                complete = False
                 continue
             for entry in reversed(row.get('runtime_history') or ()):
                 if not isinstance(entry, dict):
@@ -7698,14 +7671,9 @@ class Monitor:
                      + ordered_runs[READY_WAKE_LIST - 1:] + ordered_terms[1:])
         previous = watch.get('replaced_mail_reads', {})
         reads = {box: v for box, v in previous.items()
-                 if (not complete or box in run_candidates or box in term_candidates)
-                 and isinstance(v, list) and len(v) == 3 and type(v[0]) in (float, int) and math.isfinite(v[0])
-                 and type(v[1]) is int and 0 <= v[1] <= 3 and isinstance(v[2], str)} if isinstance(previous, dict) else {}
-        if complete:
-            prefix = 'replaced-mail:unreadable:'
-            active = {prefix + box + ':' + episode for box, (_, _, episode) in reads.items() if episode}
-            for mark in {k for k in watch['seen'] if k.startswith(prefix)} - active:
-                save('seen', mark)
+                 if isinstance(v, list) and len(v) == 3 and type(v[0]) in (float, int) and now - 7 * 86400 < v[0] < now + 1
+                 and type(v[1]) is int and v[1] >= 0 and v[2] in ('', 'unknown form', 'Orca error', 'time limit')
+                 } if isinstance(previous, dict) else {}
         order = sorted(addresses, key=lambda entry: reads.get(entry[0], [0])[0])
         last = max(now, max((v[0] for v in reads.values()), default=0))
         deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
@@ -7719,37 +7687,17 @@ class Monitor:
                 timeout=call_timeout, bounded_read=True,
             )
             parsed = _parse_replaced_inbox(reply)
-            _, streak, episode = reads.get(mailbox, [0, 0, ''])
             last = math.nextafter(last, math.inf)
             if parsed is None:
-                episode = episode or secrets.token_hex(16)
-                streak = min(3, streak + 1)
-                reads[mailbox] = [last, streak, episode]
-                unrd_key = 'replaced-mail:unreadable:' + mailbox + ':' + episode
-                if streak == 3 and unrd_key not in watch['rows'] and unrd_key not in watch['seen']:
-                    cause = 'unknown form'
-                    if isinstance(reply, dict) and reply.get('ok') is False:
-                        code = reply.get('code') or reply.get('error')
-                        cause = 'unknown form' if code == 'orca_contract' else 'Orca error'
-                        if re.search(r'timeout|timed out|time limit', f"{code} {reply.get('message', '')}", re.I):
-                            cause = 'time limit'
-                    body = (
-                        f'Replaced mailbox {mailbox} could not be read three times in a row ({cause}, unread count unknown). '
-                        f'Inspect read-only with: orca orchestration inbox --terminal {mailbox}'
-                    )
-                    mail_row = dict(
-                        letter(recipient, f'Replaced mailbox could not be read: {mailbox}', body,
-                               ref=episode),
-                        mark=unrd_key, failure_box=mailbox,
-                    )
-                    save('rows', unrd_key, mail_row)
+                cause = 'unknown form'
+                if isinstance(reply, dict) and reply.get('ok') is False:
+                    code = reply.get('code') or reply.get('error')
+                    cause = 'unknown form' if code == 'orca_contract' else 'Orca error'
+                    if re.search(r'timeout|timed out|time limit', f"{code} {reply.get('message', '')}", re.I):
+                        cause = 'time limit'
+                reads[mailbox] = [last, reads.get(mailbox, [0, 0])[1] + 1, cause]
                 continue
-
             reads[mailbox] = [last, 0, '']
-            if episode:
-                unrd_key = 'replaced-mail:unreadable:' + mailbox + ':' + episode
-                if unrd_key in watch['seen']:
-                    save('seen', unrd_key)
             unread, hit_cap = parsed
             new_unread = [
                 item for item in unread
@@ -7783,6 +7731,8 @@ class Monitor:
         if reads != previous:
             watch_change(self.store, lambda w: w.update(replaced_mail_reads=reads), now)
             watch['replaced_mail_reads'] = reads
+        return next((f'mailbox {box} unreadable three times ({cause})'
+                     for box, (_, count, cause) in reads.items() if count >= 3), None)
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""
@@ -10322,6 +10272,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             }
             if not charge_before_send:
                 row['send'] = send
+                if key.startswith('standstill:'):
+                    row['checked'] = self.clock()
                 save('rows', key, row)
 
         def save_confirmed():
@@ -10330,7 +10282,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         def check_receipt():
             return self.answer_alert_receipt(native, row, send, deadline=deadline)
 
-        reconcile_unknown = pod_afk_wake or key.startswith(('standstill:', 'replaced-mail:unreadable:', 'unread-action:'))
+        reconcile_unknown = pod_afk_wake or key.startswith(('standstill:', 'unread-action:'))
         if not final:
             final = gone(row)
         if final:
@@ -10509,6 +10461,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if remaining <= 2:
                 if not existing:
                     row.pop('send', None)
+                    if key.startswith('standstill:'):
+                        row.pop('checked', None)
                     save('rows', key, row)
                 return None
             cap_s = float(WATCH_READ_S) if key.startswith('wake:') else 90.0
@@ -10565,12 +10519,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 record_pod_afk_attempt()
                 return None
             if reconcile_unknown and (code == 'operation_unknown' or not pod_afk_wake and code == 'request_mismatch'):
-                if self.answer_alert_receipt(native, row, send, deadline=deadline) is True:
-                    save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
-                    return True
                 send['disposition'] = 'operation_unknown'
                 row['reads'] = row.get('reads', 0) + 1
                 save('rows', key, row)
+                if check_receipt() is True:
+                    save_confirmed()
+                    return True
                 return None
             if code in REPLAY_REFUSED:
                 send['disposition'] = code
