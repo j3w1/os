@@ -6294,6 +6294,27 @@ class WatchUnreadRequestsTests(WatchCase):
             self.assertEqual(self.watch(0)['mailed'], 0)
         self.outcome.assert_not_called()
 
+    def test_an_uncertain_batch_does_not_block_later_mail_for_the_same_sender_and_run(self):
+        self.put('msg_pending_first', 'run_vacant')
+        self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
+                                    {'state': 'verified', 'message': 'msg_second_receipt'}]
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None):
+            self.watch(0)
+            old, = self.record()['rows'].values()
+            self.put('msg_second', 'run_vacant')
+            self.assertEqual(self.watch(1)['mailed'], 1)
+            body = self.outcome.call_args.args[3]
+            self.assertIn('msg_second', body)
+            self.assertNotIn('msg_pending_first', body)
+            self.assertEqual(self.watch(25 * 3600)['mailed'], 0)
+            pending, = self.record()['rows'].values()
+            self.assertEqual(pending['ref'], old['ref'])
+            self.db.execute('UPDATE messages SET read=1')
+            self.db.commit()
+            self.watch(1)
+        self.assertFalse(self.record()['rows'])
+        self.assertEqual(self.outcome.call_count, 2)
+
     def test_read_or_closed_job_ends_an_uncertain_warning(self):
         self.put('msg_read_during_retry')
         self.put('msg_job_closed', 'run_vacant')
