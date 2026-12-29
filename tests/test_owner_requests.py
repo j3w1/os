@@ -4535,6 +4535,41 @@ class CoordinatorCardSuccessorTests(RoleAnswerCase):
                 self.assertNotEqual(self.deliver()['state'], 'delivered')
         self.assertEqual(self.deliver()['state'], 'delivered')
 
+    def test_closed_folder_namesake_does_not_retire_another_jobs_answer(self):
+        from dataclasses import replace
+        self._bind_and_answer(self.card)
+        self.switch()
+        self.native.pod_objective = lambda oid, **kw: dict(state='closed', objective=oid, run='run_job', worktree=self.wt)
+        sibling = replace(self.job, objective='issue-42-v4', waits=())
+        for job in (sibling, replace(sibling, worktree=self.wt + '-second'), replace(sibling, run='run_other')):
+            with self.subTest(job=job):
+                self.jobs[:] = [job]
+                self.assertTrue(q.is_orphaned_answer(self.deliver()))
+        self.jobs.clear()
+        self.assertEqual(self.deliver()['state'], 'superseded')
+        self.assertFalse(any(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls))
+
+    def test_failed_last_job_read_releases_the_unsent_intent_for_the_next_pass(self):
+        import subprocess
+        import om_coordinator_launch as launch
+        self._bind_and_answer(self.card)
+        self.native.terminals.pop('term_original')
+        self.assertTrue(q.is_orphaned_answer(self.deliver()))
+        self.switch()
+        for error in (KeyError('objective'), TypeError(), AttributeError(), launch.Refused('coordinator_active'),
+                      subprocess.TimeoutExpired('pod', 15), OSError()):
+            def jobs(**kw):
+                if self.requests.get(self.card['id'])['delivery'].get('attempted_at'):
+                    raise error
+                return self.jobs
+            with self.subTest(error=error), patch.object(self.native, 'pod_objectives', side_effect=jobs):
+                row = self.deliver()
+                self.assertTrue(q.is_orphaned_answer(row))
+                for key in ('attempted_at', 'mail', 'successor'):
+                    self.assertNotIn(key, row['delivery'])
+                self.assertFalse(any(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls))
+        self.assertEqual(self.deliver()['state'], 'delivered')
+
     def test_job_or_holder_change_after_intent_keeps_the_answer_unsent(self):
         self._bind_and_answer(self.card)
         self.switch()
