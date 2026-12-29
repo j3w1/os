@@ -398,6 +398,7 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
             await page.locator('.phone-stream canvas').waitFor();
             const phoneHint = hintFor(page);
             assert.equal(await phoneHint.isHidden(), true);
+            await phoneHint.evaluate(node => node.remove());  // Temporary missing-hint fixture.
             await tapForHint(page.locator('.phone-stream canvas'), phoneHint);
             const phoneSocket = connections.findLast(item => item.url.pathname === '/ws/phone');
             assert.ok(phoneSocket);

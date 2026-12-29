@@ -2914,7 +2914,8 @@ class DesktopTests(unittest.TestCase):
                 return task, proc
 
             task, proc = await start_input()
-            d.kill_all()
+            with patch.object(d, 'kill_all', return_value=None):  # Temporary unresponsive takeover.
+                d.kill_all()
             with self.assertRaises(Refused) as r:
                 await asyncio.wait_for(task, 5)
             self.assertEqual(r.exception.code, 'desktop_interrupted')

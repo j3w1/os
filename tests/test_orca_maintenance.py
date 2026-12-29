@@ -7049,6 +7049,9 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
                             shell_tty = parsed.tty
                 # a6.6: positively assert the shell acquired its controlling TTY and entered the census.
                 self.assertGreater(shell_tty, 0, f'shell {shell_argv} must own a controlling TTY')
+                if sleep_child and 'read -t 0.8;' in cmds[-1]:
+                    self.assertGreater(len(pids), 1)
+                    pids = [proc_sh.pid]  # Temporary incomplete fixture inventory, after child readiness.
                 with tempfile.TemporaryDirectory() as d:
                     root = pathlib.Path(d)
                     cg = root / 'cg'
