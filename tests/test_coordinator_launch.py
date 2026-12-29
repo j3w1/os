@@ -22144,8 +22144,9 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertIn('answer what it waits on or re-dispatch', prompt)
 
     def test_operator_is_never_a_worker_title_and_owner_words_match_coordinator_strictly(self):
+        import om_core
         route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
-        worktree = launch.c.HOME / 'worktrees/demo/issue-42'
+        worktree = om_core.HOME / 'worktrees/demo/issue-42'
         self.assertFalse(launch.is_worker_title('Coordinator │ neon/med │ #42'))
         self.assertFalse(launch.is_worker_title('Operator │ neon/med │ #42'))
         for word in ('coordinator', 'operator'):

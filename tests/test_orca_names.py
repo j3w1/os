@@ -657,7 +657,8 @@ class IssueDisplayNameTests(unittest.TestCase):
         row = Row(objective='issue-42', repository='j3w1/demo', worktree='/home/j3w1/worktrees/demo/issue-42',
                   branch='om/x', run='run_bound', target='main', opened='2026-12-01T00:00:00Z')
         worktrees = [
-            {'path': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1', 'hostId': 'local', 'agents': [
+            {'path': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1', 'hostId': 'local',
+             'isMainWorktree': False, 'agents': [
                 {'paneKey': 'tab1:leaf1', 'address': 'term_bound', 'hasLivePty': True},
                 {'paneKey': 'tab2:leaf2', 'address': 'term_dup', 'hasLivePty': True},
             ]},
