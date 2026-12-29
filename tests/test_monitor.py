@@ -3522,6 +3522,7 @@ class WatchOrca:
     def __init__(self, case):
         self.case, self.calls = case, []
         self.live, self.ended, self.letters, self.runs, self.objectives, self.ci = {}, {}, [], {}, [], {}
+        self.dispatches = {}            # worker-show answers keyed by dispatch id
         self.bound = {}                 # run-current's answer for a handle, when not the Run it coordinates
         self.hung, self.waited = set(), 0.0     # Actions runs GitHub does not answer for, and the time that took
         self.slow = 0.0                         # seconds every Orca read about one agent takes before it answers
@@ -3631,6 +3632,14 @@ class WatchOrca:
         if verb == ('orchestration', 'run-current'):
             return ok({'run': self.bound.get(option('--from')) or next(
                 (run for run in self.runs.values() if run['coordinator_handle'] == option('--from')), None)})
+        if verb == ('orchestration', 'worker-show'):
+            disp_id = option('--dispatch')
+            entry = self.dispatches.get(disp_id)
+            if callable(entry):
+                return entry(disp_id)
+            if entry is None:
+                return {'ok': False, 'code': 'dispatch_not_found', 'outage': False, 'message': 'Dispatch not found.'}
+            return entry if isinstance(entry, dict) and 'ok' in entry else ok(entry)
         if verb == ('orchestration', 'request-show'):
             rid = option('--request')
             entry = getattr(self, 'requests', {}).get(rid)
@@ -10135,6 +10144,157 @@ class WatchWakeTests(WatchCase):
                 self.watch()
             gh_calls = [call for call in self.orca.calls if call[0] == 'gh']
             self.assertLessEqual(len(gh_calls), mon.WATCH_READS)
+
+
+class WatchDispatchWakeTests(WatchWakeTests):
+    """One-shot helper end-notice via work.wake --dispatch (#371)."""
+
+    def _helper_show(self, dispatch_id='disp_helper1', *, run_id='run_helper', task_id='task_helper1',
+                     title='What to improve', disp_status='dispatched', worker_state='ready',
+                     worker_stage=None, task_status='in_progress', result=None,
+                     last_failure=None, obs_status='live', refusal=None):
+        disp = {'dispatchId': dispatch_id, 'runId': run_id, 'taskId': task_id, 'status': disp_status}
+        if last_failure is not None:
+            disp['lastFailure'] = last_failure
+        if refusal is not None:
+            disp['refusal'] = refusal
+        worker = {'dispatchId': dispatch_id, 'runId': run_id, 'state': worker_state}
+        if worker_stage is not None:
+            worker['stage'] = worker_stage
+        task = {'id': task_id, 'title': title, 'status': task_status}
+        if result is not None:
+            task['result'] = result
+        return {'dispatch': disp, 'worker': worker, 'task': task, 'observation': {'status': obs_status}}
+
+    def test_separate_run_helper_ends_mail_starter_once_for_done_failed_refused_and_died(self):
+        cases = [
+            ('disp_done', dict(disp_status='completed', worker_state='succeeded', task_status='completed',
+                               result={'outcome': 'succeeded', 'summary': 'ok'}), 'done'),
+            ('disp_fail', dict(disp_status='completed', worker_state='failed', task_status='failed',
+                               result={'outcome': 'failed', 'summary': 'err'}), 'failed'),
+            ('disp_refused', dict(disp_status='failed', worker_state='stopped', task_status='failed',
+                                  last_failure='provider_refusal', obs_status='exited'), 'refused'),
+            ('disp_died', dict(disp_status='dispatched', worker_state='stopped', worker_stage='process_exited',
+                               task_status='in_progress', obs_status='exited'), 'stopped without a report'),
+        ]
+        for disp_id, ended_kwargs, expected_end in cases:
+            with self.subTest(disp_id=disp_id):
+                self.orca.dispatches[disp_id] = self._helper_show(disp_id, title='Check ' + disp_id)
+                first = self.wake('term_lead', dispatch=disp_id)
+                self.assertEqual((first['state'], first['run']), ('recorded', 'run_lead'))
+                self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'waiting')
+                self.watch()
+                self.assertEqual(self.outcome.call_count, 0)
+                self.orca.dispatches[disp_id] = self._helper_show(disp_id, title='Check ' + disp_id, **ended_kwargs)
+                self.watch()
+                self.assertEqual(self.outcome.call_count, 1)
+                args = self.outcome.call_args.args
+                self.assertEqual(args[2], 'run:run_lead')
+                body = args[4]
+                self.assertIn('Check ' + disp_id, body)
+                self.assertIn('Ended: ' + expected_end, body)
+                self.assertIn('Dispatch: ' + disp_id, body)
+                self.assertIn('Next: ', body)
+                self.assertEqual(len(body.splitlines()), 4)
+                self.watch()
+                self.assertEqual(self.outcome.call_count, 1)
+                self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'fired')
+                self.outcome.reset_mock()
+
+    def test_active_and_unreadable_helper_never_reports_ended_and_retries_until_resolved(self):
+        self.orca.dispatches['disp_retry'] = self._helper_show('disp_retry', title='Retry check')
+        self.assertEqual(self.wake('term_lead', dispatch='disp_retry')['state'], 'recorded')
+        self.orca.dispatches['disp_retry'] = {'ok': False, 'code': 'orca_unavailable', 'outage': True, 'message': 'down'}
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 0)
+        self.assertEqual(len(self.record()['rows']), 1)
+        self.orca.dispatches['disp_retry'] = self._helper_show(
+            'disp_retry', title='Retry check', disp_status='completed', worker_state='succeeded',
+            task_status='completed', result={'outcome': 'succeeded'})
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertIn('Ended: done', self.outcome.call_args.args[4])
+
+    def test_unreadable_helper_mails_end_unknown_after_seven_days(self):
+        self.orca.dispatches['disp_blind'] = self._helper_show('disp_blind', title='Blind helper')
+        self.assertEqual(self.wake('term_lead', dispatch='disp_blind')['state'], 'recorded')
+        self.orca.dispatches['disp_blind'] = {'ok': False, 'code': 'orca_unavailable', 'outage': True, 'message': 'down'}
+        self.watch(after=7 * 86400 + 60)
+        self.assertEqual(self.outcome.call_count, 1)
+        body = self.outcome.call_args.args[4]
+        self.assertIn('Blind helper', body)
+        self.assertIn('Ended: end unknown, look at it', body)
+        self.assertIn('Dispatch: disp_blind', body)
+        self.assertEqual(self.wake('term_lead', dispatch='disp_blind')['state'], 'fired')
+
+    def test_helper_cap_is_separate_from_four_timer_ci_slots_and_refuses_loudly_at_eight(self):
+        for n in range(4):
+            self.assertEqual(self.wake('term_lead', at=mon.iso(self.clock() + 600 + n))['state'], 'recorded')
+        for n in range(8):
+            disp_id = f'disp_cap_{n}'
+            self.orca.dispatches[disp_id] = self._helper_show(disp_id)
+            self.assertEqual(self.wake('term_lead', dispatch=disp_id)['state'], 'recorded')
+        self.orca.dispatches['disp_cap_8'] = self._helper_show('disp_cap_8')
+        with self.assertRaisesRegex(Refused, '8 waiting helper wakes'):
+            self.wake('term_lead', dispatch='disp_cap_8')
+        self.assertEqual(len(self.record()['rows']), 12)
+
+    def test_already_ended_dispatch_registers_and_mails_on_next_watch_pass(self):
+        self.orca.dispatches['disp_fast'] = self._helper_show(
+            'disp_fast', title='Fast helper', disp_status='completed', worker_state='succeeded',
+            task_status='completed', result={'outcome': 'succeeded'})
+        self.assertEqual(self.wake('term_lead', dispatch='disp_fast')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertIn('Ended: done', self.outcome.call_args.args[4])
+
+    def test_helper_wake_survives_restart_and_switched_starter_tab(self):
+        self.orca.dispatches['disp_restart'] = self._helper_show('disp_restart', title='Survive restart')
+        self.assertEqual(self.wake('term_lead', dispatch='disp_restart')['state'], 'recorded')
+        self.orca.pane('term_lead2', self.FIXTURE + '/lead')
+        self.orca.run('run_lead', 'term_lead2')
+        self.monitor = mon.Monitor(self.monitor.root, store=self.store)
+        self.orca.dispatches['disp_restart'] = self._helper_show(
+            'disp_restart', title='Survive restart', disp_status='completed', worker_state='succeeded',
+            task_status='completed', result={'outcome': 'succeeded'})
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertEqual(self.outcome.call_args.args[2], 'run:run_lead')
+
+    def test_same_run_helper_skips_duplicate_on_normal_report_but_mails_on_died_and_refused(self):
+        self.orca.dispatches['disp_same_done'] = self._helper_show(
+            'disp_same_done', run_id='run_lead', disp_status='completed', worker_state='succeeded',
+            task_status='completed', result={'outcome': 'succeeded'})
+        self.assertEqual(self.wake('term_lead', dispatch='disp_same_done')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 0)
+        self.assertEqual(self.record()['rows'], {})
+        self.assertEqual(self.wake('term_lead', dispatch='disp_same_done')['state'], 'fired')
+
+        self.orca.dispatches['disp_same_died'] = self._helper_show(
+            'disp_same_died', run_id='run_lead', disp_status='dispatched', worker_state='stopped',
+            worker_stage='process_exited', task_status='in_progress', obs_status='exited')
+        self.assertEqual(self.wake('term_lead', dispatch='disp_same_died')['state'], 'recorded')
+        self.watch()
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertIn('Ended: stopped without a report', self.outcome.call_args.args[4])
+
+    def test_wake_cli_and_register_helper_dispatch_request(self):
+        import om_operation_cli as op_cli
+        seen_req = {}
+
+        def fake_exchange(_sock, req, timeout=180):
+            seen_req.update(req)
+            return {'ok': True, 'state': 'recorded', 'run': 'run_lead', 'wake': 'wake:abc'}
+
+        with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'term_lead', 'ORCA_PANE_KEY': 'tab-1:leaf-1'}), \
+             patch.object(op_cli, 'exchange', side_effect=fake_exchange):
+            rc = op_cli.wake_main(['--dispatch', 'disp_cli_1', '--json'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen_req['op'], 'work.wake')
+        self.assertEqual(seen_req['dispatch'], 'disp_cli_1')
+        with self.assertRaises(SystemExit):
+            op_cli.wake_main(['--dispatch', 'disp_cli_1', '--repo', 'j3w1/os'])
 
 
 class WatchRecordTests(WatchCase):
