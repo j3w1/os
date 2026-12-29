@@ -1668,7 +1668,7 @@ class MoveTests(unittest.TestCase):
         journal.symlink_to(real)
         self.assertFalse(om_release._in_layout_move(move_dir, owner_uid=uid))
         src = (ROOT / 'kit/lib/om_release.py').read_text()
-        self.assertIn('and not _in_layout_move():\n            record_rollback_retention(', src)
+        self.assertRegex(src, r'and not _in_layout_move\(\):\n +record_rollback_retention\(')
 
     def test_in_layout_move_requires_exact_owner_group_and_modes(self):
         import json

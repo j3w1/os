@@ -2303,6 +2303,21 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 jobs._settle_job_lane_on_failure({'id': 'b' * 40 + '-' + '0' * 32}, reason='other')
                 lock_mock.assert_not_called()
 
+            # Lane OFF: record_rollback_retention runs before write_sweep_ready
+            plan_off = a_plan([SOURCE_CHANGE])
+            plan_off.from_version, plan_off.to_version, plan_off.source_sha = '5.0.1', '5.0.2', 'b' * 40
+            order = []
+            with (patch.object(lane, 'INSTALL_LANE_ENABLED', False),
+                  patch.object(om_release, '_read_control_stop', return_value=('normal', 1)),
+                  patch.object(om_release, '_in_layout_move', return_value=False),
+                  patch.object(om_release, 'record_rollback_retention', side_effect=lambda *a, **k: order.append('retention')),
+                  patch.object(om_release, 'write_sweep_ready', side_effect=lambda *a, **k: order.append('sweep')),
+                  patch('om_kit.protected_identity', return_value={'commit': 'b' * 40, 'origin': 'checkout'}),
+                  patch('om_kit.require_release_base'),
+                  Harness(plan_off), contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(om_release.apply('dev'), 0)
+            self.assertEqual(order, ['retention', 'sweep'])
+
 
 if __name__ == '__main__':
     unittest.main()

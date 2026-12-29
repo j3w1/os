@@ -2089,37 +2089,59 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 self.assertEqual(lane.load()['status'], 'RESTORE')
 
     def test_a3_rule1_check_previous_settles_nonrunning_forward_and_refuses_active_job(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp)
-            rec_path = base / 'release-lane.json'
-            rollback = base / 'rollback'
-            rollback.mkdir()
-            tx_path = base / 'tx.json'
-            tx_id = '8' * 32
-            tx = om_release.Transaction(tx_id, 'dev', '2026-12-28T10:00:00+00:00',
-                                        to_version='5.0.2', source_commit='b' * 40,
-                                        status='complete', completed_at='2026-12-28T10:00:01+00:00')
-            forward_rec = {
-                'schema': 1, 'transaction_id': tx_id, 'status': 'FORWARD', 'phase': 'FORWARD',
-                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
-            }
-            with (patch.object(lane, 'RECORD', rec_path), patch.object(lane, 'ROLLBACK', rollback),
-                  patch.object(lane, 'ROOT_UID', os.getuid()), patch.object(lane, 'INSTALL_LANE_ENABLED', True),
-                  patch.object(om_release, 'RECORD', tx_path)):
-                tx.save()
-                lane.save(dict(forward_rec))
-                # Active sibling install job still refuses check_previous
-                with patch.object(lane, '_other_install_job_active', return_value=True):
-                    with self.assertRaisesRegex(lane.LaneHold, 'previous_lane_unsettled'):
+        import subprocess as sp
+        import om_release_jobs as jobs
+
+        own_id = 'b' * 40 + '-' + '1' * 32
+        other_id = 'b' * 40 + '-' + '2' * 32
+        cases = (
+            ('own_job_id', {'OM_RELEASE_JOB_ID': own_id},
+             sp.CompletedProcess([], 0, f'LoadState=loaded\nActiveState=active\nJob=\nDescription=OS release job {own_id}\n', ''),
+             True),
+            ('other_job_id', {'OM_RELEASE_JOB_ID': own_id},
+             sp.CompletedProcess([], 0, f'LoadState=loaded\nActiveState=active\nJob=\nDescription=OS release job {other_id}\n', ''),
+             False),
+            ('unit_not_found', {},
+             sp.CompletedProcess([], 0, 'LoadState=not-found\nActiveState=inactive\nJob=\nDescription=\n', ''),
+             True),
+            ('unreadable_systemctl', {},
+             sp.CompletedProcess([], 1, '', 'Failed to connect to bus'),
+             False),
+        )
+        for name, env_patch, ctl_reply, should_clear in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                base = pathlib.Path(tmp)
+                rec_path = base / 'release-lane.json'
+                rollback = base / 'rollback'
+                rollback.mkdir()
+                tx_path = base / 'tx.json'
+                tx_id = '8' * 32
+                tx = om_release.Transaction(tx_id, 'dev', '2026-12-28T10:00:00+00:00',
+                                            to_version='5.0.2', source_commit='b' * 40,
+                                            status='complete', completed_at='2026-12-28T10:00:01+00:00')
+                forward_rec = {
+                    'schema': 1, 'transaction_id': tx_id, 'status': 'FORWARD', 'phase': 'FORWARD',
+                    'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
+                }
+                with (patch.object(lane, 'RECORD', rec_path), patch.object(lane, 'ROLLBACK', rollback),
+                      patch.object(lane, 'ROOT_UID', os.getuid()), patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+                      patch.object(om_release, 'RECORD', tx_path),
+                      patch.object(jobs.subprocess, 'run', return_value=ctl_reply),
+                      patch.dict(os.environ, env_patch, clear=False)):
+                    if 'OM_RELEASE_JOB_ID' not in env_patch:
+                        os.environ.pop('OM_RELEASE_JOB_ID', None)
+                    tx.save()
+                    lane.save(dict(forward_rec))
+                    if should_clear:
                         lane.check_previous()
-                self.assertEqual(lane.load()['status'], 'FORWARD')
-                # No active install job: settles HOLD interrupted_forward and archives
-                with patch.object(lane, '_other_install_job_active', return_value=False):
-                    lane.check_previous()
-                loaded = lane.load()
-                self.assertEqual((loaded['status'], loaded['reason'], loaded['interrupted']),
-                                 ('HOLD', 'interrupted_forward', True))
-                self.assertTrue((rollback / f'release-lane-{tx_id}.json').is_file())
+                        loaded = lane.load()
+                        self.assertEqual((loaded['status'], loaded['reason'], loaded['interrupted']),
+                                         ('HOLD', 'interrupted_forward', True))
+                        self.assertTrue((rollback / f'release-lane-{tx_id}.json').is_file())
+                    else:
+                        with self.assertRaisesRegex(lane.LaneHold, 'previous_lane_unsettled'):
+                            lane.check_previous()
+                        self.assertEqual(lane.load()['status'], 'FORWARD')
 
 
 if __name__ == '__main__':
