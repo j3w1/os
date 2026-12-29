@@ -6841,6 +6841,59 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 broker.standing_role_read({}, timeout=4)
             self.assertEqual(br.exception.conflict, max_detail)
 
+    def test_348_diagnostic_deadline_keeps_census_detail_and_outer_timeout(self):
+        import om_admin_fam_pod as pod_fam
+
+        denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['helper'], environ=[], tty=0)
+        (denied / 'comm').write_text('helper\n')
+        readlink, read_text = os.readlink, pathlib.Path.read_text
+        read_proc = rt._read_bounded_proc_text
+
+        def deny_cwd(path, *args, **kwargs):
+            if path == denied / 'cwd':
+                raise PermissionError('denied')
+            return readlink(path, *args, **kwargs)
+
+        def read_comm(path, *args, **kwargs):
+            nonlocal diagnosing, now
+            text = read_text(path, *args, **kwargs)
+            if path == denied / 'comm':
+                diagnosing = True
+                if field == 'comm':
+                    now = budget.deadline
+            return text
+
+        def read_group(path, *args, **kwargs):
+            nonlocal now
+            text = read_proc(path, *args, **kwargs)
+            if diagnosing and field == 'cgroup' and path == denied / 'cgroup':
+                now = budget.deadline
+            return text
+
+        for field in ('comm', 'cgroup'):
+            for outer in (False, True):
+                with self.subTest(field=field, outer=outer), contextlib.ExitStack() as stack:
+                    now, diagnosing = 0.0, False
+                    budget = pod_fam.LauncherScan(clock=lambda: now)
+                    for ctx in self.host_patches():
+                        stack.enter_context(ctx)
+                    stack.enter_context(patch.object(pod_fam, 'LauncherScan', return_value=budget))
+                    stack.enter_context(patch.object(os, 'readlink', side_effect=deny_cwd))
+                    stack.enter_context(patch.object(pathlib.Path, 'read_text', read_comm))
+                    stack.enter_context(patch.object(rt, '_read_bounded_proc_text', side_effect=read_group))
+                    if outer:
+                        with self.assertRaises(rt.RoleProblem) as held:
+                            rt.standing_role_process(self.record, proc=self.proc)
+                        self.assertEqual((held.exception.code, held.exception.conflict),
+                                         ('rebind_process_unverified', rt.STANDING_CENSUS_TIMEOUT))
+                    else:
+                        with self.assertRaises(rt.RecordError) as error:
+                            rt._scan_owner_processes(proc=self.proc, budget=budget, session=self.SESSION,
+                                                     session_identities=set())
+                        self.assertEqual(error.exception.census,
+                                         'pid=231 comm=unknown unit=unknown field=cwd cause=permission_denied')
+                    self.assertEqual(now, budget.deadline)
+
     def test_348_refusal_drops_names_when_process_disappears_or_pid_is_reused_during_read(self):
         from om_admin_fam_pod import LauncherScan
 
