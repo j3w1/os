@@ -436,6 +436,33 @@ class MoveTests(unittest.TestCase):
             stop.assert_not_called()
             self.assertEqual(state['done'], ['access'])
 
+    def test_quiesce_refuses_admission_instances_left_after_their_sockets_stop(self):
+        m = self.move
+        pairs = dict(m.unit_pairs(str(self.root)))
+        for name in ('ce-gov-admission', 'ce-owner-requests', 'ce-hermes-broker'):
+            sock, template = name + '.socket', name + '@.service'
+            state = dict(active=[sock], enabled=[sock], units=[[u, pairs[u]] for u in (sock, template)])
+            instance = name + '@1-123-456.service'
+            for current in ('running', 'start-pre', 'dead'):
+                calls = []
+
+                def system(*args, **kw):
+                    calls.append(args)
+                    if args[:2] == ('systemctl', 'list-units'):
+                        self.assertIn(('systemctl', 'stop', sock), calls)
+                        self.assertIn(name + '@*.service', args)
+                        status = {'running': 'active', 'start-pre': 'activating', 'dead': 'inactive'}[current]
+                        return f'{instance} loaded {status} {current} Admission request\n'
+                    return ''
+
+                with self.subTest(name=name, current=current), patch.object(m, 'run', side_effect=system):
+                    if current == 'dead':
+                        m.quiesce(state)
+                    else:
+                        with self.assertRaisesRegex(ValueError, instance):
+                            m.quiesce(state)
+                        self.assertNotIn(('systemctl', 'disable', sock), calls)
+
     def test_busy_download_mount_stops_before_renames_and_hermes_slice_is_managed(self):
         m = self.move
         self.assertIn(('ce-hermes.slice', 'om-hermes.slice'), list(m.unit_pairs(str(self.root))))
