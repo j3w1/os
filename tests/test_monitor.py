@@ -19966,8 +19966,11 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             captured_req = {}
             sent_prompts = []
             forged_escalate = [False]
+            effects = []
 
             def fake_launch_orca(*argv, timeout=None, local=False):
+                if argv[:2] in (('terminal', 'close'), ('terminal', 'create')):
+                    effects.append(argv[1])
                 if argv[:2] == ('terminal', 'list'):
                     return {'terminals': [{**old_binding, 'executionHostId': 'local', 'connected': True,
                                            'orphaned': False, 'agentIdentity': 'codex'}],
@@ -20071,6 +20074,9 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                 def orca(self, *words, **kw):
                     if words[:2] in (('worktree', 'ps'), ('terminal', 'list')):
                         return shared_lists_reply(words, wt, old_binding['handle'])
+                    if words[:2] == ('orchestration', 'run-show'):
+                        return {'ok': True, '_meta': {'runtimeId': 'rt-92'},
+                                'result': fake_launch_orca(*words)}
                     if words[:2] == ('terminal', 'wait'):
                         return {'ok': True, '_meta': {'runtimeId': 'rt-92'},
                                 'result': {'wait': {'satisfied': True, 'blockedReason': None}}}
@@ -20137,23 +20143,41 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             self.assertEqual(len(out_esc.get('errors', [])), 1, out_esc)
             self.assertEqual(out_esc['errors'][0]['code'], 'coordinator_resume_unconfirmed')
 
-            # No saved tier and no issue evidence in the quota sweep. Stop before asking for a replacement.
-            captured_req.clear()
-            unproved = dict(pane, route={'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
-                            reserved_tier=None)
-            with patch.object(mon.c, 'HOME', root), \
-                    patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root / 'empty-status'), \
-                    patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch.object(launch, '_worktree_coordinator_panes', return_value=[unproved]), \
-                    patch('ce_admin_fam_pod.Native', FakeNative), \
-                    patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
-                held = m._run_coordinator_quota_fallback(
-                    relay_admin, {}, quota_snapshot={'codex': {'status': 'ok'}}, claude_reading=None, now=now,
-                )
-            self.assertEqual(held['errors'][0]['code'], 'coordinator_tier_conflict')
-            self.assertEqual(captured_req, {})
-
+            # A missing route must reach the real owner unit for a scoped issue read before any close.
+            forged_escalate[0] = False
+            unproved = dict(pane, route=None, reserved_tier=None)
+            status = {'state': 'open', 'objective': 'issue-1095', 'run': 'run_92'}
+            neon_medium = dict(neon_high, effort='medium')
+            for readable in (False, True):
+                captured_req.clear()
+                effects.clear()
+                with self.subTest(readable=readable), patch.object(mon.c, 'HOME', root), \
+                        patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                        patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root / f'archive-{readable}'), \
+                        patch.object(launch, '_is_registered_repo', return_value=True), \
+                        patch.object(launch, '_worktree_coordinator_panes', return_value=[unproved]), \
+                        patch.object(launch, '_read_worktree_pod_status', return_value=status), \
+                        patch.object(launch, '_coordinator_objective_tier_inputs',
+                                     return_value=('standard' if readable else None, ())), \
+                        patch.object(launch, 'prepare_quota_resume', wraps=launch.prepare_quota_resume) as unit, \
+                        patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_medium}, None)), \
+                        patch('ce_admin_fam_pod.Native', FakeNative), \
+                        patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
+                    from test_coordinator_recovery_1166 import _binding, write_receipt
+                    write_receipt(wt, _binding('term_archive', str(wt)), neon_high,
+                                  objective='issue-1094', run='run_earlier')
+                    held = m._run_coordinator_quota_fallback(
+                        relay_admin, {}, quota_snapshot={'codex': {'status': 'ok'}}, claude_reading=None, now=now,
+                    )
+                unit.assert_called_once()
+                self.assertNotIn('reserved_tier', captured_req)
+                self.assertEqual(captured_req['objective'], 'issue-1095')
+                if readable:
+                    self.assertEqual(held['resumed'][0]['to_route'], neon_medium)
+                    self.assertEqual(effects, ['close', 'create'])
+                else:
+                    self.assertEqual(held['errors'][0]['code'], 'coordinator_tier_conflict')
+                    self.assertEqual(effects, [])
 
 
 class BatchA7MonitorRegressionTests(MonitorCase):

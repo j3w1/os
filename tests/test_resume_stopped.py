@@ -264,6 +264,17 @@ class ResumeStoppedTests(unittest.TestCase):
         self.assertEqual(res['stale'], [])
         self.assertEqual(res['excluded'], [])
 
+    def test_manual_resume_preserves_unknown_route(self):
+        self._write_objective_log('issue-740', issue_num=740)
+        env = self._build_env(
+            objectives=[_make_row('issue-740', run='run_740')], waits=[],
+            issues={740: {'state': 'OPEN', 'labels': []}}, verify_lead=lambda _: 'run_lead',
+            resume_coordinator=lambda *args, **kwargs: {'ok': True, 'action': 'reuse_restored', 'route': None})
+        env.seat_observer = lambda *_: {'state': 'restored_idle'}
+        code, result = rs.run_resume_objective('issue-740', env=env)
+        self.assertEqual(code, 0, result)
+        self.assertIsNone(result['route'])
+
     def test_quota_exhausted_live_pane_is_restartable_and_passes_refusal_to_resume(self):
         self._write_objective_log('issue-915', issue_num=915)
         row = _make_row('issue-915', run='run_915')
@@ -3658,7 +3669,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             }
             env_dead, sr_dead = self._build_envs(
                 objectives=[row],
-                seat_map={'issue-1104': {'state': 'dead'}},
+                seat_map={'issue-1104': {'state': 'dead', 'run_holder': prior_binding['handle']}},
                 pod_config=pod_cfg_with_routes,
                 prepare_pane=capture_preparer,
                 now=now_ts + 60,
@@ -3781,7 +3792,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
             }
             env_dead, sr_dead = self._build_envs(
                 objectives=[row],
-                seat_map={'issue-1104': {'state': 'dead'}},
+                seat_map={'issue-1104': {'state': 'dead', 'run_holder': prior_binding['handle']}},
                 pod_config=pod_cfg_with_routes,
                 prepare_pane=lambda w, r, **kw: {'ok': True, 'terminal': new_binding},
                 now=now_ts,
@@ -4161,8 +4172,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
                     self.assertTrue(launch._valid_coordinator_record(old))
                     self.assertTrue(launch._route_approved_out_of_chain(launch._receipt_recovery_route(old)))
                 env, sr_env = self._build_envs(
-                    objectives=[row], seat_map={objective: {'state': 'dead'}}, pod_config=pod_config,
-                    prepare_pane=prepare_pane, now=now)
+                    objectives=[row], seat_map={objective: {'state': 'dead', 'run_holder': prior['handle']}},
+                    pod_config=pod_config, prepare_pane=prepare_pane, now=now)
                 record_path = self.state_dir / f'restart-{objective}.json'
                 if upgrade:
                     with patch.object(roles_thin, 'COORDINATOR_ROUTES_BY_TIER', earlier):
@@ -4324,7 +4335,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 new_binding, {'pid': 21, 'start_ticks': '3'}, {'pid': 10, 'start_ticks': '1'},
                 sol_high, placement,
                 {'tty': 2, 'dev': 1, 'ino': 2, 'session': {'pid': 21, 'start_ticks': '3'}},
-                str(codex_bin), exception_card=None, reserved_tier='standard',
+                str(codex_bin), exception_card=None, reserved_tier='standard', objective='issue-1106', run='run_coord1106',
             )
 
             # Now disable Sol high while Neon medium remains enabled.

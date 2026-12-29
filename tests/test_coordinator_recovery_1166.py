@@ -533,9 +533,17 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
                 route = cl._receipt_recovery_route(receipt, objective='issue-1166', run=RUN)
                 pane = {'route': route, 'receipt': receipt, 'reserved_tier': cl._route_reserved_tier(route)}
                 self.assertIsNone(pane['reserved_tier'])
+                self.assertIsNone(route)
                 self.assertEqual(cl._coordinator_resume_tier(pane, route, issue_tier), issue_tier)
 
     def test_agent_only_codex_adoption_does_not_claim_the_selected_model(self):
+        self._adopt_unknown_codex()
+
+    def test_archived_codex_from_another_job_cannot_supply_the_adopted_model(self):
+        self.receipt(OLD, CODEX, objective='issue-1165', run=OTHER_RUN)
+        self._adopt_unknown_codex()
+
+    def _adopt_unknown_codex(self):
         desk = self.desk
         desk.pane(PANE, str(self.worktree))
         desk.provider(PANE, ['/usr/bin/codex', 'resume', SESSION], scope=False)
@@ -555,6 +563,85 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
         self.assertIn('pod resume --objective issue-1166', prompt)
         self.assertNotIn('gpt-6.3-astra', prompt)
         self.assertNotIn('Previous step', prompt)
+
+    def test_foreign_receipt_still_blocks_a_duplicate_start(self):
+        self.desk.pane(PANE, str(self.worktree))
+        self.desk.provider(PANE, fenced_argv(CODEX, SESSION))
+        foreign = roles.read_status_file(self.live_receipt(route=CODEX, objective='issue-1165', run=OTHER_RUN))
+        with patch.object(cl, '_worktree_open_objective_run', return_value=None), \
+                patch.object(cl, 'read_coordinator_launch', return_value=foreign), \
+                self.assertRaisesRegex(cl.Refused, 'coordinator_active'):
+            cl.start_guarded_coordinator(self.worktree, CODEX, issue_number=1166, native=cl._orca_caller(self.desk, RT1))
+        self.assertEqual(self.created(), [])
+
+    def test_watch_cannot_inherit_an_unbound_approval_without_the_matching_holder(self):
+        import ce_resume_stopped as stopped
+
+        self.receipt(OLD, dict(CODEX, effort='high'), route_switch={
+            'reason': 'lead_route_switch', 'reserved_tier': 'standard', 'in_chain': False,
+            'lead_run': 'run_lead', 'owner_words': 'Switch coordinator to Astra high.'})
+        env = stopped.ResumeStoppedEnv(project='os', repo_slug='j3w1/os',
+                                       issue_reader=lambda _: {'state': 'OPEN', 'labels': [{'name': 'deep'}]})
+        for holder in (None, PANE):
+            with self.subTest(holder=holder):
+                item = dict(number=1166, objective='issue-1166', run=RUN, run_holder=holder)
+                _, route, tier = stopped._watch_restart_route(item, self.worktree, env)
+                self.assertIsNone(route)
+                self.assertEqual(tier, 'complex')
+
+    def test_quota_unit_ignores_foreign_records_and_wrong_route_and_tier_hints(self):
+        for previous_job, previous_run in (('issue-1165', RUN), ('issue-1166', OTHER_RUN)):
+            with self.subTest(previous_job=previous_job, previous_run=previous_run):
+                self.setUp()
+                self.receipt(OLD, dict(CODEX, effort='high'), objective=previous_job, run=previous_run)
+                result = self._quota_stop(CODEX, 'standard', hint='complex')
+                self.assertEqual(result['route'], roles.COORDINATOR_ROUTES_BY_TIER['standard'][0])
+                self.assertEqual(result['reserved_tier'], 'standard')
+                self.assertIsNone(result['prior_route'])
+
+    def test_quota_unit_cannot_close_on_unreadable_issue_or_conflicting_reservation(self):
+        for issue_tier in (None, 'complex'):
+            with self.subTest(issue_tier=issue_tier):
+                self.setUp()
+                if issue_tier:
+                    self.receipt(PANE, CODEX, objective='issue-1166', run=RUN)
+                with self.assertRaises(cl.Refused) as held:
+                    self._quota_stop(CODEX, issue_tier, hint='complex')
+                self.assertTrue(held.exception.detail)
+                self.assertEqual((self.desk.closed(), self.created(), self.desk.sent()), ([], [], []))
+
+    def test_quota_stop_recovers_each_legacy_standard_holder(self):
+        neon, astra, opus = roles.COORDINATOR_DEFAULT_ROUTES
+        for route, expected in ((neon, astra), (dict(astra, model='gpt-6.2-sol'), neon), (opus, neon)):
+            with self.subTest(route=route):
+                self.setUp()
+                with patch.object(roles, 'COORDINATOR_ROUTES_BY_TIER', {'standard': (route,)}):
+                    self.receipt(PANE, route)
+                result = self._quota_stop(route, 'standard', hint='complex')
+                self.assertEqual(result['route'], expected)
+                self.assertEqual(self.desk.closed(), [PANE])
+
+    def _quota_stop(self, route, issue_tier, *, hint):
+        from test_coordinator_launch import BatchA5CoordinatorLaunchRegressionTests as Quota
+
+        desk = self.desk
+        desk.pane(PANE, str(self.worktree), agentIdentity=route['agent'])
+        desk.run(RUN, PANE, 4)
+        status = {'state': 'open', 'objective': 'issue-1166', 'source': 'j3w1/os#1166 Recovery', 'run': RUN}
+        now = 1_797_300_000.0
+        def issue(*_):
+            if not issue_tier:
+                raise cl.Refused('coordinator_issue_labels_unproved', detail='Cannot read labels. Retry when available.')
+            return issue_tier, ()
+        with patch.object(cl, '_coordinator_objective_tier_inputs', side_effect=issue), \
+                patch.object(cl, '_preflight_coordinator_agy'), \
+                patch.object(cl, '_launch_coordinator_pane', side_effect=lambda wt, selected, **kw: {'route': selected}):
+            return cl.prepare_quota_resume(
+                self.worktree, objective='issue-1166', run_id=RUN, prior_handle=PANE, refused_agent=route['agent'],
+                refused_reason='usage limit reached', prior_route=dict(CODEX, effort='high'), reserved_tier=hint,
+                native=cl._orca_caller(desk, RT1), pod_status_reader=lambda _: status,
+                pod_config_reader=lambda: {'ok': True, 'paused_agents': [], 'soft_drained_agents': []},
+                quota_reader=lambda: Quota._healthy_quota(now), now=now)
 
     def test_an_unfenced_restored_coordinator_comes_back_fenced_in_its_own_tab_with_its_run(self):
         for route in (CLAUDE, CODEX):

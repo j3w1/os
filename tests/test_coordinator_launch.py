@@ -12359,30 +12359,37 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                                                       pod_config_reader=lambda: self._holds(paused=('agy-gemini',)))
                         self.assertEqual(spawn.call_args.args[1], COORDINATOR_ROUTES_BY_TIER['standard'][1])
 
-    def test_restored_pane_uses_old_worktree_receipt_only_as_a_route_hint(self):
-        from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER
+    def test_restored_pane_uses_old_worktree_receipt_only_as_a_provider_hint(self):
+        import ce_core as c
+        import ce_roles_thin as roles
+        from test_coordinator_recovery_1166 import _binding, write_receipt
 
-        worktree = pathlib.Path('/worktrees/theme/reused-worktree')
-        terminal = {'handle': 'term_restored', 'executionHostId': 'local', 'connected': True,
-                    'orphaned': False, 'worktreePath': str(worktree), 'agentIdentity': 'codex'}
-        host_scope = {'hostIds': ['local'], 'omittedHostIds': []}
-        route = COORDINATOR_ROUTES_BY_TIER['standard'][1]
-        old = launch._receipt_recovery_route({'route': route, 'tier': 'standard', 'objective': 'issue-142'})
-        with patch.object(launch, 'reserved_role_worktree_reason', return_value=None), \
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'HOME', pathlib.Path(tmp)), \
+                patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                patch.object(roles, 'CLAUDE_STATUS_DIR', pathlib.Path(tmp) / 'status'), \
+                patch.object(launch, 'reserved_role_worktree_reason', return_value=None), \
                 patch.object(launch, 'coordinator_workspace', return_value=(None, None)), \
-                patch.object(launch, '_read_active_coordinator_handoff', return_value=None), \
-                patch.object(launch, '_terminal_is_idle', return_value=True), \
-                patch.object(launch, '_stored_coordinator_receipt_route', return_value=None), \
-                patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=old), \
-                patch.object(launch, '_local_call', side_effect=[
-                    {'worktrees': []},
-                    {'terminals': [terminal], 'truncated': False, 'totalCount': 1, 'hostScope': host_scope},
-                    {'terminal': terminal},
-                ]):
-            pane, = launch._worktree_coordinator_panes(worktree, run_holder=terminal['handle'])
-        self.assertEqual(pane['route'], route)
-        self.assertIsNone(pane['reserved_tier'])
-        self.assertIsNone(launch._route_reserved_tier(pane['route']))
+                patch.object(launch, '_terminal_is_idle', return_value=True):
+            worktree = c.HOME / 'worktrees/theme/reused-worktree'
+            worktree.mkdir(parents=True)
+            terminal = dict(_binding('term_restored', str(worktree)), executionHostId='local',
+                            connected=True, orphaned=False, agentIdentity='codex')
+            route = roles.COORDINATOR_DEFAULT_ROUTES[1]
+            def scan():
+                pane, = launch._worktree_coordinator_panes(
+                    worktree, run_holder=terminal['handle'], objective='issue-143', run_id='run_143',
+                    inventory={'worktrees': []}, terminals=[terminal])
+                return pane
+            write_receipt(worktree, _binding('term_earlier', str(worktree)), route,
+                          objective='issue-142', run='run_142')
+            pane = scan()
+            self.assertIsNone(pane['route'])
+            self.assertEqual(pane['agent'], 'codex')
+            self.assertIsNone(pane['reserved_tier'])
+            self.assertIsNone(launch._route_reserved_tier(pane['route']))
+            write_receipt(worktree, _binding('term_own', str(worktree)), route,
+                          objective='issue-143', run='run_143')
+            self.assertEqual(scan()['route'], route)
 
     def test_shared_lists_replace_the_list_and_show_reads_of_one_seat(self):
         """#1293: Watch read the worktree list again for each of 53 seats, 9.5 minutes a round."""
@@ -13481,6 +13488,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, 'boot_id', return_value='boot-1086'), \
+                    patch.object(launch, '_coordinator_objective_tier_inputs', return_value=('standard', ())), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch.object(launch, 'read_coordinator_launch',
@@ -14298,6 +14306,7 @@ class CoordinatorFallback863Tests(unittest.TestCase):
                 prep2 = launch.prepare_quota_resume(
                     wt, objective='issue-1086', run_id='run_1086', refused_reason='quota exceeded for gemini-4-neon',
                     refused_agent='antigravity', prior_handle='term_neon6', trigger='agy_quota_exhausted',
+                    pod_status_reader=open_status,
                     native=fake_native, pod_config_reader=lambda: self._holds(),
                     quota_reader=lambda: codex_empty, now=ts,
                 )
@@ -15898,11 +15907,13 @@ esac
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
                     patch('ce_roles_thin.agent_executable', return_value='/usr/local/bin/agy'), \
+                    patch.object(launch, '_coordinator_objective_tier_inputs', return_value=('standard', ())), \
                     patch.object(launch, '_local_call', side_effect=busy_local_call):
                 with self.assertRaises(launch.Refused) as ctx:
                     launch.prepare_quota_resume(
                         wt, objective='issue-915', refused_reason="You've hit your usage limit",
                         refused_agent='codex', prior_handle='term_busy-1',
+                        pod_status_reader=lambda _: {'objective': 'issue-915', 'state': 'open'},
                         pod_config_reader=lambda: {'ok': True, 'paused_agents': [], 'soft_drained_agents': []},
                         quota_reader=lambda: quota_snap, claude_reader=lambda: None, now=ts,
                     )
@@ -19192,7 +19203,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 prep = launch.prepare_quota_resume(
-                    wt, objective='issue-1095',
+                    wt, objective='issue-1095', run_id='run_1095',
                     refused_reason='Codex usage limit exceeded',
                     refused_agent='codex',
                     prior_handle=old_term['handle'],
