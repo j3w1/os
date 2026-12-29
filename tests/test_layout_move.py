@@ -6160,6 +6160,280 @@ class MoveTests(unittest.TestCase):
     def test_a9_replay_after_copy_before_publish(self):
         self._a9_preserve_edit(interrupt=True)
 
+    def test_a9_access_interrupted_before_publish_distinguishes_a_real_edit(self):
+        import io
+        import json
+        m, state = self.move, self._a8_state()
+        self.enterContext(patch.object(m, 'checked_dir'))
+        for edited in (False, True):
+            with self.subTest(edited=edited):
+                folder = m.SSH.with_name('sshd_config.d')
+                folder.mkdir(parents=True, exist_ok=True)
+                old, new = folder / '00-ce-dev.conf', folder / '00-om.conf'
+                old.write_text('AllowUsers demo\n')
+                original = b'Include /etc/ssh/sshd_config.d/*.conf\n'
+                m.SSH.write_bytes(original)
+                attempt = dict(state, done=[], attempted=[], access=[[str(old), str(new)]])
+                with patch.object(m, 'publish_ssh', side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                    m.once(attempt, 'access', lambda: m.access(attempt))
+                self.assertEqual(m.SSH.read_bytes(), original)
+                if edited:
+                    m.SSH.write_bytes(b'# edited\n' + original)
+                with patch('sys.stderr', new_callable=io.StringIO) as log:
+                    m.back(json.loads(m.JOURNAL.read_bytes()))
+                self.assertEqual(m.SSH.read_bytes(), original)
+                self.assertEqual('your edit is not active' in log.getvalue(), edited)
+                self.assertEqual([p.read_bytes() for p in m.BASE.glob('edited-sshd-*')],
+                                 [b'# edited\n' + original] if edited else [])
+
+    def test_a9_hermes_park_each_root_once_even_after_interrupted_extraction(self):
+        import json
+        m, state = self.move, self._a8_state()
+        names = ['/home/ce-hermes', '/var/lib/ce-dev/hermes']
+        roots = {name: self.root / name[1:] for name in names}
+        for path in roots.values():
+            path.mkdir(parents=True)
+            (path / 'live').write_bytes(b'preserve')
+        state.update(hermes_backup=names, reversing=['install'], aside=[], back_records={})
+        def extract(*args, **kw):
+            if args[0] == 'tar':
+                for path in roots.values():
+                    path.mkdir(exist_ok=True)
+                    (path / 'restored').write_bytes(b'from archive')
+                raise InterruptedError
+        park = m.move_aside
+        def cut(*args, **kw):
+            park(*args, **kw)
+            raise InterruptedError
+        def remap(name, *parts):
+            return roots.get(str(name), pathlib.Path(name, *parts))
+        with patch.object(m, 'Path', new=remap), patch.object(m, 'records', return_value={}):
+            with patch.object(m, 'move_aside', side_effect=cut), self.assertRaises(InterruptedError):
+                m.restore(state)
+            self.assertFalse(roots[names[0]].exists())
+            self.assertTrue((roots[names[1]] / 'live').exists())
+            for _ in range(2):
+                state = json.loads(m.JOURNAL.read_bytes())
+                with patch.object(m, 'run', side_effect=extract), self.assertRaises(InterruptedError):
+                    m.restore(state)
+            m.restore(json.loads(m.JOURNAL.read_bytes()))
+        for path in roots.values():
+            kept = list(path.parent.glob('.os-return-hermes-state-*'))
+            self.assertEqual(len(kept), 1)
+            self.assertEqual((kept[0] / 'live').read_bytes(), b'preserve')
+            self.assertEqual((path / 'restored').read_bytes(), b'from archive')
+
+    def test_a9_first_cleanup_keeps_changed_and_unknown_bytes_before_any_unlink(self):
+        import hashlib
+        import json
+        import stat
+        m, state = self.move, self._a8_state()
+        old, new = m.DATA.with_name('ce-dev'), m.DATA
+        new.mkdir(parents=True)
+        state.update(moves=[[str(old), str(new), new.stat().st_dev, new.stat().st_ino]])
+        state['attempted'] += ['stop', 'move:' + str(old), 'files', 'install']
+        changed, extra, managed = new / 'AGENTS.md', self.root / 'completion', new / 'PROFILES.md'
+        values = {changed: b'owner changes', extra: b'not in ledger', managed: b'installed'}
+        state['targets'] = list(map(str, values))
+        for p, raw in values.items():
+            p.write_bytes(raw)
+        ledger = {str(p): hashlib.sha256(b'installed').hexdigest() for p in (changed, managed)}
+        (new / 'install-files.json').write_text(json.dumps(ledger))
+        import om_admin_store
+        write = om_admin_store.write_atomic
+        def no_room(path, raw, *args, **kw):
+            if raw == values[extra]:
+                raise OSError(28, 'No space left on device')
+            return write(path, raw, *args, **kw)
+        with patch.object(m, 'restore'):
+            with patch.object(om_admin_store, 'write_atomic', side_effect=no_room), \
+                    self.assertRaisesRegex((ValueError, OSError), 'space'):
+                m.back(state)
+            self.assertEqual({p: p.read_bytes() for p in values}, values)
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+        for path, raw in values.items():
+            copies = [p for p in m.BASE.iterdir() if p.is_file() and p.read_bytes() == raw]
+            self.assertEqual(len(copies), 0 if path == managed else 1)
+            for copy in copies:
+                self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o600)
+        self.assertTrue(old.is_dir())
+        self.assertFalse(extra.exists())
+
+    def test_a9_corrupt_installer_ledger_preserves_standalone_target(self):
+        m, state = self.move, self._a8_state()
+        old, new = m.DATA.with_name('ce-dev'), m.DATA
+        new.mkdir(parents=True)
+        (new / 'install-files.json').write_bytes(b'{')
+        path = self.root / 'completion'
+        path.write_bytes(b'different')
+        state.update(moves=[[str(old), str(new), new.stat().st_dev, new.stat().st_ino]], targets=[str(path)])
+        state['attempted'] += ['stop', 'move:' + str(old), 'files', 'install']
+        with patch.object(m, 'restore'):
+            m.back(state)
+        self.assertFalse(path.exists())
+        self.assertEqual(len([p for p in m.BASE.iterdir() if p.is_file() and p.read_bytes() == b'different']), 1)
+
+    def test_a9_reboot_after_agent_issue_requires_fresh_starts_and_mount_proof(self):
+        import json
+        m, state = self.move, self._a8_state()
+        state['attempted'] += ['stop', 'agents']
+        state.update(active=['ce-monitor.timer'], download_mount=['old', 'new'])
+        mount = self.enterContext(patch.object(m.os.path, 'ismount', side_effect=lambda p: p == 'old'))
+        with patch.object(m.move_agents, 'main', side_effect=[['CLAUDE.md'], []]), \
+                patch.object(m, 'lift_and_start') as start:
+            with self.assertRaisesRegex(ValueError, 'CLAUDE.md'):
+                m.back(state)
+            self.assertEqual(start.call_count, 1)
+            m.boot_id.return_value = 'third'
+            mount.side_effect = lambda p: False
+            with self.assertRaisesRegex(ValueError, 'Downloads mount missing'):
+                m.back(json.loads(m.JOURNAL.read_bytes()))
+            self.assertEqual(start.call_count, 2)
+            mount.side_effect = lambda p: p == 'old'
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+            self.assertEqual(start.call_count, 3)
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a9_death_after_layout_restored_before_service_start(self):
+        import json
+        m, state = self.move, self._a8_state()
+        state['attempted'].append('stop')
+        state['active'] = ['ce-monitor.timer']
+        save = m.save
+        def cut(current, step, status):
+            save(current, step, status)
+            if step == 'back-restored':
+                raise InterruptedError
+        with patch.object(m, 'lift_and_start') as start:
+            with patch.object(m, 'save', side_effect=cut), self.assertRaises(InterruptedError):
+                m.back(state)
+            start.assert_not_called()
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+            start.assert_called_once()
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a9_download_remount_after_saved_stop_is_stopped_again(self):
+        m, state = self.move, self._a8_state()
+        state.update(download_mount=['old', 'new'], units=[['old.mount', 'new.mount']], active=['old.mount'])
+        state['attempted'] += ['stop', 'mount']
+        state['done'].append('back-mount')
+        mounted = {'new'}
+        def control(action, units):
+            if action == 'stop' and 'new.mount' in units:
+                mounted.remove('new')
+            if action == 'start' and 'old.mount' in units:
+                mounted.add('old')
+        with patch.object(m, 'control', side_effect=control), patch.object(m.os.path, 'ismount', side_effect=mounted.__contains__):
+            m.back(state)
+        self.assertEqual(mounted, {'old'})
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a9_old_hermes_helpers_are_waited_for_and_never_stopped(self):
+        m, state = self.move, self._a8_state()
+        for suffix in ('build', 'probe', 'snap'):
+            unit = f'ce-hermes-{suffix}-123456789abc.service'
+            for active, job in [('active', ''), ('inactive', '9')]:
+                with self.subTest(unit=unit, active=active), patch.object(m, 'HANDLER_WAIT', 0), \
+                        patch.object(m, 'control') as control:
+                    self.slice_view.return_value = f'Id={unit}\nActiveState={active}\nJob={job}\nSlice=system.slice\n'
+                    with self.assertRaisesRegex(ValueError, unit + '.*wait.*same line'):
+                        m.quiesce(state)
+                    self.assertFalse(any(unit in units for (action, units), _ in control.call_args_list if action == 'stop'))
+
+    def test_a9_orphan_before_tar_is_kept_before_next_backup(self):
+        m, state = self.move, self._a8_state()
+        prior = self.root / 'returned-1.json'
+        prior.write_text('{"last":["back","done"]}')
+        def archive(*args, **kw):
+            if '-cpf' in args:
+                (m.BASE / 'before.tar').write_bytes(b'new archive')
+            return ''
+        with patch.object(m, 'check_backup_space', return_value=[]), patch.object(m, 'run', side_effect=archive), \
+                patch.object(m, 'verify_hermes_backup', return_value={}):
+            m.backup(state)
+        self.assertEqual((m.BASE / 'before.tar').read_bytes(), b'new archive')
+        self.assertEqual(len([p for p in m.BASE.iterdir() if p.is_file() and p.read_bytes() == b'archive']), 1)
+        self.assertTrue(prior.exists())
+
+    def test_a9_neon_edits_survive_undo_and_an_interruption_after_parking(self):
+        import json
+        import os
+        m, state = self.move, self._a8_state()
+        a = m.move_agents
+        rel = a.NEON_WRAPPERS[0]
+        path = self.root / rel
+        path.parent.mkdir(parents=True)
+        original = b'# Managed by ce-devbox.\nfrom ce_auth import neon_exec\n'
+        path.write_bytes(original)
+        path.chmod(0o700)
+        fields = {}
+        a.neon_wrapper(self.root, rel, os.getuid(), fields, 'plan', self.fail)
+        state.update(uid=os.getuid(), agent_fields={rel: fields})
+        state['attempted'] += ['stop', 'agents']
+        a.main(state, 'forward')
+        path.write_bytes(b'# my wrapper\n')
+        move = m.move_aside
+        class Cut(BaseException):
+            pass
+        def interrupt(*args, **kwargs):
+            move(*args, **kwargs)
+            raise Cut
+        with patch.object(m, 'move_aside', side_effect=interrupt), self.assertRaises(Cut):
+            m.back(state)
+        saved = json.loads(m.JOURNAL.read_bytes())
+        m.back(saved)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(len(saved['aside']), 1)
+        self.assertEqual(pathlib.Path(saved['aside'][0][1]).read_bytes(), b'# my wrapper\n')
+
+    def test_a9_neon_change_before_forward_is_not_discarded_on_return(self):
+        import os
+        m, state = self.move, self._a8_state()
+        a = m.move_agents
+        rel = a.NEON_WRAPPERS[0]
+        path = self.root / rel
+        path.parent.mkdir(parents=True)
+        original = b'# Managed by ce-devbox.\nfrom ce_auth import neon_exec\n'
+        path.write_bytes(original)
+        path.chmod(0o700)
+        fields = {}
+        a.neon_wrapper(self.root, rel, os.getuid(), fields, 'plan', self.fail)
+        state.update(uid=os.getuid(), agent_fields={rel: fields})
+        state['attempted'] += ['stop', 'agents']
+        path.write_bytes(b'changed before forward')
+        with self.assertRaisesRegex(ValueError, 'neon wrapper changed'):
+            a.main(state, 'forward')
+        m.back(state)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(len(state['aside']), 1)
+        self.assertEqual(pathlib.Path(state['aside'][0][1]).read_bytes(), b'changed before forward')
+
+    def test_a9_plugin_lookalike_survives_outside_restored_directory(self):
+        import io
+        import os
+        a = self.move.move_agents
+        new = self.root / a.install.AGY_PLUGIN_DIR
+        (new / 'rules').mkdir(parents=True)
+        (new / 'plugin.json').write_text(a.install.AGY_PLUGIN_MANIFEST_TEXT.replace('/etc/om/', '/etc/ce-dev/'))
+        (new / 'rules/AGENTS.md').write_text('old')
+        stray = new / 'rules/.AGENTS.md.abc12345'
+        stray.write_bytes(b'not a staging file')
+        with patch.object(a, 'old_etc_policy', return_value='old'), patch('sys.stderr', new_callable=io.StringIO) as log:
+            a.plugin(self.root, os.getuid(), {'plugin': True}, 'back')
+        old = self.root / a.PLUGIN
+        self.assertTrue(old.is_dir())
+        kept = [p for p in new.parent.rglob('*') if p.is_file() and p.read_bytes() == b'not a staging file']
+        self.assertEqual(len(kept), 1)
+        self.assertFalse(kept[0].is_relative_to(old))
+        self.assertIn(str(kept[0]), log.getvalue())
+
+    def test_a9_missing_both_plugin_names_is_reported(self):
+        import os
+        a = self.move.move_agents
+        state = dict(home=str(self.root), uid=os.getuid(), agent_fields={a.PLUGIN: {'plugin': True}})
+        self.assertIn(a.PLUGIN, ' '.join(a.main(state, 'back')))
+
     def test_a9_interrupted_access_publication_is_not_an_owner_edit(self):
         import io
         import json
