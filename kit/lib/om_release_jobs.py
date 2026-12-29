@@ -303,14 +303,16 @@ def _admission(kind):
 
 
 def _unit_args(kind, ident, run, action):
+    import om_release_lane as lane
     script = _record(kind, ident).with_suffix('.pyz')
     entry = ['/usr/bin/python3', '-IB', str(script)]
     stop = ' '.join([*entry, 'finish', kind, ident, run])
+    extra = ['--property=RuntimeMaxSec=7200'] if lane.INSTALL_LANE_ENABLED else []
     return ['/usr/bin/systemd-run', '--quiet', '--no-block', '--collect',
             '--service-type=exec', '--unit=' + _unit(kind), '--slice=om-workloads.slice',
             '--description=OS release job ' + ident,
             '--working-directory=/', '--property=StandardInput=null', '--property=UMask=0022',
-            '--property=ExecStopPost=' + stop,
+            *extra, '--property=ExecStopPost=' + stop,
             '--', *entry, action, kind, ident, run]
 
 
@@ -454,9 +456,10 @@ def _completed_transaction(commit):
     if receipt is not None:
         return receipt
     import om_release_lane as lane
-    rec = lane.load()
-    if not lane.INSTALL_LANE_ENABLED and (rec is None or rec.get('status') in lane.SETTLED):
-        return None
+    lstate, ldata = lane.read_record()
+    if lstate != 'good' or ldata.get('status') not in ('FORWARD', 'ACCEPT'):
+        if not (lane.INSTALL_LANE_ENABLED and lstate == 'missing'):
+            return None
     from om_kit import installed_release
     from om_installed_release import SweepEnv, _completed_dev_tx
 
@@ -492,6 +495,7 @@ def _install(job):
                       env=env)
         if rc:
             _install_failure(job, rc)
+            _settle_job_lane_on_failure(job, child_exit=rc)
             return rc
     _save(job, step='release.json readback')
     if job.get('resumes'):
@@ -544,6 +548,7 @@ def _install(job):
     if not job.get('projects_checked'):
         rc = _check_projects(job)
         if rc:
+            _settle_job_lane_on_failure(job, reason='projects_check_failed')
             return rc
         _save(job, projects_checked=True)
     rc = _check_capabilities(job)
@@ -637,6 +642,33 @@ def _retry_controllers(job):
         tx.save()
 
 
+def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
+    """Settle any unsettled lane record owned by this job after a child or pre-verdict failure."""
+    import om_release_lane as lane
+    pending_recover = None
+    try:
+        with management_lock():
+            lstate, ldata = lane.read_record()
+            if lstate != 'good' or ldata.get('owner_job_id') != job['id'] or ldata.get('status') in lane.SETTLED | {'RESTORE'}:
+                return
+            if child_exit is not None:
+                from om_release import Transaction
+                settled = lane.evaluate_and_settle(ldata, tx=Transaction.load(), child_exit=child_exit)
+                if settled.get('recovery') == 'restore_intent_recorded':
+                    pending_recover = settled
+            else:
+                lane.settle_hold(ldata, reason or 'worker_failed')
+    except Exception as error:
+        _save(job, lane_note=f'Lane settlement error: {type(error).__name__}: {error}'[:160])
+        return
+    if pending_recover is not None:
+        res = lane.run_pending_recover(pending_recover)
+        cmd = res.get('recovery_command') or ''
+        if res.get('status') == 'RESTORE':
+            msg = f"Recovery left in RESTORE ({res.get('code') or 'incomplete'}). Run: {cmd}" if cmd else f"Recovery left in RESTORE ({res.get('code') or 'incomplete'})."
+            _save(job, state='held', first_failure=msg[:300])
+
+
 def _install_failure(job, code):
     from om_manage import DetachedConfirmationRequired
 
@@ -701,12 +733,15 @@ def _check_capabilities(job):
             nonlocal cap_result
             try:
                 cap_result = exchange(SOCKET, {'v': 1, 'op': 'operation.capabilities'}, timeout=60)
-            except (OSError, ValueError):
+            except ValueError:
+                cap_result = {'ok': False, 'message': 'The installed OS admission socket returned a malformed reply.'}
+                return 'unknown', 'capabilities_admission_unreadable'
+            except OSError:
                 cap_result = {'ok': False, 'message': 'The installed OS admission socket did not answer.'}
-                return 'fail', 'admission_failed'
+                return 'fail', 'capabilities_admission_failed'
             if cap_result.get('ok') is True and isinstance(cap_result.get('capabilities'), list):
-                return 'pass', 'admission_ok'
-            return 'fail', 'admission_failed'
+                return 'pass', 'capabilities_admission_ok'
+            return 'fail', 'capabilities_admission_failed'
 
         try:
             tx = Transaction.load()
@@ -734,12 +769,13 @@ def _check_capabilities(job):
         if unrelated:
             _save(job, unrelated_failed_units=unrelated)
         if not passed and pending_recover is None:
-            detail = cap_result.get('message') if reason == 'admission_failed' else reason
+            detail = cap_result.get('message') if reason in ('capabilities_admission_failed', 'capabilities_admission_unreadable') else reason
             print(detail or 'Unified release verdict failed.', file=sys.stderr, flush=True)
             if held:
                 _save(job, state='held', first_failure=(detail or reason or 'verdict_held')[:300])
             return 1
         if passed and tx is not None:
+            tx.seat_admission_peer = None
             write_sweep_ready(tx)
     if pending_recover is not None:
         res = lane.run_pending_recover(pending_recover)
@@ -857,12 +893,14 @@ def _director_fallback_run():
 
 
 def _reconcile_interrupted_lane(job):
-    """Under non-blocking exclusive lock, reconcile only this job's lane record; report busy or error."""
-    import om_release, om_release_lane as lane
+    """Under a single nonblocking lock (frozen om_core only), reconcile only this job's lane record."""
     try:
-        with om_release.transaction_lock('dev'):
+        import om_release_lane as lane
+        with core.lock(core.LOCKS['orca'], timeout=0):
             lstate, ldata = lane.read_record()
-            if lstate == 'missing' or (lstate == 'good' and job.get('transaction') and ldata.get('transaction_id') != job['transaction']):
+            if lstate == 'missing':
+                return ''
+            if lstate == 'good' and ldata.get('owner_job_id') != job['id']:
                 return ''
             report = lane.reconcile_interrupted()
             return ('Recovery command: ' + report['recovery_command']) if isinstance(report, dict) and report.get('recovery_command') else ''

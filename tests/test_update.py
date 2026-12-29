@@ -1644,13 +1644,15 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
             }
             (job_dir / (ident + '.json')).write_text(json.dumps(job) + '\n')
             lane_rec = {
-                'schema': 1, 'transaction_id': '3' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                'schema': 1, 'transaction_id': '3' * 32, 'owner_job_id': ident,
+                'status': 'FORWARD', 'phase': 'FORWARD',
                 'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
             }
+            lock_file = root / 'orca.lock'
             with (patch.object(jobs.core, 'VAR', root),
+                  patch.object(jobs.core, 'LOCKS', {**jobs.core.LOCKS, 'orca': str(lock_file)}),
                   patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch('os.chown'),
-                  patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()),
                   patch.object(lane, 'RECORD', rec),
                   patch.object(lane, 'ROOT_UID', os.getuid()),
                   patch('om_admin_fam_pod.send_to_run', return_value={'message': 'msg_1'}) as send):
@@ -1985,6 +1987,8 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
 
     def test_point4_finish_reconcile_respects_lock_busy_other_tx_and_reports_errors(self):
         import os
+        import subprocess as sp
+        import sys
         import tempfile
         import om_release_jobs as jobs
         import om_release_lane as lane
@@ -1994,43 +1998,123 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
             job_dir = root / 'release-jobs' / 'install'
             job_dir.mkdir(parents=True)
             rec = root / 'release-lane.json'
+            lock_file = root / 'orca.lock'
             ident = 'b' * 40 + '-' + '5' * 32
             log = job_dir / (ident + '.log')
             log.write_text('worker killed\n')
             lane_rec = {
-                'schema': 1, 'transaction_id': '9' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                'schema': 1, 'transaction_id': '9' * 32, 'owner_job_id': ident,
+                'status': 'FORWARD', 'phase': 'FORWARD',
                 'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
             }
             with (patch.object(jobs.core, 'VAR', root),
+                  patch.object(jobs.core, 'LOCKS', {**jobs.core.LOCKS, 'orca': str(lock_file)}),
                   patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch('os.chown'),
                   patch.object(lane, 'RECORD', rec),
                   patch.object(lane, 'ROOT_UID', os.getuid())):
                 lane.save(lane_rec)
-                # Lock busy -> leaves record untouched and notes it in mail
-                job1 = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
-                        'transaction': '9' * 32, 'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'verdict'}
-                (job_dir / (ident + '.json')).write_text(json.dumps(job1) + '\n')
-                with (patch.object(om_release, 'transaction_lock', side_effect=BlockingIOError('busy')),
-                      patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm1'}) as send):
-                    jobs._finish(job1)
-                self.assertEqual(lane.load()['status'], 'FORWARD')
-                self.assertIn('Lane record left untouched', send.call_args.args[3])
-                # Different transaction id -> leaves other transaction's live record untouched
-                job2 = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
-                        'transaction': '1' * 32, 'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'verdict'}
-                with (patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()),
-                      patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm2'})):
-                    jobs._finish(job2)
-                self.assertEqual(lane.load()['status'], 'FORWARD')
+                # Real two-process flock contention (a1.7): nonblocking, leaves record untouched and notes in mail
+                holder = sp.Popen(
+                    [sys.executable, '-c',
+                     f'import fcntl, sys; f = open({str(lock_file)!r}, "w"); fcntl.flock(f, fcntl.LOCK_EX); print("LOCKED", flush=True); sys.stdin.read()'],
+                    stdin=sp.PIPE, stdout=sp.PIPE, text=True,
+                )
+                try:
+                    self.assertEqual(holder.stdout.readline().strip(), 'LOCKED')
+                    job1 = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
+                            'transaction': '9' * 32, 'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'verdict'}
+                    (job_dir / (ident + '.json')).write_text(json.dumps(job1) + '\n')
+                    with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm1'}) as send:
+                        jobs._finish(job1)
+                    self.assertEqual(lane.load()['status'], 'FORWARD')
+                    self.assertIn('Lane record left untouched', send.call_args.args[3])
+                finally:
+                    holder.stdin.close()
+                    holder.wait(timeout=10)
+                # Manual install (owner_job_id=None) and another job's record are never touched by a killed job (a1.6)
+                for owner in (None, 'b' * 40 + '-' + 'f' * 32):
+                    lane.save({**lane_rec, 'owner_job_id': owner})
+                    job2 = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
+                            'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'install'}
+                    with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm2'}):
+                        jobs._finish(job2)
+                    self.assertEqual(lane.load()['status'], 'FORWARD')
+                # Broken installed kit where om_release cannot be imported (a1.1): running job still holds & mails
+                lane.save(lane_rec)
+                job_broken = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
+                              'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'install'}
+                with (patch.dict(sys.modules, {'om_release': None}),
+                      patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm_broken'}) as send):
+                    self.assertEqual(jobs._finish(job_broken), 0)
+                self.assertEqual(lane.load()['status'], 'HOLD')
+                send.assert_called_once()
                 # Exception in reconcile -> surfaced in mail, not swallowed
+                lane.save(lane_rec)
                 job3 = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
                         'transaction': '9' * 32, 'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'verdict'}
-                with (patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()),
-                      patch.object(lane, 'reconcile_interrupted', side_effect=RuntimeError('disk io')),
+                with (patch.object(lane, 'reconcile_interrupted', side_effect=RuntimeError('disk io')),
                       patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm3'}) as send):
                     jobs._finish(job3)
                 self.assertIn('Lane reconciliation error: RuntimeError: disk io', send.call_args.args[3])
+
+    def test_rule_a_b_exit_settlement_runtime_max_sec_and_advisories(self):
+        import io
+        import os
+        import tempfile
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+        from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
+
+        # Rule B: RuntimeMaxSec=7200 only when INSTALL_LANE_ENABLED is on
+        with patch.object(lane, 'INSTALL_LANE_ENABLED', False):
+            self.assertNotIn('--property=RuntimeMaxSec=7200', jobs._unit_args('install', 'b' * 40 + '-' + '1' * 32, 'run_1', 'run'))
+        with patch.object(lane, 'INSTALL_LANE_ENABLED', True):
+            self.assertIn('--property=RuntimeMaxSec=7200', jobs._unit_args('install', 'b' * 40 + '-' + '1' * 32, 'run_1', 'run'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rec = root / 'release-lane.json'
+            rollback = root / 'rollback'
+            rollback.mkdir()
+            # a1.5: apply() with code=1 (managed config drift) settles lane to HOLD so next apply is not blocked
+            plan = a_plan([SOURCE_CHANGE])
+            plan.from_version, plan.to_version, plan.source_sha = '5.0.1', '5.0.2', 'b' * 40
+            with (patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROLLBACK', rollback),
+                  patch.object(lane, 'ROOT_UID', os.getuid()), patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+                  patch.object(lane, 'check_previous'), patch.object(lane, 'highest_attempted', return_value=None),
+                  patch.object(lane, 'prepare', return_value=({'schema': 1, 'transaction_id': '7' * 32, 'status': 'FORWARD', 'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': ''}, set())),
+                  patch.object(lane, 'bind'),
+                  patch.object(om_release, '_read_control_stop', return_value=('normal', 1)),
+                  patch('om_kit.protected_identity', return_value={'commit': 'b' * 40, 'origin': 'checkout'}),
+                  patch('om_kit.require_release_base'),
+                  patch('om_kit.integrity', return_value=(['Managed configuration changed: /etc/foo'], False)),
+                  patch.dict(os.environ, {}, clear=False),
+                  Harness(plan), contextlib.redirect_stdout(io.StringIO())):
+                os.environ.pop('OM_DETACHED_RELEASE', None)
+                self.assertEqual(om_release.apply('dev'), 1)
+                self.assertEqual(lane.load()['status'], 'HOLD')
+                self.assertEqual(lane.load()['reason'], 'config_drift')
+            # a1.4: _settle_job_lane_on_failure settles child nonzero and projects_check_failed to HOLD
+            job_dir = root / 'release-jobs' / 'install'
+            job_dir.mkdir(parents=True)
+            ident = 'b' * 40 + '-' + '7' * 32
+            job = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_1', 'log': str(root / 'j.log'),
+                   'created': 1.0, 'state': 'running', 'step': 'install'}
+            (job_dir / (ident + '.json')).write_text(json.dumps(job) + '\n')
+            with (patch.object(jobs.core, 'VAR', root),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch('os.chown'),
+                  patch.object(jobs, 'management_lock', return_value=contextlib.nullcontext()),
+                  patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid())):
+                lane.save({'schema': 1, 'transaction_id': '7' * 32, 'owner_job_id': ident,
+                           'status': 'FORWARD', 'phase': 'FORWARD', 'highest_attempted_version': '5.0.2',
+                           'interrupted': False, 'reason': ''})
+                jobs._settle_job_lane_on_failure(job, reason='projects_check_failed')
+                self.assertEqual((lane.load()['status'], lane.load()['reason']), ('HOLD', 'projects_check_failed'))
+                # a1.10: _completed_transaction refuses HOLD lane record
+                with patch.object(jobs, '_installed_transaction', return_value=None):
+                    self.assertIsNone(jobs._completed_transaction('b' * 40))
 
 
 if __name__ == '__main__':

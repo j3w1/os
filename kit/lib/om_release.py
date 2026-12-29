@@ -3337,12 +3337,13 @@ def _should_write_sweep_ready_in_apply(tx, *, code: int, role: str, lane_prepare
         return True
     if os.environ.get('OM_DETACHED_RELEASE') == '1':
         return False
+    seat_check = lambda: lane.seat_admission_check(tx)
     if lane_prepared is not None:
-        settled = lane.evaluate_and_settle(lane_prepared[0], tx=tx)
+        settled = lane.evaluate_and_settle(lane_prepared[0], tx=tx, check_admission=seat_check)
         if pending_recover is not None and settled.get('recovery') == 'restore_intent_recorded':
             pending_recover.append(settled)
         return settled.get('status') == 'COMPLETE'
-    res = lane.verify_installed(tx)
+    res = lane.verify_installed(tx, check_admission=seat_check)
     return res.get('outcome') == 'pass'
 
 
@@ -3529,6 +3530,8 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 forgotten = [path for path in retirements['forgotten'] if _reserved_retirement_file(role, path)]
                 if forgotten:
                     tx.phases[-1]['retirements'] = forgotten
+            if role == 'dev' and any(str(inst.OM_COMMS_SERVICE) == c.subject for c in p.changes):
+                tx.phases[-1].setdefault('restarted_units', []).append(OM_COMMS_UNIT)
             tx.done()
 
             tx.begin('admin-migrate')
@@ -3580,6 +3583,8 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 tx.relay = restart_relay(tx)
                 tx.om_comms = restart_om_comms(changed_subjects, upgraded=p.from_version != p.to_version,
                                                resumed=bool(p.resume_of))
+                if tx.om_comms.get('state') in ('restarted', 'failed'):
+                    tx.phases[-1].setdefault('restarted_units', []).append(OM_COMMS_UNIT)
                 tx.done({'restarted': 'done', 'failed': 'warning', 'pending': 'warning'}.get(tx.relay['state'], 'skipped'),
                         tx.relay['detail'])
 
@@ -3633,6 +3638,11 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 except BaseException as recording:
                     echo('⚠ Could not finish the failure report (' + type(recording).__name__
                           + '); the error below is the original one.', file=sys.stderr)
+            if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1':
+                try:
+                    lane.settle_hold(lane_prepared[0], 'apply_exception')
+                except Exception:
+                    pass
             raise
         echo(_report(p, tx, maintenance))
         code = 0 if tx.config_reconciled and not tx.pending_activation_unknown else 1
@@ -3668,6 +3678,10 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             echo(maintenance_done_line(tx))
         if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
             record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
+        if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1' and (code != 0 or tx.pending_activation_unknown):
+            reason = ('pending_activation_unknown' if tx.pending_activation_unknown
+                      else 'config_drift' if not tx.config_reconciled else 'apply_nonzero')
+            lane.settle_hold(lane_prepared[0], reason)
         if code == 0 and role == 'dev' and tx.status == 'complete' and not tx.pending_activation_unknown and tx.source_commit:
             if _should_write_sweep_ready_in_apply(tx, code=code, role=role, lane_prepared=lane_prepared,
                                                   pending_recover=pending_recover):

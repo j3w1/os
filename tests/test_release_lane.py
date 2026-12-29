@@ -1765,17 +1765,15 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     v = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
                     self.assertEqual(v['outcome'], 'fail')
                     self.assertEqual(v['checks']['services']['status'], 'fail')
-                # 5. Child timeout/crash: stopped -> definite fail; not confirmed stopped -> unknown (HOLD)
+                # 5. Child nonzero exit after exchange -> definite fail
                 with (patch('om_kit.integrity', return_value=([], False)),
                       patch.object(lane.time, 'sleep'),
                       patch.object(lane, '_kit_backed_units', return_value=set()),
                       patch.object(lane, '_loaded_unit_names', return_value=set())):
-                    v_stop = lane.verdict(record, tx=tx, child_timed_out=True, child_stopped=True,
+                    v_exit = lane.verdict(record, tx=tx, child_exit=1,
                                           check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
-                    self.assertEqual(v_stop['outcome'], 'fail')
-                    v_live = lane.verdict(record, tx=tx, child_timed_out=True, child_stopped=False,
-                                          check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
-                    self.assertEqual(v_live['outcome'], 'unknown')
+                    self.assertEqual(v_exit['outcome'], 'fail')
+                    self.assertEqual(v_exit['checks']['child']['status'], 'fail')
                 # 6. Partial integrity -> unknown (HOLD)
                 with (patch('om_kit.integrity', return_value=([], True)),
                       patch.object(lane.time, 'sleep'),
@@ -2048,6 +2046,47 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                         self.assertEqual(v['outcome'], expected_outcome)
                         if expected_outcome == 'unknown':
                             self.assertIn('om-monitor.service', v['reason'])
+
+    def test_a1_fixes_real_cli_seat_admission_om_comms_unknown_precedence_and_bool_pending(self):
+        # a1.2 (Rule E): real bin/omctl command startup check passes unpatched
+        with patch.object(lane, 'INSTALLED', support.ROOT / 'kit'):
+            self.assertEqual(lane._default_command_check(), ('pass', 'command_ok'))
+        # a1.3 (Rule D): manual apply seat_admission_check distinguishes pass / fail / unknown
+        self.assertEqual(lane.seat_admission_check(SimpleNamespace(seat_admission={'inventory_complete': True, 'seats': [{'seat': 'os-lead', 'passed': True}]})), ('pass', 'seat_admission_ok'))
+        self.assertEqual(lane.seat_admission_check(SimpleNamespace(seat_admission={'inventory_complete': True, 'seats': [{'seat': 'os-lead', 'passed': False, 'reason': 'expired'}]})), ('fail', 'seat_admission_failed:os-lead'))
+        self.assertEqual(lane.seat_admission_check(SimpleNamespace(seat_admission={'inventory_complete': False, 'seats': []})), ('unknown', 'seat_admission_unavailable'))
+        # a1.18: malformed socket reply (ValueError) is unknown, not definite fail
+        with patch('om_telegram_relay.exchange', side_effect=ValueError('bad json')):
+            self.assertEqual(lane._default_admission_check(), ('unknown', 'capabilities_admission_unreadable'))
+        # a1.8 (Rule G): tx.om_comms restarted/failed is included in touched services and crashed om-comms fails verdict
+        tx_comms = SimpleNamespace(id='7' * 32, relay=None, om_comms={'state': 'restarted'}, browser=None, browsers={}, phases=[])
+        self.assertIn(om_release.OM_COMMS_UNIT, lane._restarted_kit_units(tx_comms, {om_release.OM_COMMS_UNIT}))
+        # a1.17: collect all second reads so a later unknown overrides an earlier definite fail
+        tx_two = SimpleNamespace(id='7' * 32, relay={'state': 'restarted'}, om_comms={'state': 'restarted'}, browser=None, browsers={}, phases=[])
+        rec_two = {'schema': 1, 'transaction_id': '7' * 32, 'status': 'FORWARD', 'candidate': None, 'unit_baseline': None}
+        with (patch.object(lane.time, 'sleep'),
+              patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT, om_release.OM_COMMS_UNIT}),
+              patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT, om_release.OM_COMMS_UNIT}),
+              patch.object(lane, '_unit_state_and_result', side_effect=[
+                  ('simple', 'active', 'running', 'success', 0, 10),
+                  ('simple', 'active', 'running', 'success', 0, 10),
+                  ('simple', 'failed', 'failed', 'exit-code', 1, 10),
+                  ('simple', 'activating', 'start', 'success', 0, 10),
+              ])):
+            chk, _ = lane._check_services(rec_two, tx_two)
+            self.assertEqual(chk['status'], 'unknown')
+        # a1.13: pending_activation as bool True triggers orca_restart_required without TypeError,
+        # and evaluate_and_settle refuses RESTORE before overwriting status with ACCEPT
+        self.assertTrue(lane._touches_orca(SimpleNamespace(pending_activation=True)))
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_path = pathlib.Path(tmp) / 'release-lane.json'
+            restore_rec = {'schema': 1, 'transaction_id': '7' * 32, 'status': 'RESTORE', 'phase': 'RESTORE',
+                           'restore': {'recovery_command': 'cmd'}}
+            with patch.object(lane, 'RECORD', rec_path), patch.object(lane, 'ROOT_UID', os.getuid()):
+                lane.save(restore_rec)
+                res = lane.evaluate_and_settle(restore_rec)
+                self.assertEqual((res['status'], res['code']), ('RESTORE', 'active_restore'))
+                self.assertEqual(lane.load()['status'], 'RESTORE')
 
 
 if __name__ == '__main__':

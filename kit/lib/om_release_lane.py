@@ -261,7 +261,7 @@ def _check(status, reason):
 
 
 def _default_command_check():
-    for sub in (('--version',), ('help',)):
+    for sub in (('help',), ('help', 'host', 'update', 'apply', '--json')):
         try:
             done = subprocess.run(
                 [sys.executable, '-I', str(INSTALLED / 'bin/omctl'), *sub],
@@ -274,18 +274,33 @@ def _default_command_check():
     return 'pass', 'command_ok'
 
 
+def seat_admission_check(tx):
+    """Evaluate manual apply's recorded _check_release_seats answer: pass / fail / unknown."""
+    seat_info = getattr(tx, 'seat_admission', None)
+    if not isinstance(seat_info, dict) or seat_info.get('inventory_complete') is not True or not isinstance(seat_info.get('seats'), list):
+        return 'unknown', 'seat_admission_unavailable'
+    for row in seat_info['seats']:
+        if not isinstance(row, dict) or type(row.get('passed')) is not bool:
+            return 'unknown', 'seat_admission_unavailable'
+        if not row['passed']:
+            return 'fail', 'seat_admission_failed:' + str(row.get('seat') or 'unknown')
+    return 'pass', 'seat_admission_ok'
+
+
 def _default_admission_check():
     try:
         from om_owner_requests import SOCKET
         from om_telegram_relay import exchange
         result = exchange(SOCKET, {'v': 1, 'op': 'operation.capabilities'}, timeout=30)
-    except (OSError, ValueError):
-        return 'fail', 'admission_failed'
+    except ValueError:
+        return 'unknown', 'capabilities_admission_unreadable'
+    except OSError:
+        return 'fail', 'capabilities_admission_failed'
     except Exception:
-        return 'unknown', 'admission_unreadable'
+        return 'unknown', 'capabilities_admission_unreadable'
     if isinstance(result, dict) and result.get('ok') is True and isinstance(result.get('capabilities'), list):
-        return 'pass', 'admission_ok'
-    return 'fail', 'admission_failed'
+        return 'pass', 'capabilities_admission_ok'
+    return 'fail', 'capabilities_admission_failed'
 
 
 def _unit_state_and_result(unit):
@@ -317,23 +332,25 @@ def _check_services(record, tx):
         return _check('unknown', 'unit_state_unreadable'), unrelated_failed
     if touched:
         time.sleep(UNIT_SETTLE_SECONDS)
+    unknown_reason, fail_reason = None, None
     for unit in touched:
         try:
             utype, state, sub, res, restarts, started = _unit_state_and_result(unit)
         except Exception:
-            return _check('unknown', 'unit_state_unreadable:' + unit), unrelated_failed
+            unknown_reason = unknown_reason or ('unit_state_unreadable:' + unit)
+            continue
         if state in ('activating', 'reloading', 'deactivating'):
-            return _check('unknown', f'unit_{state}:{unit}'), unrelated_failed
-        if utype == 'oneshot':
+            unknown_reason = unknown_reason or f'unit_{state}:{unit}'
+        elif utype == 'oneshot':
             if state == 'failed' or (state == 'inactive' and res != 'success'):
-                return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
-            if state not in ('active', 'inactive'):
-                return _check('unknown', 'unit_state_unreadable:' + unit), unrelated_failed
+                fail_reason = fail_reason or ('affected_service_failed:' + unit)
+            elif state not in ('active', 'inactive'):
+                unknown_reason = unknown_reason or ('unit_state_unreadable:' + unit)
         else:
             if state != 'active' or sub != 'running':
-                return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
-            if first[unit][1:3] == ('active', 'running') and (restarts, started) != first[unit][4:6]:
-                return _check('fail', 'affected_service_restarted:' + unit), unrelated_failed
+                fail_reason = fail_reason or ('affected_service_failed:' + unit)
+            elif first[unit][1:3] == ('active', 'running') and (restarts, started) != first[unit][4:6]:
+                fail_reason = fail_reason or ('affected_service_restarted:' + unit)
     if isinstance(before_states, dict):
         for unit in sorted(set(before_states) & loaded):
             if unit not in touched and before_states.get(unit) != 'failed':
@@ -342,18 +359,18 @@ def _check_services(record, tx):
                         unrelated_failed.append(unit)
                 except Exception:
                     pass
+    if unknown_reason:
+        return _check('unknown', unknown_reason), unrelated_failed
+    if fail_reason:
+        return _check('fail', fail_reason), unrelated_failed
     return _check('pass', 'services_ok'), unrelated_failed
 
 
-def verdict(record, *, tx=None, child_exit=None, child_timed_out=False, child_stopped=True,
-            check_command=None, check_admission=None):
-    """Single post-exchange verdict across the five definite-failure classes."""
+def verdict(record, *, tx=None, child_exit=None, check_command=None, check_admission=None):
+    """Single post-exchange verdict across the definite-failure classes."""
     checks = {}
-    if child_timed_out or (child_exit is not None and child_exit != 0):
-        if not child_stopped:
-            checks['child'] = _check('unknown', 'child_not_stopped')
-        else:
-            checks['child'] = _check('fail', 'child_timeout' if child_timed_out else f'child_exit_{child_exit}')
+    if child_exit is not None and child_exit != 0:
+        checks['child'] = _check('fail', f'child_exit_{child_exit}')
     else:
         checks['child'] = _check('pass', 'child_ok')
 
@@ -415,6 +432,13 @@ def _result(record=None, code='', recovery=None):
             'reason': record.get('reason', '') if record else code,
             'recovery': recovery, 'record': record,
             'recovery_command': restore.get('recovery_command') if isinstance(restore, dict) else None}
+
+
+def settle_hold(record, reason):
+    """Settle an unsettled PREPARE/FORWARD/ACCEPT record to HOLD without touching RESTORE or settled records."""
+    if not isinstance(record, dict) or record.get('status') in SETTLED | {'RESTORE'}:
+        return _result(record)
+    return _finish(record, 'HOLD', reason)
 
 
 def _hold(record, reason):
@@ -524,6 +548,7 @@ def prepare(tx, *, candidate=None):
     if left:
         raise LaneHold('leftover_old_copy: ' + ', '.join(left[:4]))
     record = {'schema': 1, 'transaction_id': tx.id, 'status': 'PREPARE', 'phase': 'PREPARE',
+              'owner_job_id': os.environ.get('OM_RELEASE_JOB_ID') or None,
               'prior': None, 'candidate': None, 'highest_attempted_version': prev_highest,
               'interrupted': False, 'snapshot': None, 'prior_runner_sha256': None,
               'prior_recover_capable': False, 'checks': {}, 'reason': '', 'restore': None}
@@ -785,6 +810,9 @@ def _restarted_kit_units(tx, inventory=None):
     if tx.relay and tx.relay.get('state') in ('restarted', 'failed'):
         # A failed restart may already have changed the invocation.
         restarted.add(om_release.RELAY_UNIT)
+    om_comms = getattr(tx, 'om_comms', None)
+    if isinstance(om_comms, dict) and om_comms.get('state') in ('restarted', 'failed'):
+        restarted.add(om_release.OM_COMMS_UNIT)
     for receipt in [tx.browser, *tx.browsers.values()]:
         if receipt and receipt.get('state') == 'restarted':
             restarted.update(receipt.get('restarted_units', receipt.get('units', ())))
@@ -946,7 +974,8 @@ def _touches_orca(tx) -> bool:
         return True
     if getattr(tx, 'pending_activation_unknown', False):
         return True
-    if any('orca' in str(item).lower() for item in (getattr(tx, 'pending_activation', None) or ())):
+    pa = getattr(tx, 'pending_activation', False)
+    if pa is True or (isinstance(pa, (list, tuple, set)) and any('orca' in str(item).lower() for item in pa)):
         return True
     if 'orca' in str(getattr(tx, 'maintenance_scope', '') or '').lower():
         return True
@@ -1064,13 +1093,13 @@ def run_pending_recover(result):
     return _result(updated)
 
 
-def evaluate_and_settle(record, *, tx=None, child_exit=None, child_timed_out=False, child_stopped=True,
-                        check_command=None, check_admission=None):
+def evaluate_and_settle(record, *, tx=None, child_exit=None, check_command=None, check_admission=None):
     """Run the unified verdict; settle COMPLETE/HOLD, or save RESTORE intent for post-unlock recovery."""
+    if record.get('status') == 'RESTORE':
+        return _result(record, 'active_restore', recovery='restore_intent_recorded')
     record.update(status='ACCEPT', phase='ACCEPT')
     save(record)
-    res = verdict(record, tx=tx, child_exit=child_exit, child_timed_out=child_timed_out,
-                  child_stopped=child_stopped, check_command=check_command, check_admission=check_admission)
+    res = verdict(record, tx=tx, child_exit=child_exit, check_command=check_command, check_admission=check_admission)
     record['checks'] = res['checks']
     if res['unrelated_failed_units']:
         record['unrelated_failed_units'] = res['unrelated_failed_units']
