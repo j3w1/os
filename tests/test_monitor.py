@@ -6454,6 +6454,37 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertEqual(self.watch(1)['mailed'], 1)
         self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
 
+    def test_each_open_question_uses_one_reminder_and_closed_questions_use_neither(self):
+        import om_lead_asks as asks
+
+        cases = (
+            ('msg_coord', 'run_lead', 'term_coord', 'run:run_director', 'Lead ask past its reply deadline'),
+            ('msg_director', 'run_lead', 'term_director', 'run:run_director', 'Unread request'),
+            ('msg_lead', 'run_director', 'term_lead', 'run:run_lead', 'Unread request'),
+            ('msg_analyst', 'run_lead', 'term_analyst', 'run:run_director', 'Lead ask past its reply deadline'),
+            ('msg_answered', 'run_lead', 'term_director', None, None),
+            ('msg_settled', 'run_lead', 'term_gone', None, None),
+        )
+        self.db.execute("INSERT INTO runs VALUES ('run_analyst','term_analyst',NULL,0)")
+        for ident, dest, sender, _, _ in cases:
+            self.put(ident, dest, sender, 'question')
+        self.put('msg_reply', 'run_director', 'term_lead', 'status', age=1, read=1)
+        self.db.execute("UPDATE messages SET reply_to='msg_answered', thread_id='msg_answered' WHERE id='msg_reply'")
+        self.db.commit()
+        read = asks.read
+        with patch.object(asks, 'read', side_effect=lambda *a, **kw: read(*a, **kw, live_terminals=set(self.orca.live))):
+            self.watch(0)
+            self.assertEqual(len(self.outcome.call_args_list), 2)
+            self.watch(300)
+            self.watch(300)
+        for ident, _, _, recipient, subject in cases:
+            with self.subTest(ident):
+                notices = [call.args for call in self.outcome.call_args_list if ident in call.args[3]]
+                self.assertEqual(len(notices), int(recipient is not None))
+                if recipient:
+                    self.assertEqual(notices[0][1], recipient)
+                    self.assertIn(subject, notices[0][2])
+
     def test_parked_lead_question_stays_on_backstop_clock_other_run_warns_sender(self):
         self.roles[1]['state'] = 'parked'
         self.put('msg_ask', 'run_lead', 'term_coord', 'question')
