@@ -486,7 +486,8 @@ class MoveTests(unittest.TestCase):
                     self.assertLessEqual(elapsed[0], 100)
 
                 with self.subTest(name=name, current=current), patch.object(m, 'run', side_effect=system), \
-                        patch.object(m, 'records', return_value={}), patch('sys.stderr', new_callable=io.StringIO) as log, \
+                        patch.object(m, 'records', return_value={}), patch.object(m, 'check_open_ops', return_value=[]), \
+                        patch('sys.stderr', new_callable=io.StringIO) as log, \
                         patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]), \
                         patch.object(m.time, 'sleep', side_effect=advance) as delay:
                     if current == 'dead':
@@ -520,6 +521,7 @@ class MoveTests(unittest.TestCase):
 
         with patch.object(m, 'run', side_effect=system), patch.object(m, 'records', return_value={}), \
                 patch.object(m.subprocess, 'run'), patch.object(m.time, 'sleep') as delay, \
+                patch.object(m, 'check_open_ops', return_value=[]), \
                 patch.object(m.time, 'monotonic', side_effect=lambda: sum(c.args[0] for c in delay.call_args_list)):
             m.quiesce(state)
         self.assertLessEqual(sum(c.args[0] for c in delay.call_args_list), 1)
@@ -550,6 +552,7 @@ class MoveTests(unittest.TestCase):
 
     def test_busy_download_mount_stops_before_renames_and_hermes_slice_is_managed(self):
         m = self.move
+        self.enterContext(patch.object(m, 'check_open_ops', return_value=[]))
         self.assertIn(('ce-hermes.slice', 'om-hermes.slice'), list(m.unit_pairs(str(self.root))))
         with patch.object(m, 'control') as control, patch.object(m.os.path, 'ismount', return_value=True):
             with self.assertRaisesRegex(ValueError, 'did not unmount'):
@@ -2184,6 +2187,7 @@ class MoveTests(unittest.TestCase):
         import io
         import json
         m = self.move
+        self.enterContext(patch.object(m, 'checked_dir'))  # Temporary test root is owned by the CI user.
         ssh_dir = self.root / 'etc/ssh'
         drop_dir = ssh_dir / 'sshd_config.d'
         drop_dir.mkdir(parents=True)
@@ -4989,7 +4993,7 @@ class MoveTests(unittest.TestCase):
         q_state = {'home': str(sub1), 'active': [], 'enabled': ['ce-monitor.timer'],
                    'keep_enabled': ['orca-serve.service'], 'moves': [], 'units': []}
         with patch.object(m, 'control', side_effect=lambda act, us: q_calls.append((act, list(us)))), \
-                patch.object(m, 'records', return_value={}):
+                patch.object(m, 'records', return_value={}), patch.object(m, 'check_open_ops', return_value=[]):
             m.quiesce(q_state)
         self.assertTrue(any(act == 'disable' and 'orca-serve.service' in us for act, us in q_calls), q_calls)
 
@@ -5381,6 +5385,7 @@ class MoveTests(unittest.TestCase):
         self.enterContext(patch.object(m, 'PROC', self.proc))
         self.enterContext(patch.object(m, 'TMPFILES', self.root / 'etc/tmpfiles.d'))
         self.enterContext(patch.object(m, 'DATA', self.root / 'var/lib/om'))
+        self.enterContext(patch.object(m, 'ROLES', self.root / 'var/lib/ce-dev/admin/roles'))
         self.enterContext(patch.object(m, 'SSH', self.root / 'ssh/sshd_config'))
         self.enterContext(patch.object(m, 'UNITS', self.root / 'units'))
         self.enterContext(patch.object(m.om_kit, '_owned', side_effect=lambda p, d: p.is_relative_to(self.root) and not p.is_symlink()))

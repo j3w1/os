@@ -163,8 +163,9 @@ first. Keep every other update and configuration writer stopped until verificati
    post-acceptance cleanup, not by the mover.
 2. From the owner's original SSH session, run the move command below. Review the
    commit against the approval. The move records its plan, saves the original SSH
-   configuration, stages the new access files and pauses for a fresh login. Check the
-   service log and the last completed step before continuing.
+   configuration, reads every SSH drop-in and checks the complete candidate with
+   `sshd -t -f` and `sshd -T -f` before publishing it. Wait for the service log to
+   confirm the access step finished before opening the second connection.
 
 ```bash
 sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
@@ -172,8 +173,10 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
 
 3. From a second, newly authenticated SSH connection without multiplexing, run the
    access-proof command below. It proves the login and sudo before retiring either original
-   policy. The service stops managed services and the downloads mount, rechecks for open
-   admin operations, verifies the post-quiesce backup (measuring its duration separately —
+   policy. The service refuses unexpected slice members and queued jobs before shutdown.
+   It stops triggers and sockets, gives all accepted handlers up to 100 seconds together,
+   checks for open operations, stops named services and the downloads mount, then stops
+   empty slices. It checks again for open operations and verifies the backup (measuring its duration separately —
    including the full stopped Hermes state in `/var/lib/os-move/before.tar`, which requires
    free space on `/var` and stays untouched until the undo of the rename is closed and
    `/var/lib/os-move` is removed after a clean readback; five exact heavy subtrees that come
@@ -216,12 +219,21 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --prove-access
 sudo python3 -IB -c "import json, pathlib, sys; sys.path.insert(0, '/usr/local/lib/om/lib'); import om_hermes_paths as hp, om_hermes_update as upd; print(upd.stage(hp.pin_of(json.loads(pathlib.Path('/usr/local/lib/om/templates/toolchain.json').read_text()))))"
 ```
 
-One way forward, one way back: before the first step that changes anything beyond
-access and stopped services (that is, before `agents`), a failure in `quiesce`,
-post-quiesce open-op check, or `backup` undoes itself automatically; from `agents`
-on, a move is never continued after services stop — only `--back`, then a fresh
-start. Before services stop, keep the same verified tree and repeat
-`sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py` (or `--prove-access`).
+Through `creators-off`, a failure during shutdown, operation checks, backup or partial
+retirement of startup definitions triggers automatic undo. This step retires only
+recorded tmpfiles and sysusers definitions with verified contents. The installer
+creates their replacements after the renames. On return, `back-creators-off` retires
+the replacements before reverse renames. The original definitions return after
+the last rename. A missing or corrupt `before.tar` blocks restoration. Keep the
+journal and repair the backup before repeating `--back`.
+
+Before shutdown, retry the first command only if access has not finished. Use
+`--prove-access` once after a fresh login. If the machine restarted at that pause,
+use `--back`. Once shutdown begins, never resume a stopped forward move. If the
+automatic return has not finished, use `--back`. From `agents` onward only
+`--back` is available. Let a named foreign job finish or arrange its approved
+stop before retrying. A busy request that caused a completed automatic return
+allows one retry after five minutes if the machine did not restart.
 If the original login is lost, the old or new policy fails, a record differs, or
 the installed identity or integrity check fails, keep services and seats offline.
 If `os-layout-move.service` is still running, stop it first with
@@ -237,7 +249,15 @@ is refused in one sentence; `--back` works from every stop, also when `--back`
 itself was broken off (power, reboot, kill), any number of times — repeat the
 exact same `--back` command to continue cleanly from `move.json`. Keep the backup
 and log for diagnosis. Confirm the original release identity and integrity before
-resuming work.
+resuming work. Review the undo log for settings preserved aside and role records
+left unchanged. Reconcile each named role before starting Orca. A conflicting or
+new role stays intact while the rest of the installation returns.
+
+**A restart during the move ends the attempt for that day.** After returning to
+the old version, a second attempt requires a separately approved restart on a
+later day. This rule takes precedence over the busy-request retry. The next
+preflight may report `Target exists` for `/run/om-hermes`, `/run/om-secrets`
+or `/run/om-owner-pts`. Do not delete those folders or their contents by hand.
 
 After a completed move, compare the installed commit and tree with the release,
 run `sudo omctl host update integrity`, check the active units and mount, then
