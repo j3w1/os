@@ -6119,7 +6119,10 @@ class MoveTests(unittest.TestCase):
         import stat
         m, state, original, old, other = self._a9_proved_login()
         if after_files:
-            state['attempted'] += ['stop', 'files']
+            m.DATA.mkdir(parents=True)
+            before = str(m.DATA.with_name('ce-dev'))
+            state['moves'] = [[before, str(m.DATA), m.DATA.stat().st_dev, m.DATA.stat().st_ino]]
+            state['attempted'] += ['stop', 'move:' + before, 'files']
             m.prepare_files(state)
             self.assertFalse(old.exists())
             self.enterContext(patch.object(m, 'restore', side_effect=lambda st: old.write_text('AllowUsers demo\n')))
@@ -6266,6 +6269,40 @@ class MoveTests(unittest.TestCase):
             control.assert_any_call('start', state['active'])
         self.assertTrue(link.is_symlink())
         self.assertFalse(m.JOURNAL.exists())
+
+    def test_a9_forward_backup_writer_advice_does_not_order_manual_return(self):
+        m, state = self.move, self._a8_state()
+        with patch.object(m, 'check_backup_space', return_value=[]), \
+                patch.object(m, 'open_writers', return_value=['pid=71 (example) -> /example']), \
+                self.assertRaisesRegex(ValueError, 'pid=71') as raised:
+            m.backup(state)
+        self.assertNotIn('retry --back', str(raised.exception))
+        self.assertIn('automatic', str(raised.exception))
+
+    def test_a9_packaged_link_not_present_at_proof_is_still_a_new_link(self):
+        import os
+        m, state = self.move, self._a8_state()
+        ssh = self.root / 'etc/ssh/sshd_config'
+        folder = ssh.with_name('sshd_config.d')
+        folder.mkdir(parents=True)
+        ssh.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        old = folder / '00-ce-dev.conf'
+        old.write_text('AllowUsers demo\n')
+        state['access'] = [[str(old), str(folder / '00-om.conf')]]
+        link = folder / '20-systemd-userdb.conf'
+        target = self.root / 'usr/lib/systemd/sshd_config.d/20-systemd-userdb.conf'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'# systemd\n')
+        link.write_bytes(target.read_bytes())
+        with patch.object(m, 'SSH', ssh), patch.object(m, 'checked_dir'), \
+                patch.object(m.om_kit, 'PROTECTED_OWNER', os.getuid()):
+            m.access(state)
+            link.unlink()
+            link.symlink_to('../../../usr/lib/systemd/sshd_config.d/20-systemd-userdb.conf')
+            with self.assertRaisesRegex(ValueError, str(link)):
+                m.back(state)
+            self.assertTrue(link.is_symlink())
+            self.assertTrue((folder / '00-om.conf').exists())
 
     def test_a9_atomic_agent_edit_after_intent_before_rename(self):
         import json
