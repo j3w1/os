@@ -4801,6 +4801,8 @@ class WatchStandstillTests(WatchCase):
                 self.assertEqual(self.outcome.call_count, 2)
 
     def test_delayed_first_attempt_gets_a_full_day_before_retry(self):
+        # Both passes must render the same date, or the replacement text creates a new row.
+        self.clock.advance(3 * 3600)
         self.logs[0]['last_at'] = self.stamp(T0 - 4000)
         key = 'standstill:fixture:lead'
         original = self.monitor.watch_mail
@@ -4809,10 +4811,12 @@ class WatchStandstillTests(WatchCase):
         with patch.object(self.monitor, 'watch_mail', side_effect=short_budget):
             self.watch(0)
         self.assertFalse(self.record()['rows'][key].get('send'))
+        self.assertNotIn('checked', self.record()['rows'][key])
         self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
                                     {'state': 'verified', 'message': 'msg_after_delay'}]
         with patch.object(self.monitor, 'answer_alert_receipt', return_value=False):
             self.watch(2 * 3600)
+            self.assertEqual(self.record()['rows'][key]['checked'], self.clock())
             self.roles[1]['state'] = 'parked'
             self.watch(23 * 3600)
             self.assertFalse(self.notices('run_director'))
