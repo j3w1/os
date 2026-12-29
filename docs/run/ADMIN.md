@@ -1744,8 +1744,8 @@ Run this command from the Director seat once for each approved Lab workspace:
 
 Use the full native workspace selector and j3w1's actual words. Before closing any tab, the command
 checks the first five lines of an existing `PLAN.md`. If it flags a status line, correct the named
-line and retry with the same approval. An open plan needs no `Status:` line. The final write
-checks the plan again, so a later edit can still stop the marker update.
+line and retry with the same approval. An open plan needs no `Status:` line. The marker
+writer reads and validates the plan again after the seat closes.
 
 The command verifies the Analyst, Designer and Challenger bindings, closes their terminals by
 exact handle, removes the workspace row,

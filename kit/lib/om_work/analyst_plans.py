@@ -108,7 +108,7 @@ def _explicit_status_state(header, *, path=None):
     if not status_lines:
         return 'none'
     if len(status_lines) != 1:
-        return malformed(status_lines[1][0])
+        return malformed(' and line '.join(str(n) for n, _ in status_lines))
     number, text = status_lines[0]
     match = CLOSED_STATUS_RE.fullmatch(text)
     if match is None:
@@ -340,6 +340,7 @@ def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=Non
     """Atomically prepend `Status: Closed (YYYY-MM-DD, reason)` to one PLAN.md without moving or deleting files.
 
     check_only stops after the same locked read and checks. A later write always reads the plan again.
+    Closing assumes no live Analyst editor (seat closed or retired backfill); a non-locking concurrent writer is out of scope.
     """
     if not isinstance(project, str) or not isinstance(slug, str) or not REPO.fullmatch(project) or not REPO.fullmatch(slug):
         raise ValueError('invalid_plan_target')
@@ -364,20 +365,20 @@ def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=Non
                     or info.st_nlink != 1 or info.st_mode & 0o022):
                 raise ValueError('plan_unreadable')
             raw = plan.read(MAX_PLAN_BYTES + 1)
-            if len(raw) > MAX_PLAN_BYTES:
-                raise ValueError('plan_too_large')
         before_sig = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        lines = raw.splitlines(keepends=True)
-        header = lines[:HEADER_LINES]
+        header = raw[:HEADER_LINES * (MAX_LINE + 1)].splitlines(keepends=True)[:HEADER_LINES]
         for number, line in enumerate(header, 1):
             if len(line) > MAX_LINE:
                 raise ValueError(f'plan_header_too_long: {folder / "PLAN.md"}, line {number}. '
                                  f'Use at most {MAX_LINE} bytes. The status form is Status: Closed (YYYY-MM-DD, reason).')
         explicit = _explicit_status_state(header, path=folder / 'PLAN.md')
+        if len(raw) > MAX_PLAN_BYTES:
+            raise ValueError(f'plan_too_large: {folder / "PLAN.md"}. Use at most {MAX_PLAN_BYTES} bytes.')
         if explicit == 'closed':
             return 'already_closed'
         if check_only:
             return 'open'
+        lines = raw.splitlines(keepends=True)
         if lines and WORKBOARD_LINE_RE.match(lines[0]):
             lines[0] = WORKBOARD_LINE_RE.sub(rb'\1closed', lines[0], count=1)
         body = b''.join(lines)
