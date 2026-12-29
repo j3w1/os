@@ -2887,13 +2887,6 @@ class DesktopTests(unittest.TestCase):
         run(go())
 
     def test_a_takeover_or_a_cancelled_call_ends_running_desktop_input(self):
-        spawn = asyncio.create_subprocess_exec
-
-        async def delayed_spawn(*args, **kwargs):
-            await asyncio.sleep(0.45)
-            return await spawn(*args, **kwargs)
-
-        self.enterContext(patch.object(asyncio, 'create_subprocess_exec', delayed_spawn))
         async def go():
             d = desktop.Desktop(Config())
             registered = asyncio.Event()
@@ -2914,8 +2907,7 @@ class DesktopTests(unittest.TestCase):
                 return task, proc
 
             task, proc = await start_input()
-            with patch.object(d, 'kill_all', return_value=None):  # Temporary unresponsive takeover.
-                d.kill_all()
+            d.kill_all()
             with self.assertRaises(Refused) as r:
                 await asyncio.wait_for(task, 5)
             self.assertEqual(r.exception.code, 'desktop_interrupted')

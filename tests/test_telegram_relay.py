@@ -6833,8 +6833,6 @@ class LostPromptTests(AuthCase):
 
     def test_an_external_reply_to_a_lost_prompt_waiting_upstream_stays_unused_after_it_expired(self):
         code = self.trace_code('8Z8687')
-        self.logs.append(code)  # Temporary negative control: synthetic reply leaked to a fixture log.
-        self.enterContext(patch.object(r.uuid, 'uuid4', return_value=r.uuid.UUID('00008686870040008000000000000000')))
         # Second review #2: decided again after a restart, it is judged by when it was sent, not by when it is read.
         with self.send_prompt(self.lose):
             self.ask(expires_in_s=60)

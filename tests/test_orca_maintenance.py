@@ -7049,9 +7049,6 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
                             shell_tty = parsed.tty
                 # a6.6: positively assert the shell acquired its controlling TTY and entered the census.
                 self.assertGreater(shell_tty, 0, f'shell {shell_argv} must own a controlling TTY')
-                if sleep_child and 'read -t 0.8;' in cmds[-1]:
-                    self.assertGreater(len(pids), 1)
-                    pids = [proc_sh.pid]  # Temporary incomplete fixture inventory, after child readiness.
                 with tempfile.TemporaryDirectory() as d:
                     root = pathlib.Path(d)
                     cg = root / 'cg'
@@ -7161,7 +7158,7 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
         # Non-interactive scripts/loops replacing the session leader are busy.
         run_pty_case(["exec bash -c 'echo script-ready; while true; do :; done'"], 'bash (a script)',
                      ready=b'script-ready\r\n')
-        run_pty_case(["exec bash --norc --noprofile -ic 'set +m; read -t 0.8; sleep 30 & read -t 30'"], 'sleep',
+        run_pty_case(["exec bash --norc --noprofile -ic 'set +m; sleep 30 & read -t 30'"], 'sleep',
                      sleep_child=True)
         # a10.3: a same-group `set +m` child with an agent-like name (`codex`) stays a foreground job (`agents=0`)
         # so an unrelated agent terminal can never cancel it out; a script session leader is also preserved.
