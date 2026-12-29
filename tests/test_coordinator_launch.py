@@ -1582,6 +1582,7 @@ class AnalystStandardLauncherTests(unittest.TestCase):
 
     def test_director_close_removes_exact_lab_seat_then_drops_and_can_retry(self):
         import om_roles_thin as roles
+        from om_work.analyst_plans import MAX_LINE, MAX_PLAN_BYTES
 
         with tempfile.TemporaryDirectory() as tmp:
             h = self._harness(tmp)
@@ -1747,6 +1748,29 @@ class AnalystStandardLauncherTests(unittest.TestCase):
                 drift = None
                 h['terms'][self.TERM_B] = designer_terminal
                 self.assertEqual(effects, [])
+                # The normal close below starts with the Challenger. A bad plan must leave all three panes alone.
+                plan = h['home'] / 'evidence' / record['studied_repo'] / 'analysts' / record['task_slug'] / 'PLAN.md'
+                plan.parent.mkdir(parents=True, exist_ok=True)
+                shape = 'Status: Closed (YYYY-MM-DD, reason)'
+                for header, size, expected in (
+                    (b'Status: **READY**\n\n\nStatus: Closed (2025-01-01, done)\n', 0, ('line 1', shape)),
+                    (b'Status: ' + b'x' * MAX_LINE + b'\n', MAX_PLAN_BYTES + 1, ('line 1', shape)),
+                    (b'Plan\n\n\n\n\n', MAX_PLAN_BYTES + 1, ('plan_too_large', str(MAX_PLAN_BYTES))),
+                ):
+                    with self.subTest(expected=expected, size=size):
+                        with plan.open('wb') as out:
+                            out.write(header)
+                            if size:
+                                out.truncate(size)
+                        with self.assertRaisesRegex(launch.Refused, 'analyst_close_plan_marker_failed') as held:
+                            launch.close_analyst(selector, words, native=native, pod_runner=pod_runner)
+                        self.assertEqual(effects, [])
+                        self.assertIn(workspace_id, workspaces)
+                        self.assertEqual(seat['state'], 'open')
+                        self.assertEqual(receipt.read_bytes(), saved_receipt)
+                        for part in (str(plan), *expected):
+                            self.assertIn(part, held.exception.detail)
+                plan.unlink()
                 transfer_designer_after_close = True
                 with self.assertRaisesRegex(launch.Refused, 'analyst_close_helper_unproved'):
                     launch.close_analyst(selector, words, native=native, pod_runner=pod_runner)
