@@ -6737,7 +6737,7 @@ class MoveTests(unittest.TestCase):
             current = m.DATA / 'admin/roles/director.json'
             current.parent.mkdir(parents=True)
             for kind in ('link', 'foreign', 'writable', 'missing'):
-                state = dict(done=[], reversing=['install'], fields={source: {'branch': ['old', 'new']}})
+                state = dict(done=[], moves=[], reversing=['install'], fields={source: {'branch': ['old', 'new']}})
                 current.unlink(missing_ok=True)
                 if kind == 'link':
                     current.symlink_to('missing')
