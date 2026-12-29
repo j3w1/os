@@ -1761,13 +1761,20 @@ inspect it, save its work and close it first. Then repeat the close with the sam
 
 For older retired plans whose Analyst workspace was already closed before `close-analyst` wrote the
 marker, j3w1 can run the one-time backfill to plan first and then apply markers (marker only; never
-deletes or moves evidence, and never touches plans with a live Analyst workspace). Closing assumes
-no live Analyst editor; a non-locking concurrent writer is out of scope:
+deletes or moves evidence, and never touches plans with a live Analyst workspace).
 
 ```sh
 /usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch backfill-closed-plans
 /usr/bin/python3 -I /usr/local/lib/om/bin/om-coordinator-launch backfill-closed-plans apply
 ```
+
+`close-analyst` and `backfill-closed-plans apply` keep a save made at the moment OS exchanges
+the plan and the marked file.
+On a conflict, inspect the paths in the error before retrying. If two edits overlap or the
+command stops during the exchange, a `.PLAN.md.*` file may contain an edit. Compare it with
+`PLAN.md` and keep the intended changes. OS ignores these files on later runs. If the filesystem
+does not support atomic exchange, OS refuses the write and leaves the plan unchanged.
+A program that keeps the old file open can still lose writes made after OS checks that file.
 
 ##### Start an Analyst
 

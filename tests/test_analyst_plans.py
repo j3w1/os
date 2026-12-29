@@ -386,6 +386,12 @@ class AnalystPlanTests(unittest.TestCase):
                 self.assertEqual(plan.read_bytes(), b'Original plan\n')
                 self.assertEqual(list(plan.parent.iterdir()), [plan])
 
+    def test_389_guide_describes_the_exchange_and_remaining_open_file_limit(self):
+        guide = ' '.join((support.ROOT / 'docs/run/ADMIN.md').read_text(encoding='utf-8').split())
+        self.assertNotIn('a non-locking concurrent writer is out of scope', guide)
+        self.assertIn('keep a save made at the moment OS exchanges the plan and the marked file', guide)
+        self.assertIn('keeps the old file open can still lose writes made after OS checks that file', guide)
+
     def test_1200_mark_plan_closed_updates_workboard_and_rejects_concurrent_edit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -408,7 +414,7 @@ class AnalystPlanTests(unittest.TestCase):
                 'Workboard: 2 / closed · note\nDispatcher: run:r1\nTouches: os#10\n',
             )
 
-            # Concurrent edit between read and os.replace must fail closed and preserve the edit.
+            # Concurrent edit between read and publication must fail closed and preserve the edit.
             folder2 = root / 'os' / 'analysts' / 'raced-plan'
             folder2.mkdir(parents=True)
             plan2 = folder2 / 'PLAN.md'

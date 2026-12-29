@@ -337,11 +337,13 @@ def _format_closed_date(closed_date):
 
 def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=None, reason='analyst closed',
                      check_only=False):
-    """Atomically prepend `Status: Closed (YYYY-MM-DD, reason)` to one PLAN.md without moving or deleting files.
+    """Atomically prepend `Status: Closed (YYYY-MM-DD, reason)` to one PLAN.md.
 
     check_only stops after the same locked read and checks. A later write always reads the plan again.
-    Closing assumes no live Analyst editor (seat closed or retired backfill); a non-locking concurrent writer is out of scope.
+    A save at the exchange is kept. A writer holding the old file open can still lose writes made after verification.
     """
+    from om_manage import _read_regular_at, _renameat2_exchange
+
     if not isinstance(project, str) or not isinstance(slug, str) or not REPO.fullmatch(project) or not REPO.fullmatch(slug):
         raise ValueError('invalid_plan_target')
     date_str = _format_closed_date(closed_date)
@@ -387,26 +389,57 @@ def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=Non
         tmp_name = '.PLAN.md.' + secrets.token_hex(8)
         tmp_fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                          mode, dir_fd=directory)
+        staged = None
         try:
             with os.fdopen(tmp_fd, 'wb') as out:
+                staged = os.fstat(out.fileno())
                 out.write(marker)
                 out.write(body)
                 out.flush()
                 os.fchmod(out.fileno(), mode)
                 os.fsync(out.fileno())
+                staged = os.fstat(out.fileno())
             cur = os.stat('PLAN.md', dir_fd=directory, follow_symlinks=False)
             cur_sig = (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns, cur.st_ctime_ns)
             if (not stat.S_ISREG(cur.st_mode) or cur.st_uid != owner_uid
                     or cur.st_nlink != 1 or cur.st_mode & 0o022 or cur_sig != before_sig):
                 raise ValueError('plan_modified_concurrently')
-            os.replace(tmp_name, 'PLAN.md', src_dir_fd=directory, dst_dir_fd=directory)
+            _renameat2_exchange(directory, tmp_name, 'PLAN.md')
         except BaseException:
             try:
-                os.unlink(tmp_name, dir_fd=directory)
+                remaining = os.stat(tmp_name, dir_fd=directory, follow_symlinks=False)
+                if staged is not None and os.path.samestat(staged, remaining):
+                    os.unlink(tmp_name, dir_fd=directory)
             except OSError:
                 pass
             raise
-        return 'marked'
+
+        def matches(name, expected, data):
+            try:
+                found, saved = _read_regular_at(directory, name, folder / name, max_bytes=len(data),
+                                                require_single_link=True)
+            except (ValueError, OSError):
+                return False
+            # Exchange changes ctime. Check the displaced inode, permissions and exact contents.
+            return (found is not None and os.path.samestat(found, expected) and saved == data
+                    and (found.st_mode, found.st_uid, found.st_gid, found.st_mtime_ns)
+                    == (expected.st_mode, expected.st_uid, expected.st_gid, expected.st_mtime_ns))
+
+        if matches(tmp_name, info, raw):
+            os.unlink(tmp_name, dir_fd=directory)
+            return 'marked'
+        # Only roll back our marker. A second save can race the exchange back, too.
+        marked = marker + body
+        if matches('PLAN.md', staged, marked):
+            try:
+                _renameat2_exchange(directory, tmp_name, 'PLAN.md')
+            except (OSError, ValueError):
+                pass
+            else:
+                if matches(tmp_name, staged, marked):
+                    os.unlink(tmp_name, dir_fd=directory)
+                    raise ValueError(f'plan_modified_concurrently: inspect {folder / "PLAN.md"}')
+        raise ValueError(f'plan_modified_concurrently: inspect {folder / "PLAN.md"} and {folder / tmp_name}')
     finally:
         try:
             fcntl.flock(directory, fcntl.LOCK_UN)
