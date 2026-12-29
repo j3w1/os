@@ -5969,6 +5969,12 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertIn('second', first.args[3])
         self.assertIn('2 unread', first.args[3])
         self.put('msg_more', 'run_vacant')
+        self.assertEqual(self.watch(60)['mailed'], 1)
+        body = self.outcome.call_args.args[3]
+        self.assertIn('1 unread', body)
+        self.assertIn('msg_more', body)
+        self.assertNotIn('msg_one', body)
+        self.assertNotIn('msg_two', body)
         self.assertEqual(self.watch(60)['mailed'], 0)
         self.put('msg_another', 'run_vacant', 'term_director')
         self.assertEqual(self.watch(60)['mailed'], 1)
@@ -6001,6 +6007,68 @@ class WatchUnreadRequestsTests(WatchCase):
         self.put('msg_disconnected', kind='status', sender='term_director')
         tab.update(connected=False, agentIdentity='claude')
         self.assertEqual(self.watch(1)['mailed'], 1)
+
+    def test_unproved_seat_does_not_block_another_job_and_can_recover(self):
+        self.put('msg_unclear')
+        self.put('msg_good', 'run_vacant')
+        tab = self.orca.live['term_coord']
+        tab['agentIdentity'] = 'unrecognized'
+        result = self.watch(0)
+        self.assertNotIn('problem', result)
+        self.assertEqual(result['mailed'], 1)
+        self.assertIn('msg_good', self.outcome.call_args.args[3])
+        tab['agentIdentity'] = 'claude'
+        self.assertEqual(self.watch(60)['mailed'], 1)
+        self.assertIn('msg_unclear', self.outcome.call_args.args[3])
+        self.assertEqual(self.watch(60)['mailed'], 0)
+
+    def test_unknown_at_the_final_read_keeps_the_queued_request(self):
+        self.put('msg_unclear')
+        runtime, trees, tabs = self.inventory.return_value
+        uncertain = [dict(t, agentIdentity='unrecognized') if t['handle'] == 'term_coord' else t for t in tabs]
+        self.inventory.side_effect = [self.inventory.return_value, (runtime, trees, uncertain)]
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertTrue(self.record()['rows'])
+        self.inventory.side_effect = None
+        self.assertEqual(self.watch(60)['mailed'], 1)
+
+    def test_unread_marks_survive_age_and_failed_reads_but_clear_on_read_or_close(self):
+        self.put('msg_read')
+        self.put('msg_closed', 'run_vacant')
+        self.assertEqual(self.watch(0)['mailed'], 2)
+        def marks():
+            return {k for k in self.record()['seen'] if k.startswith('unread-action:') and k != 'unread-action:initialized'}
+        original = marks()
+        self.assertTrue(original)
+        self.assertEqual(self.watch(21 * 86400)['mailed'], 0)
+        self.assertEqual(marks(), original)
+        with patch.object(self.monitor, '_watch_pane_inventory_with_runtime', return_value=None):
+            self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(marks(), original)
+        self.db.execute("UPDATE messages SET read=1 WHERE id='msg_read'")
+        self.db.commit()
+        self.orca.objectives.pop()
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(marks(), set())
+
+    def test_common_read_failure_uses_watch_finding_and_clears_on_recovery(self):
+        self.monitor._watch_upkeep = self.monitor.watch
+        self.put('msg_delayed')
+        with patch.object(self.monitor, '_watch_pane_inventory_with_runtime', return_value=None):
+            self.sweep()
+        self.assertIn('unread requests unknown', self.rec('monitor/watch')['detail'])
+        self.assertEqual(self.rec('monitor/watch')['phase'], 'pending')
+        self.sweep()
+        self.assertEqual(self.rec('monitor/watch')['recent'][-1], 'g')
+
+    def test_unknown_lead_and_invalid_creation_time_do_not_silence_other_senders(self):
+        self.put('msg_bad_time')
+        self.db.execute("UPDATE messages SET created_at='unavailable'")
+        self.put('msg_missing_lead', sender='term_gone')
+        self.put('msg_ok', 'run_vacant')
+        with patch.object(self.monitor, '_project_lead_state', return_value=None):
+            self.assertEqual(self.watch(0)['mailed'], 1)
+        self.assertIn('msg_ok', self.outcome.call_args.args[3])
 
     def test_each_send_rechecks_after_first_notice_and_persisted_intent(self):
         self.put('msg_first')
