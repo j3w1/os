@@ -205,6 +205,8 @@ class MoveTests(unittest.TestCase):
         self.enterContext(patch.object(om_orca_proc, '_service', return_value=self.service))
         self.enterContext(patch.object(om_orca_proc, 'CGROUP', self.groups))
         self.enterContext(patch.object(om_orca_proc, 'PROC', self.proc))
+        self.slice_view = self.enterContext(patch.object(
+            self.move, 'slice_inventory', return_value='Id=system.slice\nActiveState=active\nJob=\nControlGroup=/system.slice\n', create=True))
 
     def test_orca_survivors_after_stop_block_move_and_manual_undo_before_writes(self):
         import io
@@ -5004,7 +5006,7 @@ class MoveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'reboot|boot|SSH login'):
                 m.forward(fwd_state, {'commit': 'a' * 40})
 
-        # 8) Finding 3: post-reboot cleanup removes ONLY empty dirs from om-*.conf (plus empty om parent targets) via rmdir, never non-empty dirs.
+        # 8) Persistent paths are never guessed disposable from tmpfiles contents.
         sub3 = self.root / 'rb_om_tmpf'
         (sub3 / 'etc/tmpfiles.d').mkdir(parents=True)
         om_conf = sub3 / 'etc/tmpfiles.d/om-admin.conf'
@@ -5013,6 +5015,7 @@ class MoveTests(unittest.TestCase):
         nonempty_dir = sub3 / 'var/lib/om-keep'
         for d in (empty_leaf, empty_hold, nonempty_dir):
             d.mkdir(parents=True)
+        identities = {d: d.stat().st_ino for d in (empty_leaf, empty_leaf.parent, empty_hold)}
         (nonempty_dir / 'real.txt').write_text('keep\n')
         om_conf.write_text(f'd {empty_leaf} 0755 root root -\nd {empty_hold} 0755 root root -\nd {nonempty_dir} 0755 root root -\n')
         sshd3 = sub3 / 'sshd_config'
@@ -5043,11 +5046,10 @@ class MoveTests(unittest.TestCase):
                 patch.object(m, 'run', return_value='inactive\n'), \
                 patch('sys.stderr', err3_buf):
             m.back(st3)
-        self.assertFalse(empty_leaf.exists(), 'empty om-*.conf leaf should be rmdir-ed after reboot')
-        self.assertFalse((sub3 / 'etc/om').exists(), 'empty om parent dir should be rmdir-ed after reboot')
-        self.assertFalse(empty_hold.exists(), 'empty om-hold dir should be rmdir-ed after reboot')
+        for directory, inode in identities.items():
+            self.assertEqual(directory.stat().st_ino, inode)
         self.assertTrue((nonempty_dir / 'real.txt').is_file(), 'non-empty dir must NEVER be removed')
-        self.assertIn(str(nonempty_dir), err3_buf.getvalue())
+        self.assertNotIn('Left non-empty tmpfiles directory', err3_buf.getvalue())
 
     def _undo_finished_move(self, calls, *, orca='inactive', after_reset='inactive',
                             sweep=None, sweep_state='inactive', reboot_dirs=None, handlers=None):
@@ -5306,7 +5308,7 @@ class MoveTests(unittest.TestCase):
             m.back(st2)
         self.assertTrue(live_empty.is_dir(), 'live empty dir must NEVER be removed when stop/move was not attempted')
 
-        # 2b) Second --back after half of back-move is already done -> already-returned empty dir stays, unreturned recreated empty dir goes.
+        # 2b) Preserve an unexpected collision intact, even if the child is empty.
         sub3 = self.root / 'hole2_half'
         tmpf_dir3 = sub3 / 'etc/tmpfiles.d'
         tmpf_dir3.mkdir(parents=True)
@@ -5340,6 +5342,15 @@ class MoveTests(unittest.TestCase):
             access=[], units=[], targets=[], originals=[str(ce_conf3)],
             active=[], enabled=[], records={}, backup=bak_sha,
         )
+        import json
+        collision = recreated_old_sub.stat().st_ino
+        save = m.save
+
+        def cut_before_done(state, step, outcome):
+            if step == 'back-move:' + str(sub3 / 'etc/ce-dev') and outcome == 'done':
+                raise InterruptedError('rename durable, done not saved')
+            save(state, step, outcome)
+
         with patch.object(m, 'boot_id', return_value='boot-2'), \
                 patch.object(m, 'TMPFILES', tmpf_dir3), \
                 patch.object(m, 'PROC', fake_proc3), patch.object(m, 'SSH', sshd3), \
@@ -5348,12 +5359,391 @@ class MoveTests(unittest.TestCase):
                 patch.object(m, 'check_access'), patch.object(m, 'records', return_value={}), \
                 patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
                 patch.object(m, 'run', return_value='inactive\n'), \
-                patch('sys.stderr', new_callable=io.StringIO):
-            m.back(st3)
+                patch('sys.stderr', new_callable=io.StringIO) as log:
+            with patch.object(m, 'save', side_effect=cut_before_done), self.assertRaises(InterruptedError):
+                m.back(st3)
+            saved = json.loads(m.JOURNAL.read_bytes())
+            m.back(saved)
         self.assertTrue(returned_empty.is_dir(), 'already-returned empty dir must stay on second --back')
         self.assertEqual((sub3 / 'etc/ce-dev/real.toml').read_text(), 'ok = true\n')
-        self.assertEqual(list((sub3 / 'etc').glob('.os-back-aside-*')), [],
-                         'empty recreated unreturned dir should be rmdir-ed, not left aside')
+        aside, = (sub3 / 'etc').glob('.os-back-aside-*')
+        self.assertEqual((aside / 'admin').stat().st_ino, collision)
+        self.assertEqual(saved['aside'], [[str(recreated_old_sub.parent), str(aside)]])
+        self.assertIn(str(aside), log.getvalue())
+        self.assertEqual(log.getvalue().count('Moved recreated path aside:'), 1)
+
+
+    def _a8_state(self):
+        import hashlib
+        import os
+        m = self.move
+        self.enterContext(patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()))
+        self.enterContext(patch.object(m, 'PROC', self.proc))
+        self.enterContext(patch.object(m, 'TMPFILES', self.root / 'etc/tmpfiles.d'))
+        self.enterContext(patch.object(m, 'DATA', self.root / 'var/lib/om'))
+        self.enterContext(patch.object(m, 'SSH', self.root / 'ssh/sshd_config'))
+        self.enterContext(patch.object(m, 'UNITS', self.root / 'units'))
+        self.enterContext(patch.object(m.om_kit, '_owned', side_effect=lambda p, d: p.is_relative_to(self.root) and not p.is_symlink()))
+        self.enterContext(patch.object(m, 'run', return_value=''))
+        self.enterContext(patch.object(m, 'boot_id', return_value='second'))
+        self.enterContext(patch.object(m, 'check_hermes_build_network', return_value=[]))
+        self.enterContext(patch.object(m, 'check_open_ops', return_value=[]))
+        self.enterContext(patch.object(m, 'check_access'))
+        m.TMPFILES.mkdir(parents=True)
+        (self.root / 'before.tar').write_bytes(b'archive')
+        (self.proc / str(os.getpid())).mkdir()
+        (self.proc / str(os.getpid()) / 'stat').write_text('0 (python) ' + '0 ' * 20)
+        return dict(commit='a' * 40, home=str(self.root), owner='demo', approved=m.today(),
+                    done=['access', 'login'], attempted=['access', 'login'], boot='first',
+                    original_login=[os.getpid(), '0'], moves=[], absent_targets=[], edits=[], accounts=[],
+                    active=[], enabled=[], units=[], originals=[], targets=[], access=[], branches=[],
+                    records={}, backup=hashlib.sha256(b'archive').hexdigest())
+
+    def test_a8_empty_original_survives_reboot_before_forward_rename(self):
+        import json
+        m, state = self.move, self._a8_state()
+        old = self.root / 'var/lib/ce-dev-stage-d'
+        old.mkdir(parents=True)
+        info = old.stat()
+        conf = m.TMPFILES / 'ce-admin.conf'
+        conf.write_text(f'd {old} 0755 root root -\n')
+        state.update(moves=[[str(old), str(old.with_name('om-hold')), info.st_dev, info.st_ino]],
+                     originals=[str(conf)])
+        state['done'] += ['stop', 'backup']
+        state['attempted'] = state['done'] + ['move:' + str(old)]
+        m.save(state, state['attempted'][-1], 'pending')
+        m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertEqual(old.stat().st_ino, info.st_ino)
+        self.assertFalse(list(old.iterdir()))
+
+    def test_a8_creators_retired_before_each_rename_and_restored_last(self):
+        import hashlib
+        import json
+        m, state = self.move, self._a8_state()
+        old = self.root / 'home/ce-hermes'
+        old.mkdir(parents=True)
+        new = old.with_name('om-hermes')
+        marker = old / 'keep'
+        marker.write_bytes(b'latest')
+        inode = old.stat().st_ino
+        src, dst = (m.TMPFILES / n for n in ('ce-hermes.conf', 'om-hermes.conf'))
+        before, after = (f'd {p} 0700 root root -\n'.encode() for p in (old, new))
+        src.write_bytes(before)
+        other = m.TMPFILES / 'om-unrelated.conf'
+        other.write_bytes(b'unrelated')
+        state.update(boot='second', moves=[[str(old), str(new), old.stat().st_dev, inode]],
+                     originals=[str(src)], targets=[str(dst)],
+                     creators=[{str(src): hashlib.sha256(before).hexdigest()},
+                               {str(dst): hashlib.sha256(after).hexdigest()}])
+        saved = m.save
+
+        def interrupt(st, step, result):
+            if step == 'back-move:' + str(old) and result == 'done':
+                raise InterruptedError('rename before done')
+            saved(st, step, result)
+
+        def install(_):
+            self.assertTrue(new.is_dir())
+            dst.write_bytes(after)
+
+        def restore(*args, **kw):
+            if args[0] == 'tar':
+                self.assertEqual(old.stat().st_ino, inode)
+                self.assertIn(str(src).lstrip('/'), args)
+                src.write_bytes(before)
+            return ''
+
+        with patch.object(m, 'quiesce'), patch.object(m, 'backup'), patch.object(m, 'prepare_files'), \
+                patch.object(m, 'install', side_effect=install), patch.object(m.om_settings, 'load'):
+            m.forward(state, {})
+        self.assertIn('creators-off', state['done'])
+        self.assertLess(state['done'].index('creators-off'), state['done'].index('move:' + str(old)))
+        self.assertFalse(src.exists())
+        with patch.object(m, 'save', side_effect=interrupt), self.assertRaises(InterruptedError):
+            m.back(state)
+        pending = json.loads(m.JOURNAL.read_bytes())
+        self.assertIn('back-creators-off', pending['done'])
+        self.assertFalse(dst.exists())
+        # Only a still-installed definition could recreate the just-returned root on this boot.
+        if dst.exists():
+            new.mkdir(exist_ok=True)
+        with patch.object(m, 'boot_id', return_value='third'), patch.object(m, 'run', side_effect=restore):
+            m.back(pending)
+        self.assertFalse(new.exists())
+        self.assertEqual(marker.read_bytes(), b'latest')
+        self.assertEqual(src.read_bytes(), before)
+        self.assertEqual(other.read_bytes(), b'unrelated')
+
+    def test_a8_partial_creator_retirement_auto_undo_and_foreign_bytes(self):
+        import hashlib
+        m, state = self.move, self._a8_state()
+        files = [m.TMPFILES / name for name in ('ce-admin.conf', 'ce-hermes.conf')]
+        for p in files:
+            p.write_bytes(b'original')
+        state.update(boot='second', originals=list(map(str, files)),
+                     creators=[{str(p): hashlib.sha256(b'original').hexdigest() for p in files}, {}])
+        original_unlink = pathlib.Path.unlink
+
+        def fail_second(p, *args, **kwargs):
+            if p == files[1]:
+                raise PermissionError('second definition')
+            return original_unlink(p, *args, **kwargs)
+
+        def system(*args, **kw):
+            if args[0] == 'tar':
+                for p in files:
+                    if str(p).lstrip('/') in args:
+                        p.write_bytes(b'original')
+            return ''
+
+        with patch.object(m, 'quiesce'), patch.object(m, 'backup'), patch.object(m, 'run', side_effect=system), \
+                patch.object(pathlib.Path, 'unlink', fail_second), patch.object(m.om_settings, 'load'), \
+                patch.object(m, 'prepare_files', side_effect=AssertionError('crossed the border')), \
+                self.assertRaisesRegex(PermissionError, 'second definition'):
+            m.forward(state, {})
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertEqual([p.read_bytes() for p in files], [b'original', b'original'])
+        files[1].write_bytes(b'later')
+        with self.assertRaisesRegex(ValueError, 'ce-hermes.conf'):
+            m.retire_creators(state)
+        self.assertEqual(files[1].read_bytes(), b'later')
+
+    def test_a8_reboot_with_creators_off_access_and_independent_return(self):
+        import json
+        import os
+        import sys
+        m, state = self.move, self._a8_state()
+        # No installed tree, admin state or volatile service folder. The console uses the independent journal.
+        for rel in ('run', 'var/lib/ce-dev', 'var/lib/om', 'etc/ce-dev', 'etc/om'):
+            self.assertFalse((self.root / rel).exists())
+        state.update(login_after=0, boot='second')
+        state['done'] += ['stop', 'backup', 'creators-off']
+        state['attempted'] = state['done'].copy()
+        m.save(state, 'creators-off', 'done')
+        real_path = pathlib.Path
+        ssh = self.proc / '321'
+        ssh.mkdir()
+        (ssh / 'exe').symlink_to('/usr/bin/sshd-session')
+        (ssh / 'stat').write_text('321 (sshd-session) ' + '0 ' * 19 + '99999')
+        def remap(path, *parts):
+            return (self.proc if str(path) == '/proc' else real_path(path)).joinpath(*parts)
+        with patch.dict(os.environ, SUDO_USER='demo'), patch.object(os, 'getppid', return_value=321), \
+                patch.object(m, 'Path', side_effect=remap):
+            self.assertEqual(m.fresh_login(state), [321, '99999'])
+        m.run.assert_called_with('runuser', '-u', 'demo', '--', 'sudo', '-n', '/usr/bin/true')
+        with patch.object(sys, 'argv', ['move-layout.py', '--back']), patch.object(m, 'hold'), \
+                patch.object(m.os, 'chdir'), patch.object(m.os, 'umask'), \
+                patch.object(m, 'identity', return_value={'commit': state['commit']}):
+            m.main()
+        self.assertIn('os-layout-back', ' '.join(map(str, m.run.call_args.args)))
+        self.assertIn('reversing', json.loads(m.JOURNAL.read_bytes()))
+        with patch.object(sys, 'argv', ['move-layout.py', '--back-run']), patch.object(m, 'hold'), \
+                patch.object(m.os, 'chdir'), patch.object(m.os, 'umask'), \
+                patch.object(m, 'identity', return_value={'commit': state['commit']}):
+            m.main()
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertTrue(list(self.root.glob('returned-*.json')))
+
+    def test_a8_foreign_members_and_pending_jobs_refuse_before_stopping_either_side(self):
+        m, state = self.move, self._a8_state()
+        state.update(active=['ce-monitor.timer', 'ce.slice'], enabled=[], units=[['ce.slice', 'om.slice']])
+        state['attempted'] += ['stop', 'backup', 'install']
+        m.UNITS.mkdir()
+        (m.UNITS / 'om.slice').touch()
+        with patch.object(m, 'hold'), patch.object(m, 'checked_dir', side_effect=ValueError('passed census')), \
+                patch.object(m, 'control') as control, patch.object(m, 'restore'):
+            for prefix in ('ce', 'om'):
+                for active, job in [('active', ''), ('inactive', '27')]:
+                    rows = [f'Id={prefix}-{name}.service\nSlice={prefix}-{section}.slice\n'
+                            f'ActiveState={active}\nJob={job}\nControlGroup=\n'
+                            for name, section in [('agent-12', 'workloads'), ('hermes-chat-7', 'hermes'),
+                                                  ('govr-aaaaaaaaaaaa-1', 'gov')]]
+                    self.slice_view.return_value = '\n'.join(rows)
+                    with self.subTest(prefix=prefix, job=job):
+                        if prefix == 'ce':
+                            with self.assertRaisesRegex(ValueError, 'agent-12'):
+                                m.preflight({})
+                            with self.assertRaises(ValueError) as err:
+                                m.quiesce(state)
+                        else:
+                            with self.assertRaises(ValueError) as err:
+                                m.back(state)
+                        for name in ('agent-12', 'hermes-chat-7', 'govr-aaaaaaaaaaaa-1'):
+                            self.assertIn(prefix + '-' + name, str(err.exception))
+                        control.assert_not_called()
+            for missing in ('', 'Id=ce-admin-12.service\nSlice=ce-workloads.slice\n'):
+                self.slice_view.return_value = missing
+                with self.assertRaisesRegex(ValueError, 'inventory|slice'):
+                    m.quiesce(state)
+                control.assert_not_called()
+
+    def test_a8_sockets_and_operations_checked_before_stopping_services_or_slices(self):
+        m, state = self.move, self._a8_state()
+        names = ['ce-monitor.timer', 'ce-owner-requests.socket', 'ce-telegram-relay.service', 'ce-gov.slice']
+        state.update(active=names, units=[[u, m.managed_name(u)] for u in names], boot='second')
+        seen = []
+        def control(action, units):
+            if action == 'stop':
+                seen.extend(units)
+        def operations(*args):
+            seen.append('operations')
+            return ['op-still-running']
+        with patch.object(m, 'control', side_effect=control), \
+                patch.object(m, 'check_admission_handlers', side_effect=lambda **kw: seen.append('handlers')), \
+                patch.object(m, 'check_open_ops', side_effect=operations), patch.object(m, 'backup') as backup:
+            with self.assertRaisesRegex(ValueError, 'op-still-running'):
+                m.forward(state, {})
+        self.assertEqual(seen, [*names[:2], 'handlers', 'operations'])
+        backup.assert_not_called()
+        self.assertEqual(state['last'], ['back', 'done'])
+
+    def test_a8_current_role_fields_survive_interrupted_return_conflict_and_new_record(self):
+        import io
+        import json
+        import om_admin_store as store
+        m, state = self.move, self._a8_state()
+        old = m.DATA.with_name('ce-dev')
+        roles = m.DATA / 'admin/roles'
+        roles.mkdir(parents=True)
+        original = old / 'admin/roles'
+        lead, director = 'lead-os.json', 'director.json'
+        wk = str(self.root / 'worktrees/os/lead')
+        state.update(branches=[[wk, 'orca/ce-lead', 'os/lead']],
+                     moves=[[str(old), str(m.DATA), m.DATA.stat().st_dev, m.DATA.stat().st_ino]],
+                     edits=[str(original / n) for n in (lead, director)])
+        state['attempted'] += ['stop', 'backup', 'move:' + str(old)]
+        for name, branch, folder in ((lead, 'orca/ce-lead', wk), (director, 'os/director', wk + '-director')):
+            row = dict(role='director' if name == director else 'lead', project='os', state='running',
+                       branch=branch, worktree=folder, cwd=str(old / 'logs'), history=[])
+            path = roles / name
+            store.write_atomic(path, store.canonical(row))
+            key = str(original / name)
+            m.once(state, 'edit:' + key, lambda: m.edit(state, key))
+            fresh = json.loads(path.read_bytes())
+            self.assertEqual(fresh['cwd'], str(m.DATA / 'logs'))
+            fresh.update(run='run_after', generation=7, history=['retained'], terminal='term_retained')
+            if name == director:
+                fresh['branch'] = 'os/elsewhere'
+            store.write_atomic(path, store.canonical(fresh))
+        conflict = (roles / director).read_bytes()
+        new = roles / 'lead-extra.json'
+        new.write_bytes(store.canonical(dict(role='lead', project='extra', state='parked', branch='os/extra-lead')))
+        new_bytes = new.read_bytes()
+        state['attempted'].append('files')
+        save = m.save
+        def cut(st, step, outcome):
+            if step == 'back-edit:' + str(original / lead) and outcome == 'done':
+                raise InterruptedError('reverse write before checkpoint')
+            save(st, step, outcome)
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            with patch.object(m, 'save', side_effect=cut), self.assertRaises(InterruptedError):
+                m.back(state)
+            m.back(json.loads(m.JOURNAL.read_bytes()))
+        restored = json.loads((original / lead).read_bytes())
+        self.assertEqual((restored['branch'], restored['cwd']), ('orca/ce-lead', str(old / 'logs')))
+        self.assertEqual((restored['run'], restored['generation'], restored['history'], restored['terminal']),
+                         ('run_after', 7, ['retained'], 'term_retained'))
+        self.assertEqual((original / director).read_bytes(), conflict)
+        self.assertEqual((original / new.name).read_bytes(), new_bytes)
+        for name in (director, new.name):
+            self.assertIn(str(original / name), log.getvalue())
+        for call in m.run.call_args_list:
+            if call.args[0] == 'tar':
+                self.assertFalse(any('/roles/' in str(p) for p in call.args))
+
+    def test_a8_drifted_settings_preserved_beside_restored_original(self):
+        import io
+        import json
+        m, state = self.move, self._a8_state()
+        old, new = self.root / 'etc/ce-dev', self.root / 'etc/om'
+        new.mkdir()
+        source = old / 'config.json'
+        current = new / source.name
+        original = json.dumps({'writable_profiles': ['.local/state/ce-dev/reports']}).encode()
+        current.write_bytes(original)
+        state.update(moves=[[str(old), str(new), new.stat().st_dev, new.stat().st_ino]], edits=[str(source)])
+        state['attempted'] += ['stop', 'backup', 'move:' + str(old)]
+        m.once(state, 'edit:' + str(source), lambda: m.edit(state, str(source)))
+        current.write_bytes(b'{"writable_profiles": [], "new": true}')
+        def system(*args, **kw):
+            if args[0] == 'tar' and str(source).lstrip('/') in args:
+                source.write_bytes(original)
+            return ''
+        with patch.object(m, 'run', side_effect=system), patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.back(state)
+        self.assertEqual(source.read_bytes(), original)
+        kept, = [p for p in old.iterdir() if p != source]
+        self.assertTrue(json.loads(kept.read_bytes())['new'])
+        self.assertIn(kept.name, log.getvalue())
+
+    def test_a8_access_inputs_read_strictly_and_exact_config_checked_before_publication(self):
+        import om_policy
+        m = self.move
+        ssh = self.root / 'sshd_config'
+        inc = self.root / 'sshd_config.d'
+        inc.mkdir()
+        old = inc / '00-ce-dev.conf'
+        new = inc / '00-om.conf'
+        extra = inc / '10-other.conf'
+        base = b'Port 22\nInclude /etc/ssh/sshd_config.d/*.conf\n'
+        ssh.write_bytes(base)
+        old.write_text('AllowUsers demo\n')
+        state = dict(done=[], access=[[str(old), str(new)]])
+        self.enterContext(patch.object(m, 'SSH', ssh))
+        self.enterContext(patch.object(m, 'ACCESS', (str(old),)))
+        self.enterContext(patch.object(m.om_kit, '_owned', side_effect=lambda p, d: p != extra and not p.is_symlink()))
+        self.enterContext(patch.object(m, 'checked_dir'))
+        self.enterContext(patch.object(m, 'run', return_value=''))
+        policy = self.enterContext(patch.object(om_policy, 'sshd_violations', return_value=[]))
+
+        for kind in ('listing', 'link', 'owner', 'missing'):
+            with self.subTest(kind=kind):
+                if kind == 'link':
+                    extra.symlink_to(old)
+                if kind == 'owner':
+                    extra.write_text('X11Forwarding no\n')
+                if kind == 'missing':
+                    old.unlink()
+                try:
+                    with patch.object(pathlib.Path, 'iterdir', side_effect=PermissionError('unreadable')
+                                      if kind == 'listing' else lambda: iter(sorted(inc.glob('*')))), \
+                            self.assertRaises((ValueError, OSError)):
+                        m.access(state)
+                    self.assertFalse(new.exists())
+                    self.assertFalse(m.JOURNAL.exists())
+                    self.assertEqual(ssh.read_bytes(), base)
+                finally:
+                    extra.unlink(missing_ok=True)
+                    old.write_text('AllowUsers demo\n')
+        seen = {}
+        def system(*args, **kwargs):
+            if args[0] == 'sshd' and '-f' in args:
+                candidate = pathlib.Path(args[args.index('-f') + 1])
+                self.assertNotEqual(candidate, ssh)
+                self.assertEqual(ssh.read_bytes(), base)
+                self.assertEqual(candidate.read_text().count('Include ' + str(new) + '\n'), 1)
+                self.assertNotIn(str(old), candidate.read_text())
+                self.assertEqual(new.read_bytes(), old.read_bytes())
+                seen[args[1]] = candidate.read_bytes()
+            return 'policy'
+        m.run.side_effect = system
+        policy.return_value = ['missing restrictions']
+        with self.assertRaisesRegex(ValueError, 'SSH policy'):
+            m.access(state)
+        self.assertEqual(ssh.read_bytes(), base)
+        self.assertEqual(set(seen), {'-t', '-T'})
+        policy.return_value = []
+        seen.clear()
+        m.access(state)
+        self.assertEqual(seen, {'-t': ssh.read_bytes(), '-T': ssh.read_bytes()})
+
+    def test_a8_same_boot_refusal_documented_with_restart_approval(self):
+        text = (ROOT / 'docs/run/MAINTAIN.md').read_text().split('### Move the installed layout', 1)[1]
+        for path in ('/run/om-hermes', '/run/om-secrets', '/run/om-owner-pts'):
+            self.assertIn(path, text)
+        self.assertIn('separately approved restart', ' '.join(text.split()))
+        self.assertIn('Do not delete', text)
+        self.assertIn('creators-off', text)
 
 
 if __name__ == '__main__':
