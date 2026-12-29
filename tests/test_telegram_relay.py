@@ -5003,6 +5003,12 @@ class AuthCase(RelayCase):
             return save(name, data)
         return patch.object(self.relay.store, 'save', side_effect=fail)
 
+    def trace_code(self, value):
+        """A real code shape that cannot occur in a random hexadecimal nonce."""
+        self.assertIsNotNone(r.CODE_SHAPED.fullmatch(value))
+        self.assertIn('Z', value)
+        return value
+
     def assert_no_trace(self, value):
         for path in self.state.iterdir():
             if path.is_file():
@@ -5108,19 +5114,21 @@ class InterceptTests(AuthCase):
                          [('b', '222222'), ('a', '111111')])
 
     def test_an_unreachable_or_refusing_controller_drops_the_code_and_tells_the_owner(self):
+        refused_code = self.trace_code('4Z4242')
+        unreachable_code = self.trace_code('4Z4343')
         self.controller.reply = lambda req: {'ok': False, 'code': 'stale'}
         prompt = self.prompt(self.ask())
-        self.answer('424242', prompt)
+        self.answer(refused_code, prompt)
         self.assertEqual(self.status(), {'ok': True, 'state': 'undeliverable'})
         self.assertIn('did not accept', self.notices()[-1])
         self.controller.stop()
         prompt = self.prompt(self.ask('login-2'))
-        self.answer('434343', prompt)
+        self.answer(unreachable_code, prompt)
         self.assertEqual(self.status('login-2'), {'ok': True, 'state': 'undeliverable'})
         self.assertIn('was not reachable', self.notices()[-1])
         self.assert_nothing_for_hermes()
-        self.assert_no_trace('424242')
-        self.assert_no_trace('434343')
+        self.assert_no_trace(refused_code)
+        self.assert_no_trace(unreachable_code)
 
     def test_a_failed_delete_never_fails_the_login(self):
         prompt = self.prompt(self.ask())
@@ -6564,12 +6572,13 @@ class LostPromptTests(AuthCase):
         self.assert_no_trace(value)
 
     def test_a_code_prompt_whose_receipt_was_lost(self):
+        code = self.trace_code('4Z2913')
         with self.send_prompt(self.lose):
             self.assertEqual(self.ask(), {'ok': False, 'code': 'unavailable'})
         [prompt] = self.prompts()
         self.assertEqual(self.status(), {'ok': True, 'state': 'undeliverable'}, 'recorded before it was sent')
-        update = self.answer('482913', prompt)
-        self.assert_unused(update, '482913')
+        update = self.answer(code, prompt)
+        self.assert_unused(update, code)
         # Asking again under the same request id sends no second prompt, and nothing resends it later.
         self.assertFalse(self.ask()['ok'])
         self.relay.tick_auth()
@@ -6585,21 +6594,23 @@ class LostPromptTests(AuthCase):
         self.assertEqual(len(self.prompts()), 1)
 
     def test_a_reply_that_arrives_before_the_prompt_is_recorded(self):
+        code = self.trace_code('9Z9191')
         def owner_replies_at_once(params):
             [prompt] = self.prompts()
-            self.answer('919191', prompt)
+            self.answer(code, prompt)
         with self.send_prompt(owner_replies_at_once):
             prompt = self.prompt(self.ask())
         self.assert_nothing_for_hermes()
         self.assertEqual(self.controller.requests, [])
         self.assertIn('did not use your reply', self.notices()[-1])
-        self.assert_no_trace('919191')
+        self.assert_no_trace(code)
         # The request itself stays open: the owner replies again, and that answer is used.
         self.assertEqual(self.status(), {'ok': True, 'state': 'pending'})
         self.answer('929292', prompt)
         self.assertEqual([q['value'] for q in self.controller.requests], ['929292'])
 
     def test_a_prompt_whose_record_is_gone_is_known_by_its_shape(self):
+        code = self.trace_code('7Z7373')
         for name, strip in (('buttons', False), ('text only', True)):
             with self.subTest(name):
                 prompt = self.prompt(self.ask(request_id='login-' + name.replace(' ', '-')))
@@ -6609,20 +6620,22 @@ class LostPromptTests(AuthCase):
                 copy = json.loads(json.dumps(prompt))
                 if strip:
                     copy.pop('reply_markup')
-                update = self.answer('737373', copy)
-                self.assert_unused(update, '737373')
+                update = self.answer(code, copy)
+                self.assert_unused(update, code)
 
     def test_an_edit_of_a_reply_to_a_lost_prompt_is_dropped(self):
+        code = self.trace_code('3Z3131')
         with self.send_prompt(self.lose):
             self.ask()
         [prompt] = self.prompts()
-        self.fake.reply(OWNER, '313131', prompt, kind='edited_message')
+        self.fake.reply(OWNER, code, prompt, kind='edited_message')
         self.relay.poll_once()
         self.assert_nothing_for_hermes()
         self.assertIn('edited reply', self.notices()[-1])
-        self.assert_no_trace('313131')
+        self.assert_no_trace(code)
 
     def test_a_restart_while_the_prompt_was_being_sent(self):
+        code = self.trace_code('8Z8484')
         on_disk = {}
 
         def crash(params):
@@ -6633,13 +6646,14 @@ class LostPromptTests(AuthCase):
         (self.state / 'auth.json').write_bytes(on_disk['auth'])
         self.relay = self.auth_relay()
         self.assertEqual(self.status(), {'ok': True, 'state': 'undeliverable'})
-        update = self.answer('848484', prompt)
-        self.assert_unused(update, '848484')
+        update = self.answer(code, prompt)
+        self.assert_unused(update, code)
 
     def test_a_code_sent_without_replying_to_a_lost_prompt_is_withheld_and_never_used(self):
+        code = self.trace_code('5Z5757')
         with self.send_prompt(self.lose):
             self.ask(expires_in_s=60)
-        held = self.fake.message(OWNER, '575757')['message']
+        held = self.fake.message(OWNER, code)['message']
         self.relay.poll_once()
         self.assert_nothing_for_hermes()
         question = self.fake.messages[(OWNER, max(mid for (_, mid) in self.fake.messages))]
@@ -6651,16 +6665,17 @@ class LostPromptTests(AuthCase):
         self.assert_nothing_for_hermes()
         self.assertEqual(self.controller.requests, [])
         self.assertTrue(self.relay.is_sensitive(held['message_id']))
-        self.assert_no_trace('575757')
+        self.assert_no_trace(code)
 
     def test_an_external_reply_to_a_bot_message_while_a_prompt_is_lost(self):
+        code = self.trace_code('8Z8686')
         with self.send_prompt(self.lose):
             self.ask()
         [prompt] = self.prompts()
         origin = {'type': 'user', 'date': prompt['date'], 'sender_user': prompt['from']}
-        update = self.fake.message(OWNER, '868686', external_reply={'origin': origin, 'message_id': prompt['message_id']})
+        update = self.fake.message(OWNER, code, external_reply={'origin': origin, 'message_id': prompt['message_id']})
         self.relay.poll_once()
-        self.assert_unused(update, '868686')
+        self.assert_unused(update, code)
         # Without a lost prompt, an external reply to the bot is an ordinary message.
         self.clock.advance(r.AUTH_MAX_EXPIRY + 1)
         self.fake.message(OWNER, 'see above', external_reply={'origin': origin, 'message_id': prompt['message_id']})
@@ -6668,17 +6683,18 @@ class LostPromptTests(AuthCase):
         self.assertEqual([u['message']['text'] for u in self.updates()], ['see above'])
 
     def test_an_external_reply_without_a_message_id_to_an_open_prompt(self):
+        code = self.trace_code('8Z8787')
         # In a private chat Telegram's external_reply has no message_id: the open request is the one it answers.
         prompt = self.prompt(self.ask())
         origin = {'type': 'user', 'date': prompt['date'], 'sender_user': prompt['from']}
-        update = self.fake.message(OWNER, '878787', external_reply={'origin': origin})
+        update = self.fake.message(OWNER, code, external_reply={'origin': origin})
         self.relay.poll_once()
         self.assert_nothing_for_hermes()
         self.assertIn('another thread', self.notices()[-1])
         self.assertIn((OWNER, update['message']['message_id']), self.fake.deleted)
         self.assertEqual(self.controller.requests, [])
         self.assertEqual(self.status(), {'ok': True, 'state': 'pending'})
-        self.assert_no_trace('878787')
+        self.assert_no_trace(code)
 
     def test_a_lost_human_request_does_not_take_external_replies(self):
         with self.send_prompt(self.lose):
@@ -6747,10 +6763,10 @@ class LostPromptTests(AuthCase):
         def ask():
             with self.send_prompt(self.lose):
                 self.ask(expires_in_s=60)
-        self.withheld_across_a_restart(ask, '737371', 60)
+        self.withheld_across_a_restart(ask, self.trace_code('7Z7371'), 60)
 
     def test_a_code_withheld_for_an_open_prompt_stays_unused_across_a_restart_past_its_expiry(self):
-        self.withheld_across_a_restart(lambda: self.prompt(self.ask(expires_in_s=60)), '747471', 60)
+        self.withheld_across_a_restart(lambda: self.prompt(self.ask(expires_in_s=60)), self.trace_code('7Z7471'), 60)
 
     def test_a_password_withheld_for_a_lost_prompt_stays_unused_across_a_restart_past_its_expiry(self):
         def ask():
@@ -6759,9 +6775,10 @@ class LostPromptTests(AuthCase):
         self.withheld_across_a_restart(ask, 'S3cret-held-pass', 60)
 
     def test_a_code_sent_before_the_prompt_and_withheld_when_read_stays_unused_across_a_restart(self):
+        code = self.trace_code('7Z7571')
         # Withheld by when CE reads it, not by its date: one read late, while a request wants it, is withheld, and is
         # still an unused answer when Telegram offers it again after that request ended.
-        held = self.fake.message(OWNER, '757571')
+        held = self.fake.message(OWNER, code)
         self.clock.advance(5)
         self.prompt(self.ask(expires_in_s=60))
         self.relay.poll_once()
@@ -6773,7 +6790,7 @@ class LostPromptTests(AuthCase):
         self.assert_nothing_for_hermes()
         self.assertIsNone(self.ingress(update_id=held['update_id']))
         self.assertTrue(self.relay.is_sensitive(held['message']['message_id']))
-        self.assert_no_trace('757571')
+        self.assert_no_trace(code)
 
     def test_a_message_offered_again_that_no_request_held_is_ordinary(self):
         # Sent to Hermes before the restart (no request wanted it, or the owner chose Send to Hermes): offered again
@@ -6815,6 +6832,7 @@ class LostPromptTests(AuthCase):
         self.assertEqual([u['message']['text'] for u in self.updates()], ['767673'])
 
     def test_an_external_reply_to_a_lost_prompt_waiting_upstream_stays_unused_after_it_expired(self):
+        code = self.trace_code('8Z8687')
         self.enterContext(patch.object(r.uuid, 'uuid4', return_value=r.uuid.UUID('00008686870040008000000000000000')))
         # Second review #2: decided again after a restart, it is judged by when it was sent, not by when it is read.
         with self.send_prompt(self.lose):
@@ -6823,8 +6841,9 @@ class LostPromptTests(AuthCase):
         origin = {'type': 'user', 'date': prompt['date'], 'sender_user': prompt['from']}
         self.fake.undeletable.add(self.fake.next_message + 1)
         with self.failing_saves({'sensitive.json', 'auth.json'}):
-            update = self.fake.message(OWNER, '868687', external_reply={'origin': origin,
-                                                                       'message_id': prompt['message_id']})
+            update = self.fake.message(OWNER, code, external_reply={
+                'origin': origin, 'message_id': prompt['message_id'],
+            })
             self.relay.poll_once()
             self.relay.poll_once()
             self.assertIn(update['update_id'], self.fake.pending_ids())
@@ -6835,16 +6854,17 @@ class LostPromptTests(AuthCase):
         self.assert_nothing_for_hermes()
         self.assertIsNone(self.ingress(update_id=update['update_id']))
         self.assertTrue(self.relay.is_sensitive(update['message']['message_id']))
-        self.assert_no_trace('868687')
+        self.assert_no_trace(code)
 
     def test_an_external_reply_to_an_open_prompt_waiting_upstream_stays_unused_after_it_expired(self):
+        code = self.trace_code('8Z8688')
         # Second review #2, for an open prompt: in a private chat the external reply names no message, and the request
         # it answered has expired (and been closed) by the time it is decided again.
         prompt = self.prompt(self.ask(expires_in_s=60))
         origin = {'type': 'user', 'date': prompt['date'], 'sender_user': prompt['from']}
         self.fake.undeletable.add(self.fake.next_message + 1)
         with self.failing_saves({'sensitive.json', 'auth.json'}):
-            update = self.fake.message(OWNER, '868688', external_reply={'origin': origin})
+            update = self.fake.message(OWNER, code, external_reply={'origin': origin})
             self.relay.poll_once()
             self.assertIn('another thread', self.notices()[-1])
             self.relay.poll_once()
@@ -6858,9 +6878,10 @@ class LostPromptTests(AuthCase):
         self.assert_nothing_for_hermes()
         self.assertIsNone(self.ingress(update_id=update['update_id']))
         self.assertTrue(self.relay.is_sensitive(update['message']['message_id']))
-        self.assert_no_trace('868688')
+        self.assert_no_trace(code)
 
     def test_an_external_reply_not_used_stays_unused_after_its_request_ended_during_a_restart(self):
+        code = self.trace_code('9Z1932')
         # Third review R1: the code typed as an external reply (no message id) to an open request is not used and
         # waits upstream. The request then ends (answered, or cancelled), and Telegram offers it again after a restart,
         # when no request can match it any more: its mark still keeps it from Hermes.
@@ -6870,7 +6891,7 @@ class LostPromptTests(AuthCase):
                 origin = {'type': 'user', 'date': prompt['date'], 'sender_user': prompt['from']}
                 self.fake.undeletable.add(self.fake.next_message + 1)
                 with self.failing_saves({'sensitive.json', 'owned.json'}):     # a nearly full disk
-                    update = self.fake.message(OWNER, '931932', external_reply={'origin': origin})
+                    update = self.fake.message(OWNER, code, external_reply={'origin': origin})
                     self.relay.poll_once()
                     if end == 'answered':
                         self.answer('942943', prompt)
@@ -6885,7 +6906,7 @@ class LostPromptTests(AuthCase):
                 self.assert_nothing_for_hermes()
                 self.assertIsNone(self.ingress(update_id=update['update_id']))
                 self.assertTrue(self.relay.is_sensitive(update['message']['message_id']))
-                self.assert_no_trace('931932')
+                self.assert_no_trace(code)
 
     def test_an_ordinary_external_reply_offered_to_hermes_is_offered_again_after_a_request_ended(self):
         # Third review R3: an external reply to a bot message offered to Hermes before a request that opened soon after
@@ -6924,6 +6945,7 @@ class LostPromptTests(AuthCase):
         self.assertNotIn((OWNER, update['message']['message_id']), self.fake.deleted)
 
     def test_an_external_reply_is_judged_by_telegrams_dates_whatever_this_machines_clock_says(self):
+        code = self.trace_code('4Z3922')
         # Final review P1: Telegram's clock 90 s behind this machine's. A code typed as an external reply 10 s after
         # the prompt is compared with the prompt's own Telegram date, so it is an answer from another thread.
         relay_clock = self.clock
@@ -6931,12 +6953,12 @@ class LostPromptTests(AuthCase):
         prompt = self.prompt(self.ask(expires_in_s=600))
         origin = {'type': 'user', 'date': prompt['date'], 'sender_user': prompt['from']}
         self.clock.advance(10)
-        update = self.fake.message(OWNER, '483922', external_reply={'origin': origin})
+        update = self.fake.message(OWNER, code, external_reply={'origin': origin})
         self.relay.poll_once()
         self.assert_nothing_for_hermes()
         self.assertIn('another thread', self.notices()[-1])
         self.assertTrue(self.relay.is_sensitive(update['message']['message_id']))
-        self.assert_no_trace('483922')
+        self.assert_no_trace(code)
 
     def test_a_message_offered_to_hermes_is_offered_again_while_a_request_is_open(self):
         # Second review #8: one Hermes had not acknowledged before the restart is not held, asked about or marked.
@@ -7005,8 +7027,9 @@ class LostPromptTests(AuthCase):
         self.assertIsNone(self.ingress(update_id=held['update_id']))
 
     def test_a_withheld_message_stays_unused_when_auth_json_is_unreadable_after_a_restart(self):
+        code = self.trace_code('7Z7676')
         self.prompt(self.ask(expires_in_s=60))
-        held = self.fake.message(OWNER, '767676')
+        held = self.fake.message(OWNER, code)
         self.relay.poll_once()
         self.relay.stop()
         (self.state / 'auth.json').write_text('{not json')
@@ -7015,9 +7038,10 @@ class LostPromptTests(AuthCase):
         self.relay.poll_once()
         self.assert_nothing_for_hermes()
         self.assertIsNone(self.ingress(update_id=held['update_id']))
-        self.assert_no_trace('767676')
+        self.assert_no_trace(code)
 
     def test_an_answer_om_said_it_did_not_use_is_not_used_after_a_restart(self):
+        code = self.trace_code('7Z7979')
         # Review F4: a reply that came before the prompt's id was recorded is not used, and the owner is told so. Its
         # mark and its record both fail once, so it waits upstream; the request's record is then saved with it as
         # unused. After a restart Telegram offers it again, now a reply to an open request: still never used.
@@ -7027,7 +7051,7 @@ class LostPromptTests(AuthCase):
             [prompt] = self.prompts()
             self.fake.undeletable.add(self.fake.next_message + 1)
             failing.add('auth.json')
-            box['update'] = self.answer('797979', prompt)
+            box['update'] = self.answer(code, prompt)
             failing.discard('auth.json')
         with self.failing_saves(failing):
             with self.send_prompt(owner_replies_at_once):
@@ -7043,11 +7067,12 @@ class LostPromptTests(AuthCase):
         self.assert_nothing_for_hermes()
         self.answer('808080', prompt)                     # the owner answers again: that one is used
         self.assertEqual([q['value'] for q in self.controller.requests], ['808080'])
-        self.assert_no_trace('797979')
+        self.assert_no_trace(code)
 
     def test_a_withheld_message_dropped_while_nothing_saves_waits_upstream_and_is_dropped_again(self):
+        code = self.trace_code('8Z8182')
         prompt = self.prompt(self.ask(expires_in_s=60))
-        held = self.fake.message(OWNER, '818182')
+        held = self.fake.message(OWNER, code)
         self.relay.poll_once()
         self.answer('818183', prompt)                     # the request is answered: the held message is dropped
         with self.failing_saves({'auth.json', 'sensitive.json'}):
@@ -7064,7 +7089,7 @@ class LostPromptTests(AuthCase):
         self.assertEqual([q['value'] for q in self.controller.requests], ['818183'], 'used once')
         self.assert_nothing_for_hermes()
         self.assertIsNone(self.ingress(update_id=held['update_id']))
-        self.assert_no_trace('818182')
+        self.assert_no_trace(code)
 
     def test_a_message_no_request_withheld_is_ordinary_however_late_it_is_read(self):
         # Only a message CE withheld is withheld again: one sent a second after the answer, or one read only after
@@ -7304,33 +7329,36 @@ class OwnerInputRedactionTests(AuthCase):
             return update, update['update_id'] not in self.fake.pending_ids()
 
     def test_an_orphan_answer_whose_mark_was_not_saved_is_marked_again_after_a_restart(self):
-        update, acknowledged = self.orphan_answer('696961', {'sensitive.json'})
+        code = self.trace_code('6Z6961')
+        update, acknowledged = self.orphan_answer(code, {'sensitive.json'})
         self.assertTrue(acknowledged, 'auth.json records it, so the poll moves on (review F1)')
         answer = update['message']
         self.restart()
-        self.assert_hidden(self.later_reply(answer, '696961'), answer['message_id'], '696961')
+        self.assert_hidden(self.later_reply(answer, code), answer['message_id'], code)
         self.assertEqual(self.relay.status()['redaction'], 'ok')
         self.relay.tick_auth()
         self.assertIn(str(answer['message_id']), json.loads((self.state / 'sensitive.json').read_text())['kept'])
         self.assertEqual(json.loads((self.state / 'auth.json').read_text())['answers'], [], 'let go once saved')
         self.assertEqual(self.controller.requests, [])
-        self.assert_no_trace('696961')
+        self.assert_no_trace(code)
 
     def test_an_orphan_answer_no_record_of_which_is_saved_is_offered_again_after_a_restart(self):
-        update, acknowledged = self.orphan_answer('696962', {'sensitive.json', 'auth.json'})
+        code = self.trace_code('6Z6962')
+        update, acknowledged = self.orphan_answer(code, {'sensitive.json', 'auth.json'})
         self.assertFalse(acknowledged, 'nothing a restart reads knows it is secret: Telegram keeps it')
         self.assertNotIn(update['update_id'], self.relay._handled)
         answer = update['message']
         self.restart()
         # Telegram offers the answer again: it is decided again and marked, before the later reply that copies it.
-        self.assert_hidden(self.later_reply(answer, '696962'), answer['message_id'], '696962')
+        self.assert_hidden(self.later_reply(answer, code), answer['message_id'], code)
         self.assertEqual(self.relay.status()['redaction'], 'ok')
         self.assertIn(update['update_id'], self.relay._handled)
         self.assertEqual(self.controller.requests, [])
-        self.assert_no_trace('696962')
+        self.assert_no_trace(code)
 
     def test_an_orphan_answer_is_acknowledged_once_its_mark_is_saved(self):
-        update, acknowledged = self.orphan_answer('696963', {'sensitive.json', 'auth.json'})
+        code = self.trace_code('6Z6963')
+        update, acknowledged = self.orphan_answer(code, {'sensitive.json', 'auth.json'})
         self.assertFalse(acknowledged)
         self.relay.tick_auth()                     # the save is retried and succeeds
         self.assertEqual(self.relay.status()['redaction'], 'ok')
@@ -7338,17 +7366,18 @@ class OwnerInputRedactionTests(AuthCase):
         self.relay.poll_once()
         self.assertNotIn(update['update_id'], self.fake.pending_ids())
         self.restart()
-        self.assert_hidden(self.later_reply(update['message'], '696963'), update['message']['message_id'], '696963')
-        self.assert_no_trace('696963')
+        self.assert_hidden(self.later_reply(update['message'], code), update['message']['message_id'], code)
+        self.assert_no_trace(code)
 
     def test_an_edit_of_an_orphan_answer_waits_upstream_while_nothing_saves(self):
+        code = self.trace_code('4Z4546')
         prompt = self.prompt(self.ask())
         with self.relay._lock:
             self.relay._auth.clear()
             self.relay._save_auth()
         self.fake.undeletable.add(self.fake.next_message + 1)
         with self.failing_saves({'sensitive.json', 'auth.json'}):
-            edit = self.fake.reply(OWNER, '454546', prompt, kind='edited_message')
+            edit = self.fake.reply(OWNER, code, prompt, kind='edited_message')
             self.relay.poll_once()
             self.relay.poll_once()
             self.assertIn(edit['update_id'], self.fake.pending_ids())
@@ -7357,9 +7386,10 @@ class OwnerInputRedactionTests(AuthCase):
         self.assertIn(edit['update_id'], self.relay._handled)
         self.assertTrue(self.relay.is_sensitive(edit['edited_message']['message_id']))
         self.assert_nothing_for_hermes()
-        self.assert_no_trace('454546')
+        self.assert_no_trace(code)
 
     def test_an_orphan_answer_waits_upstream_while_the_disk_is_full(self):
+        code = self.trace_code('7Z7172')
         # Second review #1: every state file fails, so the owner's notice fails to record its message id too.
         for kind in ('message', 'edited_message'):
             with self.subTest(kind):
@@ -7369,7 +7399,7 @@ class OwnerInputRedactionTests(AuthCase):
                     self.relay._save_auth()
                 self.fake.undeletable.add(self.fake.next_message + 1)
                 with self.failing_saves(self.EVERY_FILE):
-                    update = self.fake.reply(OWNER, '717172', prompt, kind=kind)
+                    update = self.fake.reply(OWNER, code, prompt, kind=kind)
                     self.relay.poll_once()
                     self.relay.tick_auth()
                     self.relay.poll_once()
@@ -7378,25 +7408,26 @@ class OwnerInputRedactionTests(AuthCase):
                 self.relay.poll_once()
                 mid = update[kind]['message_id']
                 self.assertTrue(self.relay.is_sensitive(mid))
-                self.assert_hidden(self.later_reply(update[kind], '717172'), mid, '717172')
+                self.assert_hidden(self.later_reply(update[kind], code), mid, code)
                 self.updates(offset=10 ** 9)
-                self.assert_no_trace('717172')
+                self.assert_no_trace(code)
 
     def test_an_answer_to_an_expired_request_waits_upstream_while_nothing_saves(self):
+        code = self.trace_code('7Z7273')
         # Second review #3: not used for a reason a restart cannot change (here, its request expired).
         prompt = self.prompt(self.ask(expires_in_s=60))
         self.clock.advance(61)
         self.relay.tick_auth()
         self.fake.undeletable.add(self.fake.next_message + 1)
         with self.failing_saves({'sensitive.json', 'auth.json'}):
-            late = self.answer('727273', prompt)
+            late = self.answer(code, prompt)
             self.assertIn('had expired', self.notices()[-1])
             self.relay.poll_once()
             self.assertIn(late['update_id'], self.fake.pending_ids())
         self.restart()
-        self.assert_hidden(self.later_reply(late['message'], '727273'), late['message']['message_id'], '727273')
+        self.assert_hidden(self.later_reply(late['message'], code), late['message']['message_id'], code)
         self.assertEqual(self.controller.requests, [])
-        self.assert_no_trace('727273')
+        self.assert_no_trace(code)
 
     def test_an_edit_of_a_withheld_message_stays_hidden_when_its_first_text_goes_to_hermes(self):
         # Second review #4: the owner sends the first text to Hermes; the edit CE said Hermes does not get stays hidden.
@@ -7428,6 +7459,7 @@ class OwnerInputRedactionTests(AuthCase):
         self.assert_hidden(self.later_reply(update['message'], '696964'), update['message']['message_id'], '696964')
 
     def test_an_answer_read_when_the_relay_stopped_is_not_used_and_the_owner_is_told(self):
+        code = self.trace_code('5Z5759')
         # Second review #10: the relay stops after marking an answer and before recording it on its request (and so
         # before using it or recording it handled). Offered again, it is not used (it may have been decided), and the
         # owner is asked to reply again.
@@ -7442,7 +7474,7 @@ class OwnerInputRedactionTests(AuthCase):
             return save(name, data)
         with patch.object(self.relay.store, 'save', side_effect=stop_at_record):
             with self.assertRaises(Stopped):
-                self.answer('565759', prompt)
+                self.answer(code, prompt)
         self.restart()
         self.relay.poll_once()
         self.assertEqual(self.controller.requests, [])
@@ -7450,7 +7482,7 @@ class OwnerInputRedactionTests(AuthCase):
         self.assertEqual(self.status(), {'ok': True, 'state': 'pending'})
         self.answer('565760', prompt)
         self.assertEqual([q['value'] for q in self.controller.requests], ['565760'])
-        self.assert_no_trace('565759')
+        self.assert_no_trace(code)
 
     def test_a_withheld_message_whose_drop_cannot_be_recorded_does_not_stop_the_tick(self):
         # Second review #12.
@@ -7544,7 +7576,7 @@ class OwnerInputRedactionTests(AuthCase):
             return update, update['update_id'] not in self.fake.pending_ids()
 
     def test_a_late_or_cancelled_answer_waits_upstream_until_it_is_known_to_be_secret(self):
-        for end, value in (('answered', '626263'), ('cancelled', '636364')):
+        for end, value in (('answered', self.trace_code('6Z6263')), ('cancelled', self.trace_code('6Z6364'))):
             with self.subTest(end):
                 prompt = self.prompt(self.ask('login-' + end))
                 if end == 'answered':
@@ -7650,11 +7682,12 @@ class OwnerInputRedactionTests(AuthCase):
     # ----- FINALA-2: the request's own record keeps a message withheld when neither id store saves -----
 
     def test_a_message_withheld_while_no_id_store_saves_stays_unused_after_a_restart_past_its_expiry(self):
+        code = self.trace_code('6Z6667')
         self.admission.reply = lambda req: {'ok': True, 'used': True, 'outcome': 'saved', 'message': 'saved'}
         self.admission.decline_prefix()
         self.prompt(self.ask(expires_in_s=60))
         with self.failing_saves({'auth.json', 'sensitive.json'}):
-            held = self.fake.message(OWNER, '666667')
+            held = self.fake.message(OWNER, code)
             self.relay.poll_once()
             self.assertEqual(len(self.relay._choices), 1)
             self.assert_nothing_for_hermes()
@@ -7671,12 +7704,13 @@ class OwnerInputRedactionTests(AuthCase):
         self.assertIsNone(self.ingress(update_id=held['update_id']))
         self.assertTrue(self.relay.is_sensitive(held['message']['message_id']))
         self.assertIn('That request ended', self.notices()[-1])
-        self.assert_no_trace('666667')
+        self.assert_no_trace(code)
 
     def test_a_code_read_late_and_withheld_while_no_id_store_saves_stays_unused_after_a_restart(self):
+        code = self.trace_code('6Z6970')
         # Withheld by when CE read it, two minutes after it was sent (the poll was stalled): its request's window has
         # no start, so the same holds for it.
-        held = self.fake.message(OWNER, '696970')
+        held = self.fake.message(OWNER, code)
         self.clock.advance(120)
         self.prompt(self.ask(expires_in_s=60))
         with self.failing_saves({'auth.json', 'sensitive.json'}):
@@ -7688,15 +7722,16 @@ class OwnerInputRedactionTests(AuthCase):
         self.relay.poll_once()
         self.assert_nothing_for_hermes()
         self.assertIsNone(self.ingress(update_id=held['update_id']))
-        self.assert_no_trace('696970')
+        self.assert_no_trace(code)
 
     def test_a_message_withheld_while_no_id_store_saves_stays_unused_when_auth_json_is_unreadable(self):
+        code = self.trace_code('6Z6768')
         # Even the window is gone: every plain owner message that may have been sent before the restart (Telegram
         # dated it up to the clock allowance after it) and that CE did not offer to Hermes is kept from it (fail
         # closed); one dated later is ordinary.
         self.prompt(self.ask(expires_in_s=60))
         with self.failing_saves({'auth.json', 'sensitive.json'}):
-            held = self.fake.message(OWNER, '676768')
+            held = self.fake.message(OWNER, code)
             self.relay.poll_once()
         self.relay.stop()
         (self.state / 'auth.json').write_text('{not json')
@@ -7713,7 +7748,7 @@ class OwnerInputRedactionTests(AuthCase):
         self.fake.message(OWNER, 'a new message')               # dated past the clock allowance: ordinary
         self.relay.poll_once()
         self.assertEqual([u['message']['text'] for u in self.updates()], ['a new message'])
-        self.assert_no_trace('676768')
+        self.assert_no_trace(code)
 
     def withheld_then_restarted(self, value, before, gap, after):
         """DELTA2A-1: a code withheld while neither id store saves, `before` seconds into a 60-second request; the relay
@@ -7739,11 +7774,11 @@ class OwnerInputRedactionTests(AuthCase):
     def test_a_code_withheld_while_no_id_store_saves_stays_unused_with_telegrams_clock_ahead(self):
         # Telegram's clock 10 s ahead of this machine's (inside the 60-second allowance); the restart takes 2 s.
         self.fake.clock = lambda: self.clock() + 10
-        held = self.withheld_then_restarted('747474', 59, 2, 0)
+        held = self.withheld_then_restarted(self.trace_code('7Z7474'), 59, 2, 0)
         self.assertGreater(held['message']['date'], int(self.relay._started_at), 'dated after the start')
 
     def test_a_code_withheld_while_no_id_store_saves_stays_unused_after_a_restart_in_its_second(self):
-        held = self.withheld_then_restarted('747475', 59.1, 0.2, 1)
+        held = self.withheld_then_restarted(self.trace_code('7Z7475'), 59.1, 0.2, 1)
         self.assertEqual(held['message']['date'], int(self.relay._started_at), 'dated in the second CE started')
 
     def test_a_message_sent_just_after_the_relay_started_is_judged_by_the_request_windows(self):
@@ -16892,13 +16927,14 @@ class ControllerRelayTests(AuthCase):
         self.assertEqual(self.controller.requests[-1]['decision'], 'decline')
 
     def test_an_unreachable_controller_never_uses_the_answer(self):
+        code = self.trace_code('4Z2913')
         source = self.prompt(self.ask_for(self.MAIN, 'login-1'))
         self.controller.stop()
-        self.answer('482913', source)
+        self.answer(code, source)
         self.assertEqual(self.controller.requests, [], 'never delivered')
         self.assertIn('OM Browser was not reachable', self.notices()[-1])
         self.assertEqual(self.relay._auth['controller:login-1']['state'], 'undeliverable')
-        self.assert_no_trace('482913')
+        self.assert_no_trace(code)
 
     def test_a_restart_keeps_each_record_with_its_instance(self):
         source = self.prompt(self.ask_for(self.MAIN, 'login-1'))

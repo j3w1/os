@@ -6991,7 +6991,7 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
 
         def run_pty_case(
             cmds, expect_job, *, shell_argv=('bash', '--norc', '--noprofile', '-i'),
-            expect_agents=None, confine_proc=False, cwd=None, ready=None,
+            expect_agents=None, confine_proc=False, cwd=None, ready=None, sleep_child=False,
         ):
             master, slave = pty.openpty()
 
@@ -7011,10 +7011,26 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
                 time.sleep(0.25)
                 for cmd in cmds:
                     os.write(master, (cmd + '\n').encode())
-                    time.sleep(0.3)
+                deadline = time.monotonic() + 3
+                if sleep_child:
+                    # Observe exec independently of the foreground classifier, including background jobs.
+                    shell = pathlib.Path('/proc', str(proc_sh.pid))
+                    children = shell / 'task' / str(proc_sh.pid) / 'children'
+                    def sleep_started():
+                        for child in children.read_text().split():
+                            try:
+                                name = (shell.parent / child / 'comm').read_text().strip()
+                            except FileNotFoundError:
+                                continue  # The short-lived pipeline leader exited.
+                            if name == 'sleep':
+                                return (shell / 'stat').read_text().rpartition(') ')[2].startswith('S ')
+                        return False
+
+                    while not sleep_started():
+                        self.assertLess(time.monotonic(), deadline, 'The PTY fixture did not start sleep.')
+                        time.sleep(0.01)
                 if ready is not None:
                     output = b''
-                    deadline = time.monotonic() + 3
                     while ready not in output:
                         readable, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
                         self.assertTrue(readable, 'The PTY fixture did not start its named child.')
@@ -7121,24 +7137,29 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
                 run_pty_case([], 'zsh (a script)', shell_argv=('zsh', '-fis', '+s', str(zscript)))
                 run_pty_case([], 'zsh (a script)', shell_argv=('zsh', '-fi', '-b', '-s'), cwd=script_dir)
             run_pty_case([], 'zsh (a script)', shell_argv=('zsh', '-f', '-is', '+c', 'read -t 20'))
-            run_pty_case(['read -t 20'], 'zsh (a script)', shell_argv=('zsh', '-f', '--no-interactive', '--stdin'))
-            run_pty_case(['read -t 20'], 'zsh (a script)', shell_argv=('zsh', '-f', '-is', '+i'))
+            run_pty_case(['echo script-ready; read -t 20'], 'zsh (a script)',
+                         shell_argv=('zsh', '-f', '--no-interactive', '--stdin'), ready=b'script-ready\r\n')
+            run_pty_case(['echo script-ready; read -t 20'], 'zsh (a script)',
+                         shell_argv=('zsh', '-f', '-is', '+i'), ready=b'script-ready\r\n')
         # a9.1, a11.2 & a11.4: non-allowlisted bash/sh invocations (`-s`, `+c`, `sh -is -oc`) fail closed as busy.
-        run_pty_case(['exec bash --norc --noprofile -s', 'read -t 20'], 'bash (a script)')
+        run_pty_case(['exec bash --norc --noprofile -s', 'echo script-ready; read -t 20'], 'bash (a script)',
+                     ready=b'script-ready\r\n')
         run_pty_case([], 'bash (a script)', shell_argv=('bash', '--norc', '--noprofile', '-is', '+c', 'read -t 20'))
         run_pty_case([], 'sh (a script)', shell_argv=('sh', '-is', '-oc', 'monitor', 'read -t 20'))
         self.assertIsNotNone(shutil.which('sleep'))
         # Job-controlled background job (`cmd &`) gets its own pgrp != tpgid and is outside the census.
-        run_pty_case(['sleep 30 &'], None)
+        run_pty_case(['sleep 30 &'], None, sleep_child=True)
         # Pipeline with exited leader is busy.
-        run_pty_case(['true | sleep 30'], 'sleep')
+        run_pty_case(['true | sleep 30'], 'sleep', sleep_child=True)
         # set +m children share the foreground pgrp and fail closed as busy (foreground, background, process substitution).
-        run_pty_case(['set +m', 'sleep 30 &'], 'sleep')
-        run_pty_case(['set +m', 'sleep 30'], 'sleep')
-        run_pty_case(['set +m', 'read -t 30 < <(sleep 30)'], 'sleep')
+        run_pty_case(['set +m', 'sleep 30 &'], 'sleep', sleep_child=True)
+        run_pty_case(['set +m', 'sleep 30'], 'sleep', sleep_child=True)
+        run_pty_case(['set +m', 'read -t 30 < <(sleep 30)'], 'sleep', sleep_child=True)
         # Non-interactive scripts/loops replacing the session leader are busy.
-        run_pty_case(["exec bash -c 'while true; do :; done'"], 'bash (a script)')
-        run_pty_case(["exec bash --norc --noprofile -ic 'set +m; read -t 0.8; sleep 30 & read -t 30'"], 'sleep')
+        run_pty_case(["exec bash -c 'echo script-ready; while true; do :; done'"], 'bash (a script)',
+                     ready=b'script-ready\r\n')
+        run_pty_case(["exec bash --norc --noprofile -ic 'set +m; read -t 0.8; sleep 30 & read -t 30'"], 'sleep',
+                     sleep_child=True)
         # a10.3: a same-group `set +m` child with an agent-like name (`codex`) stays a foreground job (`agents=0`)
         # so an unrelated agent terminal can never cancel it out; a script session leader is also preserved.
         # Set the kernel name directly so the fixture works with a standalone or multicall sleep.
@@ -7157,8 +7178,8 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
         # a8.2: under CAP_DAC_READ_SEARCH-only confinement (wchan=0, fd->EACCES), an idle owner shell reads idle,
         # a script reads busy, and a `while :; do sleep 1; done` loop reads busy (the sleep child).
         run_pty_case([], None, shell_argv=('bash', '--norc', '--noprofile', '-i'), expect_agents=0, confine_proc=True)
-        run_pty_case(["exec bash -c 'sleep 30; true'"], 'bash (a script)', confine_proc=True)
-        run_pty_case(['while :; do sleep 1; done'], 'sleep', confine_proc=True)
+        run_pty_case(["exec bash -c 'sleep 30; true'"], 'bash (a script)', confine_proc=True, sleep_child=True)
+        run_pty_case(['while :; do sleep 1; done'], 'sleep', confine_proc=True, sleep_child=True)
 
 
 class TaskCleanupUnknownCompensationTests(Harness):
