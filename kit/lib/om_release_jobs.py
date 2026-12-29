@@ -478,6 +478,8 @@ def _completed_transaction(commit):
 def _claim_resumed_lane_owner(job):
     """Transfer lane ownership to a resumed job once it proves the exact transaction and prior owner."""
     import om_release_lane as lane
+    if not lane.INSTALL_LANE_ENABLED and lane.read_record()[0] == 'missing':
+        return
     with management_lock():
         lstate, ldata = lane.read_record()
         if (lstate == 'good' and ldata.get('transaction_id') == job.get('transaction')
