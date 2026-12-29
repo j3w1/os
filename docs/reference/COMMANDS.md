@@ -346,7 +346,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks show-request` | Read an answered ordinary request as its verified sender or current role seat. | `--json` | j3w1 |
 | `omctl tasks start-ready` | Preview or start ready issues and control Watch during restart windows. (mutating verb) | `--dry-run`, `--issue <number>`, `--freeze-window <name>`, `--cleanup-window <name>`, `--release-window <name>` | j3w1 |
 | `omctl tasks status` | The generated OS status status view, read from its cache. | `--json` | j3w1 |
-| `omctl tasks wake` | Mail this agent’s own Run once, at a time, when a CI run ends, or when a helper Dispatch ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--dispatch <ID>`, `--title <text>`, `--json` | j3w1 |
+| `omctl tasks wake` | Mail this agent’s own Run once: at a time, or when a CI run or helper ends. (mutating verb) | `--at <ISO-8601-time>`, `--ci-run <ID>`, `--repo <repository>`, `--dispatch <ID>`, `--title <text>`, `--json` | j3w1 |
 
 **Common tasks**
 
@@ -362,7 +362,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Mark one of j3w1's board steps done. | `omctl tasks board step done reboot-dev --note 'rebooted' --json` |
 | Take one of j3w1's board steps off the board. | `omctl tasks board step drop reboot-dev --note 'not needed' --json` |
 | List j3w1's board steps, open ones first. | `omctl tasks board step list --json` |
-| Mail this agent’s own Run once, at a time, when a CI run ends, or when a helper Dispatch ends. | `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json` |
+| Mail this agent’s own Run once: at a time, or when a CI run or helper ends. | `omctl tasks wake --at 2026-11-14T09:00:00+08:00 --json` |
 | Request a typed operation as this verified native caller. | `omctl tasks operation request --json` |
 | Read the exact existing operation of this native caller. | `omctl tasks operation show op-0123456789ab --json` |
 | List typed operations available to this verified native caller. | `omctl tasks operation capabilities --json` |
@@ -1442,7 +1442,7 @@ omctl tasks board step list --json
 
 #### tasks wake
 
-Mail this agent’s own Run once, at a time, when a CI run ends, or when a helper Dispatch ends.
+Mail this agent’s own Run once: at a time, or when a CI run or helper ends.
 
 ```bash
 omctl tasks wake [OPTIONS]

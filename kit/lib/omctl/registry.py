@@ -277,7 +277,7 @@ REGISTRY = (
                 json=True, mutating=True, root=None),
     CommandSpec(('tasks', 'board', 'step', 'list'), 'List j3w1\'s board steps, open ones first.',
                 handler='omctl.handlers:board', json=True),
-    CommandSpec(('tasks', 'wake'), 'Mail this agent’s own Run once, at a time, when a CI run ends, or when a helper Dispatch ends.',
+    CommandSpec(('tasks', 'wake'), 'Mail this agent’s own Run once: at a time, or when a CI run or helper ends.',
                 handler='omctl.handlers:wake', json=True, mutating=True,
                 warning='Choose exactly one: --at with a timezone (within seven days), or --ci-run in your registered repository (or a registered repository named by --repo). Admitted over the verified Orca socket into Watch (watch.json), which mails this agent’s own bound Run once via direct Orca orchestration mail (from service:ce-dev) on the first monitor sweep after it is due or after the CI run completes with any conclusion, reporting run id, SHA, conclusion and failing jobs (a timed wake typically up to about six minutes late; a CI completion mail measured 1.3 minutes median delay and 8.8 minutes maximum over 313 mails; Watch polls CI wakes at the start of each sweep and, when time is left, once more at its end, batching multiple waiting runs per repository into one GitHub read and sends due timed wakes before those reads). Four waiting wakes per Run, not counting finished CI runs; no list and no cancel.'),
     CommandSpec(('tasks', 'operation', 'request'), 'Request a typed operation as this verified native caller.',
