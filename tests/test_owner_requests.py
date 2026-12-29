@@ -4570,6 +4570,28 @@ class CoordinatorCardSuccessorTests(RoleAnswerCase):
                 self.assertFalse(any(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls))
         self.assertEqual(self.deliver()['state'], 'delivered')
 
+    def test_unreadable_control_during_rollback_leaves_no_successor_acknowledgment(self):
+        self._bind_and_answer(self.card)
+        self.switch()
+        original = self.admin.state
+        failing = False
+        def state():
+            if failing:
+                raise st.StoreError('control temporarily unreadable')
+            return original()
+        def jobs(**kw):
+            nonlocal failing
+            if self.requests.get(self.card['id'])['delivery'].get('attempted_at'):
+                failing = True
+                raise OSError('last read failed')
+            return self.jobs
+        with patch.object(self.admin, 'state', side_effect=state), patch.object(self.native, 'pod_objectives', side_effect=jobs):
+            row = self.deliver()
+        self.assertTrue(q.is_orphaned_answer(row))
+        self.assertNotIn('successor', row['delivery'])
+        self.assertNotIn('attempted_at', row['delivery'])
+        self.assertEqual(self.deliver()['state'], 'delivered')
+
     def test_job_or_holder_change_after_intent_keeps_the_answer_unsent(self):
         self._bind_and_answer(self.card)
         self.switch()

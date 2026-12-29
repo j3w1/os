@@ -6379,6 +6379,8 @@ class Service:
 
     def _resume_card(self, row):
         """Called under the delivery lock. A recorded owner wait identifies a job even on a shared Run."""
+        import subprocess
+        from om_peer import Refusal
         import om_core as c
         import om_coordinator_launch as launch
         import om_pod_reads as pod
@@ -6398,15 +6400,20 @@ class Service:
         self.requests.update(row['id'], lambda r: r['delivery'].update(next_check_at=retry) if r == row else None)
         expected = (row.get('pod_card') or {}).get('objective')
 
+        proof_errors = (OSError, ValueError, KeyError, TypeError, AttributeError, launch.Refused,
+                        Refusal, subprocess.TimeoutExpired, st.StoreError)
+
         def job():
             rows = native.pod_objectives(timeout=15)
-            if any(r.problem or r.waits is None for r in rows):
+            if not isinstance(rows, list) or any(r.problem or r.waits is None for r in rows):
                 return None
             matches = [(r, w) for r in rows for w in r.waits if w.type == 'owner' and w.value == row['id']]
-            if not matches and not any(r.objective == (expected or task) and pod._in(r, repo_of(project)) for r in rows):
-                closed = native.pod_objective(expected or task, timeout=15, local=True)
-                if (closed and closed.get('objective') == (expected or task) and closed.get('run') == run
-                        and closed.get('state') in ('closed', 'dropped') and (expected or closed.get('worktree') == str(path))):
+            if not matches and not expected:
+                return None if any(r.run == run or r.worktree == str(path) for r in rows) else False
+            if not matches and not any(r.objective == expected and pod._in(r, repo_of(project)) for r in rows):
+                closed = native.pod_objective(expected, timeout=15, local=True)
+                if (closed and closed.get('objective') == expected and closed.get('run') == run
+                        and closed.get('state') in ('closed', 'dropped')):
                     return False
             if len(matches) != 1:
                 return None
@@ -6434,10 +6441,10 @@ class Service:
             if live['worktreePath'] != str(path) or not live['tabId'] or not live['leafId']:
                 return row
             self._verify_run_pane_and_generation(live, holder)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, launch.Refused):
+        except proof_errors:
             return row
 
-        return self._mail(row, successor=(live, holder, objective, job))
+        return self._mail(row, successor=(live, holder, objective, job, proof_errors))
 
     def _mail(self, row, *, payload=None, verify_post_intent=False, successor=None):
         """Direct root -> Run delivery for owner answers and confirm card outcomes (replaces Path B in R3)."""
@@ -6532,8 +6539,9 @@ class Service:
                                         detail='completed receipt has no mailbox message' if (saved and saved.get('missing_mail'))
                                         else 'mail receipt binding is unproved')
         ordinary = _eligible_orphan_ordinary(row, self.admin.state().get('epoch'))
+        proof_errors = (SeatMismatch, SenderChanged, Refused)
         if successor:
-            source, holder, objective, job = successor
+            source, holder, objective, job, proof_errors = successor
         sender = {'handle': source['handle']}
         rebound_from = None
         recovered_send = bool(successor) or verify_post_intent or bool(row['delivery'].get('prior_failed_mails'))
@@ -6572,7 +6580,7 @@ class Service:
                 return row
             return self.requests.settle(row['id'], row['state'], final=True,
                                         send_refused=error.code, detail=str(error))
-        except Refused as error:
+        except proof_errors as error:
             if successor:
                 return row
             if (initial and not followup and row.get('kind') == 'question' and row.get('decision') is None
@@ -6619,6 +6627,9 @@ class Service:
             def not_sent(current):
                 current.update(state='superseded')
                 current['delivery'].pop('attempted_at', None)
+                if successor:
+                    current['delivery'].pop('successor', None)
+                    current['delivery'].pop('mail', None)
                 current['delivery'].update(final=True, detail='administration changed before send; nothing sent')
             return self.requests.update(row['id'], not_sent)
 
@@ -6631,13 +6642,14 @@ class Service:
                                   or job() != objective or self.requests.clock() - row['answered_at'] >= 86400):
                     raise Refused('The coordinator handover changed before delivery.')
                 self._confirm_live_run_binding(live, native, run, run_row.get('consumer_generation'))
-            except (OSError, ValueError) as error:
+            except proof_errors as error:
                 def rollback_unsent(current):
                     if current['delivery'].get('receipt') is not None:
                         return
                     cdel = current['delivery']
                     cdel.pop('attempted_at', None)
                     cdel.pop('mail', None)
+                    cdel.pop('successor', None)
                     cdel.pop('rebound_run', None)
                     cdel.pop('rebound_from_run', None)
                     if current['state'] in SETTLED:
@@ -6651,6 +6663,8 @@ class Service:
                         cur_state = self.admin.state()
                     except Exception:
                         current['state'] = 'answered'
+                        if successor:
+                            cdel['final'] = True
                         cdel['detail'] = 'Control state unreadable during pre-send rollback; nothing sent.'
                         return
                     if (cur_state.get('mode') != 'normal'
@@ -6659,7 +6673,6 @@ class Service:
                         cdel.update(final=True, detail='administration changed before send; nothing sent')
                         return
                     if successor:
-                        cdel.pop('successor', None)
                         current['state'] = 'answered'
                         cdel.update(final=True, detail='Coordinator handover unproved. Nothing sent.')
                     elif isinstance(error, SeatMismatch):
@@ -6697,6 +6710,7 @@ class Service:
                     cdel = current['delivery']
                     cdel.pop('attempted_at', None)
                     cdel.pop('mail', None)
+                    cdel.pop('successor', None)
                     cdel.pop('rebound_run', None)
                     cdel.pop('rebound_from_run', None)
                     if current['state'] in SETTLED:

@@ -2492,7 +2492,9 @@ orphaned, with the same complete census proof of absence. The relay rechecks uns
 when the coordinator changes tabs. Exactly one open job in the original repository must name the card
 in its owner wait, on the original Run. The new holder must be in the original seat's worktree.
 A verified answer less than a day old can follow it. This gives a late reply a full day from the answer
-while leaving older instructions for manual review. A proved closed job needs no mail. A prior send
+while leaving older instructions for manual review. A card bound to a closed job needs no mail.
+For an unbound card, automatic retirement requires a complete list showing no open job on the
+original Run or in its folder. The folder name alone cannot identify the asking job. A prior send
 with no receipt stays on its original reconciliation path. Only the recipient acknowledges delivery.
 Sign-ins, phone starts, confirmations, follow-ups, session-bound answers and standing roles keep
 their existing rules.
