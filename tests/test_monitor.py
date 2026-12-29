@@ -6309,6 +6309,21 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertEqual(self.watch(1)['mailed'], 0)
         self.assertEqual(marks(), set())
 
+    def test_unreachable_notice_with_null_director_incarnation_warns_and_recovers(self):
+        self.monitor._watch_upkeep = self.monitor.watch
+        self.roles[0]['incarnation'] = None
+        self.roles[1]['state'] = 'parked'
+        self.put('msg_no_reader', sender='term_director')
+        self.sweep()
+        self.outcome.assert_not_called()
+        self.assertIn('no available recipient', self.rec('monitor/watch')['detail'])
+        self.assertEqual(self.rec('monitor/watch')['phase'], 'pending')
+        self.roles[0]['incarnation'] = self.orca.live['term_director']['incarnationId']
+        self.sweep()
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
+        self.assertIn('msg_no_reader', self.outcome.call_args.args[3])
+        self.assertEqual(self.rec('monitor/watch')['recent'][-1], 'g')
+
     def test_common_read_failure_uses_watch_finding_and_clears_on_recovery(self):
         self.monitor._watch_upkeep = self.monitor.watch
         self.put('msg_delayed')
