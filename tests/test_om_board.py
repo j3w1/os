@@ -19692,6 +19692,17 @@ assert.ok(omittedHtml.includes('Weekly delivery counters unavailable.'));
             )
             self.assertEqual(proc.returncode, 0, f'Node dashboard check failed:\n{proc.stdout}\n{proc.stderr}')
 
+    def test_board_and_live_feed_readers_treat_operator_like_coordinator(self):
+        from om_work import board, live_feed
+
+        for prefix in ('Coordinator', 'Operator'):
+            self.assertEqual(board._tab_role({'tab_title': f'{prefix} │ neon/med │ #42'}), 'coordinator')
+            self.assertEqual(live_feed._resolve_worker_tab_role(title=f'{prefix} │ neon/med │ #42'), 'Coordinator')
+            self.assertEqual(live_feed._resolve_worker_tab_role(stated=prefix.lower()), 'Coordinator')
+        self.assertEqual(board._AGENTS_LOG_ROLE_MAP['operator'], 'coordinator')
+        self.assertEqual(live_feed._infer_role(stated='Operator'), 'coordinator')
+        self.assertEqual(live_feed._infer_role(stated='Coordinator'), 'coordinator')
+
 
 if __name__ == '__main__':
     unittest.main()

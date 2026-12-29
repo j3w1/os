@@ -22143,6 +22143,21 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertIn('orca orchestration worker-stop --dispatch ID', prompt)
         self.assertIn('answer what it waits on or re-dispatch', prompt)
 
+    def test_operator_is_never_a_worker_title_and_owner_words_match_coordinator_strictly(self):
+        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        worktree = pathlib.Path('/home/j3w1/worktrees/demo/issue-42')
+        self.assertFalse(launch.is_worker_title('Coordinator │ neon/med │ #42'))
+        self.assertFalse(launch.is_worker_title('Operator │ neon/med │ #42'))
+        for word in ('coordinator', 'operator'):
+            with self.subTest(word=word):
+                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the {word} to neon/med', route, worktree))
+                self.assertTrue(launch._validate_owner_words_for_switch(f'use neon/med for the {word}', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'the {word} says switch to neon/med', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'should we switch the {word} to neon/med?', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'do not switch the {word} to neon/med', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'switch other-repo {word} to neon/med', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'switch #999 {word} to neon/med', route, worktree))
+
 
 if __name__ == '__main__':
     unittest.main()

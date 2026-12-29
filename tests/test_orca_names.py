@@ -620,6 +620,57 @@ class IssueDisplayNameTests(unittest.TestCase):
         self.assertIsNone(names.fetch_issue_title('os', 950, runner=lambda *_a, **_k: (0, 'not-json', '')))
         self.assertIsNone(names.fetch_issue_title('os', 0, runner=ok_runner))
 
+    def test_operator_and_coordinator_tab_titles_are_accepted_equally_and_js_stays_in_sync(self):
+        import pathlib, re, sqlite3
+        import om_release_waits as rw
+        from om_pod_reads import Row
+
+        self.assertEqual(names.COORDINATOR_TAB_PREFIXES, ('Coordinator', 'Operator'))
+        self.assertEqual(names.tab_title('coordinator', model='gemini-4-neon', effort='medium'), 'Coordinator │ neon/med')
+        for prefix in names.COORDINATOR_TAB_PREFIXES:
+            for title in (f'{prefix} │ neon/med', f'{prefix} │ neon/med │ #42',
+                          f'{prefix} │ neon/med │ #42 +1', f'{prefix} │ neon/med │ #42 │ ⚑ oq-12345678'):
+                with self.subTest(title=title):
+                    self.assertEqual(names.title_problems(title, 'coordinator', route='neon/med'), [])
+                    self.assertTrue(names.is_standard_tab_title(title))
+            self.assertIn(f'repeats {prefix}', names.title_problems(
+                f'{prefix} │ neon/med │ {prefix.lower()} fix', 'coordinator', route='neon/med'))
+
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        agents_js = (repo_root / 'kit/browser/ui/static/om-page-agents.js').read_text(encoding='utf-8')
+        work_js = (repo_root / 'kit/browser/ui/static/om-work-pages.js').read_text(encoding='utf-8')
+        leading = re.search(r'const LEADING_ROLE_RE = /\^\(\?:([^)]+)\)', agents_js)
+        self.assertIsNotNone(leading)
+        leading_words = set(leading.group(1).split('|'))
+        for prefix in names.COORDINATOR_TAB_PREFIXES:
+            self.assertIn(prefix, leading_words)
+            self.assertRegex(agents_js, rf'\b{re.escape(prefix.lower())}\s*:\s*[\'"]coordinator[\'"]')
+            self.assertRegex(work_js, rf'/\^\(\?:[^)]*\b{re.escape(prefix.lower())}\b[^)]*\)\\b/i')
+
+        conn = sqlite3.connect(':memory:')
+        conn.row_factory = sqlite3.Row
+        conn.execute('CREATE TABLE runs (id TEXT, legacy INT, coordinator_handle TEXT, coordinator_pane_key TEXT)')
+        conn.execute("INSERT INTO runs VALUES ('run_bound', 0, 'term_bound', 'tab1:leaf1')")
+        row = Row(objective='issue-42', repository='j3w1/demo', worktree='/home/j3w1/worktrees/demo/issue-42',
+                  branch='om/x', run='run_bound', target='main', opened='2026-12-01T00:00:00Z')
+        worktrees = [
+            {'path': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1', 'agents': [
+                {'paneKey': 'tab1:leaf1', 'address': 'term_bound', 'hasLivePty': True},
+                {'paneKey': 'tab2:leaf2', 'address': 'term_dup', 'hasLivePty': True},
+            ]},
+        ]
+        terminals = [
+            {'handle': 'term_bound', 'worktreePath': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1',
+             'title': 'Coordinator │ neon/med │ #42', 'executionHostId': 'local', 'connected': True,
+             'orphaned': False, 'incarnationId': 'inc1', 'tabId': 'tab1', 'leafId': 'leaf1'},
+            {'handle': 'term_dup', 'worktreePath': '/home/j3w1/worktrees/demo/issue-42', 'worktreeId': 'wt1',
+             'title': 'Operator │ neon/med │ #42', 'executionHostId': 'local', 'connected': True,
+             'orphaned': False, 'incarnationId': 'inc2', 'tabId': 'tab2', 'leafId': 'leaf2'},
+        ]
+        _bound, dups = rw.bound_coordinators([row], worktrees, terminals, conn, blocked_runs=set())
+        self.assertEqual(len(dups), 1)
+        self.assertIn('term_dup', dups[0]['detail'])
+
 
 if __name__ == '__main__':
     unittest.main()
