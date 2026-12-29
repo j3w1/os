@@ -11,6 +11,7 @@ import pathlib
 import stat
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import support  # noqa: F401
