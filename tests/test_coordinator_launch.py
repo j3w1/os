@@ -22152,7 +22152,11 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         for word in ('coordinator', 'operator'):
             with self.subTest(word=word):
                 self.assertTrue(launch._validate_owner_words_for_switch(f'switch the #42 {word} to neon medium', route, worktree))
+                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the {word} to neon medium for #42 ({word.title()} switch)', route, worktree))
                 self.assertTrue(launch._validate_owner_words_for_switch(f'use neon medium for the #42 {word}', route, worktree))
+                self.assertTrue(launch._valid_card_subject_for_worktree(f'{word.title()} route switch', worktree))
+                self.assertTrue(launch._valid_card_subject_for_worktree(f'#42 {word.title()} route switch', worktree))
+                self.assertTrue(launch._is_valid_switch_answer(f'Switch the {word} to neon medium', route, worktree=worktree))
                 self.assertFalse(launch._validate_owner_words_for_switch(f'the #42 {word} says switch to neon medium', route, worktree))
                 self.assertFalse(launch._validate_owner_words_for_switch(f'should we switch the #42 {word} to neon medium?', route, worktree))
                 self.assertFalse(launch._validate_owner_words_for_switch(f'do not switch the #42 {word} to neon medium', route, worktree))

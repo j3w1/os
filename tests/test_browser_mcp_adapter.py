@@ -612,6 +612,8 @@ else:
             got = mcp.orca_identity(dict(self.data['terminal'], title=f'{prefix} · neon/med'), worktree)
             self.assertEqual(got.get('role'), prefix)
             self.assertEqual(got.get('issue'), 42)
+            got_pipe = mcp.orca_identity(dict(self.data['terminal'], title=f'{prefix} │ neon/med │ #42'), worktree)
+            self.assertEqual(got_pipe.get('role'), f'{prefix} │ neon/med │ #42')
 
 
 class InstanceBindingTests(unittest.TestCase):

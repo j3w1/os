@@ -635,6 +635,8 @@ class IssueDisplayNameTests(unittest.TestCase):
                     self.assertTrue(names.is_standard_tab_title(title))
             self.assertIn(f'repeats {prefix}', names.title_problems(
                 f'{prefix} │ neon/med │ {prefix.lower()} fix', 'coordinator', route='neon/med'))
+        self.assertEqual(names.title_problems('Coordinator │ neon/med │ Operator rename', 'coordinator', route='neon/med'), [])
+        self.assertTrue(names.is_standard_tab_title('Coordinator │ neon/med │ Operator rename'))
 
         repo_root = pathlib.Path(__file__).resolve().parents[1]
         agents_js = (repo_root / 'kit/browser/ui/static/om-page-agents.js').read_text(encoding='utf-8')
