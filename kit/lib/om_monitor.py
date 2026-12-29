@@ -7275,7 +7275,7 @@ class Monitor:
         return role.get('state') == 'running' and not any(role.get(k) is not None for k in
             ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
 
-    def _unread_actions(self, native, watch, now, unclear, *, baseline=None, outstanding=None):
+    def _unread_actions(self, native, watch, now, unclear, done, *, baseline=None, outstanding=None):
         """Read exact Run deliveries in a single Orca snapshot. No body or subject enters a notice."""
         import om_lead_asks as asks
         from om_admin_fam_git import repo_of
@@ -7285,10 +7285,7 @@ class Monitor:
         from om_resume_stopped import _holder_runs_elsewhere
         from om_roles_thin import RoleRecords
 
-        observed = self._watch_pane_inventory_with_runtime(native)
-        if not observed:
-            return None
-        runtime, trees, tabs = observed
+        runtime, trees, tabs = self._watch_pane_inventory_with_runtime(native) or (None, (), ())
         paths = {t['handle']: t['worktreePath'] for t in tabs if t['executionHostId'] == 'local'}
         if not runtime or len(paths) != len(tabs):
             return None
@@ -7375,6 +7372,9 @@ class Monitor:
                 if target in readers and target != run:
                     label = _truncate_utf8(', '.join(names[run]), 512)
                     groups.setdefault(key, (target, label, [], readers[target]))[2].append(msg)
+                else:
+                    unclear.add(msg['mark'])
+                    done.setdefault('problem', 'unread request has no available recipient')
             return groups
 
     def unread_action_watch(self, native, watch, save, letter, now, gone, done, deadline):
@@ -7384,7 +7384,7 @@ class Monitor:
         first = 'unread-action:initialized'
         baseline = [] if first not in watch['seen'] else None
         outstanding, unclear = set(), set()
-        groups = self._unread_actions(native, watch, now, unclear, baseline=baseline, outstanding=outstanding)
+        groups = self._unread_actions(native, watch, now, unclear, done, baseline=baseline, outstanding=outstanding)
         if groups is None or unclear:
             done['unread_requests'] = 'unknown'
         if groups is None:
@@ -7429,7 +7429,7 @@ class Monitor:
                 save('rows', key, row)
 
             def still_due():
-                fresh = self._unread_actions(native, watch, now, unclear)
+                fresh = self._unread_actions(native, watch, now, unclear, done)
                 if fresh is None:
                     done.setdefault('problem', 'unread requests unknown')
                 return fresh is not None and fresh.get(key) == group

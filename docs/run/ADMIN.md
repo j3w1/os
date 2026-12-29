@@ -3321,9 +3321,10 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   For an open job without a reader, even a status message counts. Watch groups these by Run and
   sender within each sweep. New messages from the same sender can trigger a new notice. Watch
   forgets individual message marks after a complete read shows the message was read or the job closed.
-  A failure affecting one seat leaves other checks running. Common read failures use the existing
-  `monitor/watch` warning threshold. The first complete sweep treats already overdue messages as known.
-  Younger messages stay eligible. Even after a refused release, Watch discovers panes first, then
+  A failure affecting one seat leaves other checks running. Common read failures and due notices
+  with no available recipient use the existing `monitor/watch` warning threshold. The first complete
+  sweep treats overdue messages as known. Younger messages stay eligible.
+  Even after a refused release, Watch discovers panes first, then
   reads open jobs, standing seats and unread mail again just before each send. The final read and
   send are separate operations. Mail can still be read in the milliseconds between them.
   A queued warning cannot cross an administration Stop. Only a verified receipt counts as delivery.
