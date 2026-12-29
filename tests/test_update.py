@@ -2184,8 +2184,11 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                       contextlib.redirect_stdout(io.StringIO())):
                     self.assertEqual(jobs._run(job2_proj), 1)
                 self.assertEqual((lane.load()['status'], lane.load()['reason']), ('HOLD', 'projects check'))
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm_proj'}) as send:
+                    jobs._finish(job2_proj)
                 self.assertIsNone(job2_proj['retry'])
-                self.assertIn('sudo omctl host update apply', jobs._mail_summary(job2_proj, 'failed'))
+                self.assertNotIn('--resume', send.call_args.args[3])
+                self.assertIn('sudo omctl host update apply', send.call_args.args[3])
 
                 # Point 2: _install raising after exchange settles HOLD in _run
                 lane.save({**base_lane, 'owner_job_id': job2_id})
@@ -2317,6 +2320,120 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   Harness(plan_off), contextlib.redirect_stdout(io.StringIO())):
                 self.assertEqual(om_release.apply('dev'), 0)
             self.assertEqual(order, ['retention', 'sweep'])
+
+    def test_a4_finish_notice_clears_hold_restore_retries_and_direct_lock_busy(self):
+        import io
+        import os
+        import tempfile
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            job_dir = root / 'release-jobs' / 'install'
+            job_dir.mkdir(parents=True)
+            rec = root / 'release-lane.json'
+            lock_file = root / 'orca.lock'
+            commit = 'b' * 40
+            ident = commit + '-' + '4' * 32
+            tx_id = 'd' * 32
+            log = job_dir / (ident + '.log')
+            log.write_text('log output\n')
+            retry_cmd = f'sudo omctl host update apply --no-pull --commit {commit} --yes --detach --resume-job {ident}'
+            recover_cmd = f'sudo python3 -I /var/lib/om/rollback/kit-1/lib/om_release_lane.py recover --transaction {tx_id}'
+
+            def make_job(state='failed', step='capabilities', *, with_retry=True):
+                j = {'id': ident, 'kind': 'install', 'commit': commit, 'run': 'run_1',
+                     'transaction': tx_id, 'log': str(log), 'created': 1.0,
+                     'state': state, 'step': step}
+                if with_retry:
+                    j['retry'] = retry_cmd
+                (job_dir / (ident + '.json')).write_text(json.dumps(j) + '\n')
+                return j
+
+            with (patch.object(jobs.core, 'VAR', root),
+                  patch.object(jobs.core, 'LOCKS', {**jobs.core.LOCKS, 'orca': str(lock_file)}),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch('os.chown'),
+                  patch.object(lane, 'RECORD', rec),
+                  patch.object(lane, 'ROOT_UID', os.getuid())):
+                # Row 1: malformed capabilities answer -> HOLD already settled -> _finish clears retry & gives apply guidance
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'HOLD', 'phase': 'ACCEPT', 'reason': 'capabilities_admission_unreadable',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False, 'restore': None})
+                j1 = make_job(state='held', step='lead capabilities')
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm1'}) as send:
+                    jobs._finish(j1)
+                self.assertIsNone(j1['retry'])
+                self.assertNotIn('--resume-job', send.call_args.args[3])
+                self.assertIn('sudo omctl host update apply', send.call_args.args[3])
+
+                # Row 2: worker killed during projects check -> _finish reconciles FORWARD to HOLD & clears retry
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'FORWARD', 'phase': 'FORWARD', 'reason': '',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False, 'restore': None})
+                j2 = make_job(state='running', step='projects check')
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm2'}) as send:
+                    jobs._finish(j2)
+                self.assertEqual(lane.load()['status'], 'HOLD')
+                self.assertIsNone(j2['retry'])
+                self.assertNotIn('--resume-job', send.call_args.args[3])
+                self.assertIn('sudo omctl host update apply', send.call_args.args[3])
+
+                # Row 3: failing projects check -> HOLD -> _finish clears retry & gives apply guidance
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'HOLD', 'phase': 'FORWARD', 'reason': 'projects check',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False, 'restore': None})
+                j3 = make_job(state='failed', step='projects check')
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm3'}) as send:
+                    jobs._finish(j3)
+                self.assertIsNone(j3['retry'])
+                self.assertNotIn('--resume-job', send.call_args.args[3])
+                self.assertIn('sudo omctl host update apply', send.call_args.args[3])
+
+                # Row 4: RESTORE -> _finish clears retry & names recorded recover command
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'RESTORE', 'phase': 'RESTORE', 'reason': 'restore_incomplete',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False,
+                           'restore': {'recovery_command': recover_cmd}})
+                j4 = make_job(state='held', step='lead capabilities')
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm4'}) as send:
+                    jobs._finish(j4)
+                self.assertIsNone(j4['retry'])
+                self.assertNotIn('--resume-job', send.call_args.args[3])
+                self.assertIn(recover_cmd, send.call_args.args[3])
+
+                # Row 5: owed controller (FORWARD) -> keeps its --resume-job retry
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'FORWARD', 'phase': 'FORWARD', 'reason': '',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False, 'restore': None})
+                j5 = make_job(state='held', step='controller retry')
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm5'}) as send:
+                    jobs._finish(j5)
+                self.assertEqual(j5['retry'], retry_cmd)
+                self.assertIn('Retry when clear: ' + retry_cmd, send.call_args.args[3])
+
+                # Row 6: lane switched off & no record -> exact today's mail
+                rec.unlink()
+                j6 = make_job(state='held', step='controller retry')
+                with (patch.object(lane, 'INSTALL_LANE_ENABLED', False),
+                      patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm6'}) as send):
+                    jobs._finish(j6)
+                self.assertEqual(j6['retry'], retry_cmd)
+                self.assertNotIn('Lane settled', send.call_args.args[3])
+                self.assertIn('Retry when clear: ' + retry_cmd, send.call_args.args[3])
+
+                # a3.3: direct InstallLockBusy raised inside _install skips settlement & management_lock
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'FORWARD', 'phase': 'FORWARD', 'reason': '',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False, 'restore': None})
+                j7 = make_job(state='queued', step='unit start')
+                with (patch.object(jobs, '_install', side_effect=jobs.InstallLockBusy('lock busy')),
+                      patch.object(jobs, 'management_lock') as lock_mock,
+                      contextlib.redirect_stderr(io.StringIO())):
+                    self.assertEqual(jobs._run(j7), 1)
+                lock_mock.assert_not_called()
+                self.assertEqual(lane.load()['status'], 'FORWARD')
 
 
 if __name__ == '__main__':

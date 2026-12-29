@@ -1104,8 +1104,9 @@ A readable PREPARE/FORWARD/ACCEPT journal whose release transaction failed, was 
 was superseded or is unreadable settles `HOLD transaction_unknown`, and a non-running
 PREPARE/FORWARD/ACCEPT journal with no other active install job settles `HOLD interrupted_<status>`,
 then is archived before a new update. This check runs before replacing the old release record.
-Another active install job, an active `RESTORE`, leftover `.om-old-*`, or an unreadable lane journal
-returns `previous_lane_unsettled`; inspect it rather than deleting the journal to bypass the refusal.
+Another active install job, an active `RESTORE`, or an unreadable lane journal returns
+`previous_lane_unsettled` in `check_previous` (leftover `.om-old-*` directories raise
+`leftover_old_copy` in `prepare`); inspect it rather than deleting the journal to bypass the refusal.
 
 For an unreadable lane journal or a persistent malformed-RESTORE refusal, j3w1 follows these
 steps without deleting the journal or inventing missing identity fields:
@@ -1161,8 +1162,9 @@ The accepted limits of this slice are explicit:
 - Candidate source damage ends `FAILED recovery_runner_unverified` with the exact prior live
   but unaccepted and aliases unreconciled, because recovery must not trust damaged candidate code.
 - Any uncertain post-exchange check settles `HOLD` (no automatic return); clear it by fixing the
-  underlying cause and re-running `sudo omctl host update apply`, which archives the `HOLD` and
-  re-runs the unified verdict without a second exchange.
+  underlying cause and re-running `sudo omctl host update apply` on the same installed release (or
+  the tagged retry for a specific release), which archives the `HOLD` and re-runs the unified
+  verdict without a second exchange.
 - Archived lane records and their referenced kits are kept without a count limit.
 - On a dev host with OM Browser set up, every update restarts `om-browser-cert-window.service`;
   after integrity verification, the release checks a running `om-telegram-relay.service` against

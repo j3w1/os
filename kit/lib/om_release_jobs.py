@@ -657,7 +657,7 @@ def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
     lstate, ldata = lane.read_record()
     if lstate != 'good' or not _job_owns_lane(job, ldata) or ldata.get('status') in lane.SETTLED | {'RESTORE'}:
         return
-    pending_recover, settled_hold = None, None
+    pending_recover = None
     try:
         with management_lock():
             lstate, ldata = lane.read_record()
@@ -670,27 +670,22 @@ def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
                 if matching_tx is not None and matching_tx.status == 'complete':
                     hold_reason = ('pending_activation_unknown' if matching_tx.pending_activation_unknown
                                    else 'config_drift' if not matching_tx.config_reconciled else 'apply_nonzero')
-                    settled_hold = lane.settle_hold(ldata, hold_reason)
+                    lane.settle_hold(ldata, hold_reason)
                 else:
                     settled = lane.evaluate_and_settle(ldata, tx=matching_tx, child_exit=child_exit)
                     if settled.get('recovery') == 'restore_intent_recorded':
                         pending_recover = settled
-                    elif settled.get('status') == 'HOLD':
-                        settled_hold = settled
             else:
-                settled_hold = lane.settle_hold(ldata, reason or 'worker_failed')
+                lane.settle_hold(ldata, reason or 'worker_failed')
     except Exception as error:
         _save(job, lane_note=f'Lane settlement error: {type(error).__name__}: {error}'[:160])
         return
-    if settled_hold is not None:
-        why = settled_hold.get('reason') or reason or 'worker_failed'
-        _save(job, retry=None, lane_note=f'Lane settled HOLD ({why}). Fix the cause and re-run sudo omctl host update apply.')
     if pending_recover is not None:
         res = lane.run_pending_recover(pending_recover)
         cmd = res.get('recovery_command') or ''
         if res.get('status') == 'RESTORE':
             msg = f"Recovery left in RESTORE ({res.get('code') or 'incomplete'}). Run: {cmd}" if cmd else f"Recovery left in RESTORE ({res.get('code') or 'incomplete'})."
-            _save(job, retry=None, state='held', first_failure=msg[:300])
+            _save(job, state='held', first_failure=msg[:300])
 
 
 def _install_failure(job, code):
@@ -880,6 +875,8 @@ def _run(job):
         code = 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr, flush=True)
+        if isinstance(error, InstallLockBusy):
+            job['child_exit'] = InstallLockBusy.exit_code
         code = 1
     if code != 0 and not job.get('lane_awaiting_resume') and job.get('child_exit') != InstallLockBusy.exit_code:
         _settle_job_lane_on_failure(job, child_exit=job.get('child_exit'), reason=job.get('step'))
@@ -949,6 +946,17 @@ def _finish(job, *, timeout=30):
             job['lane_note'] = note
     notice = job.get('notice')
     if notice is None:
+        try:
+            import om_release_lane as lane
+            lstate, ldata = lane.read_record()
+            if lstate == 'good' and _job_owns_lane(job, ldata) and ldata.get('status') in ('HOLD', 'RESTORE'):
+                job['retry'] = None
+                cmd = (ldata.get('restore') or {}).get('recovery_command') or ''
+                job['lane_note'] = (f"Lane settled HOLD ({ldata.get('reason') or 'unknown'}). Fix the cause and re-run sudo omctl host update apply."
+                                    if ldata['status'] == 'HOLD'
+                                    else (f'Recovery left in RESTORE. Run: {cmd}' if cmd else 'Recovery left in RESTORE.'))
+        except Exception:
+            pass
         retry = '\nRetry when clear: ' + job['retry'] if job.get('retry') else ''
         notice = {'subject': f"OS {job['kind']} {state}",
                   'body': (f"{_mail_summary(job, state)}\n"
