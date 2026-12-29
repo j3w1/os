@@ -436,10 +436,31 @@ class MoveTests(unittest.TestCase):
             stop.assert_not_called()
             self.assertEqual(state['done'], ['access'])
 
+    def test_socket_handler_inventory_and_runtime_limits(self):
+        import re
+        m = self.move
+        templates = ROOT / 'kit/templates'
+        limits = {}
+        for sock in templates.glob('om-*.socket'):
+            if re.search(r'(?m)^\s*Accept\s*=\s*yes\s*$', sock.read_text()):
+                service = templates / (sock.stem + '@.service')
+                seconds = re.search(r'(?m)^RuntimeMaxSec=(\d+)$', service.read_text())
+                self.assertIsNotNone(seconds, service)
+                limits[sock.stem] = int(seconds[1])
+        self.assertEqual(limits, {'om-gov-admission': 300, 'om-owner-requests': 300, 'om-hermes-broker': 1800,
+                                  'om-gov-credential': 30, 'om-secrets-broker': 90, 'om-secrets-relay': 90})
+        self.assertEqual(m.HANDLER_WAIT, 100)
+        for name in ('om-gov-credential', 'om-secrets-broker', 'om-secrets-relay'):
+            self.assertGreater(m.HANDLER_WAIT, limits[name])
+        self.assertEqual(set(m.admission_patterns(undo=True)), {n + '@*.service' for n in limits})
+        self.assertEqual(set(m.admission_patterns(undo=False)), {'ce-' + n[3:] + '@*.service' for n in limits})
+
     def test_quiesce_refuses_admission_instances_left_after_their_sockets_stop(self):
+        import io
         m = self.move
         pairs = dict(m.unit_pairs(str(self.root)))
-        for name in ('ce-gov-admission', 'ce-owner-requests', 'ce-hermes-broker'):
+        for name in ('ce-gov-admission', 'ce-owner-requests', 'ce-hermes-broker',
+                     'ce-gov-credential', 'ce-secrets-broker', 'ce-secrets-relay'):
             sock, template = name + '.socket', name + '@.service'
             state = dict(home=str(self.root), moves=[], active=[sock], enabled=[sock],
                          units=[[u, pairs[u]] for u in (sock, template)])
@@ -456,16 +477,28 @@ class MoveTests(unittest.TestCase):
                         return f'{instance} loaded {status} {current} Admission request\n'
                     return ''
 
+                elapsed = [0]
+
+                def advance(seconds):
+                    elapsed[0] += seconds
+                    self.assertLessEqual(elapsed[0], 100)
+
                 with self.subTest(name=name, current=current), patch.object(m, 'run', side_effect=system), \
-                        patch.object(m, 'records', return_value={}), patch.object(m.time, 'sleep') as delay:
+                        patch.object(m, 'records', return_value={}), patch('sys.stderr', new_callable=io.StringIO) as log, \
+                        patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]), \
+                        patch.object(m.time, 'sleep', side_effect=advance) as delay:
                     if current == 'dead':
                         m.quiesce(state)
                         delay.assert_not_called()
                     else:
-                        with self.assertRaisesRegex(ValueError, instance):
+                        with self.assertRaisesRegex(ValueError, instance) as refused:
                             m.quiesce(state)
                         self.assertNotIn(('systemctl', 'disable', sock), calls)
-                        delay.assert_called_once_with(15)
+                        self.assertEqual(elapsed[0], 100)
+                        self.assertEqual(log.getvalue().count(instance), 1)
+                        self.assertIn('nothing was moved', str(refused.exception))
+                        self.assertIn('wait a few minutes', str(refused.exception))
+                        self.assertIn('move line', str(refused.exception))
 
     def test_quiesce_gives_all_handlers_one_grace_period_and_ignores_other_units(self):
         m = self.move
@@ -484,10 +517,34 @@ class MoveTests(unittest.TestCase):
             return 'inactive'
 
         with patch.object(m, 'run', side_effect=system), patch.object(m, 'records', return_value={}), \
-                patch.object(m.subprocess, 'run'), patch.object(m.time, 'sleep') as delay:
+                patch.object(m.subprocess, 'run'), patch.object(m.time, 'sleep') as delay, \
+                patch.object(m.time, 'monotonic', side_effect=lambda: sum(c.args[0] for c in delay.call_args_list)):
             m.quiesce(state)
-        delay.assert_called_once_with(15)
+        self.assertLessEqual(sum(c.args[0] for c in delay.call_args_list), 1)
         self.assertIsNone(next(replies, None))
+
+    def test_handler_finishing_midway_releases_shared_wait_immediately(self):
+        import io
+        m = self.move
+        elapsed = [0]
+
+        def advance(seconds):
+            elapsed[0] += seconds
+            self.assertLessEqual(elapsed[0], 100)
+
+        def system(*args, **kw):
+            return ''.join(f'{unit} loaded active running Request\n' for unit, end in
+                           [('ce-owner-requests@8.service', 10), ('ce-secrets-relay@4.service', 47)]
+                           if elapsed[0] < end)
+
+        with patch.object(m, 'run', side_effect=system), patch('sys.stderr', new_callable=io.StringIO) as log, \
+                patch.object(m.time, 'sleep', side_effect=advance), \
+                patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]):
+            m.check_admission_handlers()
+        self.assertEqual(elapsed[0], 47)
+        self.assertEqual(len(log.getvalue().splitlines()), 1)
+        self.assertIn('ce-owner-requests@8.service', log.getvalue())
+        self.assertIn('ce-secrets-relay@4.service', log.getvalue())
 
     def test_busy_download_mount_stops_before_renames_and_hermes_slice_is_managed(self):
         m = self.move
@@ -5043,10 +5100,16 @@ class MoveTests(unittest.TestCase):
         busy = ('om-owner-requests@1.service loaded active running Request\n'
                 'om-hermes-broker@2.service loaded activating start Broker\n'
                 'om-gov-admission@3.service loaded deactivating stop Admission\n'
+                'om-gov-credential@6.service loaded active running Credential\n'
+                'om-secrets-broker@7.service loaded active running Broker\n'
+                'om-secrets-relay@8.service loaded active running Relay\n'
                 'ce-owner-requests@4.service loaded active running Old layout\n'
                 'om-gov-admission-other@5.service loaded active running Other\n')
-        with patch('sys.stderr', new_callable=io.StringIO) as log, patch.object(self.move.time, 'sleep'):
+        with patch('sys.stderr', new_callable=io.StringIO) as log, patch.object(self.move.time, 'sleep') as delay:
             self._undo_finished_move([], handlers=busy)
+        delay.assert_not_called()
+        for name in ('om-gov-credential@6', 'om-secrets-broker@7', 'om-secrets-relay@8'):
+            self.assertIn(name, log.getvalue())
         for name in ('om-owner-requests@1', 'om-hermes-broker@2', 'om-gov-admission@3'):
             self.assertIn(name, log.getvalue())
         self.assertNotIn('ce-owner-requests@4', log.getvalue())
