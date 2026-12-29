@@ -5557,7 +5557,8 @@ class Monitor:
                     for item in previous.get('replaced_mail_marks', ()):
                         w['seen'][item] = now
                 for name in mark_names:
-                    w['seen'][name] = now       # in the same write as the row it confirms (#649)
+                    if name != key or not key.startswith('unread-action:'):
+                        w['seen'][name] = now       # Batch keys group delivery. Only individual IDs suppress new mail.
                 if stale_marks and previous and previous.get('epoch') == epoch:
                     report = w.get('stale_waits')
                     if not isinstance(report, dict) or report.get('epoch') != epoch:
@@ -6353,6 +6354,7 @@ class Monitor:
                     done['unread_requests'] = 'unknown'
             except Exception:
                 done['unread_requests'] = 'unknown'
+                done.setdefault('problem', 'unread requests unknown')
             try:
                 self.standstill_watch(native, watch, save, letter, now, gone, done, deadline=deadline)
             except Exception as error:
@@ -7297,7 +7299,7 @@ class Monitor:
         return role.get('state') == 'running' and not any(role.get(k) is not None for k in
             ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
 
-    def _unread_actions(self, native, watch, jobs, now, *, baseline=None, outstanding=None):
+    def _unread_actions(self, native, watch, jobs, now, unclear, *, baseline=None, outstanding=None):
         """Read exact Run deliveries in a single Orca snapshot. No body or subject enters a notice."""
         import om_lead_asks as asks
         from om_admin_fam_git import repo_of
@@ -7349,18 +7351,17 @@ class Monitor:
                        for m in row.get('replaced_mail_marks', ())}
             for msg in unread:
                 run, ident, sender = msg['run_id'], msg['id'], msg['from_handle']
-                if ident in watched:
-                    continue
-                if run not in holders:
-                    return None
-                msg['created_at'] = c._parse_utc_timestamp(msg['created_at'])
-                if not msg['created_at'] or not ident or not sender or not msg['type']:
-                    return None
-                if not c.unread_mail_age([msg], now)[1]:
-                    continue
                 msg['mark'] = 'unread-action:' + st.digest([run, 'message', ident])[7:39]
                 if outstanding is not None:
                     outstanding.add(msg['mark'])
+                if ident in watched:
+                    continue
+                msg['created_at'] = c._parse_utc_timestamp(msg['created_at'])
+                if run not in holders or not msg['created_at'] or not ident or not sender or not msg['type']:
+                    unclear.add(msg['mark'])
+                    continue
+                if not c.unread_mail_age([msg], now)[1]:
+                    continue
                 if baseline is not None:
                     baseline.append(msg['mark'])
                     continue
@@ -7368,13 +7369,14 @@ class Monitor:
                     continue
                 live = active.get(holders[run], False)
                 if live is None or live and run not in readers and run not in standing:
-                    return None
+                    unclear.add(msg['mark'])
+                    continue
                 vacant = run in projects and not live
                 if not vacant and msg['type'] not in ('question', 'handoff', 'dispatch', 'decision_gate',
                                                        'worker_done', 'escalation'):
                     continue
                 key = 'unread-action:' + st.digest([run, 'sender', sender])[7:39] if vacant else msg['mark']
-                if key in watch['seen'] or pending.get(msg['mark'], key) != key:
+                if pending.get(msg['mark'], key) != key:
                     continue
                 senders = asks._sender_runs(db, sender)
                 targets = (senders & readers) - {run}
@@ -7384,8 +7386,9 @@ class Monitor:
                     project = project or projects.get(run)
                     if project and project not in leads:
                         leads[project] = self._project_lead_state(project)
-                        if leads[project] is None:
-                            return None
+                    if project and leads[project] is None:
+                        unclear.add(msg['mark'])
+                        continue
                     target = leads.get(project)
                     if target not in readers or target == run:
                         target = fallback
@@ -7400,11 +7403,21 @@ class Monitor:
             return
         first = 'unread-action:initialized'
         baseline = [] if first not in watch['seen'] else None
-        outstanding = set()
-        groups = self._unread_actions(native, watch, context['rows'], now, baseline=baseline, outstanding=outstanding)
-        if groups is None:
+        outstanding, unclear = set(), set()
+        groups = self._unread_actions(native, watch, context['rows'], now, unclear, baseline=baseline, outstanding=outstanding)
+        if groups is None or unclear:
             done['unread_requests'] = 'unknown'
+        if groups is None:
+            done.setdefault('problem', 'unread requests unknown')
             return
+        retired = {k for k in watch['seen'] if k.startswith('unread-action:') and k != first
+                   and k.removesuffix(':queued') not in outstanding}
+        if retired:
+            def prune(record):
+                for k in retired:
+                    record['seen'].pop(k, None)
+            watch_change(self.store, prune, now)
+            prune(watch)
         if baseline is not None:
             save('seen', first, now, mark=baseline)
             return
@@ -7418,6 +7431,8 @@ class Monitor:
             if row:
                 row = dict(row, checked=now)
                 save('rows', key, row)
+                if not unclear.isdisjoint(row['replaced_mail_marks']):
+                    continue
                 if (not group or gone(row) or row['to'] != 'run:' + group[0]
                         or row['replaced_mail_marks'] != [m['mark'] for m in group[2]]):
                     send = row.get('send') or {}
@@ -7435,9 +7450,9 @@ class Monitor:
                 save('rows', key, row)
 
             def still_due():
-                fresh = self._unread_actions(native, watch, self._release_wait_rows(native), now)
+                fresh = self._unread_actions(native, watch, self._release_wait_rows(native), now, unclear)
                 if fresh is None:
-                    done['unread_requests'] = 'unknown'
+                    done.setdefault('problem', 'unread requests unknown')
                 return fresh is not None and fresh.get(key) == group
 
             sent = self.watch_mail(native, key, copy.deepcopy(row), save, False, gone,

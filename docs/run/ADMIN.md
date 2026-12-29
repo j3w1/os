@@ -3316,7 +3316,10 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   Watch leaves questions covered by the lead reminder on its own schedule. It sends no extra wake
   to the reader. A partial read leaves delivery unknown.
   For an open job without a reader, even a status message counts. Watch groups these by Run and
-  sender. The first complete sweep treats already overdue messages as known and sends no backlog.
+  sender within each sweep. New messages from the same sender can trigger a new notice. Watch
+  forgets individual message marks after a complete read shows the message was read or the job closed.
+  A failure affecting one seat leaves other checks running. Common read failures use the existing
+  `monitor/watch` warning threshold. The first complete sweep treats already overdue messages as known.
   Younger messages stay eligible. Watch checks each message and recipient immediately before sending.
   A queued warning cannot cross an administration Stop. Only a verified receipt counts as delivery.
 - **Unread mail in a former mailbox.** When a Director, lead or Analyst got a new terminal or Run, or a coordinator
