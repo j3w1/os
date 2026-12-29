@@ -3461,239 +3461,243 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             om_hold.assert_no_hold('release.apply')
         lane_prepared = None
         try:
-            if role == 'dev':
-                tx.relay_transition = _relay_preflight(previous)
-            tx.begin('contract-preflight')
-            import om_project_contract as contract
-            blocking = p.blocking()
-            tx.workspace_preflight = {'summary': contract.summary(p.findings) if p.findings else {},
-                                      'required': list(p.required_capabilities()),
-                                      'blocking': [f.id for f in blocking]}
-            if blocking:
-                tx.status = 'refused'; tx.done('refused'); tx.save()
-                echo(_blocked_report(p, blocking))
-                from omctl.model import Refused
-                raise Refused('Workspace contract blocks this release; nothing was installed.')
-            tx.done()
+            try:
+                if role == 'dev':
+                    tx.relay_transition = _relay_preflight(previous)
+                tx.begin('contract-preflight')
+                import om_project_contract as contract
+                blocking = p.blocking()
+                tx.workspace_preflight = {'summary': contract.summary(p.findings) if p.findings else {},
+                                          'required': list(p.required_capabilities()),
+                                          'blocking': [f.id for f in blocking]}
+                if blocking:
+                    tx.status = 'refused'; tx.done('refused'); tx.save()
+                    echo(_blocked_report(p, blocking))
+                    from omctl.model import Refused
+                    raise Refused('Workspace contract blocks this release; nothing was installed.')
+                tx.done()
 
-            if role == 'dev':
-                import om_hold
-                om_hold.assert_no_hold('release.promote')
-            prev_highest = lane.highest_attempted() if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
-            lane_prepared = lane.prepare(tx) if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
-            before_exchange = None
-            if lane_prepared is not None:
-                def before_exchange(stage=None):
+                if role == 'dev':
                     import om_hold
-                    if stage is not None:
-                        lane.record_candidate(lane_prepared, stage)
-                    try:
-                        om_hold.assert_no_hold('release.promote')
-                        now_stop = _read_control_stop()
-                        if now_stop[0] != 'normal' or now_stop[1] != start_stop[1]:
-                            raise ControlStopError('Administrator control state stopped or epoch changed before exchange; nothing was changed.')
-                    except (ControlStopError, om_hold.StageDHoldError):
-                        lane.abort_before_exchange(lane_prepared, prev_highest)
-                        raise
-                before_exchange()
-            tx.begin('promote-source')
-            if any(c.action != 'reconcile' for c in p.by_class(SOURCE) + p.by_class(RUNTIME_POLICY)):
-                sync_kw = {'before_exchange': before_exchange} if before_exchange is not None else {}
-                inst.sync_source(role, orca_recovery=orca_recovery, **sync_kw)
-                tx.installed_release_changed = role == 'dev' and bool(tx.source_commit)
-                tx.done()
-            elif inst.sync_release_identity(role, orca_recovery=orca_recovery,
-                                            **({'before_exchange': before_exchange} if before_exchange is not None else {})):
-                tx.installed_release_changed = role == 'dev' and bool(tx.source_commit)
-                tx.done('done', 'release identity updated; unchanged installed source retained')
-            else:
-                tx.done('skipped', 'installed source and release identity already match the checkout')
-
-            if lane_prepared is not None:
-                lane.bind(lane_prepared)
-            if (protected_source and protected_source.get('origin') == 'github-release'
-                    and not om_kit.release_matches(protected_source, om_kit.installed_release())):
-                raise ValueError('Installed release differs from the verified archive.')
-
-            tx.begin('reconcile-config')
-            # The retired projects drop-in was generated from this registry, before
-            # a release adds default repos/profiles. Keep exact output in the existing
-            # drift ledger so a retry after config reconciliation recognises it too.
-            if role=='dev' and (p.by_class(RUNTIME_POLICY) or p.policy.get('state')=='DRIFT') and CONFIG.exists():
-                om_orca.remember_legacy_project_policy(inst.config())
-            if lane_prepared is not None:
-                config_effect = {}
-                tx.phases[-1]['effect'] = config_effect
-                retirements = reconcile_config(role, effect=config_effect)
-            else:
-                retirements = reconcile_config(role)
-            if retirements:
-                forgotten = [path for path in retirements['forgotten'] if _reserved_retirement_file(role, path)]
-                if forgotten:
-                    tx.phases[-1]['retirements'] = forgotten
-            if role == 'dev' and any(str(inst.OM_COMMS_SERVICE) == c.subject for c in p.changes):
-                tx.phases[-1].setdefault('restarted_units', []).append(OM_COMMS_UNIT)
-            tx.done()
-
-            tx.begin('admin-migrate')
-            if role == 'dev':
-                effects = [retired_effect] if lane_prepared is not None else None
-                if effects is not None:
-                    admin_effect, pm_effect, cert_effect = {}, {}, {}
-                    state, detail = migrate_admin(effect=admin_effect)
-                    steps = (migrate_password_manager(effect=pm_effect), migrate_cert_window_guard(effect=cert_effect))
-                    effects += [admin_effect, pm_effect, cert_effect]
+                    om_hold.assert_no_hold('release.promote')
+                prev_highest = lane.highest_attempted() if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
+                lane_prepared = lane.prepare(tx) if role == 'dev' and lane.INSTALL_LANE_ENABLED else None
+                before_exchange = None
+                if lane_prepared is not None:
+                    def before_exchange(stage=None):
+                        import om_hold
+                        if stage is not None:
+                            lane.record_candidate(lane_prepared, stage)
+                        try:
+                            om_hold.assert_no_hold('release.promote')
+                            now_stop = _read_control_stop()
+                            if now_stop[0] != 'normal' or now_stop[1] != start_stop[1]:
+                                raise ControlStopError('Administrator control state stopped or epoch changed before exchange; nothing was changed.')
+                        except (ControlStopError, om_hold.StageDHoldError):
+                            lane.abort_before_exchange(lane_prepared, prev_highest)
+                            raise
+                    before_exchange()
+                tx.begin('promote-source')
+                if any(c.action != 'reconcile' for c in p.by_class(SOURCE) + p.by_class(RUNTIME_POLICY)):
+                    sync_kw = {'before_exchange': before_exchange} if before_exchange is not None else {}
+                    inst.sync_source(role, orca_recovery=orca_recovery, **sync_kw)
+                    tx.installed_release_changed = role == 'dev' and bool(tx.source_commit)
+                    tx.done()
+                elif inst.sync_release_identity(role, orca_recovery=orca_recovery,
+                                                **({'before_exchange': before_exchange} if before_exchange is not None else {})):
+                    tx.installed_release_changed = role == 'dev' and bool(tx.source_commit)
+                    tx.done('done', 'release identity updated; unchanged installed source retained')
                 else:
-                    state, detail = migrate_admin()
-                    steps = (migrate_password_manager(), migrate_cert_window_guard())
-                for step in steps:
-                    if step is not None:
-                        state = 'warning' if 'warning' in (state, step[0]) else state
-                        detail = (detail + '; ' + step[1])[:900]
-                if effects is not None:
-                    tx.phases[-1]['effect'] = _migration_summary(effects)
-                tx.done(state, detail)
+                    tx.done('skipped', 'installed source and release identity already match the checkout')
 
-            tx.begin('stage-policy')
-            if role == 'dev' and (p.by_class(RUNTIME_POLICY) or p.policy.get('state') == 'DRIFT'):
-                tx.runtime_policy_generation = stage_policy(p.orca_active)
-                tx.runtime_policy_staged = True
+                if lane_prepared is not None:
+                    lane.bind(lane_prepared)
+                if (protected_source and protected_source.get('origin') == 'github-release'
+                        and not om_kit.release_matches(protected_source, om_kit.installed_release())):
+                    raise ValueError('Installed release differs from the verified archive.')
+
+                tx.begin('reconcile-config')
+                # The retired projects drop-in was generated from this registry, before
+                # a release adds default repos/profiles. Keep exact output in the existing
+                # drift ledger so a retry after config reconciliation recognises it too.
+                if role=='dev' and (p.by_class(RUNTIME_POLICY) or p.policy.get('state')=='DRIFT') and CONFIG.exists():
+                    om_orca.remember_legacy_project_policy(inst.config())
+                if lane_prepared is not None:
+                    config_effect = {}
+                    tx.phases[-1]['effect'] = config_effect
+                    retirements = reconcile_config(role, effect=config_effect)
+                else:
+                    retirements = reconcile_config(role)
+                if retirements:
+                    forgotten = [path for path in retirements['forgotten'] if _reserved_retirement_file(role, path)]
+                    if forgotten:
+                        tx.phases[-1]['retirements'] = forgotten
+                if role == 'dev' and lane_prepared is not None and any(str(inst.OM_COMMS_SERVICE) == c.subject for c in p.changes):
+                    if ((lane_prepared[0].get('unit_baseline') or {}).get('states') or {}).get(OM_COMMS_UNIT) == 'active':
+                        tx.phases[-1].setdefault('restarted_units', []).append(OM_COMMS_UNIT)
                 tx.done()
-            else:
-                tx.runtime_policy_staged = False
-                tx.done('skipped', 'policy unchanged')
 
-            tx.begin('integrity')
-            import om_kit
-            failures, partial = om_kit.integrity()
-            source_bad = [f for f in failures if not f.startswith('Managed configuration changed')]
-            if source_bad:
-                raise ValueError('Installed source failed integrity: ' + '; '.join(source_bad[:5]))
-            tx.config_reconciled = not [f for f in failures if f.startswith('Managed configuration changed')]
-            if role == 'dev':
-                pod_drift = installed_pod_capacity_drift()
-                tx.phases[-1]['delivery_policy'] = {'status': 'drift' if pod_drift else 'match', 'detail': pod_drift}
-                if pod_drift:
-                    echo('Delivery policy: ' + pod_drift)
-            tx.done('done' if tx.config_reconciled else 'drift', '; '.join(failures)[:400])
-
-            tx.begin('relay-restart')
-            if role == 'dev':
-                changed_subjects = [c.subject for c in p.changes]
-                # A retry can need startup verification even when the kit is already installed.
-                tx.relay = restart_relay(tx)
-                tx.om_comms = restart_om_comms(changed_subjects, upgraded=p.from_version != p.to_version,
-                                               resumed=bool(p.resume_of))
-                tx.done({'restarted': 'done', 'failed': 'warning', 'pending': 'warning'}.get(tx.relay['state'], 'skipped'),
-                        tx.relay['detail'])
-
-            tx.begin('hermes-stage')
-            if role == 'dev':
-                with update_progress('Hermes (release staging)') as progress:
-                    tx.hermes = stage_hermes([c.subject for c in p.changes])
-                    progress['result'] = tx.hermes.get('state', 'unknown')
-                tx.done('warning' if tx.hermes.get('state') in ('failed', 'blocked') else 'done',
-                        str(tx.hermes.get('detail') or ''))
-
-            tx.begin('browser-engine')
-            if role == 'dev':
-                tx.browsers = browser_restarts(browser_changes(p.changes, resumed))
-                tx.browser = tx.browsers.get(instances.MAIN.name)
-                tx.browser_engine = install_browser_engine()
-                state = tx.browser_engine.get('state')
-                tx.done({'failed': 'warning', 'installed': 'done'}.get(state, 'skipped'),
-                        str(tx.browser_engine.get('detail') or tx.browser_engine.get('ident') or state))
-
-            tx.begin('record')
-            activate_changed_services(tx, p.changes, resumed)
-            if role == 'dev':
-                tx.browser_controllers = browser_controller_restarts()
-                _record_controller_activation(tx)
-            import om_machine_update
-            om_machine_update.release_pending(clear=True)
-            om_machine_update.note_release()
-            if role == 'dev':
-                reconcile_orca_lock()
-                reconcile_pod_lock()
-                _check_release_seats(tx)
-            tx.pending_activation, tx.pending_activation_unknown = activation_pending(role)
-            tx.status = 'complete'; tx.completed_at = iso_now().isoformat()
-            tx.done()
-        except BaseException as error:
-            # A full or read-only filesystem must not replace the real failure with
-            # the failure to write it down: the operator needs the first one.
-            if tx.status != 'refused':
-                try:
-                    if _is_confirmation_stop_before_changes(tx, error):
-                        tx.stop_before_changes(error)
-                        echo(_stopped_report(tx, error))
+                tx.begin('admin-migrate')
+                if role == 'dev':
+                    effects = [retired_effect] if lane_prepared is not None else None
+                    if effects is not None:
+                        admin_effect, pm_effect, cert_effect = {}, {}, {}
+                        state, detail = migrate_admin(effect=admin_effect)
+                        steps = (migrate_password_manager(effect=pm_effect), migrate_cert_window_guard(effect=cert_effect))
+                        effects += [admin_effect, pm_effect, cert_effect]
                     else:
+                        state, detail = migrate_admin()
+                        steps = (migrate_password_manager(), migrate_cert_window_guard())
+                    for step in steps:
+                        if step is not None:
+                            state = 'warning' if 'warning' in (state, step[0]) else state
+                            detail = (detail + '; ' + step[1])[:900]
+                    if effects is not None:
+                        tx.phases[-1]['effect'] = _migration_summary(effects)
+                    tx.done(state, detail)
+
+                tx.begin('stage-policy')
+                if role == 'dev' and (p.by_class(RUNTIME_POLICY) or p.policy.get('state') == 'DRIFT'):
+                    tx.runtime_policy_generation = stage_policy(p.orca_active)
+                    tx.runtime_policy_staged = True
+                    tx.done()
+                else:
+                    tx.runtime_policy_staged = False
+                    tx.done('skipped', 'policy unchanged')
+
+                tx.begin('integrity')
+                import om_kit
+                failures, partial = om_kit.integrity()
+                source_bad = [f for f in failures if not f.startswith('Managed configuration changed')]
+                if source_bad:
+                    raise ValueError('Installed source failed integrity: ' + '; '.join(source_bad[:5]))
+                tx.config_reconciled = not [f for f in failures if f.startswith('Managed configuration changed')]
+                if role == 'dev':
+                    pod_drift = installed_pod_capacity_drift()
+                    tx.phases[-1]['delivery_policy'] = {'status': 'drift' if pod_drift else 'match', 'detail': pod_drift}
+                    if pod_drift:
+                        echo('Delivery policy: ' + pod_drift)
+                tx.done('done' if tx.config_reconciled else 'drift', '; '.join(failures)[:400])
+
+                tx.begin('relay-restart')
+                if role == 'dev':
+                    changed_subjects = [c.subject for c in p.changes]
+                    # A retry can need startup verification even when the kit is already installed.
+                    tx.relay = restart_relay(tx)
+                    tx.om_comms = restart_om_comms(changed_subjects, upgraded=p.from_version != p.to_version,
+                                                   resumed=bool(p.resume_of))
+                    tx.done({'restarted': 'done', 'failed': 'warning', 'pending': 'warning'}.get(tx.relay['state'], 'skipped'),
+                            tx.relay['detail'])
+
+                tx.begin('hermes-stage')
+                if role == 'dev':
+                    with update_progress('Hermes (release staging)') as progress:
+                        tx.hermes = stage_hermes([c.subject for c in p.changes])
+                        progress['result'] = tx.hermes.get('state', 'unknown')
+                    tx.done('warning' if tx.hermes.get('state') in ('failed', 'blocked') else 'done',
+                            str(tx.hermes.get('detail') or ''))
+
+                tx.begin('browser-engine')
+                if role == 'dev':
+                    tx.browsers = browser_restarts(browser_changes(p.changes, resumed))
+                    tx.browser = tx.browsers.get(instances.MAIN.name)
+                    tx.browser_engine = install_browser_engine()
+                    state = tx.browser_engine.get('state')
+                    tx.done({'failed': 'warning', 'installed': 'done'}.get(state, 'skipped'),
+                            str(tx.browser_engine.get('detail') or tx.browser_engine.get('ident') or state))
+
+                tx.begin('record')
+                activate_changed_services(tx, p.changes, resumed)
+                if role == 'dev':
+                    tx.browser_controllers = browser_controller_restarts()
+                    _record_controller_activation(tx)
+                import om_machine_update
+                om_machine_update.release_pending(clear=True)
+                om_machine_update.note_release()
+                if role == 'dev':
+                    reconcile_orca_lock()
+                    reconcile_pod_lock()
+                    _check_release_seats(tx)
+                tx.pending_activation, tx.pending_activation_unknown = activation_pending(role)
+                tx.status = 'complete'; tx.completed_at = iso_now().isoformat()
+                tx.done()
+            except BaseException as error:
+                # A full or read-only filesystem must not replace the real failure with
+                # the failure to write it down: the operator needs the first one.
+                if tx.status != 'refused':
+                    try:
+                        if _is_confirmation_stop_before_changes(tx, error):
+                            tx.stop_before_changes(error)
+                            echo(_stopped_report(tx, error))
+                        else:
+                            tx.fail(error)
+                            if role == 'dev' and any(ph['name'] == 'promote-source' for ph in tx.phases):
+                                tx.browser_controllers = browser_controller_restarts()
+                                _record_controller_activation(tx)
+                                tx.save()
+                            echo(_failure_report(tx, error))
+                    except BaseException as recording:
+                        echo('⚠ Could not finish the failure report (' + type(recording).__name__
+                              + '); the error below is the original one.', file=sys.stderr)
+                raise
+            echo(_report(p, tx, maintenance))
+            code = 0 if tx.config_reconciled and not tx.pending_activation_unknown else 1
+            if missing:
+                if lane_prepared is not None:
+                    # Intent precedes package/tool effects, including an interrupted
+                    # or unanswered attempt. Kit-only restore cannot undo maintenance.
+                    tx.maintenance = 'requested'
+                    tx.save()
+                # After the release, so the reviewed pins and installers it names are the installed ones.
+                import om_machine_update
+                missing_code = om_machine_update.apply_missing(KIT, role)
+                if lane_prepared is not None:
+                    tx.maintenance = 'accepted' if missing_code == 0 else 'failed'
+                    tx.save()
+                code = max(code, missing_code)
+            if maintenance:
+                tx.begin('maintenance')
+                try:
+                    run_maintenance(role, p.maintenance, scope)
+                except BaseException as error:
+                    tx.maintenance = 'failed'
+                    try:
                         tx.fail(error)
-                        if role == 'dev' and any(ph['name'] == 'promote-source' for ph in tx.phases):
-                            tx.browser_controllers = browser_controller_restarts()
-                            _record_controller_activation(tx)
-                            tx.save()
-                        echo(_failure_report(tx, error))
-                except BaseException as recording:
-                    echo('⚠ Could not finish the failure report (' + type(recording).__name__
-                          + '); the error below is the original one.', file=sys.stderr)
+                    except BaseException:
+                        pass          # om_machine_update keeps its own phase record
+                    raise
+                tx.maintenance = 'accepted'
+                tx.pending_activation, tx.pending_activation_unknown = activation_pending(role)
+                tx.done()
+                tx.save()
+            if maintenance:
+                echo(maintenance_done_line(tx))
+            if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
+                record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
+            if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1' and (code != 0 or tx.pending_activation_unknown):
+                reason = ('pending_activation_unknown' if tx.pending_activation_unknown
+                          else 'config_drift' if not tx.config_reconciled else 'apply_nonzero')
+                lane.settle_hold(lane_prepared[0], reason)
+            if code == 0 and role == 'dev' and tx.status == 'complete' and not tx.pending_activation_unknown and tx.source_commit:
+                if _should_write_sweep_ready_in_apply(tx, code=code, role=role, lane_prepared=lane_prepared,
+                                                      pending_recover=pending_recover):
+                    # The completion marker, written once after the unified verdict passes.
+                    if lane_prepared is not None and not _in_layout_move():
+                        record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
+                    write_sweep_ready(tx)
+                elif not pending_recover and not (os.environ.get('OM_DETACHED_RELEASE') == '1' and (lane_prepared is not None or lane.INSTALL_LANE_ENABLED)):
+                    echo('Unified release verdict did not pass; release-sweep-ready.json was not written. '
+                         'After fixing the cause, re-run sudo omctl host update apply '
+                         '(re-runs the verdict on the installed candidate with no second exchange).')
+                    code = max(code, 1)
+            result_code = max(code, 1) if tx.pending_activation_unknown else code
+        except BaseException:
             if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1':
                 try:
                     lane.settle_hold(lane_prepared[0], 'apply_exception')
                 except Exception:
                     pass
             raise
-        echo(_report(p, tx, maintenance))
-        code = 0 if tx.config_reconciled and not tx.pending_activation_unknown else 1
-        if missing:
-            if lane_prepared is not None:
-                # Intent precedes package/tool effects, including an interrupted
-                # or unanswered attempt. Kit-only restore cannot undo maintenance.
-                tx.maintenance = 'requested'
-                tx.save()
-            # After the release, so the reviewed pins and installers it names are the installed ones.
-            import om_machine_update
-            missing_code = om_machine_update.apply_missing(KIT, role)
-            if lane_prepared is not None:
-                tx.maintenance = 'accepted' if missing_code == 0 else 'failed'
-                tx.save()
-            code = max(code, missing_code)
-        if maintenance:
-            tx.begin('maintenance')
-            try:
-                run_maintenance(role, p.maintenance, scope)
-            except BaseException as error:
-                tx.maintenance = 'failed'
-                try:
-                    tx.fail(error)
-                except BaseException:
-                    pass          # om_machine_update keeps its own phase record
-                raise
-            tx.maintenance = 'accepted'
-            tx.pending_activation, tx.pending_activation_unknown = activation_pending(role)
-            tx.done()
-            tx.save()
-        if maintenance:
-            echo(maintenance_done_line(tx))
-        if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
-            record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
-        if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1' and (code != 0 or tx.pending_activation_unknown):
-            reason = ('pending_activation_unknown' if tx.pending_activation_unknown
-                      else 'config_drift' if not tx.config_reconciled else 'apply_nonzero')
-            lane.settle_hold(lane_prepared[0], reason)
-        if code == 0 and role == 'dev' and tx.status == 'complete' and not tx.pending_activation_unknown and tx.source_commit:
-            if _should_write_sweep_ready_in_apply(tx, code=code, role=role, lane_prepared=lane_prepared,
-                                                  pending_recover=pending_recover):
-                # The completion marker, written once after the unified verdict passes.
-                if lane_prepared is not None and not _in_layout_move():
-                    record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
-                write_sweep_ready(tx)
-            elif not pending_recover and not (os.environ.get('OM_DETACHED_RELEASE') == '1' and (lane_prepared is not None or lane.INSTALL_LANE_ENABLED)):
-                echo('Unified release verdict did not pass; release-sweep-ready.json was not written. '
-                     'After fixing the cause, re-run sudo omctl host update apply '
-                     '(re-runs the verdict on the installed candidate with no second exchange).')
-                code = max(code, 1)
-        result_code = max(code, 1) if tx.pending_activation_unknown else code
     if pending_recover:
         res = lane.run_pending_recover(pending_recover[0])
         if res.get('status') == 'FAILED_RESTORED':

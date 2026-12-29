@@ -303,16 +303,14 @@ def _admission(kind):
 
 
 def _unit_args(kind, ident, run, action):
-    import om_release_lane as lane
     script = _record(kind, ident).with_suffix('.pyz')
     entry = ['/usr/bin/python3', '-IB', str(script)]
     stop = ' '.join([*entry, 'finish', kind, ident, run])
-    extra = ['--property=RuntimeMaxSec=7200'] if lane.INSTALL_LANE_ENABLED else []
     return ['/usr/bin/systemd-run', '--quiet', '--no-block', '--collect',
             '--service-type=exec', '--unit=' + _unit(kind), '--slice=om-workloads.slice',
             '--description=OS release job ' + ident,
             '--working-directory=/', '--property=StandardInput=null', '--property=UMask=0022',
-            *extra, '--property=ExecStopPost=' + stop,
+            '--property=RuntimeMaxSec=7200', '--property=ExecStopPost=' + stop,
             '--', *entry, action, kind, ident, run]
 
 
@@ -475,18 +473,11 @@ def _completed_transaction(commit):
     return receipt
 
 
-def _claim_resumed_lane_owner(job):
-    """Transfer lane ownership to a resumed job once it proves the exact transaction and prior owner."""
-    import om_release_lane as lane
-    if not lane.INSTALL_LANE_ENABLED and lane.read_record()[0] == 'missing':
-        return
-    with management_lock():
-        lstate, ldata = lane.read_record()
-        if (lstate == 'good' and ldata.get('transaction_id') == job.get('transaction')
-                and ldata.get('owner_job_id') == job.get('resumes')
-                and ldata.get('status') not in lane.SETTLED | {'RESTORE'}):
-            ldata['owner_job_id'] = job['id']
-            lane.save(ldata)
+def _job_owns_lane(job, ldata) -> bool:
+    """True when this job owns the lane record (by proven transaction id, else owner_job_id)."""
+    if job.get('transaction'):
+        return ldata.get('transaction_id') == job['transaction']
+    return bool(job.get('id')) and ldata.get('owner_job_id') == job['id']
 
 
 def _install(job):
@@ -516,7 +507,6 @@ def _install(job):
     _save(job, step='release.json readback')
     if job.get('resumes'):
         _require_transaction(receipt, job['transaction'])
-        _claim_resumed_lane_owner(job)
     elif receipt is None:
         receipt = _completed_transaction(commit)
         for _ in range(5):
@@ -664,11 +654,14 @@ def _retry_controllers(job):
 def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
     """Settle any unsettled lane record owned by this job after a non-owed exit or exception."""
     import om_release_lane as lane
-    pending_recover = None
+    lstate, ldata = lane.read_record()
+    if lstate != 'good' or not _job_owns_lane(job, ldata) or ldata.get('status') in lane.SETTLED | {'RESTORE'}:
+        return
+    pending_recover, settled_hold = None, None
     try:
         with management_lock():
             lstate, ldata = lane.read_record()
-            if lstate != 'good' or ldata.get('owner_job_id') != job['id'] or ldata.get('status') in lane.SETTLED | {'RESTORE'}:
+            if lstate != 'good' or not _job_owns_lane(job, ldata) or ldata.get('status') in lane.SETTLED | {'RESTORE'}:
                 return
             if child_exit is not None:
                 from om_release import Transaction
@@ -677,22 +670,27 @@ def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
                 if matching_tx is not None and matching_tx.status == 'complete':
                     hold_reason = ('pending_activation_unknown' if matching_tx.pending_activation_unknown
                                    else 'config_drift' if not matching_tx.config_reconciled else 'apply_nonzero')
-                    lane.settle_hold(ldata, hold_reason)
+                    settled_hold = lane.settle_hold(ldata, hold_reason)
                 else:
                     settled = lane.evaluate_and_settle(ldata, tx=matching_tx, child_exit=child_exit)
                     if settled.get('recovery') == 'restore_intent_recorded':
                         pending_recover = settled
+                    elif settled.get('status') == 'HOLD':
+                        settled_hold = settled
             else:
-                lane.settle_hold(ldata, reason or 'worker_failed')
+                settled_hold = lane.settle_hold(ldata, reason or 'worker_failed')
     except Exception as error:
         _save(job, lane_note=f'Lane settlement error: {type(error).__name__}: {error}'[:160])
         return
+    if settled_hold is not None:
+        why = settled_hold.get('reason') or reason or 'worker_failed'
+        _save(job, retry=None, lane_note=f'Lane settled HOLD ({why}). Fix the cause and re-run sudo omctl host update apply.')
     if pending_recover is not None:
         res = lane.run_pending_recover(pending_recover)
         cmd = res.get('recovery_command') or ''
         if res.get('status') == 'RESTORE':
             msg = f"Recovery left in RESTORE ({res.get('code') or 'incomplete'}). Run: {cmd}" if cmd else f"Recovery left in RESTORE ({res.get('code') or 'incomplete'})."
-            _save(job, state='held', first_failure=msg[:300])
+            _save(job, retry=None, state='held', first_failure=msg[:300])
 
 
 def _install_failure(job, code):
@@ -883,7 +881,7 @@ def _run(job):
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr, flush=True)
         code = 1
-    if code != 0 and not job.get('lane_awaiting_resume'):
+    if code != 0 and not job.get('lane_awaiting_resume') and job.get('child_exit') != InstallLockBusy.exit_code:
         _settle_job_lane_on_failure(job, child_exit=job.get('child_exit'), reason=job.get('step'))
     if job['state'] == 'running':
         job['state'] = 'passed' if code == 0 else 'failed'
@@ -928,7 +926,7 @@ def _reconcile_interrupted_lane(job):
             lstate, ldata = lane.read_record()
             if lstate == 'missing':
                 return ''
-            if lstate == 'good' and ldata.get('owner_job_id') != job['id']:
+            if lstate == 'good' and not _job_owns_lane(job, ldata):
                 return ''
             report = lane.reconcile_interrupted()
             return ('Recovery command: ' + report['recovery_command']) if isinstance(report, dict) and report.get('recovery_command') else ''

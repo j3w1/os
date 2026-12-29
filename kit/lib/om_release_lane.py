@@ -455,6 +455,15 @@ UNREADABLE_CLEAR_GUIDE = ('Follow the manual journal procedure in docs/run/MAINT
                           '/var/lib/om/rollback/release-lane-unreadable-$(date -u +%Y%m%dT%H%M%SZ).json.')
 
 
+def _other_install_job_active() -> bool:
+    try:
+        import om_release_jobs as jobs
+        active = jobs._active('install')
+        return bool(active and active != os.environ.get('OM_RELEASE_JOB_ID'))
+    except Exception:
+        return True
+
+
 def _archive_previous():
     state, previous = read_record()
     if state == 'missing':
@@ -464,9 +473,12 @@ def _archive_previous():
     if previous['status'] in ('PREPARE', 'FORWARD', 'ACCEPT'):
         try:
             _transaction(previous)
+            why = None if _other_install_job_active() else 'interrupted_' + previous['status'].lower()
         except Exception:
+            why = 'transaction_unknown'
+        if why:
             previous['interrupted'] = True
-            _finish(previous, 'HOLD', 'transaction_unknown')
+            _finish(previous, 'HOLD', why)
     if previous['status'] not in SETTLED:
         raise LaneHold('previous_lane_unsettled')
     archive = ROLLBACK / ('release-lane-' + previous['transaction_id'] + '.json')

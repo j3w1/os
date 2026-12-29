@@ -1039,9 +1039,10 @@ no lane verification, baseline, binding or journal. This lane covers dev and the
 
 Use `sudo omctl host update apply` to install and run the unified post-exchange verdict
 automatically (`release-sweep-ready.json` is written only after the verdict passes). Automatic
-return stays off by default (`AUTO_RETURN_ENABLED = False`). To restore manually from the kept
-prior copy after a `HOLD`, run
-`sudo python3 -I /var/lib/om/rollback/kit-<ns>/lib/om_release_lane.py recover --transaction <id>`.
+return stays off by default (`AUTO_RETURN_ENABLED = False`). Detached release job units always set
+`RuntimeMaxSec=7200` (even while both switches are off). After a `HOLD`, fix the underlying cause
+and re-run `sudo omctl host update apply` (or follow a tagged retry if reported); `recover --transaction`
+is strictly for an active `RESTORE` record (see below).
 With the lane switch off, a release whose administrator migration changes nothing no longer rewrites
 state.json or republishes pub/status.json.
 
@@ -1100,10 +1101,11 @@ no maintenance/reboot, no irreversible `GENERATED_CONFIG` / `admin-migrate` / `r
   permissions or follow the manual journal move-aside procedure below before re-running
   `sudo omctl host update apply`.
 A readable PREPARE/FORWARD/ACCEPT journal whose release transaction failed, was interrupted,
-was superseded or is unreadable can settle `HOLD transaction_unknown`, then be archived before
-a new update. This check runs before replacing the old release record. A still-complete transaction
-awaiting acceptance, an active restore or an unreadable lane journal returns `previous_lane_unsettled`;
-inspect it rather than deleting the journal to bypass the refusal.
+was superseded or is unreadable settles `HOLD transaction_unknown`, and a non-running
+PREPARE/FORWARD/ACCEPT journal with no other active install job settles `HOLD interrupted_<status>`,
+then is archived before a new update. This check runs before replacing the old release record.
+Another active install job, an active `RESTORE`, leftover `.om-old-*`, or an unreadable lane journal
+returns `previous_lane_unsettled`; inspect it rather than deleting the journal to bypass the refusal.
 
 For an unreadable lane journal or a persistent malformed-RESTORE refusal, j3w1 follows these
 steps without deleting the journal or inventing missing identity fields:
@@ -1149,18 +1151,18 @@ steps without deleting the journal or inventing missing identity fields:
 
 The accepted limits of this slice are explicit:
 
-- The unchanged installer promotion still uses two renames. A crash between them can leave the live
-  kit absent, or the prior at `/usr/local/lib/.om-old-<ns>` before it reaches rollback. The lane's
-  atomic restore does not repair that pre-existing forward-promotion window; use the existing repair
-  procedure when needed.
+- Forward promotion uses atomic `RENAME_EXCHANGE` on Linux; pre-existing `/usr/local/lib/.om-old-*`
+  leftovers from earlier two-rename installs still block the lane (`leftover_old_copy`) until
+  verified and removed or repaired via [the offline repair procedure](#when-omctl-itself-is-broken).
 - Directory device/inode recovery assumes the documented ext4 single-root layout and stable device
   identities across boots; filesystems with unstable device ids are not certified here.
 - Integrity includes managed-configuration drift. A kit restore cannot repair it, and failed
   re-acceptance ends `FAILED restore_failed`.
 - Candidate source damage ends `FAILED recovery_runner_unverified` with the exact prior live
   but unaccepted and aliases unreconciled, because recovery must not trust damaged candidate code.
-- `HOLD acceptance_unknown` is terminal even for a transient health gap. This differs from a read-only
-  recovery-observation refusal, which leaves its active journal available for later readback.
+- Any uncertain post-exchange check settles `HOLD` (no automatic return); clear it by fixing the
+  underlying cause and re-running `sudo omctl host update apply`, which archives the `HOLD` and
+  re-runs the unified verdict without a second exchange.
 - Archived lane records and their referenced kits are kept without a count limit.
 - On a dev host with OM Browser set up, every update restarts `om-browser-cert-window.service`;
   after integrity verification, the release checks a running `om-telegram-relay.service` against

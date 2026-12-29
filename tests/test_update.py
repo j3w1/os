@@ -2066,9 +2066,9 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
         import om_release_lane as lane
         from test_release_transaction import Harness, SOURCE_CHANGE, a_plan
 
-        # Rule B: RuntimeMaxSec=7200 only when INSTALL_LANE_ENABLED is on
+        # a2.1: RuntimeMaxSec=7200 is always set on detached release job units (even with both switches off)
         with patch.object(lane, 'INSTALL_LANE_ENABLED', False):
-            self.assertNotIn('--property=RuntimeMaxSec=7200', jobs._unit_args('install', 'b' * 40 + '-' + '1' * 32, 'run_1', 'run'))
+            self.assertIn('--property=RuntimeMaxSec=7200', jobs._unit_args('install', 'b' * 40 + '-' + '1' * 32, 'run_1', 'run'))
         with patch.object(lane, 'INSTALL_LANE_ENABLED', True):
             self.assertIn('--property=RuntimeMaxSec=7200', jobs._unit_args('install', 'b' * 40 + '-' + '1' * 32, 'run_1', 'run'))
 
@@ -2153,35 +2153,39 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch.object(om_release, 'RECORD', tx_path),
                   patch.object(lane, 'RECORD', rec),
                   patch.object(lane, 'ROOT_UID', os.getuid())):
-                # Point 1: foreign job cannot claim ownership; valid resumed job claims ownership
+                # Rule 2 (a2.4): ownership matches proven transaction_id (no owner_job_id rewrite); foreign job untouched
                 lane.save(dict(base_lane))
-                jobs._claim_resumed_lane_owner({'id': foreign_id, 'resumes': 'wrong', 'transaction': tx_id})
-                self.assertEqual(lane.load()['owner_job_id'], job1_id)
-                jobs._claim_resumed_lane_owner({'id': job2_id, 'resumes': job1_id, 'transaction': tx_id})
-                self.assertEqual(lane.load()['owner_job_id'], job2_id)
-                # Killed resumed job reconciles to HOLD via _finish
                 log2 = job_dir / (job2_id + '.log')
                 log2.write_text('resumed killed\n')
+                foreign_job = {'id': foreign_id, 'kind': 'install', 'commit': commit, 'run': 'run_1',
+                               'log': str(log2), 'created': 1.0, 'state': 'running', 'step': 'install'}
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm0'}):
+                    jobs._finish(foreign_job)
+                self.assertEqual(lane.load()['status'], 'FORWARD')
+                # Resumed job killed BEFORE _install runs still reconciles job1's FORWARD record via transaction_id
                 job2 = {'id': job2_id, 'kind': 'install', 'commit': commit, 'run': 'run_1',
                         'resumes': job1_id, 'transaction': tx_id, 'log': str(log2),
-                        'created': 1.0, 'state': 'running', 'step': 'projects check'}
+                        'created': 1.0, 'state': 'running', 'step': 'unit start'}
                 (job_dir / (job2_id + '.json')).write_text(json.dumps(job2) + '\n')
                 with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm1'}):
                     jobs._finish(job2)
                 self.assertEqual(lane.load()['status'], 'HOLD')
                 self.assertTrue(lane.load()['interrupted'])
 
-                # Point 1 + 2: resumed job failing _check_projects settles HOLD in _run
+                # a2.5 + a2.9: real _run(job) failing _check_projects settles HOLD, clears retry, and adds repair guidance
                 lane.save(dict(base_lane))
                 job2_proj = {'id': job2_id, 'kind': 'install', 'commit': commit, 'run': 'run_1',
                              'resumes': job1_id, 'transaction': tx_id, 'controller_units': [],
+                             'retry': 'sudo omctl host update release --resume ' + job2_id,
                              'log': str(log2), 'created': 1.0, 'state': 'queued', 'step': 'unit start'}
                 (job_dir / (job2_id + '.json')).write_text(json.dumps(job2_proj) + '\n')
                 with (patch.object(jobs, '_completed_transaction', return_value=receipt),
                       patch.object(jobs, '_check_projects', return_value=1),
                       contextlib.redirect_stdout(io.StringIO())):
                     self.assertEqual(jobs._run(job2_proj), 1)
-                self.assertEqual(lane.load()['status'], 'HOLD')
+                self.assertEqual((lane.load()['status'], lane.load()['reason']), ('HOLD', 'projects check'))
+                self.assertIsNone(job2_proj['retry'])
+                self.assertIn('sudo omctl host update apply', jobs._mail_summary(job2_proj, 'failed'))
 
                 # Point 2: _install raising after exchange settles HOLD in _run
                 lane.save({**base_lane, 'owner_job_id': job2_id})
@@ -2206,7 +2210,6 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                       contextlib.redirect_stdout(io.StringIO())):
                     self.assertEqual(jobs._run(job2_hold), 1)
                 self.assertEqual(lane.load()['status'], 'FORWARD')
-                self.assertEqual(lane.load()['owner_job_id'], job2_id)
 
                 # Point 3: child code 1 with complete matching tx (config_drift) settles HOLD config_drift, not fail child_exit_1
                 lane.save({**base_lane, 'owner_job_id': job1_id})
@@ -2228,6 +2231,77 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 with patch.object(lane, 'evaluate_and_settle', return_value={'status': 'HOLD'}) as ev:
                     jobs._settle_job_lane_on_failure({'id': job1_id}, child_exit=1)
                 self.assertIsNone(ev.call_args.kwargs['tx'])
+
+    def test_a3_rule3_apply_missing_exception_inactive_om_comms_and_lock_busy_skip(self):
+        import io
+        import os
+        import tempfile
+        import om_install as inst
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+        from test_release_transaction import Change, Harness, SOURCE_CHANGE, a_plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rec = root / 'release-lane.json'
+            rollback = root / 'rollback'
+            rollback.mkdir()
+            # Rule 3 (a2.2) + a2.6: apply(missing=True) exception in apply_missing settles HOLD apply_exception,
+            # and inactive om-comms.service in unit_baseline is not appended to restarted_units.
+            comms_change = Change(om_release.GENERATED_CONFIG, 'update', str(inst.OM_COMMS_SERVICE), 'unit')
+            plan = a_plan([SOURCE_CHANGE, comms_change])
+            plan.from_version, plan.to_version, plan.source_sha = '5.0.1', '5.0.2', 'b' * 40
+            prep_rec = {
+                'schema': 1, 'transaction_id': '7' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
+                'unit_baseline': {'states': {om_release.OM_COMMS_UNIT: 'inactive'}},
+            }
+            with (patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROLLBACK', rollback),
+                  patch.object(lane, 'ROOT_UID', os.getuid()), patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+                  patch.object(lane, 'check_previous'), patch.object(lane, 'highest_attempted', return_value=None),
+                  patch.object(lane, 'prepare', return_value=(prep_rec, set())),
+                  patch.object(lane, 'bind'),
+                  patch.object(om_release, '_read_control_stop', return_value=('normal', 1)),
+                  patch('om_kit.protected_identity', return_value={'commit': 'b' * 40, 'origin': 'checkout'}),
+                  patch('om_kit.require_release_base'),
+                  patch('om_machine_update.apply_missing', side_effect=RuntimeError('missing boom')),
+                  patch.dict(os.environ, {}, clear=False),
+                  Harness(plan) as h, contextlib.redirect_stdout(io.StringIO())):
+                os.environ.pop('OM_DETACHED_RELEASE', None)
+                with self.assertRaisesRegex(RuntimeError, 'missing boom'):
+                    om_release.apply('dev', missing=True)
+                self.assertEqual((lane.load()['status'], lane.load()['reason']), ('HOLD', 'apply_exception'))
+                reconcile_phase = next(ph for ph in h.record()['phases'] if ph['name'] == 'reconcile-config')
+                self.assertNotIn(om_release.OM_COMMS_UNIT, reconcile_phase.get('restarted_units') or [])
+
+            # a2.7: child_exit == InstallLockBusy.exit_code skips settlement and management_lock;
+            # missing/unowned lane record also skips management_lock.
+            job_dir = root / 'release-jobs' / 'install'
+            job_dir.mkdir(parents=True)
+            ident = 'b' * 40 + '-' + '9' * 32
+            log = job_dir / (ident + '.log')
+            log.write_text('busy\n')
+            busy_job = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_1',
+                        'log': str(log), 'created': 1.0, 'state': 'queued', 'step': 'unit start'}
+            (job_dir / (ident + '.json')).write_text(json.dumps(busy_job) + '\n')
+            with (patch.object(jobs.core, 'VAR', root),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch('os.chown'),
+                  patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch.object(jobs, 'management_lock') as lock_mock):
+                lane.save({'schema': 1, 'transaction_id': '7' * 32, 'owner_job_id': ident,
+                           'status': 'FORWARD', 'phase': 'FORWARD', 'highest_attempted_version': '5.0.2',
+                           'interrupted': False, 'reason': ''})
+                def busy_install(j):
+                    j['child_exit'] = jobs.InstallLockBusy.exit_code
+                    return 1
+                with patch.object(jobs, '_install', side_effect=busy_install):
+                    self.assertEqual(jobs._run(busy_job), 1)
+                lock_mock.assert_not_called()
+                self.assertEqual(lane.load()['status'], 'FORWARD')
+                # Unowned record skips management_lock in _settle_job_lane_on_failure
+                jobs._settle_job_lane_on_failure({'id': 'b' * 40 + '-' + '0' * 32}, reason='other')
+                lock_mock.assert_not_called()
 
 
 if __name__ == '__main__':
