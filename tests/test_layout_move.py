@@ -5853,6 +5853,110 @@ class MoveTests(unittest.TestCase):
         m.access(state)
         self.assertEqual(seen, {'-t': ssh.read_bytes(), '-T': ssh.read_bytes()})
 
+    def test_a8_packaged_systemd_ssh_link_is_read_and_preserved_both_ways(self):
+        import os
+        import om_policy
+        m = self.move
+        folder = self.root / 'etc/ssh/sshd_config.d'
+        folder.mkdir(parents=True)
+        ssh = folder.parent / 'sshd_config'
+        original = b'Include /etc/ssh/sshd_config.d/*.conf\n'
+        ssh.write_bytes(original)
+        old, new = folder / '00-ce-dev.conf', folder / '00-om.conf'
+        old.write_text('AllowUsers demo\n')
+        link = folder / '20-systemd-userdb.conf'
+        target = self.root / 'usr/lib/systemd/sshd_config.d/20-systemd-userdb.conf'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'# systemd user database\n')
+        relative = '../../../usr/lib/systemd/sshd_config.d/20-systemd-userdb.conf'
+        link.symlink_to(relative)
+        inode = link.lstat().st_ino
+        state = dict(done=[], access=[[str(old), str(new)]], moves=[], branches=[], accounts=[], edits=[])
+        configs = []
+        def system(*args, **kw):
+            if args[:2] == ('sshd', '-T'):
+                configs.append(pathlib.Path(args[args.index('-f')+1]).read_text())
+            return ''
+        with patch.object(m, 'SSH', ssh), patch.object(m.om_kit, 'PROTECTED_OWNER', os.getuid()), \
+                patch.object(m, 'checked_dir') as checked, patch.object(m, 'run', side_effect=system), \
+                patch.object(om_policy, 'sshd_violations', return_value=[]):
+            inputs, _, _ = m.login_inputs(state)
+            self.assertEqual(inputs[link][0], target.read_bytes())
+            checked.assert_any_call(target.parent)
+            m.once(state, 'access', lambda: m.access(state))
+            self.assertEqual(configs[-1], ssh.read_text())
+            self.assertIn('Include ' + str(link), configs[-1].splitlines())
+            self.assertNotIn(str(target), configs[-1])
+            self.assertEqual((link.lstat().st_ino, os.readlink(link)), (inode, relative))
+            m.back(state)
+        self.assertIn('Include ' + str(link), configs[-2].splitlines())
+        self.assertEqual((link.lstat().st_ino, os.readlink(link)), (inode, relative))
+        self.assertEqual(ssh.read_bytes(), original)
+        self.assertFalse(new.exists())
+
+    def test_a8_ssh_link_exception_rejects_other_names_targets_ownership_and_types(self):
+        import os
+        m = self.move
+        for kind in ('other name', 'other spelling', 'outside', 'dangling', 'writable', 'link owner',
+                     'target owner', 'linked parent', 'writable parent', 'target link', 'hard link',
+                     'managed old', 'managed new'):
+            with self.subTest(kind=kind):
+                root = self.root / kind
+                folder = root / 'etc/ssh/sshd_config.d'
+                folder.mkdir(parents=True)
+                old, new = folder / '00-ce-dev.conf', folder / '00-om.conf'
+                old.write_text('AllowUsers demo\n')
+                state = dict(access=[[str(old), str(new)]])
+                link = folder / '20-systemd-userdb.conf'
+                target = root / 'usr/lib/systemd/sshd_config.d' / link.name
+                target.parent.mkdir(parents=True)
+                relative = '../../../usr/lib/systemd/sshd_config.d/20-systemd-userdb.conf'
+                target.write_bytes(b'# userdb\n')
+                if kind == 'other name':
+                    link = folder / '21-userdb.conf'
+                elif kind == 'other spelling':
+                    relative = './' + relative
+                elif kind == 'outside':
+                    relative = old.name
+                elif kind == 'dangling':
+                    target.unlink()
+                elif kind == 'writable':
+                    target.chmod(0o666)
+                elif kind == 'linked parent':
+                    target.parent.rename(root / 'other')
+                    target.parent.symlink_to(root / 'other')
+                elif kind == 'writable parent':
+                    target.parent.chmod(0o777)
+                elif kind == 'target link':
+                    target.unlink()
+                    target.symlink_to(old)
+                elif kind == 'hard link':
+                    os.link(target, root / 'second')
+                elif kind == 'managed old':
+                    old.unlink()
+                    link = old
+                elif kind == 'managed new':
+                    link = new
+                link.symlink_to(relative)
+                real_lstat = os.lstat
+                def metadata(path, **kw):
+                    st = real_lstat(path, **kw)
+                    if not isinstance(path, (str, pathlib.Path)):
+                        return st
+                    path = pathlib.Path(path)
+                    foreign = (kind == 'link owner' and path == link) or (kind == 'target owner' and path == target)
+                    fields = list(st)
+                    fields[4] = 12345 if foreign else 0
+                    if path in root.parents:
+                        fields[0] &= ~0o022
+                    return os.stat_result(fields)
+                with patch.object(m, 'SSH', folder.parent / 'sshd_config'), patch.object(os, 'lstat', metadata), \
+                        patch.object(pathlib.Path, 'lstat', metadata):
+                    for undo in (False, True):
+                        with self.assertRaises((ValueError, OSError)):
+                            m.login_inputs(state, undo=undo)
+                self.assertEqual(os.readlink(link), relative)
+
     def test_a8_same_boot_refusal_documented_with_restart_approval(self):
         text = (ROOT / 'docs/run/MAINTAIN.md').read_text().split('### Move the installed layout', 1)[1]
         for path in ('/run/om-hermes', '/run/om-secrets', '/run/om-owner-pts'):
