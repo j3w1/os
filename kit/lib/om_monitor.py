@@ -1596,17 +1596,20 @@ _STOPPED_STAGES = frozenset(('process_exited', 'process_stopped', 'abandoned', '
 
 
 def _watch_dispatch(native, dispatch_id, timeout=WATCH_READ_S):
-    """Read one local Orca worker Dispatch. Unreadable or mismatched answers return None."""
+    """Read one local Orca worker Dispatch. Unreadable or conflicting answers return None."""
     try:
         reply = native.orca('orchestration', 'worker-show', '--environment', 'local',
-                            '--dispatch', dispatch_id, '--full', timeout=timeout, bounded_read=True)
+                            '--dispatch', dispatch_id, timeout=timeout, bounded_read=True)
     except Exception:
         return None
     res = reply.get('result') if isinstance(reply, dict) and reply.get('ok') else None
     if not isinstance(res, dict):
         return None
     disp, worker, proj = (res.get(k) if isinstance(res.get(k), dict) else {} for k in ('dispatch', 'worker', 'projection'))
-    return res if dispatch_id in {disp.get('id'), worker.get('dispatchId'), proj.get('dispatchId')} else None
+    if disp.get('id') != dispatch_id:
+        return None
+    others = [v for v in (worker.get('dispatchId'), proj.get('dispatchId')) if v is not None]
+    return res if all(isinstance(v, str) and v == dispatch_id for v in others) else None
 
 
 def _dispatch_outcome(shown):
@@ -1714,7 +1717,18 @@ def schedule_wake(admin, req, who, peer, *, native=None):
                 if shown is None:
                     raise Refused('That helper Dispatch was not found in local Orca.')
                 disp = shown.get('dispatch') if isinstance(shown.get('dispatch'), dict) else {}
+                worker = shown.get('worker') if isinstance(shown.get('worker'), dict) else {}
                 proj = shown.get('projection') if isinstance(shown.get('projection'), dict) else {}
+                if _dispatch_outcome(shown)[0] is not None:
+                    raw_end = disp.get('completedAt') or worker.get('updatedAt')
+                    try:
+                        ended_dt = dt.datetime.fromisoformat(raw_end) if isinstance(raw_end, str) else None
+                        ended_ts = ended_dt.timestamp() if ended_dt and ended_dt.tzinfo else 0
+                    except (TypeError, ValueError):
+                        ended_ts = 0
+                    if ended_ts <= now - 7 * 86400:
+                        raise Refused('That helper Dispatch ended more than seven days ago; no wake was recorded. '
+                                      'Read its result yourself.')
                 helper_run = disp.get('runId') or proj.get('runId')
                 task_id = disp.get('taskId') or proj.get('taskId')
                 clean_title = ' '.join(req.get('title', '').split())[:160]
@@ -5849,7 +5863,7 @@ class Monitor:
             waiting_ci = [
                 (k, r) for k, r in sorted(rows.items(), key=lambda item: (wake_age_key(item[1]), item[0]))
                 if (r.get('state') == 'waiting' and r.get('epoch') == epoch and r.get('run') not in quiet
-                    and 'due' not in r and r.get('expires', 0) > now)
+                    and 'ci_run' in r and r.get('expires', 0) > now)
             ]
             by_repo = {}
             for k, r in waiting_ci:
@@ -6139,7 +6153,7 @@ class Monitor:
             and not k.startswith(('checkout-newer:', TOLD_PREFIX))
         )
 
-        for key, row in sorted(rows.items(), key=lambda item: (item[1].get('checked', 0), item[0])):
+        for key, row in sorted(rows.items(), key=lambda item: (wake_age_key(item[1]), item[0])):
             if row['state'] != 'waiting':
                 continue
             try:
