@@ -3459,6 +3459,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
         if role == 'dev':
             import om_hold
             om_hold.assert_no_hold('release.apply')
+        lane_prepared = None
         try:
             if role == 'dev':
                 tx.relay_transition = _relay_preflight(previous)
@@ -3583,8 +3584,6 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 tx.relay = restart_relay(tx)
                 tx.om_comms = restart_om_comms(changed_subjects, upgraded=p.from_version != p.to_version,
                                                resumed=bool(p.resume_of))
-                if tx.om_comms.get('state') in ('restarted', 'failed'):
-                    tx.phases[-1].setdefault('restarted_units', []).append(OM_COMMS_UNIT)
                 tx.done({'restarted': 'done', 'failed': 'warning', 'pending': 'warning'}.get(tx.relay['state'], 'skipped'),
                         tx.relay['detail'])
 
