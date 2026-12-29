@@ -6201,14 +6201,13 @@ class Monitor:
                     continue
                 if key.startswith(('standstill:', 'unread-action:')):
                     continue  # Each group needs a fresh read before retry.
-                if key.startswith('replaced-mail:unreadable:') and row.get('failure_box'):
-                    current = watch.get('replaced_mail_reads', {}).get(row['failure_box'])
-                    if not current or current[2] != row['ref']:
-                        # A good read ended this episode. Check the old receipt without replay or a new mark.
-                        send = row.get('send') or {}
-                        if not send or self.answer_alert_receipt(native, row, send, deadline=deadline) is not None:
-                            save('rows', key)
-                        continue
+                if key.startswith('replaced-mail:unreadable:') and not row.get('failure_box'):
+                    try:
+                        if row.get('send'):
+                            self.answer_alert_receipt(native, row, row['send'], deadline=deadline)
+                    finally:
+                        save('rows', key)  # Pre-streak warnings are obsolete, never replay them.
+                    continue
                 launch_alert = key.startswith(('director-launch:', 'lead-mail-hook:'))
                 launch = director_launch if key.startswith('director-launch:') else lead_launch
                 if launch_alert and launch is None and not gone(row):
@@ -6245,8 +6244,9 @@ class Monitor:
                         deliver_pod_afk(key)
                         continue
                     final = not director_alert and row['reads'] > WATCH_TRIES
-                    if row.get('failure_box') and row.get('send', {}).get('disposition') == 'operation_unknown':
-                        final = False  # Reconcile the same receipt until the episode ends.
+                    if row.get('failure_box'):
+                        current = watch.get('replaced_mail_reads', {}).get(row['failure_box'])
+                        final = final or not current or current[2] != row['ref']
                     save('rows', key, row)
                     if lead_ask_alert:
                         valid = False if gone(row) else self.lead_ask_notice_valid(key, row, watch, now)
@@ -6328,7 +6328,7 @@ class Monitor:
                         sent = self.watch_mail(native, key, row, save, final, gone)
                 except Exception as error:
                     sent, done['problem'] = None, 'mail ' + type(error).__name__
-                    if final:
+                    if final and not row.get('failure_box'):
                         durable = watch['rows'].get(key)
                         attempted = (isinstance(durable, dict) and isinstance(durable.get('send'), dict)
                                      and bool(durable['send'].get('retry_request')))
@@ -6782,17 +6782,11 @@ class Monitor:
             if (row['to'] == 'run:' + str(target) and row.get('standstill_marks') == marks
                     and row['body'] == body and not gone(row)):
                 continue
-            if row.get('send'):
-                receipt = self.answer_alert_receipt(native, row, row['send'], deadline=deadline)
-                if receipt is None or not receipt and row['send'].get('disposition') == 'operation_unknown':
-                    unresolved.update(row.get('standstill_marks', ()))
-                    held.add(key)
-                    continue
-                if receipt:
-                    save('rows', key, mark=key)
-                    held.add(key)
-                    continue
-            save('rows', key)
+            receipt = self.watch_mail(native, key, copy.deepcopy(row), save, True, gone, deadline=deadline)
+            if receipt is None:
+                unresolved.update(row.get('standstill_marks', ()))
+            if receipt is not False:
+                held.add(key)
         desired = {k: v for p, r in readings.items() for k, v in notices(p, r)}
         for key in sorted(desired.keys() - held, reverse=True):
             row = watch['rows'].get(key)
@@ -7435,11 +7429,10 @@ class Monitor:
                     continue
                 if (not group or gone(row) or row['to'] != 'run:' + group[0]
                         or row['replaced_mail_marks'] != [m['mark'] for m in group[2]]):
-                    send = row.get('send') or {}
-                    receipt = self.answer_alert_receipt(native, row, send, deadline=deadline) if send.get('retry_request') else False
-                    if (receipt is True or outstanding.isdisjoint(row['replaced_mail_marks'])
-                            or receipt is False and send.get('disposition') != 'operation_unknown'):
-                        save('rows', key, mark=key if receipt else None)
+                    if outstanding.isdisjoint(row['replaced_mail_marks']):
+                        save('rows', key)  # Complete read: no message remains on an open job.
+                    else:
+                        self.watch_mail(native, key, copy.deepcopy(row), save, True, gone, deadline=deadline)
                     continue
             else:
                 target, name, batch, _ = group
@@ -7549,19 +7542,23 @@ class Monitor:
         import om_coordinator_launch as launch
         import om_roles_thin as roles
 
-        started = {}
+        started, complete = {}, True
         directory = roles.status_directory(launch.coordinator_status_path(folder, 'term_any').parent)
         try:
             for name in os.listdir(directory):
                 if name.endswith('.coordinator'):
-                    with contextlib.suppress(OSError, ValueError, RecursionError):
+                    try:
                         record = roles.read_status_entry(directory, name)
                         if launch._valid_coordinator_record(record) and record['terminal']['worktreePath'] == folder:
                             at = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mtime
                             started[record['terminal']['handle']] = record.get('objective'), at
+                    except (FileNotFoundError, ValueError, RecursionError):
+                        continue
+                    except OSError:
+                        complete = False
         finally:
             os.close(directory)
-        return started
+        return started, complete
 
     @staticmethod
     def _former_coordinator_terminals(native):
@@ -7597,10 +7594,11 @@ class Monitor:
                 bound = bound_run_panes(seats, *observed, conn)
         except (OSError, ValueError, KeyError, sqlite3.Error, SweepRefused, Refusal):       # KeyError: no owner account.
             return None
-        former = {}
+        former, complete = {}, True
         for handle, (run, folder) in {pane['handle']: seat for seat, (pane, _) in bound.items()}.items():   # Its newest Run.
             try:
-                started = Monitor._coordinator_starts(folder)
+                started, ok = Monitor._coordinator_starts(folder)
+                complete &= ok
             except (OSError, ValueError, Refused):
                 continue                                # A standing seat's folder holds no coordinator.
             job = started.get(handle, (None,))[0]
@@ -7608,7 +7606,7 @@ class Monitor:
             gone.sort(key=lambda old: started[old][1], reverse=True)
             for old in gone[:FORMER_COORDINATOR_TERMINALS]:
                 former.setdefault(old, run)
-        return former
+        return former, complete
 
     def replaced_seat_mail_watch(self, native, watch, save, letter, quiet, now=None, *, former_coordinators=None):
         """Report unread mail left in former mailboxes of replaced or re-bound standing seats (#176), and after them in
@@ -7643,7 +7641,10 @@ class Monitor:
         except (RecordError, OSError, ValueError, st.StoreError):
             director_target = None
 
-        complete = former_coordinators is not None and quiet.isdisjoint(former_coordinators.values())
+        complete = former_coordinators is not None
+        if isinstance(former_coordinators, tuple):
+            former_coordinators, complete = former_coordinators
+        complete = complete and quiet.isdisjoint(former_coordinators.values())
         run_candidates: dict[str, str] = {}
         term_candidates: dict[str, str] = {}
         for row in rows:
@@ -7744,8 +7745,6 @@ class Monitor:
                 unrd_key = 'replaced-mail:unreadable:' + mailbox + ':' + episode
                 if unrd_key in watch['seen']:
                     save('seen', unrd_key)
-                if unrd_key in watch['rows'] and not watch['rows'][unrd_key].get('send'):
-                    save('rows', unrd_key)
             unread, hit_cap = parsed
             new_unread = [
                 item for item in unread
@@ -10326,6 +10325,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         def check_receipt():
             return self.answer_alert_receipt(native, row, send, deadline=deadline)
 
+        reconcile_unknown = pod_afk_wake or key.startswith(('standstill:', 'replaced-mail:unreadable:', 'unread-action:'))
         if not final:
             final = gone(row)
         if final:
@@ -10343,7 +10343,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 if confirmed is True:
                     save_confirmed()
                     return True
-                if pod_afk_wake and confirmed is None:
+                if reconcile_unknown and (confirmed is None or send.get('disposition') == 'operation_unknown'):
                     return None
                 if confirmed is None and deadline is not None and deadline - time.monotonic() <= 0.05:
                     return None
@@ -10357,7 +10357,6 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     send['disposition'] = 'wake_unproved'
             save('rows', key)
             return delivered
-        reconcile_unknown = pod_afk_wake or key.startswith(('standstill:', 'replaced-mail:unreadable:', 'unread-action:'))
         if reconcile_unknown and existing and send.get('disposition') == 'operation_unknown':
             receipt_ok = self.answer_alert_receipt(native, row, send, deadline=deadline)
             if receipt_ok is True:
@@ -10560,7 +10559,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             if code in OUTAGE or code == 'orca_contract' or outcome.get('outage') is True:
                 record_pod_afk_attempt()
                 return None
-            if reconcile_unknown and code == 'operation_unknown':
+            if reconcile_unknown and (code == 'operation_unknown' or not pod_afk_wake and code == 'request_mismatch'):
                 if self.answer_alert_receipt(native, row, send, deadline=deadline) is True:
                     save('rows', key, mark=confirmed_mark, stale_marks=stale_marks)
                     return True
@@ -10577,7 +10576,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 if confirmed is True:
                     save_confirmed()
                     return True
-                if pod_afk_wake and confirmed is None:
+                if reconcile_unknown and confirmed is None:
                     record_pod_afk_attempt()
                     return None
                 if confirmed is None and deadline is not None and deadline - time.monotonic() <= 0.05:
