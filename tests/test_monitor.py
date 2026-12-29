@@ -10196,8 +10196,8 @@ class WatchDispatchWakeTests(WatchWakeTests):
                 self.watch()
                 self.assertEqual(self.outcome.call_count, 1)
                 args = self.outcome.call_args.args
-                self.assertEqual(args[2], 'run:run_lead')
-                body = args[4]
+                self.assertEqual(args[1], 'run:run_lead')
+                body = args[3]
                 self.assertIn('Helper: Question ' + disp_id, body)
                 self.assertIn('Ended: ' + expected_end, body)
                 self.assertIn('Dispatch: ' + disp_id, body)
@@ -10217,7 +10217,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
         self.assertEqual(self.wake('term_lead', dispatch='ctx_plain0000001')['state'], 'recorded')
         self.watch()
         self.assertEqual(self.outcome.call_count, 1)
-        self.assertIn('Helper: ctx_plain0000001', self.outcome.call_args.args[4])
+        self.assertIn('Helper: ctx_plain0000001', self.outcome.call_args.args[3])
 
     def test_active_and_unreadable_helper_never_reports_ended_and_retries_until_resolved(self):
         self.orca.dispatches['ctx_retry0000001'] = self._helper_show('ctx_retry0000001')
@@ -10231,7 +10231,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
             worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
         self.watch()
         self.assertEqual(self.outcome.call_count, 1)
-        self.assertIn('Ended: done', self.outcome.call_args.args[4])
+        self.assertIn('Ended: done', self.outcome.call_args.args[3])
 
     def test_starting_and_non_terminal_stages_stay_active_until_dispatch_or_worker_is_terminal(self):
         active_forms = [
@@ -10255,7 +10255,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
         self.orca.dispatches['ctx_blind0000001'] = {'ok': False, 'code': 'orca_unavailable', 'outage': True, 'message': 'down'}
         self.watch(after=7 * 86400 + 60)
         self.assertEqual(self.outcome.call_count, 1)
-        body = self.outcome.call_args.args[4]
+        body = self.outcome.call_args.args[3]
         self.assertIn('Helper: Blind helper', body)
         self.assertIn('Ended: end unknown, look at it', body)
         self.assertIn('Dispatch: ctx_blind0000001', body)
@@ -10294,7 +10294,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
             if self.outcome.call_count:
                 break
         self.assertEqual(self.outcome.call_count, 1)
-        self.assertIn('Dispatch: ctx_rot000000007', self.outcome.call_args.args[4])
+        self.assertIn('Dispatch: ctx_rot000000007', self.outcome.call_args.args[3])
 
     def test_already_ended_dispatch_registers_and_mails_on_next_watch_pass(self):
         self.orca.dispatches['ctx_fast00000001'] = self._helper_show(
@@ -10303,7 +10303,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
         self.assertEqual(self.wake('term_lead', dispatch='ctx_fast00000001', title='Fast helper')['state'], 'recorded')
         self.watch()
         self.assertEqual(self.outcome.call_count, 1)
-        self.assertIn('Ended: done', self.outcome.call_args.args[4])
+        self.assertIn('Ended: done', self.outcome.call_args.args[3])
 
     def test_helper_wake_survives_restart_and_switched_starter_tab(self):
         self.orca.dispatches['ctx_rest00000001'] = self._helper_show('ctx_rest00000001')
@@ -10316,7 +10316,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
             worker_stage='settled', proj_outcome='succeeded', obs_status='missing')
         self.watch()
         self.assertEqual(self.outcome.call_count, 1)
-        self.assertEqual(self.outcome.call_args.args[2], 'run:run_lead')
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_lead')
 
     def test_same_run_helper_skips_duplicate_on_worker_report_but_mails_without_report(self):
         self.orca.dispatches['ctx_same00000001'] = self._helper_show(
@@ -10344,7 +10344,7 @@ class WatchDispatchWakeTests(WatchWakeTests):
         self.assertEqual(self.wake('term_lead', dispatch='ctx_same00000003')['state'], 'recorded')
         self.watch()
         self.assertEqual(self.outcome.call_count, 1)
-        self.assertIn('Ended: stopped without a report', self.outcome.call_args.args[4])
+        self.assertIn('Ended: stopped without a report', self.outcome.call_args.args[3])
 
     def test_wake_cli_dispatch_title_and_ci_fired_wording(self):
         import io
