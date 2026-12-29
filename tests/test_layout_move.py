@@ -6429,10 +6429,24 @@ class MoveTests(unittest.TestCase):
         self.assertIn(str(kept[0]), log.getvalue())
 
     def test_a9_missing_both_plugin_names_is_reported(self):
+        import io
+        import json
         import os
-        a = self.move.move_agents
-        state = dict(home=str(self.root), uid=os.getuid(), agent_fields={a.PLUGIN: {'plugin': True}})
-        self.assertIn(a.PLUGIN, ' '.join(a.main(state, 'back')))
+        m, state = self.move, self._a8_state()
+        a = m.move_agents
+        state.update(uid=os.getuid(), agent_fields={a.PLUGIN: {'plugin': True}}, done=[], attempted=['agents'])
+        old, new = self.root / a.PLUGIN, self.root / a.install.AGY_PLUGIN_DIR
+        notice = (f'Plugin missing at both {old} and {new}. '
+                  'The next ordinary update of the old release will recreate it.')
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            self.assertEqual(a.main(state, 'back'), [])
+        self.assertEqual(log.getvalue().splitlines(), [notice])
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.back(state)
+        self.assertEqual(log.getvalue().splitlines(), [notice])
+        self.assertFalse(m.JOURNAL.exists())
+        returned, = m.BASE.glob('returned-*.json')
+        self.assertEqual(json.loads(returned.read_bytes())['last'], ['back', 'done'])
 
     def test_a9_interrupted_access_publication_is_not_an_owner_edit(self):
         import io

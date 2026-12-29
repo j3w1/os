@@ -428,6 +428,7 @@ def codex_policy(home, uid, fields, mode, state, warn, on_aside):
 
 
 def plugin(home, uid, fields, mode, state=None, on_aside=None):
+    import sys
     old = home / PLUGIN
     new = home / install.AGY_PLUGIN_DIR
     if mode == 'plan' and os.path.lexists(new):
@@ -442,7 +443,8 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None):
     path = new if mode == 'back' else old
     if not os.path.lexists(path):
         if mode == 'back' and not os.path.lexists(old):
-            raise ValueError('plugin missing at both names')
+            print(f'Plugin missing at both {old} and {new}. '
+                  'The next ordinary update of the old release will recreate it.', file=sys.stderr, flush=True)
         return
     if path.resolve() != path:
         raise ValueError('unknown plugin')
@@ -458,7 +460,6 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None):
                     st = item.lstat()
                     if (stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
                             and st.st_nlink == 1 and st.st_uid in (0, uid)):
-                        import sys
                         dest = path.with_name(f'.os-back-aside-{item.name}-{time.time_ns()}')
                         fd = managed._open_parent_nofollow(item)
                         try:
