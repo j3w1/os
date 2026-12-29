@@ -582,16 +582,6 @@ SETTINGS_SKIP_SUB = frozenset({
     'plans', 'backups', 'telemetry', 'statsig', 'paste-cache', 'image-cache', 'plugins',
     'state', 'runs', 'terminals', 'worktrees', 'node_modules', '.git',
 })
-SETTINGS_SKIP_ETC = frozenset({
-    'ce-dev', 'om', 'ssh', 'tmpfiles.d', 'sysusers.d', 'sudoers.d', 'nginx', 'polkit-1', 'chromium', 'opt',
-})
-SETTINGS_MAY_STAY_ETC = {
-    'passwd': 'system user DB', 'passwd-': 'system user DB',
-    'group': 'system user DB', 'group-': 'system user DB',
-    'shadow': 'system user DB', 'shadow-': 'system user DB',
-    'gshadow': 'system user DB', 'gshadow-': 'system user DB',
-    'profile.d/ce-dev.sh': 'replaced by installer',
-}
 
 
 def _load_settings_allow(base):
@@ -627,12 +617,8 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
     hp = Path(home)
     etc = Path(etc)
     local_allow, errors = _load_settings_allow(BASE if base is None else base)
-    rewrite = {
-        *(hp / rel for rel in move_agents.FILES),
-        *(hp / rel for rel in move_agents.POLICY_FILES),
-        hp / move_agents.POD_CONFIG,
-        *(hp / rel for rel in move_agents.NEON_WRAPPERS),
-    }
+    rewritten = (*move_agents.FILES, *move_agents.POLICY_FILES, move_agents.POD_CONFIG, *move_agents.NEON_WRAPPERS)
+    rewrite = {hp / rel for rel in rewritten}
     candidates = [hp / n for n in ('.bashrc', '.profile', '.bash_profile', '.zshrc', '.gitconfig', '.gitignore', '.claude.json')]
     for d in (hp / '.local/bin', hp / '.npm-global/bin', hp / '.local/state/claude', hp / '.local/state/codex',
               hp / '.gemini/config', hp / '.junie', hp / '.config/environment.d'):
@@ -659,8 +645,7 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
                 candidates.extend(Path(dp) / fn for fn in sorted(fns))
     etc_info = _lstat_opt(etc, errors, 'settings dir')
     if etc_info is not None and stat.S_ISDIR(etc_info.st_mode):
-        for name in ('passwd', 'passwd-', 'group', 'group-', 'shadow', 'shadow-', 'gshadow', 'gshadow-', 'environment'):
-            candidates.append(etc / name)
+        candidates.append(etc / 'environment')
         for sub in ('profile.d', 'environment.d', 'cron.d', 'logrotate.d', 'bash_completion.d'):
             candidates.extend(_dir_items(etc / sub, errors, 'settings dir'))
         for d in _dir_items(etc / 'systemd/system', errors, 'settings dir', '*.d'):
@@ -671,14 +656,9 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
                 elif info:
                     candidates.extend(_dir_items(d, errors, 'settings dir'))
     checked, used_allow = [], []
-    seen = set()
-    for p in candidates:
+    for p in dict.fromkeys(candidates):
         sp = str(p)
-        if sp in seen:
-            continue
-        seen.add(sp)
-        rel_etc = sp[len(str(etc)) + 1:] if sp.startswith(str(etc) + '/') else None
-        if rel_etc in SETTINGS_MAY_STAY_ETC:
+        if p == etc / 'profile.d/ce-dev.sh':  # Replaced by the installer.
             continue
         pi = _lstat_opt(p, errors, 'settings file')
         if pi is None:
