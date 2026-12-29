@@ -5754,6 +5754,107 @@ class MoveTests(unittest.TestCase):
         self.assertNotEqual(preserved.parent, original)
         self.assertEqual(preserved.read_text(), '{"policy":true}')
 
+    def _listener_return(self, *, initially_active=True, shared=False, crash=False, stop_fault=None):
+        import json
+        m, state = self.move, self._a8_state()
+        class Death(BaseException):
+            pass
+        service = 'ce-browser-controller.service' if shared else 'ce-dev-phone.service'
+        listeners = ['ce-browser-ui.socket', 'ce-browser-ui-tls.socket'] if shared else ['ce-dev-phone.socket']
+        template, instance = 'ce-owner-requests.socket', 'ce-owner-requests@7.service'
+        sockets = [*listeners, template]
+        active = sockets + ([service] if initially_active else [])
+        state.update(boot='second', active=active.copy(), units=[[u, m.mapped(u)] for u in (*sockets, service)])
+        running = {*sockets, service, instance}
+        stops, starts = [], []
+        armed = False
+        def guard(current, phase):
+            nonlocal armed
+            current.setdefault('guard', {'name': 'os-move-' + 'a' * 24, 'dirs': []})
+            armed = phase == 'services'
+            m.save(current, 'guard-' + phase, 'done')
+        def report(unit):
+            row = self._service_row(unit, 'active' if unit in running else 'inactive')
+            if unit in listeners:
+                return row + f'Accept=no\nTriggers={service}\n'
+            if unit == template:
+                return row + f'Accept=yes\nTriggers={instance}\n'
+            return row
+        def system(*args, **kw):
+            nonlocal stop_fault
+            if args[:2] == ('systemctl', 'show'):
+                if '*' in args:
+                    return '\n'.join(report(u) for u in sorted(running))
+                units = [u for u in args[2:] if u.endswith(('.socket', '.service'))]
+                if '--value' in args:
+                    return 'active' if units[-1] in running else 'inactive'
+                return '\n'.join(report(u) for u in units)
+            if args[:2] == ('systemctl', 'stop'):
+                self.assertTrue(armed)
+                self.assertNotIn(instance, args)
+                if service in args:
+                    stops.extend(u for u in args if u == service)
+                    if stop_fault == 'error':
+                        stop_fault = None
+                        raise subprocess.CalledProcessError(1, args)
+                    running.remove(service)
+                    if stop_fault == 'death':
+                        stop_fault = None
+                        raise Death
+                running.difference_update(args[2:])
+            if args[:2] == ('systemctl', 'start'):
+                self.assertFalse(armed)
+                if service in running and any(u in args and u not in running for u in listeners):
+                    raise subprocess.CalledProcessError(1, args, stderr='service already active')
+                starts.append(set(args[2:]))
+                running.update(args[2:])
+            return ''
+        def interrupt(**kw):
+            self.assertTrue(armed)
+            self.assertTrue(running.isdisjoint(sockets))
+            self.assertIn(service, running)
+            if crash:
+                raise Death
+            raise ValueError('refusal after socket stop')
+        with patch.object(m, 'run', new=system), patch.object(m, 'start_guard', new=guard), \
+                patch.object(m, 'slice_inventory', new=self.real_inventory), \
+                patch.object(m, 'check_admission_handlers', side_effect=interrupt):
+            if crash:
+                with self.assertRaises(Death):
+                    m.forward(state, {})
+                m.boot_id.return_value = 'third'
+                if stop_fault:
+                    with self.assertRaises(Death) if stop_fault == 'death' else self.assertRaisesRegex(ValueError, service):
+                        m.back(json.loads(m.JOURNAL.read_bytes()))
+                    self.assertTrue(armed)
+                    self.assertTrue(m.JOURNAL.exists())
+                m.back(json.loads(m.JOURNAL.read_bytes()))
+            else:
+                with self.assertRaisesRegex(ValueError, 'refusal after socket stop'):
+                    m.forward(state, {})
+        self.assertEqual(starts, [set(active)])
+        self.assertEqual(running, {*active, instance})
+        self.assertFalse(m.JOURNAL.exists())
+        return stops
+
+    def test_listener_return_restores_initially_running_service(self):
+        self.assertEqual(self._listener_return(), ['ce-dev-phone.service'])
+
+    def test_listener_return_does_not_restart_late_service(self):
+        self.assertEqual(self._listener_return(initially_active=False), ['ce-dev-phone.service'])
+
+    def test_listener_return_after_death_and_reboot(self):
+        self.assertEqual(self._listener_return(crash=True), ['ce-dev-phone.service'])
+
+    def test_listener_return_stops_shared_trigger_once(self):
+        self.assertEqual(self._listener_return(shared=True), ['ce-browser-controller.service'])
+
+    def test_listener_return_retries_failed_stop_with_guard_armed(self):
+        self.assertEqual(self._listener_return(crash=True, stop_fault='error'), ['ce-dev-phone.service'] * 2)
+
+    def test_listener_return_replays_death_between_stop_and_lift(self):
+        self.assertEqual(self._listener_return(crash=True, stop_fault='death'), ['ce-dev-phone.service'])
+
     def test_a9_late_phone_service_from_real_listener_stops_before_snapshot(self):
         m, state = self.move, self._a8_state()
         text = (m.TREE / 'kit/templates/om-phone.service').read_text()
