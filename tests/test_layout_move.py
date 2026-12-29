@@ -5594,6 +5594,29 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(m.JOURNAL.exists())
         self.assertTrue(list(self.root.glob('returned-*.json')))
 
+    def test_projection_stopped_with_timer_may_be_failed_but_must_be_settled(self):
+        m = self.move
+        for undo, sweeps in ((False, m.SWEEPS), (True, m.OM_SWEEPS)):
+            for unit in sweeps[1:]:
+                timer = unit.removesuffix('.service') + '.timer'
+                for status in ('inactive', 'failed', '', 'active', 'activating', 'deactivating'):
+                    stopped = []
+                    def read(name):
+                        self.assertIn(timer, stopped)
+                        return status if name == unit else 'inactive'
+                    with self.subTest(unit=unit, status=status), patch.object(m, 'unit_active', side_effect=read), \
+                            patch.object(m, 'control', side_effect=lambda action, units: stopped.extend(units)), \
+                            patch.object(m.subprocess, 'run'), patch.object(m, 'check_admission_handlers'), \
+                            patch.object(m, 'check_open_ops', return_value=[]), patch.object(m, 'stop_hermes_install_units'):
+                        state = dict(units=list(zip(m.SWEEPS, m.OM_SWEEPS)))
+                        if status in ('inactive', 'failed') or (undo and status == ''):
+                            m.stop_units(state, [timer, unit], undo=undo)
+                            self.assertEqual(stopped, [timer, timer])
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'Scheduled job did not finish: ' + unit):
+                                m.stop_units(state, [timer, unit], undo=undo)
+                            self.assertEqual(stopped, [timer])
+
     def test_shutdown_waits_for_both_sweeps_before_services_in_each_layout(self):
         import io
         m = self.move
