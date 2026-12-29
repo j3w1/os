@@ -21923,6 +21923,27 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
             return res, events, closed, created, sent, {'wt': str(wt), 'job': str(job_wt),
                                                         **{k: str(v) for k, v in seat_wts.items()}}
 
+    def test_whole_seat_lists_owner_waits_without_answer_text(self):
+        original = launch._read_seat_status
+        ids = ['oq-' + char * 24 for char in 'ab']
+        def read(row, *args, **kwargs):
+            status = original(row, *args, **kwargs)
+            if row.objective in self.SEAT:
+                status['waits'] = [dict(type='owner', value=ids[self.SEAT.index(row.objective)], at=1)]
+            return status
+        with patch.object(launch, '_read_seat_status', side_effect=read):
+            result, _, _, _, sent, _ = self._run_seat()
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['owner_waits'], ids)
+        for ident in ids:
+            self.assertIn(ident, next(text for _, text in sent if 'pod resume' in text))
+
+    def test_unknown_tier_refusal_names_the_single_seat_step(self):
+        refusal, _, closed, created, _, _ = self._run_seat(tiers={'issue-1095': 'standard'})
+        self.assertIsInstance(refusal, launch.Refused)
+        self.assertIn('without --whole-seat', refusal.detail)
+        self.assertEqual((closed, created), ([], []))
+
     def test_whole_seat_moves_every_objective_into_the_job_worktree(self):
         res, events, closed, created, sent, wts = self._run_seat()
         self.assertIsInstance(res, dict, getattr(res, 'detail', res))

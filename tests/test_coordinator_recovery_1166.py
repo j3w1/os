@@ -1040,6 +1040,14 @@ class RepairedCoordinatorRecovery1178Tests(CoordinatorDesk):
         self.assertBack(self.recover()[1], 'already_live')
         self.assertEqual(len(self.created()), 1)
 
+    def test_restart_prompt_lists_owner_waits_on_the_reassociated_run(self):
+        desk = self.restored()
+        ident = 'oq-' + 'a' * 24
+        wait = pod_reads.Wait('issue-1166', 'owner', ident, 1)
+        desk.rows[0] = dataclasses.replace(desk.rows[0], waits=(wait,))
+        self.assertBack(self.recover()[1], 'fenced_in_place')
+        self.assertIn(ident, next(line for line in desk.sent() if 'pod resume' in line))
+
     def test_work_that_waits_or_is_on_hold_is_not_restarted(self):
         """a9.8: evidence that cannot be read holds too. A wait keeps away only a coordinator whose tab was closed: one
         that ran until Orca stopped comes back and goes on waiting (#1304, reboot of Dec 25)."""
