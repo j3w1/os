@@ -1272,49 +1272,49 @@ def check_slices(undo, *, empty=False):
     require(not foreign, 'Busy slice members: ' + foreign +
             '. Let them finish or arrange an approved stop, then retry.')
 
-def wait_sweeps(sweeps, undo):
-    busy = [u for u in sweeps if not undo or unit_active(u) in ('active', 'activating', 'deactivating')]
-    if busy:
+def wait_sweeps(sweeps, undo, warned):
+    if busy := [u for u in sweeps if unit_active(u) in ('active', 'activating', 'deactivating')]:
         print('Allowing up to 300 seconds for scheduled jobs: ' + ', '.join(busy), file=sys.stderr, flush=True)
+    if barrier := (busy if undo else sweeps):
         with contextlib.suppress(subprocess.TimeoutExpired):
-            subprocess.run(['systemd-run', '--wait', '--collect', '-p', 'After=' + ' '.join(busy),
+            subprocess.run(['systemd-run', '--wait', '--collect', '-p', 'After=' + ' '.join(barrier),
                             '/usr/bin/true'], env=ENV, timeout=300, check=True)
     for u in sweeps:
-        require(unit_active(u) in (('', 'inactive', 'failed') if undo else ('inactive',)), 'Scheduled job did not finish: ' + u)
+        require((st := unit_active(u)) in ('inactive', 'failed') or (undo and st == ''), 'Scheduled job did not finish: ' + u)
+        if st == 'failed' and not undo and u in SWEEPS[1:]:
+            run('systemctl', 'reset-failed', u)
+        if st == 'failed' and u in (SWEEPS[0], OM_SWEEPS[0]) and u not in warned:
+            print('Scheduled job failed: ' + u, file=sys.stderr, flush=True)
+            warned.add(u)
 
 def stop_units(state, units, undo=False):
     installed = units if undo else dict(state.get('units', ()))
-    sweeps = [u for u in (OM_SWEEPS if undo else SWEEPS) if u in installed]
-    triggers = [u for u in dict.fromkeys([*units, *installed]) if u.endswith(('.timer', '.path'))]
-    if triggers:
+    sweeps, warned = [u for u in (OM_SWEEPS if undo else SWEEPS) if u in installed], set()
+    if triggers := [u for u in dict.fromkeys([*units, *installed]) if u.endswith(('.timer', '.path'))]:
         control('stop', triggers)
-    wait_sweeps(sweeps, undo)
+    wait_sweeps(sweeps, undo, warned)
     if sockets := [u for u in units if u.endswith('.socket')]:
         control('stop', sockets)
     if undo or any(u.endswith('.socket') for u in installed):
         check_admission_handlers(undo=undo)
-    wait_sweeps(sweeps, undo)
+    wait_sweeps(sweeps, undo, warned)
     if triggers:  # A new monitor run can pull its projection triggers back in.
         control('stop', triggers)
     var = DATA if undo and exists(DATA) else Path('/var/lib/ce-dev')
     problems = check_open_ops(var) if undo else wait_busy(lambda _: check_open_ops(var, waiting=True), 0, 'operations')
-    if problems and not undo:
-        raise ValueError('Open admin operation blocks move:\n' + '\n'.join(problems))
+    require(undo or not problems, 'Open admin operation blocks move:\n' + '\n'.join(problems))
     check_slices(undo)
-    services = [u for u in units if u.endswith(('.service', '.mount')) and u not in sweeps]
-    if services:
+    if services := [u for u in units if u.endswith(('.service', '.mount')) and u not in sweeps]:
         control('stop', services)
     if undo:
         stop_hermes_install_units()
-    slices = [u for u in units if u.endswith('.slice')]
     check_slices(undo, empty=True)
-    if slices:
+    if slices := [u for u in units if u.endswith('.slice')]:
         control('stop', slices)
     if undo:
-        for u in units:
-            if not u.endswith('.slice'):
-                st = unit_active(u)
-                require(st not in ('active', 'activating', 'deactivating'), f'Unit did not stop: {u} ({st})')
+        for u in (unit for unit in units if not unit.endswith('.slice')):
+            st = unit_active(u)
+            require(st not in ('active', 'activating', 'deactivating'), f'Unit did not stop: {u} ({st})')
         for problem in sorted(set(problems + check_open_ops(var))):
             detail = problem.removeprefix('Open or unknown admin operation blocks move: ')
             print('Open admin operation left as it is: ' + detail, file=sys.stderr, flush=True)
