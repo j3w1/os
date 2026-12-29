@@ -216,6 +216,7 @@ class MoveTests(unittest.TestCase):
         # Filesystem and PID 1 ports stay in the fixture. The guard tests exercise the real files below.
         self.real_guard = getattr(self.move, 'start_guard', None)
         self.enterContext(patch.object(self.move, 'start_guard', create=True))
+        self.real_inventory = self.move.slice_inventory
         self.slice_view = self.enterContext(patch.object(
             self.move, 'slice_inventory', return_value='Id=system.slice\nActiveState=active\nJob=\nControlGroup=/system.slice\n', create=True))
 
@@ -468,6 +469,33 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(set(m.admission_patterns(undo=True)), {n + '@*.service' for n in limits})
         self.assertEqual(set(m.admission_patterns(undo=False)), {'ce-' + n[3:] + '@*.service' for n in limits})
 
+    @staticmethod
+    def _service_row(unit, active='active', job='', load='loaded'):
+        return (f'Id={unit}\nLoadState={load}\nActiveState={active}\nJob={job}\nSlice=system.slice\n'
+                'ControlGroup=\nMainPID=1771\nExecMainStartTimestamp=Wed 06:00\n')
+
+    def test_a9_handler_jobs_and_live_instances_without_fragments_both_ways(self):
+        m = self.move
+        with patch.object(m, 'HANDLER_WAIT', 0):
+            for undo in (False, True):
+                for pattern in m.admission_patterns(undo=undo):
+                    unit = pattern.replace('*', '33')
+                    for active, job, load in [('active', '', 'loaded'), ('inactive', '42', 'loaded'),
+                                              ('failed', '43', 'loaded'), ('active', '', 'not-found')]:
+                        with self.subTest(unit=unit, active=active, load=load):
+                            self.slice_view.return_value = self._service_row(unit, active, job, load)
+                            with self.assertRaisesRegex(ValueError, unit):
+                                m.check_admission_handlers(undo=undo)
+        idle = self._service_row('other.service', 'inactive')
+        for bad in ('', subprocess.CalledProcessError(1, 'systemctl')):
+            self.slice_view.side_effect = [bad, idle]
+            m.check_admission_handlers(undo=True)
+            self.slice_view.side_effect = [bad, bad]
+            state = {}
+            with self.assertRaisesRegex(ValueError, 'Cannot read admission.*--back'):
+                m.check_admission_handlers(undo=True, state=state)
+            self.assertEqual(state['last'], ['back-requests', 'unreadable'])
+
     def test_quiesce_refuses_admission_instances_left_after_their_sockets_stop(self):
         import io
         m = self.move
@@ -483,11 +511,12 @@ class MoveTests(unittest.TestCase):
 
                 def system(*args, **kw):
                     calls.append(args)
-                    if args[:2] == ('systemctl', 'list-units'):
+                    if args[:2] == ('systemctl', 'show') and '*' in args:
                         self.assertIn(('systemctl', 'stop', sock), calls)
-                        self.assertIn(name + '@*.service', args)
+                        self.assertIn('Job', args[4])
+                        self.assertIn(name + '@*.service', m.admission_patterns(undo=False))
                         status = {'running': 'active', 'start-pre': 'activating', 'dead': 'inactive'}[current]
-                        return f'{instance} loaded {status} {current} Admission request\n'
+                        return self._service_row(instance, status)
                     return ''
 
                 elapsed = [0]
@@ -497,6 +526,7 @@ class MoveTests(unittest.TestCase):
                     self.assertLessEqual(elapsed[0], 100)
 
                 with self.subTest(name=name, current=current), patch.object(m, 'run', side_effect=system), \
+                        patch.object(m, 'slice_inventory', new=self.real_inventory), \
                         patch.object(m, 'records', return_value={}), patch.object(m, 'check_open_ops', return_value=[]), \
                         patch('sys.stderr', new_callable=io.StringIO) as log, \
                         patch.object(m.time, 'monotonic', side_effect=lambda: elapsed[0]), \
@@ -519,15 +549,13 @@ class MoveTests(unittest.TestCase):
         pairs = dict(m.unit_pairs(str(self.root)))
         sockets = ['ce-owner-requests.socket', 'ce-hermes-broker.socket']
         state = dict(home=str(self.root), moves=[], active=sockets, enabled=sockets, units=list(pairs.items()))
-        busy = ('ce-owner-requests@1.service loaded active running Request\n'
-                'ce-hermes-broker@2.service loaded activating start Broker\n')
-        unrelated = ('ce-owner-requests-extra@3.service loaded active running Other\n'
-                     'om-owner-requests@4.service loaded active running Other layout\n')
-        replies = iter([busy + unrelated, unrelated])
+        busy = self._service_row('ce-owner-requests@1.service') + '\n' + self._service_row('ce-hermes-broker@2.service', 'activating')
+        unrelated = self._service_row('ce-owner-requests-extra@3.service') + '\n' + self._service_row('om-owner-requests@4.service')
+        replies = iter([busy + '\n' + unrelated, unrelated])
+        idle = self.slice_view.return_value
+        self.slice_view.side_effect = lambda *a: next(replies, idle)
 
         def system(*args, **kw):
-            if args[:2] == ('systemctl', 'list-units'):
-                return next(replies)
             return 'inactive'
 
         with patch.object(m, 'run', side_effect=system), patch.object(m, 'records', return_value={}), \
@@ -548,9 +576,10 @@ class MoveTests(unittest.TestCase):
             self.assertLessEqual(elapsed[0], 100)
 
         def system(*args, **kw):
-            return ''.join(f'{unit} loaded active running Request\n' for unit, end in
-                           [('ce-owner-requests@8.service', 10), ('ce-secrets-relay@4.service', 47)]
-                           if elapsed[0] < end)
+            return '\n'.join(self._service_row(unit) for unit, end in
+                             [('ce-owner-requests@8.service', 10), ('ce-secrets-relay@4.service', 47)]
+                             if elapsed[0] < end) or self.slice_view.return_value
+        self.slice_view.side_effect = system
 
         with patch.object(m, 'run', side_effect=system), patch('sys.stderr', new_callable=io.StringIO) as log, \
                 patch.object(m.time, 'sleep', side_effect=advance), \
@@ -899,8 +928,8 @@ class MoveTests(unittest.TestCase):
         etc_old = self.root / 'etc/ce-dev'
         etc_new = self.root / 'etc/om'
         (etc_new / 'browser-policies').mkdir(parents=True)
-        for name in ('ce-browser.json', 'ce-cert-window.json'):
-            (etc_new / 'browser-policies' / name).write_text('{}')
+        (etc_new / 'browser-policies/ce-browser.json').write_text('{}')
+        (etc_new / 'browser-policies/ce-cert-window.json').write_text('{"SSLErrorOverrideAllowedForOrigins":[]}')
         policy = etc_new / 'browser-policies'
         saved_policy = (policy.stat(), m.fingerprint(policy))
         (etc_new / 'AGENTS.md').write_text('keep')
@@ -4777,7 +4806,11 @@ class MoveTests(unittest.TestCase):
                     patch.object(m, 'exists', side_effect=fake_exists), \
                     patch.object(m, 'run', side_effect=fake_run), \
                     patch.object(m.time, 'sleep'), \
-                    patch.object(m, 'HERMES_STOP_WAIT', 0.0, create=True), \
+                    patch.object(m, 'HERMES_STOP_WAIT', 1.0, create=True), \
+                    patch.object(m.time, 'monotonic', side_effect=__import__('itertools').count(0, 0.05)), \
+                    patch.object(m, 'slice_inventory', side_effect=lambda t: '\n'.join(
+                        self._service_row(unit, 'deactivating' if unit in stick_units else 'active')
+                        for unit in active) or self.slice_view.return_value), \
                     patch('sys.stderr', new_callable=io.StringIO):
                 try:
                     m.back(state)
@@ -5097,11 +5130,12 @@ class MoveTests(unittest.TestCase):
         def system(*args, **kw):
             nonlocal orca
             calls.append(args)
-            if handlers is not None and 'om-owner-requests@*.service' in args:
+            if handlers is not None and '*' in args:
                 self.assertIn(('systemctl', 'stop', 'om-owner-requests.socket'), calls)
                 if isinstance(handlers, Exception):
                     raise handlers
-                return handlers
+                return '\n'.join(self._service_row(fields[0], fields[2]) for fields in
+                                 (line.split() for line in handlers.splitlines()))
             if args == ('systemctl', 'reset-failed', 'orca-serve.service'):
                 orca = after_reset
             if args[:4] == ('systemctl', 'show', '-p', 'ActiveState'):
@@ -5110,7 +5144,8 @@ class MoveTests(unittest.TestCase):
                 return 'enabled'
             return ''
 
-        with patch.object(m, 'boot_id', return_value='after' if reboot_dirs else 'before'), \
+        with patch.object(m, 'slice_inventory', new=self.real_inventory if handlers is not None else self.slice_view), \
+                patch.object(m, 'boot_id', return_value='after' if reboot_dirs else 'before'), \
                 patch.object(m, 'UNITS', units), patch.object(m, 'unit_pairs', return_value=[]), \
                 patch.object(m, 'back_preflight'), patch.object(m, 'open_writers', return_value=[]), \
                 patch.object(m, 'records', return_value={}), patch.object(m, 'restore'), \
@@ -5148,13 +5183,13 @@ class MoveTests(unittest.TestCase):
         calls = []
         with self.assertRaisesRegex(ValueError, 'systemctl.*30 minutes.*--back'):
             self._undo_finished_move(calls, handlers=subprocess.CalledProcessError(1, 'systemctl'))
-        self.assertEqual(sum('om-owner-requests@*.service' in args for args in calls), 2)
+        self.assertEqual(sum('*' in args for args in calls), 2)
 
     def test_undo_handler_finishes_early_and_deadline_timeout_preserves_names(self):
         import io
         m = self.move
-        busy = 'om-owner-requests@9.service loaded active running Request\n'
-        with patch.object(m, 'run', side_effect=[busy, '']), patch.object(m.time, 'sleep') as delay, \
+        busy = self._service_row('om-owner-requests@9.service')
+        with patch.object(m, 'slice_inventory', side_effect=[busy, self.slice_view.return_value]), patch.object(m.time, 'sleep') as delay, \
                 patch('sys.stderr', new_callable=io.StringIO) as log:
             m.check_admission_handlers(undo=True)
         delay.assert_called_once_with(1)
@@ -5162,7 +5197,7 @@ class MoveTests(unittest.TestCase):
         for undo in (False, True):
             unit = 'om-owner-requests@9.service' if undo else 'ce-owner-requests@9.service'
             replies = [busy.replace('om-owner-requests@9.service', unit), subprocess.TimeoutExpired('systemctl', 1)]
-            with self.subTest(undo=undo), patch.object(m, 'run', side_effect=replies), \
+            with self.subTest(undo=undo), patch.object(m, 'slice_inventory', side_effect=replies), \
                     patch.object(m.time, 'monotonic', side_effect=[0, 98, 99, 100]), \
                     patch.object(m.time, 'sleep'), patch('sys.stderr', new_callable=io.StringIO) as log:
                 if undo:
@@ -5171,7 +5206,7 @@ class MoveTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, 'Requests still busy: ' + unit + '.*wait a few minutes'):
                         m.check_admission_handlers()
-        with patch.object(m, 'run', side_effect=subprocess.TimeoutExpired('systemctl', 5)), \
+        with patch.object(m, 'slice_inventory', side_effect=subprocess.TimeoutExpired('systemctl', 5)), \
                 self.assertRaises(subprocess.TimeoutExpired):
             m.check_admission_handlers()
 
@@ -5857,11 +5892,7 @@ class MoveTests(unittest.TestCase):
                 (m.BASE / 'before.tar').write_bytes(b'archive')
                 if already:
                     state['done'].append('back-stop')
-                def system(*args, **kw):
-                    if 'om-owner-requests@*.service' in args:
-                        return unit + ' loaded active running Request\n'
-                    return ''
-                with patch.object(m, 'run', new=system), patch.object(m, 'restore') as restore:
+                with patch.object(m, 'slice_inventory', return_value=self._service_row(unit)), patch.object(m, 'restore') as restore:
                     with self.assertRaisesRegex(ValueError, unit + '.*30 minutes.*--back'):
                         m.back(state)
                     restore.assert_not_called()
@@ -5878,16 +5909,17 @@ class MoveTests(unittest.TestCase):
         calls = []
         def system(*args, **kw):
             calls.append(args)
-            if 'ce-owner-requests@*.service' in args:
-                return 'ce-owner-requests@7.service loaded active running Request\n'
+            if '*' in args:
+                return self._service_row('ce-owner-requests@7.service')
             return ''
-        with patch.object(m, 'HANDLER_WAIT', 0), patch.object(m, 'run', new=system):
+        with patch.object(m, 'HANDLER_WAIT', 0), patch.object(m, 'run', new=system), \
+                patch.object(m, 'slice_inventory', new=self.real_inventory):
             with self.assertRaisesRegex(ValueError, 'Requests still busy'):
                 m.forward(state, {})
         self.assertEqual(state['last'], ['back', 'done'])
         self.assertFalse(m.JOURNAL.exists())
         self.assertIn(('systemctl', 'start', sock), calls)
-        self.assertEqual(sum('ce-owner-requests@*.service' in c for c in calls), 1)
+        self.assertEqual(sum('*' in c for c in calls), 1)
 
     def test_a9_guard_replays_across_death_and_exempts_recovery(self):
         import json
@@ -6126,6 +6158,55 @@ class MoveTests(unittest.TestCase):
                     m.backup(state)
                 self.assertFalse(any(c.args[0] == 'tar' for c in cmd.call_args_list))
 
+    def test_a9_sweep_budget_includes_first_read_and_refuses_when_already_spent(self):
+        m = self.move
+        unit = m.SWEEPS[0]
+        for duration in (40, 300):
+            now = [0]
+            def read(name, timeout):
+                self.assertGreater(timeout, 0)
+                if not now[0]:
+                    now[0] = duration
+                    return 'activating'
+                return 'inactive'
+            with self.subTest(duration=duration), patch.object(m, 'unit_active', new=read), \
+                    patch.object(m.time, 'monotonic', side_effect=lambda: now[0]), patch.object(m.subprocess, 'run') as run:
+                if duration == 300:
+                    with self.assertRaisesRegex(ValueError, 'Scheduled job did not finish: ' + unit):
+                        m.wait_sweeps([unit], False, set())
+                    run.assert_not_called()
+                else:
+                    m.wait_sweeps([unit], False, set())
+                    self.assertEqual(run.call_args.kwargs['timeout'], 260)
+
+    def test_a9_checks_loaded_negative_conditions_not_just_dropin_files(self):
+        import json
+        m, state = self.move, self._a8_state()
+        m.UNITS.mkdir()
+        for name in ('ce-monitor.timer', 'om-phone.socket', 'om-owner-requests@.service'):
+            (m.UNITS / name).touch()
+        seen = []
+        def manager(*args, **kw):
+            if args[0] == 'busctl':
+                seen.append(args[4])
+                group = 'triggers' if args[4].endswith('timer') else 'services'
+                marker = m.UNITS / ('.' + state['guard']['name'] + '-' + group)
+                conditions = [['ConditionPathExists', False, True, str(marker), 0]] if valid else []
+                return json.dumps({'type': 'a(sbbsi)', 'data': conditions})
+            return ''
+        with patch.object(m, 'checked_dir'), patch.object(m, 'run', new=manager):
+            valid = False
+            with self.assertRaisesRegex(ValueError, 'loaded start guard'):
+                self.real_guard(state, 'triggers')
+            valid = True
+            self.real_guard(state, 'services')
+            self.assertTrue(any('requests_40osmove_2eservice' in key for key in seen))
+            self.assertTrue(any(key.endswith('socket') for key in seen))
+            self.assertTrue(any(key.endswith('timer') for key in seen))
+            valid = False
+            self.real_guard(state, 'lift')
+            self.assertFalse(list(m.UNITS.glob('*.d/*os-move*.conf')))
+
     def test_a8_empty_original_survives_reboot_before_forward_rename(self):
         import json
         m, state = self.move, self._a8_state()
@@ -6303,7 +6384,7 @@ class MoveTests(unittest.TestCase):
                 timer = unit.removesuffix('.service') + '.timer'
                 for status in ('inactive', 'failed', '', 'active', 'activating', 'deactivating'):
                     stopped = []
-                    def read(name):
+                    def read(name, timeout=15):
                         self.assertIn(timer, stopped)
                         return status if name == unit else 'inactive'
                     with self.subTest(unit=unit, status=status), patch.object(m, 'unit_active', side_effect=read), \
@@ -6330,14 +6411,14 @@ class MoveTests(unittest.TestCase):
             events, elapsed, active = [], [0], [True]
             def barrier(args, **kw):
                 self.assertIn('After=' + sweep, args)
-                self.assertEqual(kw['timeout'], 300)
+                self.assertTrue(0 < kw['timeout'] <= 300)
                 elapsed[0] += 61
                 events.append('sweep')
                 active[0] = False
             def handlers(**kw):
                 events.append('handlers')
                 active[0] = True
-            def status(unit):
+            def status(unit, timeout=15):
                 return 'activating' if unit == sweep and active[0] else 'inactive'
             def read_ops(*args, **kw):
                 events.append('ops')
@@ -6370,12 +6451,12 @@ class MoveTests(unittest.TestCase):
             active = [not during_handlers]
             def barrier(args, **kw):
                 if active[0]:
-                    self.assertEqual(kw['timeout'], 300)
+                    self.assertTrue(0 < kw['timeout'] <= 300)
                     raise subprocess.TimeoutExpired(args, 300)
             def handlers(**kw):
                 active[0] = True
             with self.subTest(during_handlers=during_handlers), patch.object(m, 'control') as control, \
-                    patch.object(m, 'unit_active', side_effect=lambda u: 'activating' if active[0] else 'inactive'), \
+                    patch.object(m, 'unit_active', side_effect=lambda u, timeout=15: 'activating' if active[0] else 'inactive'), \
                     patch.object(m, 'check_admission_handlers', side_effect=handlers), \
                     patch.object(m.subprocess, 'run', side_effect=barrier), patch.object(m, 'backup') as backup:
                 with self.assertRaisesRegex(ValueError, 'Scheduled job did not finish: ' + sweep):

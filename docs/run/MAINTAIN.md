@@ -173,27 +173,41 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py
 
 3. From a second, newly authenticated SSH connection without multiplexing, run the
    access-proof command below. It proves the login and sudo before retiring either original
-   policy. Both directions check for unexpected slice members and queued jobs at
+   policy. The mover checks the proven SSH inputs again before removing old files
+   and publishing the wildcard. If it names a login conflict, keep the working
+   session open. A person must resolve the named file before the same return
+   can proceed. Both directions check for unexpected slice members and queued jobs at
    preflight, before stopping services and before stopping the empty slices. Each
    check names blockers and allows up to 100 seconds for them to finish. A failed
    or incomplete read stops the attempt.
 
-   Shutdown stops timers and paths first. The two status projections and comms
-   can end with their timers. The monitor can finish with sockets still available.
-   Each scheduled job check allows up to 300 seconds for the whole group. After
-   stopping sockets and allowing up to 100 seconds for accepted requests, the
-   program checks scheduled jobs again and stops timers and paths again in case
-   a new monitor run restarted them. Forward shutdown allows known open operations
-   up to 100 seconds before stopping services. Unknown or unreadable records
-   block it immediately. On return, operation records only trigger warnings.
-   Live slice members and writers still block an unsafe return.
+   Before stopping timers and paths, the mover blocks new starts of both layouts'
+   triggers. Existing sweeps can still use their sockets. After the first sweep
+   check it blocks service and socket starts, including accepted request
+   instances and Orca. These temporary systemd conditions persist through a
+   reboot. They leave SSH, sudo, networking, necessary mounts and the recovery
+   commands independent. Do not remove them, restart services or launch jobs
+   by hand. The mover records their names before arming them and removes only
+   its own files when the selected layout is ready to start.
+
+   A running monitor has up to 300 seconds to finish. The two projections and
+   comms can end with their timers. After stopping sockets, the mover allows
+   accepted requests up to 100 seconds together, checks scheduled jobs again
+   for up to 300 seconds and stops triggers again. Before service shutdown the
+   forward move allows known open operations up to 100 seconds. Unknown or
+   unreadable records block it immediately. On return, operation records alone
+   trigger warnings. A live request, active writer or queued start can still
+   block unsafe changes. The mover checks services again to catch a late start,
+   including a phone connection during login. The original activity list is for
+   restart. Activation requested by the installer is deferred until release.
 
    **Let each wait finish. Do not interrupt the program because it appears idle.**
    The waits in forward shutdown add up to 16 minutes 40 seconds, or 18 minutes
    20 seconds including preflight. On manual return the waits can add up to
    20 minutes 5 seconds, including both preflight checks and up to 105 seconds
-   for Hermes installation units. Commands, reads, backup, installation and
-   recovery take additional time. Each wait ends on its first clear reading.
+   for Hermes installation units. Allow up to 15 additional seconds in either
+   direction for the final scheduled-job readback. Commands, reads, backup, installation and
+   recovery take additional time. These totals exclude any wait before a retry.
 
    After stopping services, the downloads mount and empty slices, the forward
    move checks for open operations once more and verifies the backup (measuring
@@ -247,6 +261,25 @@ creates their replacements after the renames. On return, `back-creators-off` ret
 the replacements before reverse renames. The original definitions return after
 the last rename. A missing or corrupt `before.tar` blocks restoration. Keep the
 journal and repair the backup before repeating `--back`.
+
+If the move stops before it attempts to retire startup definitions, return can
+restore access and restart the original services without waiting again for busy
+requests. From the first attempt at `creators-off`, return checks for live
+requests before touching the moved data, including on a retry. If the journal
+shows `back-requests` and `waiting`, a handler was seen running or queued.
+A running handler can take up to **30 minutes** from its start to end.
+An `unreadable` entry means two reads failed. Neither entry proves the
+request is still open. End nothing by hand. Leave Orca stopped. Wait five
+minutes, repeat the same `--back` command and check the returned layout again.
+If a read error persists or the wait lasts 40 minutes, stop and get help
+through the independent console. Never start a new attempt with an open journal.
+
+Return checks writers at both the current and destination paths, including
+restored Hermes state. Follow any instruction to leave a directory before
+retrying. The original browser policy directory returns intact. The new
+directory, including interrupted writes, is preserved separately at the path
+reported in the log. A failed service start after release is reported by name.
+Keep the log for the lead.
 
 Before shutdown, retry the first command only if access has not finished. Use
 `--prove-access` once after a fresh login. If the machine restarted at that pause,

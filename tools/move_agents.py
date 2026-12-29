@@ -298,12 +298,12 @@ def move_agent_aside(path, state, on_aside=None):
         return
     target_name = f'.os-back-aside-{path.name}-{time.time_ns()}'
     dest = path.with_name(target_name)
+    if on_aside is not None:
+        return on_aside(path, dest)
     entry = [str(path), str(dest)]
     aside = state.setdefault('aside', [])
     if entry not in aside:
         aside.append(entry)
-    if on_aside is not None:
-        on_aside(path, dest)
     fd = managed._open_parent_nofollow(path)
     try:
         managed._renameat2(fd, path.name, target_name, managed._RENAME_NOREPLACE)
