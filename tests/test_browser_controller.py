@@ -2887,6 +2887,13 @@ class DesktopTests(unittest.TestCase):
         run(go())
 
     def test_a_takeover_or_a_cancelled_call_ends_running_desktop_input(self):
+        spawn = asyncio.create_subprocess_exec
+
+        async def delayed_spawn(*args, **kwargs):
+            await asyncio.sleep(0.45)
+            return await spawn(*args, **kwargs)
+
+        self.enterContext(patch.object(asyncio, 'create_subprocess_exec', delayed_spawn))
         async def go():
             d = desktop.Desktop(Config())
             task = asyncio.create_task(d._run(['/usr/bin/sleep', '30']))

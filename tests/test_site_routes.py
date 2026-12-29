@@ -350,6 +350,10 @@ const serveFromSocket = createSocketTransport({ listeners, login, peer, getBefor
         if (inPage) {
             await page.goto(main + '/phone');
             console.log('In-page fixture: Phone and Work');
+            beforeServe = async (url, req) => {
+                if (url.pathname === '/api/phone' && req.postDataJSON()?.action === 'paint')
+                    await new Promise(resolve => setTimeout(resolve, 700));
+            };
             await activePhone('dev phone').waitFor();
             let marker = await page.evaluate(() => window.fixtureDocument);
             const hintFor = root => root.locator('.live-control-hint');

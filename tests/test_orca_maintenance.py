@@ -7138,7 +7138,7 @@ class Issue1161ForegroundCensusTests(unittest.TestCase):
         run_pty_case(['set +m', 'read -t 30 < <(sleep 30)'], 'sleep')
         # Non-interactive scripts/loops replacing the session leader are busy.
         run_pty_case(["exec bash -c 'while true; do :; done'"], 'bash (a script)')
-        run_pty_case(["exec bash --norc --noprofile -ic 'set +m; sleep 30 & read -t 30'"], 'sleep')
+        run_pty_case(["exec bash --norc --noprofile -ic 'set +m; read -t 0.8; sleep 30 & read -t 30'"], 'sleep')
         # a10.3: a same-group `set +m` child with an agent-like name (`codex`) stays a foreground job (`agents=0`)
         # so an unrelated agent terminal can never cancel it out; a script session leader is also preserved.
         # Set the kernel name directly so the fixture works with a standalone or multicall sleep.
