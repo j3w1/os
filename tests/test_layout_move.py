@@ -213,6 +213,9 @@ class MoveTests(unittest.TestCase):
         self.enterContext(patch.object(om_orca_proc, '_service', return_value=self.service))
         self.enterContext(patch.object(om_orca_proc, 'CGROUP', self.groups))
         self.enterContext(patch.object(om_orca_proc, 'PROC', self.proc))
+        # Filesystem and PID 1 ports stay in the fixture. The guard tests exercise the real files below.
+        self.real_guard = getattr(self.move, 'start_guard', None)
+        self.enterContext(patch.object(self.move, 'start_guard', create=True))
         self.slice_view = self.enterContext(patch.object(
             self.move, 'slice_inventory', return_value='Id=system.slice\nActiveState=active\nJob=\nControlGroup=/system.slice\n', create=True))
 
@@ -898,6 +901,8 @@ class MoveTests(unittest.TestCase):
         (etc_new / 'browser-policies').mkdir(parents=True)
         for name in ('ce-browser.json', 'ce-cert-window.json'):
             (etc_new / 'browser-policies' / name).write_text('{}')
+        policy = etc_new / 'browser-policies'
+        saved_policy = (policy.stat(), m.fingerprint(policy))
         (etc_new / 'AGENTS.md').write_text('keep')
         native = self.root / 'etc/chromium/native-messaging-hosts/com.example.ce_browser.json'
         bash_c = self.root / 'etc/bash_completion.d/ce-dev'
@@ -927,12 +932,14 @@ class MoveTests(unittest.TestCase):
             ],
             targets=[
                 str(etc_new / 'browser-policies/om-browser.json'),
-                str(etc_new / 'browser-policies/om-cert-window.json'),
+                str(etc_new / 'browser-policies/ce-cert-window.json'),
                 str(etc_new / 'AGENTS.md'),
             ],
             done=[], attempted=['files', 'move:' + str(etc_old)], branches=[], accounts=[], edits=[],
             active=[], enabled=[], records={}, commit='a' * 40,
         )
+        self.enterContext(patch.object(m, 'OLD', etc_old))
+        self.enterContext(patch.object(m, 'NEW', etc_new))
         with patch.object(m, 'DATA', data), patch.object(m, 'SSH', sshd), \
                 patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m, 'check_access'), patch.object(m, 'run'):
@@ -943,16 +950,21 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(bash_c.exists())
         self.assertFalse(zsh_c.exists())
         self.assertTrue((etc_new / 'AGENTS.md').exists())
-        # Simulate install writing om-browser.json and om-cert-window.json; --back must unlink them before moving /etc/om back.
-        (etc_new / 'browser-policies/om-browser.json').write_text('{}')
-        (etc_new / 'browser-policies/om-cert-window.json').write_text('{}')
+        # The install writer keeps the certificate filename and changes the browser filename.
+        (policy / 'om-browser.json').write_text('{"new":true}')
+        (policy / 'ce-cert-window.json').write_text('{"new":true}')
         (self.root / 'before.tar').write_bytes(b'bak')
         state['backup'] = __import__('hashlib').sha256(b'bak').hexdigest()
         with patch.object(m.om_kit, '_owned', return_value=True), patch.object(m, 'restore'), \
                 patch.object(m, 'check_access'), patch.object(m, 'run'):
             m.back(state)
         self.assertTrue(etc_old.is_dir())
-        self.assertEqual(sorted(p.name for p in (etc_old / 'browser-policies').iterdir()), [])
+        returned = etc_old / 'browser-policies'
+        self.assertEqual(m.fingerprint(returned), saved_policy[1])
+        self.assertEqual(returned.stat()[0:6], saved_policy[0][0:6])
+        kept, = self.root.rglob('om-browser.json')
+        self.assertNotEqual(kept.parent, returned)
+        self.assertEqual(kept.read_text(), '{"new":true}')
 
     def test_config_json_writable_profiles_migrates_known_and_refuses_unknown(self):
         import json
@@ -5110,7 +5122,7 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(state['last'], ['back', 'done'])
         self.assertFalse(m.JOURNAL.exists())
 
-    def test_back_warns_about_new_admission_instances_and_always_continues(self):
+    def test_back_refuses_live_and_unreadable_handlers_before_displacement(self):
         import io
         busy = ('om-owner-requests@1.service loaded active running Request\n'
                 'om-hermes-broker@2.service loaded activating start Broker\n'
@@ -5122,18 +5134,21 @@ class MoveTests(unittest.TestCase):
                 'om-gov-admission-other@5.service loaded active running Other\n')
         with patch('sys.stderr', new_callable=io.StringIO) as log, patch.object(self.move.time, 'sleep') as delay, \
                 patch.object(self.move.time, 'monotonic', side_effect=lambda: sum(c.args[0] for c in delay.call_args_list)):
-            self._undo_finished_move([], handlers=busy)
+            with self.assertRaisesRegex(ValueError, '30 minutes.*--back') as refused:
+                self._undo_finished_move([], handlers=busy)
+        self.assertIn('om-owner-requests@1.service', str(refused.exception))
         self.assertEqual(sum(c.args[0] for c in delay.call_args_list), 100)
-        self.assertIn('Still running during rollback: om-owner-requests@1.service', log.getvalue())
+        self.assertIn('Waiting up to 100 seconds for requests: om-owner-requests@1.service', log.getvalue())
         for name in ('om-gov-credential@6', 'om-secrets-broker@7', 'om-secrets-relay@8'):
             self.assertIn(name, log.getvalue())
         for name in ('om-owner-requests@1', 'om-hermes-broker@2', 'om-gov-admission@3'):
             self.assertIn(name, log.getvalue())
         self.assertNotIn('ce-owner-requests@4', log.getvalue())
         self.assertNotIn('om-gov-admission-other@5', log.getvalue())
-        with patch('sys.stderr', new_callable=io.StringIO) as log:
-            self._undo_finished_move([], handlers=subprocess.CalledProcessError(1, 'systemctl'))
-        self.assertIn('admission', log.getvalue())
+        calls = []
+        with self.assertRaisesRegex(ValueError, 'systemctl.*30 minutes.*--back'):
+            self._undo_finished_move(calls, handlers=subprocess.CalledProcessError(1, 'systemctl'))
+        self.assertEqual(sum('om-owner-requests@*.service' in args for args in calls), 2)
 
     def test_undo_handler_finishes_early_and_deadline_timeout_preserves_names(self):
         import io
@@ -5151,8 +5166,8 @@ class MoveTests(unittest.TestCase):
                     patch.object(m.time, 'monotonic', side_effect=[0, 98, 99, 100]), \
                     patch.object(m.time, 'sleep'), patch('sys.stderr', new_callable=io.StringIO) as log:
                 if undo:
-                    m.check_admission_handlers(undo=True)
-                    self.assertIn('Still running during rollback: ' + unit, log.getvalue())
+                    with self.assertRaisesRegex(ValueError, unit + '.*30 minutes.*--back'):
+                        m.check_admission_handlers(undo=True)
                 else:
                     with self.assertRaisesRegex(ValueError, 'Requests still busy: ' + unit + '.*wait a few minutes'):
                         m.check_admission_handlers()
@@ -5807,6 +5822,165 @@ class MoveTests(unittest.TestCase):
                 self.assertEqual(stranger.stat().st_ino, foreign.st_ino)
                 self.assertEqual((old / 'AGENTS.md').read_text(), 'saved')
 
+    def test_a9_only_one_descriptor_mutation_helper_and_no_unbounded_handlers(self):
+        import ast
+        import re
+        m = self.move
+        functions = [node for node in ast.walk(ast.parse(pathlib.Path(m.__file__).read_text()))
+                     if isinstance(node, ast.FunctionDef)]
+        mutations = {'unlink', 'remove', 'rmdir', 'rename', 'replace', '_renameat2', '_renameat2_exchange'}
+        calls = {fn.name for fn in functions for call in ast.walk(fn)
+                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                 and call.func.attr in mutations and (call.func.attr not in ('replace', 'remove') or
+                     isinstance(call.func.value, ast.Name) and call.func.value.id == 'os')}
+        self.assertEqual(calls, {'mutate'})
+        for pattern in m.admission_patterns(undo=True):
+            unit = m.TREE / 'kit/templates' / pattern.replace('@*.', '@.')
+            limit = re.search(r'^RuntimeMaxSec=(\d+)$', unit.read_text(), re.M)
+            self.assertIsNotNone(limit, unit)
+            self.assertTrue(0 < int(limit[1]) <= 1800, unit)
+
+    def test_a9_handler_refusal_rechecks_on_return_even_after_back_stop(self):
+        import copy
+        import json
+        m, template = self.move, self._a8_state()
+        sock = 'om-owner-requests.socket'
+        m.UNITS.mkdir()
+        (m.UNITS / sock).touch()
+        template.update(units=[['ce-owner-requests.socket', sock]])
+        template['attempted'] += ['stop', 'creators-off', 'files', 'install']
+        self.enterContext(patch.object(m, 'HANDLER_WAIT', 0))
+        unit = 'om-owner-requests@7.service'
+        for already in (False, True):
+            with self.subTest(already_stopped=already):
+                state = copy.deepcopy(template)
+                (m.BASE / 'before.tar').write_bytes(b'archive')
+                if already:
+                    state['done'].append('back-stop')
+                def system(*args, **kw):
+                    if 'om-owner-requests@*.service' in args:
+                        return unit + ' loaded active running Request\n'
+                    return ''
+                with patch.object(m, 'run', new=system), patch.object(m, 'restore') as restore:
+                    with self.assertRaisesRegex(ValueError, unit + '.*30 minutes.*--back'):
+                        m.back(state)
+                    restore.assert_not_called()
+                pending = json.loads(m.JOURNAL.read_bytes())
+                self.assertEqual(pending['last'], ['back-requests', 'waiting'])
+                with patch.object(m, 'restore'):
+                    m.back(pending)
+                self.assertFalse(m.JOURNAL.exists())
+
+    def test_a9_forward_busy_before_retirement_never_waits_on_return(self):
+        m, state = self.move, self._a8_state()
+        sock = 'ce-owner-requests.socket'
+        state.update(boot='second', active=[sock], units=[[sock, 'om-owner-requests.socket']])
+        calls = []
+        def system(*args, **kw):
+            calls.append(args)
+            if 'ce-owner-requests@*.service' in args:
+                return 'ce-owner-requests@7.service loaded active running Request\n'
+            return ''
+        with patch.object(m, 'HANDLER_WAIT', 0), patch.object(m, 'run', new=system):
+            with self.assertRaisesRegex(ValueError, 'Requests still busy'):
+                m.forward(state, {})
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertIn(('systemctl', 'start', sock), calls)
+        self.assertEqual(sum('ce-owner-requests@*.service' in c for c in calls), 1)
+
+    def test_a9_guard_replays_across_death_and_exempts_recovery(self):
+        import json
+        m, state = self.move, self._a8_state()
+        directory = m.UNITS
+        directory.mkdir()
+        other = directory / 'om-phone.service.d/owner.conf'
+        other.parent.mkdir()
+        other.write_text('[Service]\n')
+        state['attempted'].append('stop')
+        def show(*args, **kw):
+            if 'show' in args:
+                return '\n\n'.join(f'Id={unit}\nDropInPaths=' + ' '.join(map(str, sorted(
+                    (directory / (unit.replace('@osmove.', '@.') + '.d')).glob('*.conf'))))
+                    for unit in args if unit.endswith(('.socket', '.timer', '.path', '.service')))
+            return ''
+        with patch.object(m, 'checked_dir'), patch.object(m, 'run', new=show), \
+                patch.object(m, 'start_guard', new=self.real_guard):
+            for phase in ('triggers', 'services'):
+                m.start_guard(state, phase)
+                state = json.loads(m.JOURNAL.read_bytes())
+            guards = list(directory.glob('*.d/*os-move*.conf'))
+            units = {p.parent.name[:-2] for p in guards}
+            for name in ('ce-dev-phone.service', 'om-phone.socket', 'om-hermes-broker@.service',
+                         'ce-monitor.timer', 'om-projection.path', 'orca-serve.service'):
+                self.assertIn(name, units)
+            for name in ('sshd.service', 'sshd.socket', 'sudo.service', 'network-online.target',
+                         'NetworkManager.service', 'tailscaled.service', 'nftables.service',
+                         'os-layout-back.service', 'os-layout-move.service'):
+                self.assertNotIn(name, units)
+            self.assertFalse(any(u.endswith('.mount') for u in units))
+            for path in guards:
+                self.assertIn('ConditionPathExists=!', path.read_text())
+            for phase in ('triggers', 'services', 'lift'):
+                with self.subTest(phase=phase):
+                    m.start_guard(state, 'triggers')
+                    m.start_guard(state, 'services')
+                    saved = m.save
+                    def die(current, step, result):
+                        saved(current, step, result)
+                        if step == 'guard-' + phase and result == 'pending':
+                            raise InterruptedError
+                    with patch.object(m, 'save', new=die), self.assertRaises(InterruptedError):
+                        m.start_guard(state, phase)
+                    state = json.loads(m.JOURNAL.read_bytes())
+                    with patch.object(m, 'boot_id', return_value='changed'):
+                        m.back(state)
+                    self.assertFalse(m.JOURNAL.exists())
+                    self.assertEqual([p for p in directory.rglob('*') if p.is_file()], [other])
+                    self.assertEqual(other.read_text(), '[Service]\n')
+
+    def test_a9_aside_retry_and_parent_sync_on_replayed_effect(self):
+        m = self.move
+        state = dict(done=[], attempted=[], aside=[])
+        src, dst = self.root / 'new', self.root / 'old'
+        src.mkdir()
+        dst.mkdir()
+        ident = (src.stat().st_dev, src.stat().st_ino)
+        with patch.object(m.om_manage, '_renameat2', side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            m.rename(src, dst, *ident, aside=state['aside'], state=state)
+        first = list(state['aside'])
+        m.rename(src, dst, *ident, aside=state['aside'], state=state)
+        self.assertEqual(state['aside'], first)
+        self.assertTrue(pathlib.Path(first[0][1]).exists())
+        with patch.object(m.os, 'fsync') as sync:
+            m.rename(src, dst, *ident, aside=state['aside'], state=state, inspect_only=True)
+            sync.assert_not_called()
+            m.rename(src, dst, *ident, aside=state['aside'], state=state)
+            sync.assert_called_once()
+
+    def test_a9_login_inputs_checked_again_after_access(self):
+        m, state = self.move, self._a8_state()
+        folder = m.SSH.with_name('sshd_config.d')
+        folder.mkdir(parents=True)
+        m.SSH.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        old, new = folder / '00-ce-dev.conf', folder / '00-om.conf'
+        old.write_text('AllowUsers demo\n')
+        extra = folder / '10-extra.conf'
+        extra.write_text('# accepted\n')
+        state.update(access=[[str(old), str(new)]], ledger={})
+        with patch.object(m, 'checked_dir'):
+            m.access(state)
+            for link in (False, True):
+                extra.unlink()
+                if link:
+                    extra.symlink_to(old)
+                else:
+                    extra.write_text('# changed\n')
+                with self.subTest(link=link), self.assertRaisesRegex(ValueError, 'login|SSH'):
+                    m.prepare_files(state)
+                self.assertTrue(old.exists())
+                self.assertEqual(new.read_bytes(), old.read_bytes())
+
     def test_a8_empty_original_survives_reboot_before_forward_rename(self):
         import json
         m, state = self.move, self._a8_state()
@@ -5890,10 +6064,10 @@ class MoveTests(unittest.TestCase):
             p.write_bytes(b'original')
         state.update(boot='second', originals=list(map(str, files)),
                      creators=[{str(p): hashlib.sha256(b'original').hexdigest() for p in files}, {}])
-        original_unlink = pathlib.Path.unlink
+        original_unlink = m.os.unlink
 
         def fail_second(p, *args, **kwargs):
-            if p == files[1]:
+            if pathlib.Path(p).name == files[1].name:
                 raise PermissionError('second definition')
             return original_unlink(p, *args, **kwargs)
 
@@ -5905,7 +6079,7 @@ class MoveTests(unittest.TestCase):
             return ''
 
         with patch.object(m, 'quiesce'), patch.object(m, 'backup'), patch.object(m, 'run', side_effect=system), \
-                patch.object(pathlib.Path, 'unlink', fail_second), patch.object(m.om_settings, 'load'), \
+                patch.object(m.os, 'unlink', fail_second), patch.object(m.om_settings, 'load'), \
                 patch.object(m, 'prepare_files', side_effect=AssertionError('crossed the border')), \
                 self.assertRaisesRegex(PermissionError, 'second definition'):
             m.forward(state, {})
@@ -6562,12 +6736,12 @@ class MoveTests(unittest.TestCase):
                         # An exception would run finally and remove the very file under test.
                         try:
                             publications = []
-                            def interrupt(src, dst):
-                                if dst == ssh:
+                            def interrupt(src, dst, **kw):
+                                if dst == ssh or (dst == ssh.name and 'dst_dir_fd' in kw):
                                     publications.append(src)
                                     if len(publications) == index:
                                         os._exit(73)
-                                return replace(src, dst)
+                                return replace(src, dst, **kw)
                             with patch.object(os, 'replace', new=interrupt):
                                 m.once(state, 'access', lambda: m.access(state))
                                 m.once(state, 'files', lambda: m.prepare_files(state))
