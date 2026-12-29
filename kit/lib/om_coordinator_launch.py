@@ -16929,7 +16929,18 @@ def close_analyst(selector, words, *, native=None, pod_runner=_run_pod):
                 assignment=assignment,
             )
 
+        def plan_marker(*, check_only):
+            import om_core as c
+            from om_work.analyst_plans import mark_plan_closed
+
+            try:
+                mark_plan_closed(c.HOME / 'evidence', record['studied_repo'], record['task_slug'],
+                                 owner_uid=c.uidgid()[0], check_only=check_only)
+            except (OSError, ValueError) as exc:
+                raise Refused('analyst_close_plan_marker_failed', detail=str(exc)) from None
+
         state = prove_objective()['state']
+        plan_marker(check_only=True)
         if workspace_present():
             _require_open_analyst_objective(objective, state)
             analyst_folder_placement(
@@ -17011,16 +17022,7 @@ def close_analyst(selector, words, *, native=None, pod_runner=_run_pod):
             state = prove_objective()['state']
         if state != 'dropped':
             raise Refused('analyst_close_objective_remains')
-        import om_core as c
-        from om_work.analyst_plans import mark_plan_closed
-
-        try:
-            mark_plan_closed(
-                c.HOME / 'evidence', record['studied_repo'], record['task_slug'],
-                owner_uid=c.uidgid()[0], reason='analyst closed',
-            )
-        except (OSError, ValueError) as exc:
-            raise Refused('analyst_close_plan_marker_failed', detail=str(exc)) from None
+        plan_marker(check_only=False)
         name = _analyst_receipt_name(record['terminal'])
         if name in os.listdir(directory):
             os.rename(name, name + _RETIRED, src_dir_fd=directory, dst_dir_fd=directory)

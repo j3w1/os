@@ -80,38 +80,46 @@ def _valid_status_reason(reason):
     return cleaned
 
 
-def _explicit_status_state(header):
+def _explicit_status_state(header, *, path=None):
     """Inspect header lines for an explicit `Status: Closed (YYYY-MM-DD, reason)` marker.
 
     Returns 'closed' for one valid closed marker, 'none' when no Status header is present,
     or 'malformed' when any Status-prefixed line is invalid, ambiguous, or non-UTF-8.
+    With a path, report malformed input to the operator without quoting its contents.
     """
+    def malformed(number):
+        if path is not None:
+            raise ValueError(f'malformed_plan_status: {path}, line {number}. '
+                             'Omit the status or use one Status: Closed (YYYY-MM-DD, reason) line.')
+        return 'malformed'
+
     status_lines = []
-    for raw in header:
+    for number, raw in enumerate(header, 1):
         if not raw:
             continue
         try:
             text = raw.decode('utf-8').removesuffix('\n').removesuffix('\r')
         except UnicodeDecodeError:
             if raw[:6].lower() == b'status':
-                return 'malformed'
+                return malformed(number)
             continue
         if STATUS_PREFIX_RE.match(text):
-            status_lines.append(text)
+            status_lines.append((number, text))
     if not status_lines:
         return 'none'
     if len(status_lines) != 1:
-        return 'malformed'
-    match = CLOSED_STATUS_RE.fullmatch(status_lines[0])
+        return malformed(status_lines[1][0])
+    number, text = status_lines[0]
+    match = CLOSED_STATUS_RE.fullmatch(text)
     if match is None:
-        return 'malformed'
+        return malformed(number)
     date_str, reason = match.groups()
     try:
         date.fromisoformat(date_str)
     except ValueError:
-        return 'malformed'
+        return malformed(number)
     if _valid_status_reason(reason) is None:
-        return 'malformed'
+        return malformed(number)
     return 'closed'
 
 
@@ -327,10 +335,11 @@ def _format_closed_date(closed_date):
     return closed_date
 
 
-def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=None, reason='analyst closed'):
+def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=None, reason='analyst closed',
+                     check_only=False):
     """Atomically prepend `Status: Closed (YYYY-MM-DD, reason)` to one PLAN.md without moving or deleting files.
 
-    Closing assumes no live Analyst editor (seat closed or retired backfill); a non-locking concurrent writer is out of scope.
+    check_only stops after the same locked read and checks. A later write always reads the plan again.
     """
     if not isinstance(project, str) or not isinstance(slug, str) or not REPO.fullmatch(project) or not REPO.fullmatch(slug):
         raise ValueError('invalid_plan_target')
@@ -360,13 +369,15 @@ def mark_plan_closed(evidence_root, project, slug, *, owner_uid, closed_date=Non
         before_sig = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
         lines = raw.splitlines(keepends=True)
         header = lines[:HEADER_LINES]
-        if any(len(line) > MAX_LINE for line in header):
-            raise ValueError('plan_header_too_long')
-        explicit = _explicit_status_state(header)
+        for number, line in enumerate(header, 1):
+            if len(line) > MAX_LINE:
+                raise ValueError(f'plan_header_too_long: {folder / "PLAN.md"}, line {number}. '
+                                 f'Use at most {MAX_LINE} bytes. The status form is Status: Closed (YYYY-MM-DD, reason).')
+        explicit = _explicit_status_state(header, path=folder / 'PLAN.md')
         if explicit == 'closed':
             return 'already_closed'
-        if explicit == 'malformed':
-            raise ValueError('malformed_plan_status')
+        if check_only:
+            return 'open'
         if lines and WORKBOARD_LINE_RE.match(lines[0]):
             lines[0] = WORKBOARD_LINE_RE.sub(rb'\1closed', lines[0], count=1)
         body = b''.join(lines)
