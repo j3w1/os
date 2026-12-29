@@ -441,7 +441,8 @@ class MoveTests(unittest.TestCase):
         pairs = dict(m.unit_pairs(str(self.root)))
         for name in ('ce-gov-admission', 'ce-owner-requests', 'ce-hermes-broker'):
             sock, template = name + '.socket', name + '@.service'
-            state = dict(active=[sock], enabled=[sock], units=[[u, pairs[u]] for u in (sock, template)])
+            state = dict(home=str(self.root), moves=[], active=[sock], enabled=[sock],
+                         units=[[u, pairs[u]] for u in (sock, template)])
             instance = name + '@1-123-456.service'
             for current in ('running', 'start-pre', 'dead'):
                 calls = []
@@ -455,13 +456,38 @@ class MoveTests(unittest.TestCase):
                         return f'{instance} loaded {status} {current} Admission request\n'
                     return ''
 
-                with self.subTest(name=name, current=current), patch.object(m, 'run', side_effect=system):
+                with self.subTest(name=name, current=current), patch.object(m, 'run', side_effect=system), \
+                        patch.object(m, 'records', return_value={}), patch.object(m.time, 'sleep') as delay:
                     if current == 'dead':
                         m.quiesce(state)
+                        delay.assert_not_called()
                     else:
                         with self.assertRaisesRegex(ValueError, instance):
                             m.quiesce(state)
                         self.assertNotIn(('systemctl', 'disable', sock), calls)
+                        delay.assert_called_once_with(15)
+
+    def test_quiesce_gives_all_handlers_one_grace_period_and_ignores_other_units(self):
+        m = self.move
+        pairs = dict(m.unit_pairs(str(self.root)))
+        sockets = ['ce-owner-requests.socket', 'ce-hermes-broker.socket']
+        state = dict(home=str(self.root), moves=[], active=sockets, enabled=sockets, units=list(pairs.items()))
+        busy = ('ce-owner-requests@1.service loaded active running Request\n'
+                'ce-hermes-broker@2.service loaded activating start Broker\n')
+        unrelated = ('ce-owner-requests-extra@3.service loaded active running Other\n'
+                     'om-owner-requests@4.service loaded active running Other layout\n')
+        replies = iter([busy + unrelated, unrelated])
+
+        def system(*args, **kw):
+            if args[:2] == ('systemctl', 'list-units'):
+                return next(replies)
+            return 'inactive'
+
+        with patch.object(m, 'run', side_effect=system), patch.object(m, 'records', return_value={}), \
+                patch.object(m.subprocess, 'run'), patch.object(m.time, 'sleep') as delay:
+            m.quiesce(state)
+        delay.assert_called_once_with(15)
+        self.assertIsNone(next(replies, None))
 
     def test_busy_download_mount_stops_before_renames_and_hermes_slice_is_managed(self):
         m = self.move
@@ -4967,7 +4993,7 @@ class MoveTests(unittest.TestCase):
         self.assertIn(str(nonempty_dir), err3_buf.getvalue())
 
     def _undo_finished_move(self, calls, *, orca='inactive', after_reset='inactive',
-                            sweep=None, sweep_state='inactive', reboot_dirs=None):
+                            sweep=None, sweep_state='inactive', reboot_dirs=None, handlers=None):
         m = self.move
         steps = ['access', 'login', 'stop', 'backup', 'files', 'install', 'records-verify', 'enable', 'start']
         state = dict(home=str(self.root), boot='before', done=steps.copy(), attempted=steps.copy(),
@@ -4979,10 +5005,19 @@ class MoveTests(unittest.TestCase):
         if sweep:
             state['units'] = [[m.SWEEPS[m.OM_SWEEPS.index(sweep)], sweep]]
             (units / sweep).touch()
+        if handlers is not None:
+            state['units'] = [['ce-owner-requests.socket', 'om-owner-requests.socket'],
+                              ['ce-owner-requests@.service', 'om-owner-requests@.service']]
+            (units / 'om-owner-requests.socket').touch()
 
         def system(*args, **kw):
             nonlocal orca
             calls.append(args)
+            if handlers is not None and 'om-owner-requests@*.service' in args:
+                self.assertIn(('systemctl', 'stop', 'om-owner-requests.socket'), calls)
+                if isinstance(handlers, Exception):
+                    raise handlers
+                return handlers
             if args == ('systemctl', 'reset-failed', 'orca-serve.service'):
                 orca = after_reset
             if args[:4] == ('systemctl', 'show', '-p', 'ActiveState'):
@@ -5002,6 +5037,23 @@ class MoveTests(unittest.TestCase):
             m.back(state)
         self.assertEqual(state['last'], ['back', 'done'])
         self.assertFalse(m.JOURNAL.exists())
+
+    def test_back_warns_about_new_admission_instances_and_always_continues(self):
+        import io
+        busy = ('om-owner-requests@1.service loaded active running Request\n'
+                'om-hermes-broker@2.service loaded activating start Broker\n'
+                'om-gov-admission@3.service loaded deactivating stop Admission\n'
+                'ce-owner-requests@4.service loaded active running Old layout\n'
+                'om-gov-admission-other@5.service loaded active running Other\n')
+        with patch('sys.stderr', new_callable=io.StringIO) as log, patch.object(self.move.time, 'sleep'):
+            self._undo_finished_move([], handlers=busy)
+        for name in ('om-owner-requests@1', 'om-hermes-broker@2', 'om-gov-admission@3'):
+            self.assertIn(name, log.getvalue())
+        self.assertNotIn('ce-owner-requests@4', log.getvalue())
+        self.assertNotIn('om-gov-admission-other@5', log.getvalue())
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            self._undo_finished_move([], handlers=subprocess.CalledProcessError(1, 'systemctl'))
+        self.assertIn('admission', log.getvalue())
 
     def test_finished_move_back_resets_only_failed_orca_and_rechecks_before_undo(self):
         import io
