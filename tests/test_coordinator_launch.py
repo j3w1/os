@@ -12106,6 +12106,42 @@ class CoordinatorFallback863Tests(unittest.TestCase):
         self.assertEqual(launch._receipt_recovery_route({'tier': 'complex', 'route': neon}), neon)
         self.assertEqual(launch._receipt_recovery_route({'route': neon}), COORDINATOR_ROUTES_BY_TIER['standard'][0])
 
+    def test_astra_medium_recovery_needs_a_reservation_or_issue_tier(self):
+        from ce_roles_thin import coordinator_route_tier
+
+        astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        self.assertIsNone(coordinator_route_tier(astra, recorded=True))
+        prior = launch._receipt_recovery_route({'route': astra})
+        self.assertIsNone(launch._route_reserved_tier(prior))
+        options = {'now': self._now(), 'quota_reader': self._quota_snap}
+        with patch.object(launch, '_read_pod_holds', return_value=self._holds(paused=('agy-gemini',))):
+            with self.assertRaisesRegex(launch.Refused, 'coordinator_tier_conflict'):
+                launch.select_coordinator_recovery_route(prior, **options)
+            for tier, effort in (('standard', 'medium'), ('complex', 'high')):
+                issue_tier = launch._coordinator_resume_tier(None, prior, tier)
+                result = launch.select_coordinator_recovery_route(prior, reserved_tier=issue_tier, **options)
+                self.assertEqual(result['selected'], dict(astra, effort=effort))
+                for key in ('tier', 'reserved_tier'):
+                    saved = launch._receipt_recovery_route({'route': astra, key: tier})
+                    self.assertEqual(launch._route_reserved_tier(saved), tier)
+                    self.assertFalse(launch._route_approved_out_of_chain(saved))
+                    self.assertEqual(launch.select_coordinator_recovery_route(saved, **options)['selected'],
+                                     dict(astra, effort=effort))
+
+    def test_standard_sol_medium_migrates_to_astra_and_quota_skips_codex(self):
+        from ce_roles_thin import coordinator_route_tier
+
+        sol = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        self.assertIsNone(coordinator_route_tier(sol))
+        self.assertEqual(coordinator_route_tier(sol, recorded=True), 'standard')
+        prior = launch._receipt_recovery_route({'route': sol, 'tier': 'standard'})
+        options = {'now': self._now(), 'quota_reader': self._quota_snap}
+        with patch.object(launch, '_read_pod_holds', return_value=self._holds(paused=('agy-gemini',))):
+            selected = launch.select_coordinator_recovery_route(prior, **options)
+            self.assertEqual(selected['selected'], dict(sol, model='gpt-6.3-astra'))
+            retry = launch.select_coordinator_recovery_route(prior, refused_agents=('codex',), **options)
+            self.assertEqual(retry['selected'], {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'})
+
     def test_retired_sol_receipt_keeps_complex_reservation(self):
         from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
