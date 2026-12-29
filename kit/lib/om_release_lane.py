@@ -288,38 +288,60 @@ def _default_admission_check():
     return 'fail', 'admission_failed'
 
 
+def _unit_state_and_result(unit):
+    """One bounded read of Type, ActiveState, SubState, Result, NRestarts and start timestamp."""
+    props = ('Type', 'ActiveState', 'SubState', 'Result', 'NRestarts', 'ExecMainStartTimestampMonotonic')
+    try:
+        done = subprocess.run(['systemctl', 'show', '--property=' + ','.join(props), unit],
+                              capture_output=True, text=True, timeout=UNIT_OBSERVATION_TIMEOUT, stdin=subprocess.DEVNULL)
+        rows = [line.split('=', 1) for line in done.stdout.splitlines() if '=' in line]
+        vals = dict(rows)
+        if done.returncode or len(done.stdout) > 512 or len(rows) != len(props) or set(vals) != set(props):
+            raise ValueError('unit_state_unreadable')
+        if any(not re.fullmatch(r'[0-9]{1,20}', vals[k]) for k in props[4:]):
+            raise ValueError('unit_state_unreadable')
+        return (vals['Type'], vals['ActiveState'], vals['SubState'], vals['Result'], int(vals[props[4]]), int(vals[props[5]]))
+    except Exception:
+        raise Unreadable('unit_state_unreadable') from None
+
+
 def _check_services(record, tx):
-    """Check only kit-backed units touched by this release; report newly failed unrelated units."""
-    unrelated_failed = []
-    before_states = (record.get('unit_baseline') or {}).get('states')
+    """Check only touched kit-backed units after one settle delay; name newly failed unrelated units."""
+    unrelated_failed, before_states = [], (record.get('unit_baseline') or {}).get('states')
     try:
         inventory = _kit_backed_units()
-        touched = _restarted_kit_units(tx, inventory) if tx is not None else set()
+        touched = sorted(_restarted_kit_units(tx, inventory)) if tx is not None else []
         loaded = _loaded_unit_names()
+        first = {u: _unit_state_and_result(u) for u in touched}
     except Exception:
         return _check('unknown', 'unit_state_unreadable'), unrelated_failed
-    for unit in sorted(touched):
+    if touched:
+        time.sleep(UNIT_SETTLE_SECONDS)
+    for unit in touched:
         try:
-            state = _active_state(unit)
+            utype, state, sub, res, restarts, started = _unit_state_and_result(unit)
         except Exception:
-            return _check('unknown', 'unit_state_unreadable'), unrelated_failed
-        if state in ('failed', 'inactive'):
-            return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
-        try:
-            health = _unit_health(unit)
-        except Exception:
-            return _check('unknown', 'unit_state_unreadable'), unrelated_failed
-        if health[:2] != ('active', 'running'):
-            return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
+            return _check('unknown', 'unit_state_unreadable:' + unit), unrelated_failed
+        if state == 'activating':
+            return _check('unknown', 'unit_activating:' + unit), unrelated_failed
+        if utype == 'oneshot':
+            if state == 'failed' or (state == 'inactive' and res != 'success'):
+                return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
+            if state not in ('active', 'inactive'):
+                return _check('unknown', 'unit_state_unreadable:' + unit), unrelated_failed
+        else:
+            if state != 'active' or sub != 'running':
+                return _check('fail', 'affected_service_failed:' + unit), unrelated_failed
+            if first[unit][1:3] == ('active', 'running') and (restarts, started) != first[unit][4:6]:
+                return _check('fail', 'affected_service_restarted:' + unit), unrelated_failed
     if isinstance(before_states, dict):
         for unit in sorted(set(before_states) & loaded):
-            if unit in touched or before_states.get(unit) == 'failed':
-                continue
-            try:
-                if _active_state(unit) == 'failed':
-                    unrelated_failed.append(unit)
-            except Exception:
-                pass
+            if unit not in touched and before_states.get(unit) != 'failed':
+                try:
+                    if _active_state(unit) == 'failed':
+                        unrelated_failed.append(unit)
+                except Exception:
+                    pass
     return _check('pass', 'services_ok'), unrelated_failed
 
 
@@ -460,6 +482,8 @@ def reconcile_interrupted(notify=None):
             report = {'status': 'HOLD', 'interrupted': True,
                       'reason': f'interrupted_{prior_phase}_unsaved: {error}',
                       'hold_clear': UNREADABLE_CLEAR_GUIDE}
+    elif state == 'good' and data['status'] == 'RESTORE':
+        report = {**data, 'recovery_command': (data.get('restore') or {}).get('recovery_command')}
     elif state == 'good' and (data['status'] == 'HOLD' or data.get('interrupted')):
         report = data
     elif left := _leftover_old_dirs(INSTALLED.parent):
@@ -1019,9 +1043,27 @@ def _invoke_prior_recover(snapshot, transaction_id):
     )
 
 
+def run_pending_recover(result):
+    """After releasing the management lock, invoke the kept prior copy for a saved RESTORE intent."""
+    if not isinstance(result, dict) or result.get('recovery') != 'restore_intent_recorded':
+        return result
+    if 'om_orca_update' in sys.modules and getattr(sys.modules['om_orca_update'], '_MANAGEMENT_DEPTH', 0):
+        raise LaneHold('management_lock_still_held')
+    record = result.get('record') or load()
+    if not isinstance(record, dict) or record.get('status') != 'RESTORE':
+        return _result(record, 'recovery_state_invalid')
+    snapshot = _snapshot(record)
+    done = _invoke_prior_recover(snapshot, record['transaction_id'])
+    updated = load() or record
+    if updated.get('status') == 'RESTORE':
+        code = 'lock_busy' if 'lock_busy' in (done.stdout or '') else 'recovery_incomplete'
+        return _result(updated, code, recovery='restore_intent_recorded')
+    return _result(updated)
+
+
 def evaluate_and_settle(record, *, tx=None, child_exit=None, child_timed_out=False, child_stopped=True,
                         check_command=None, check_admission=None):
-    """Run the unified verdict; settle COMPLETE, HOLD, or hand off to the kept prior copy."""
+    """Run the unified verdict; settle COMPLETE/HOLD, or save RESTORE intent for post-unlock recovery."""
     record.update(status='ACCEPT', phase='ACCEPT')
     save(record)
     res = verdict(record, tx=tx, child_exit=child_exit, child_timed_out=child_timed_out,
@@ -1062,11 +1104,7 @@ def evaluate_and_settle(record, *, tx=None, child_exit=None, child_timed_out=Fal
         'failed_manifest_sha256': record['candidate']['manifest_sha256'], 'checks': {},
         'units': units, 'left_as_before': left_as_before, 'unit_progress': {}})
     save(record)
-    done = _invoke_prior_recover(snapshot, record['transaction_id'])
-    updated = load() or record
-    if updated.get('status') not in SETTLED:
-        return _finish(updated, 'FAILED', 'restore_failed' if done.returncode else 'recovery_incomplete')
-    return _result(updated)
+    return _result(record, recovery='restore_intent_recorded')
 
 
 def _runner_record(transaction, kit):

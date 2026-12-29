@@ -2273,6 +2273,7 @@ def apply_replace_plan(entries, *, check=None, role: str = 'dev', on_progress=No
     if role == 'dev':
         import om_hold
         om_hold.assert_no_hold('release.replace')
+    pending_recover = []
     with transaction_lock(role):
         if role == 'dev':
             import om_hold
@@ -2862,6 +2863,7 @@ def recovery(role) -> int:
     if not inst.verified_source(KIT.parent):
         raise ValueError('Source checkout failed release verification; nothing repaired.')
     require_host(HOSTS[role])
+    pending_recover = []
     with transaction_lock(role):
         if role == 'dev':
             import om_hold
@@ -3329,8 +3331,8 @@ def read_sweep_ready(path=None, *, expected_uid=None):
     return marker
 
 
-def _should_write_sweep_ready_in_apply(tx, *, code: int, role: str, lane_prepared=None) -> bool:
-    """Gate release-sweep-ready.json behind the unified verdict (detached defers to frozen observer)."""
+def _should_write_sweep_ready_in_apply(tx, *, code: int, role: str, lane_prepared=None, pending_recover=None) -> bool:
+    """Gate release-sweep-ready.json behind the unified verdict (detached defers when lane is enabled)."""
     if code != 0 or role != 'dev' or tx.status != 'complete' or tx.pending_activation_unknown or not tx.source_commit:
         return False
     if lane_prepared is None and not lane.INSTALL_LANE_ENABLED:
@@ -3339,6 +3341,8 @@ def _should_write_sweep_ready_in_apply(tx, *, code: int, role: str, lane_prepare
         return False
     if lane_prepared is not None:
         settled = lane.evaluate_and_settle(lane_prepared[0], tx=tx)
+        if pending_recover is not None and settled.get('recovery') == 'restore_intent_recorded':
+            pending_recover.append(settled)
         return settled.get('status') == 'COMPLETE'
     res = lane.verify_installed(tx)
     return res.get('outcome') == 'pass'
@@ -3383,6 +3387,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
     if start_stop is not None and start_stop[0] != 'normal':
         raise ControlStopError(f'Administrator control mode is {start_stop[0]!r}; nothing was changed.')
     import om_kit
+    pending_recover = []
     with transaction_lock(role):
         protected_source = om_kit.protected_identity(KIT.parent)
         om_kit.require_release_base(protected_source)
@@ -3665,16 +3670,20 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
             echo(maintenance_done_line(tx))
         if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
             record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
-        if (code == 0 and role == 'dev' and tx.status == 'complete' and not tx.pending_activation_unknown
-                and tx.source_commit and os.environ.get('OM_DETACHED_RELEASE') != '1'):
-            if _should_write_sweep_ready_in_apply(tx, code=code, role=role, lane_prepared=lane_prepared):
+        if code == 0 and role == 'dev' and tx.status == 'complete' and not tx.pending_activation_unknown and tx.source_commit:
+            if _should_write_sweep_ready_in_apply(tx, code=code, role=role, lane_prepared=lane_prepared,
+                                                  pending_recover=pending_recover):
                 # The completion marker, written once after the unified verdict passes.
                 if lane_prepared is not None and not _in_layout_move():
                     record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
                 write_sweep_ready(tx)
-            else:
+            elif not (os.environ.get('OM_DETACHED_RELEASE') == '1' and (lane_prepared is not None or lane.INSTALL_LANE_ENABLED)):
                 echo('Unified release verdict did not pass; release-sweep-ready.json was not written. '
                      'After fixing the cause, re-run sudo omctl host update apply '
                      '(re-runs the verdict on the installed candidate with no second exchange).')
                 code = max(code, 1)
-        return max(code, 1) if tx.pending_activation_unknown else code
+        result_code = max(code, 1) if tx.pending_activation_unknown else code
+    if pending_recover:
+        lane.run_pending_recover(pending_recover[0])
+        return max(result_code, 1)
+    return result_code

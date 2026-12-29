@@ -524,7 +524,7 @@ def _install(job):
             _save(job, state='held')
             print(str(error), flush=True)
             return 1
-        receipt = _installed_transaction(commit)
+        receipt = _completed_transaction(commit)
         _require_transaction(receipt, pinned)
         owed = _controller_debt(receipt, controllers)
         _save(job, controller_units=owed)
@@ -605,7 +605,7 @@ def _retry_controllers(job):
 
     with management_lock():
         assert_no_hold('release.controller.retry')
-        receipt = _installed_transaction(job['commit'])
+        receipt = _completed_transaction(job['commit'])
         tx = Transaction.load()
         _require_transaction(receipt, job['transaction'])
         if tx is None or tx.id != job['transaction']:
@@ -688,6 +688,7 @@ def _check_capabilities(job):
     from om_telegram_relay import exchange
 
     _save(job, step='tasks operation capabilities')
+    pending_recover = None
     with management_lock():
         _require_transaction(_completed_transaction(job['commit']), job['transaction'])
         tx_raw = read_release_receipt(RECORD, expected_uid=0, limit=RECORD_LIMIT)
@@ -712,6 +713,8 @@ def _check_capabilities(job):
             rec = lane.load()
             if rec is not None and rec.get('transaction_id') == job['transaction'] and rec.get('status') not in lane.SETTLED:
                 settled = lane.evaluate_and_settle(rec, tx=tx, check_admission=check_admission)
+                if settled.get('recovery') == 'restore_intent_recorded':
+                    pending_recover = settled
                 passed = settled.get('status') == 'COMPLETE'
                 reason = settled.get('reason') or ''
                 unrelated = (settled.get('record') or {}).get('unrelated_failed_units') or []
@@ -730,14 +733,23 @@ def _check_capabilities(job):
             core.atomic(RECORD, json.dumps(tx_raw, indent=2) + '\n', 0o644)
         if unrelated:
             _save(job, unrelated_failed_units=unrelated)
-        if not passed:
+        if not passed and pending_recover is None:
             detail = cap_result.get('message') if reason == 'admission_failed' else reason
             print(detail or 'Unified release verdict failed.', file=sys.stderr, flush=True)
             if held:
                 _save(job, state='held', first_failure=(detail or reason or 'verdict_held')[:300])
             return 1
-        if tx is not None:
+        if passed and tx is not None:
             write_sweep_ready(tx)
+    if pending_recover is not None:
+        res = lane.run_pending_recover(pending_recover)
+        cmd = res.get('recovery_command') or ''
+        if res.get('status') == 'RESTORE':
+            msg = f"Recovery left in RESTORE ({res.get('code') or 'incomplete'}). Run: {cmd}" if cmd else f"Recovery left in RESTORE ({res.get('code') or 'incomplete'})."
+            _save(job, state='held', first_failure=msg[:300])
+        else:
+            _save(job, state='failed', first_failure=(f"Automatic return settled {res.get('status')}: {res.get('reason') or ''}").strip()[:300])
+        return 1
     if cap_result:
         print(json.dumps(cap_result, indent=2), flush=True)
         print(f"Unified verdict passed ({len(cap_result.get('capabilities', []))} capabilities).", flush=True)
@@ -768,6 +780,8 @@ def _mail_summary(job, state):
         lines.append('Project check: ' + job['project_advisory'])
     if job.get('unrelated_failed_units'):
         lines.append('Unrelated failed units after install: ' + ', '.join(job['unrelated_failed_units']))
+    if job.get('lane_note'):
+        lines.append(job['lane_note'])
     return '\n'.join(lines)
 
 
@@ -842,6 +856,22 @@ def _director_fallback_run():
     return None
 
 
+def _reconcile_interrupted_lane(job):
+    """Under non-blocking exclusive lock, reconcile only this job's lane record; report busy or error."""
+    import om_release, om_release_lane as lane
+    try:
+        with om_release.transaction_lock('dev'):
+            lstate, ldata = lane.read_record()
+            if lstate == 'missing' or (lstate == 'good' and job.get('transaction') and ldata.get('transaction_id') != job['transaction']):
+                return ''
+            report = lane.reconcile_interrupted()
+            return ('Recovery command: ' + report['recovery_command']) if isinstance(report, dict) and report.get('recovery_command') else ''
+    except Exception as error:
+        if isinstance(error, (BlockingIOError, core.LockBusy)) or 'Another operation' in str(error) or 'management lock' in str(error):
+            return 'Lane record left untouched: transaction lock is held by another operation.'
+        return f'Lane reconciliation error: {type(error).__name__}: {error}'[:160]
+
+
 def _finish(job, *, timeout=30):
     # ExecStopPost runs even when the worker is killed. Mark the send before dispatch,
     # and use the job UUID as Orca's request id so a replay describes the same mail.
@@ -850,11 +880,9 @@ def _finish(job, *, timeout=30):
         return 0
     state = 'interrupted' if job['state'] in PENDING else job['state']
     if state == 'interrupted':
-        try:
-            import om_release_lane as lane
-            lane.reconcile_interrupted()
-        except Exception:
-            pass
+        note = _reconcile_interrupted_lane(job)
+        if note:
+            job['lane_note'] = note
     notice = job.get('notice')
     if notice is None:
         retry = '\nRetry when clear: ' + job['retry'] if job.get('retry') else ''

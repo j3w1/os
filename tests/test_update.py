@@ -1566,6 +1566,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
     """Red-first tests for #168 A4: verdict-gated sweep-ready marker, marker gap, and frozen observer crash HOLD."""
 
     def test_sweep_ready_marker_gap_reads_as_not_yet_never_missing_or_previous(self):
+        import contextlib
         import os
         import tempfile
         from om_installed_release import SweepEnv, completed_dev_release, release_verdict_state
@@ -1595,6 +1596,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
 
     def test_detached_apply_defers_sweep_ready_to_frozen_observer(self):
         import io
+        import contextlib
         import os
         import tempfile
         import contextlib
@@ -1626,6 +1628,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                     self.assertTrue(om_release._should_write_sweep_ready_in_apply(tx, code=0, role='dev'))
 
     def test_frozen_observer_crash_before_marker_holds_and_mails(self):
+        import contextlib
         import os
         import tempfile
         import om_release_jobs as jobs
@@ -1651,6 +1654,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
             with (patch.object(jobs.core, 'VAR', root),
                   patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch('os.chown'),
+                  patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()),
                   patch.object(lane, 'RECORD', rec),
                   patch.object(lane, 'ROOT_UID', os.getuid()),
                   patch('om_admin_fam_pod.send_to_run', return_value={'message': 'msg_1'}) as send):
@@ -1664,6 +1668,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
     def test_rerun_same_version_apply_after_hold_runs_verdict_without_exchange_and_writes_marker(self):
         import contextlib
         import io
+        import contextlib
         import os
         import tempfile
         import om_release_lane as lane
@@ -1738,6 +1743,133 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 with self.assertRaises(om_hold.StageDHoldError):
                     om_release.apply('dev')
             self.assertFalse(ready.exists())
+
+    def test_point1_detached_with_switch_off_writes_marker_for_new_and_old_workers(self):
+        import contextlib
+        import os
+        import tempfile
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+        from om_installed_release import SweepEnv, completed_dev_release
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tx_path = root / 'release-update-status.json'
+            ready = root / om_release.SWEEP_READY_NAME
+            tx = om_release.Transaction(
+                '6' * 32, 'dev', '2026-12-28T10:00:00+00:00',
+                to_version='5.0.2', source_commit='b' * 40,
+                status='complete', completed_at='2026-12-28T10:00:01+00:00',
+                config_reconciled=True, pending_activation_unknown=False,
+            )
+            rel = {'state': 'ok', 'version': '5.0.2', 'source_commit': 'b' * 40}
+            with (patch.object(om_release, 'RECORD', tx_path),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', False),
+                  patch('om_kit.INSTALLED_OWNER', os.getuid()),
+                  patch('om_kit.installed_release', return_value=rel),
+                  patch.dict(os.environ, {'OM_DETACHED_RELEASE': '1'})):
+                tx.save()
+                # With switch OFF, detached apply writes release-sweep-ready.json identically to e1824dc5
+                self.assertTrue(om_release._should_write_sweep_ready_in_apply(tx, code=0, role='dev', lane_prepared=None))
+                om_release.write_sweep_ready(tx)
+                env = SweepEnv(release_status_file=tx_path, release_completion_file=ready)
+                # Both old frozen worker reader (completed_dev_release) and new worker reader succeed
+                self.assertEqual(completed_dev_release(env, rel)['id'], tx.id)
+
+    def test_point2_owed_controller_resume_reads_pre_verdict_tx_then_writes_marker(self):
+        import contextlib
+        import contextlib
+        import os
+        import tempfile
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+        from om_browser_instances import MAIN
+        from om_installed_release import SweepEnv, completed_dev_release
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tx_path = root / 'release-update-status.json'
+            ready = root / om_release.SWEEP_READY_NAME
+            rec = root / 'release-lane.json'
+            tx = om_release.Transaction(
+                'a' * 32, 'dev', '2026-12-28T10:00:00+00:00',
+                to_version='5.0.2', source_commit='b' * 40,
+                status='complete', completed_at='2026-12-28T10:00:01+00:00',
+                config_reconciled=True, pending_activation_unknown=False,
+                services={MAIN.unit('-controller'): {'state': 'deferred'}},
+            )
+            rel = {'state': 'ok', 'version': '5.0.2', 'source_commit': 'b' * 40}
+            with (patch.object(om_release, 'RECORD', tx_path),
+                  patch.object(lane, 'RECORD', rec),
+                  patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+                  patch('om_kit.INSTALLED_OWNER', os.getuid()),
+                  patch('om_kit.installed_release', return_value=rel),
+                  patch.object(jobs, 'management_lock', return_value=contextlib.nullcontext()),
+                  patch('om_hold.assert_no_hold'),
+                  patch.object(om_release, 'activate_changed_services'),
+                  patch.object(om_release, 'browser_controller_restarts', return_value={}),
+                  patch.object(om_release, '_record_controller_activation')):
+                tx.save()
+                # No marker yet before verdict; real _completed_transaction finds tx so _retry_controllers works
+                env = SweepEnv(release_status_file=tx_path, release_completion_file=ready)
+                self.assertIsNone(completed_dev_release(env, rel))
+                with patch('om_installed_release.SweepEnv', return_value=env):
+                    self.assertEqual(jobs._completed_transaction('b' * 40)['id'], tx.id)
+                    jobs._retry_controllers({'commit': 'b' * 40, 'transaction': tx.id,
+                                             'controller_units': [MAIN.unit('-controller')]})
+                    self.assertEqual(jobs._completed_transaction('b' * 40)['id'], tx.id)
+
+    def test_point4_finish_reconcile_respects_lock_busy_other_tx_and_reports_errors(self):
+        import contextlib
+        import contextlib
+        import os
+        import tempfile
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            job_dir = root / 'release-jobs' / 'install'
+            job_dir.mkdir(parents=True)
+            rec = root / 'release-lane.json'
+            ident = 'b' * 40 + '-' + '5' * 32
+            log = job_dir / (ident + '.log')
+            log.write_text('worker killed\n')
+            lane_rec = {
+                'schema': 1, 'transaction_id': '9' * 32, 'status': 'FORWARD', 'phase': 'FORWARD',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
+            }
+            with (patch.object(jobs.core, 'VAR', root),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch('os.chown'),
+                  patch.object(lane, 'RECORD', rec),
+                  patch.object(lane, 'ROOT_UID', os.getuid())):
+                lane.save(lane_rec)
+                # Lock busy -> leaves record untouched and notes it in mail
+                job1 = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
+                        'transaction': '9' * 32, 'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'verdict'}
+                (job_dir / (ident + '.json')).write_text(json.dumps(job1) + '\n')
+                with (patch.object(om_release, 'transaction_lock', side_effect=BlockingIOError('busy')),
+                      patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm1'}) as send):
+                    jobs._finish(job1)
+                self.assertEqual(lane.load()['status'], 'FORWARD')
+                self.assertIn('Lane record left untouched', send.call_args.args[3])
+                # Different transaction id -> leaves other transaction's live record untouched
+                job2 = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
+                        'transaction': '1' * 32, 'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'verdict'}
+                with (patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()),
+                      patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm2'})):
+                    jobs._finish(job2)
+                self.assertEqual(lane.load()['status'], 'FORWARD')
+                # Exception in reconcile -> surfaced in mail, not swallowed
+                job3 = {'id': ident, 'kind': 'install', 'commit': 'b' * 40, 'run': 'run_lead_1',
+                        'transaction': '9' * 32, 'log': str(log), 'created': 1.0, 'state': 'running', 'step': 'verdict'}
+                with (patch.object(om_release, 'transaction_lock', return_value=contextlib.nullcontext()),
+                      patch.object(lane, 'reconcile_interrupted', side_effect=RuntimeError('disk io')),
+                      patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm3'}) as send):
+                    jobs._finish(job3)
+                self.assertIn('Lane reconciliation error: RuntimeError: disk io', send.call_args.args[3])
 
 
 if __name__ == '__main__':

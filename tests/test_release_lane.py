@@ -134,7 +134,10 @@ class LaneTests(unittest.TestCase):
 
     def settle_fail(self):
         with patch.object(lane, 'verdict', return_value=self.failed_verdict()):
-            return lane.evaluate_and_settle(lane.load(), tx=self.tx)
+            res = lane.evaluate_and_settle(lane.load(), tx=self.tx)
+        if res.get('recovery') == 'restore_intent_recorded':
+            return lane.run_pending_recover(res)
+        return res
 
     def test_switch_off_existing_apply_does_not_verify_capture_or_record(self):
         with patch.object(lane, 'INSTALL_LANE_ENABLED', False), \
@@ -1727,42 +1730,44 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 # 1. Definite failure: candidate identity mismatch
                 bad_rec = {**record, 'candidate': {**cand, 'version': '5.0.9'}}
                 with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane.time, 'sleep'),
                       patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
                       patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT, 'unrelated-pre.service', 'unrelated-new.service'}),
-                      patch.object(lane, '_active_state', side_effect=lambda u: 'failed' if u.startswith('unrelated-') else 'active'),
-                      patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
+                      patch.object(lane, '_unit_state_and_result', return_value=('simple', 'active', 'running', 'success', 0, 20)),
+                      patch.object(lane, '_active_state', side_effect=lambda u: 'failed' if u.startswith('unrelated-') else 'active')):
                     v = lane.verdict(bad_rec, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
                     self.assertEqual(v['outcome'], 'fail')
                     self.assertEqual(v['checks']['identity']['status'], 'fail')
                 # 2. Definite failure: command startup failed
                 with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane.time, 'sleep'),
                       patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
                       patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT}),
-                      patch.object(lane, '_active_state', return_value='active'),
-                      patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
+                      patch.object(lane, '_unit_state_and_result', return_value=('simple', 'active', 'running', 'success', 0, 20))):
                     v = lane.verdict(record, tx=tx, check_command=lambda: ('fail', 'command_startup_failed'), check_admission=lambda: ('pass', 'ok'))
                     self.assertEqual(v['outcome'], 'fail')
                     self.assertEqual(v['checks']['command']['status'], 'fail')
                 # 3. Definite failure: local admission failed
                 with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane.time, 'sleep'),
                       patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
                       patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT}),
-                      patch.object(lane, '_active_state', return_value='active'),
-                      patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
+                      patch.object(lane, '_unit_state_and_result', return_value=('simple', 'active', 'running', 'success', 0, 20))):
                     v = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('fail', 'admission_failed'))
                     self.assertEqual(v['outcome'], 'fail')
                     self.assertEqual(v['checks']['admission']['status'], 'fail')
                 # 4. Definite failure: touched active service failed
                 with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane.time, 'sleep'),
                       patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
                       patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT}),
-                      patch.object(lane, '_active_state', return_value='failed'),
-                      patch.object(lane, '_unit_health', side_effect=lane.Unreadable('unit_health_unreadable'))):
+                      patch.object(lane, '_unit_state_and_result', return_value=('simple', 'failed', 'failed', 'exit-code', 1, 20))):
                     v = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
                     self.assertEqual(v['outcome'], 'fail')
                     self.assertEqual(v['checks']['services']['status'], 'fail')
                 # 5. Child timeout/crash: stopped -> definite fail; not confirmed stopped -> unknown (HOLD)
                 with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane.time, 'sleep'),
                       patch.object(lane, '_kit_backed_units', return_value=set()),
                       patch.object(lane, '_loaded_unit_names', return_value=set())):
                     v_stop = lane.verdict(record, tx=tx, child_timed_out=True, child_stopped=True,
@@ -1773,16 +1778,18 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     self.assertEqual(v_live['outcome'], 'unknown')
                 # 6. Partial integrity -> unknown (HOLD)
                 with (patch('om_kit.integrity', return_value=([], True)),
+                      patch.object(lane.time, 'sleep'),
                       patch.object(lane, '_kit_backed_units', return_value=set()),
                       patch.object(lane, '_loaded_unit_names', return_value=set())):
                     v_part = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
                     self.assertEqual(v_part['outcome'], 'unknown')
                 # 7. Pre-existing failed unit is no failure; newly failed untouched unit is named in unrelated_failed_units
                 with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane.time, 'sleep'),
                       patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
                       patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT, 'unrelated-pre.service', 'unrelated-new.service'}),
-                      patch.object(lane, '_active_state', side_effect=lambda u: 'failed' if u.startswith('unrelated-') else 'active'),
-                      patch.object(lane, '_unit_health', return_value=('active', 'running', 0, 20))):
+                      patch.object(lane, '_unit_state_and_result', return_value=('simple', 'active', 'running', 'success', 0, 20)),
+                      patch.object(lane, '_active_state', side_effect=lambda u: 'failed' if u.startswith('unrelated-') else 'active')):
                     v_ok = lane.verdict(record, tx=tx, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
                     self.assertEqual(v_ok['outcome'], 'pass')
                     self.assertEqual(v_ok['unrelated_failed_units'], ['unrelated-new.service'])
@@ -1923,6 +1930,122 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     result = lane.recover('9' * 32, kit=snapshot)
                 self.assertEqual(result['status'], 'FAILED_RESTORED')
                 self.assertEqual(lane.claimed_identity(installed), prior_id)
+
+    def test_point3_lock_release_reentrant_refusal_two_process_lock_busy_and_reconcile_restore(self):
+        import fcntl
+        import subprocess as sp
+        import om_orca_update
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = self._make_kit(base / 'installed', '5.0.2', 'b' * 40, prior_protocol=True)
+            snapshot = self._make_kit(base / 'rollback/kit-1', '5.0.1', 'a' * 40, prior_protocol=True)
+            rec = base / 'release-lane.json'
+            lock_file = base / 'management.lock'
+            with (patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', base / 'rollback'),
+                  patch.object(lane, 'RECORD', rec), patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', True)):
+                prior_id = lane.claimed_identity(snapshot)
+                cand_id = lane.claimed_identity(installed)
+                runner_sha = lane.digest((snapshot / 'lib/om_release_lane.py').read_bytes())
+                cmd = f'sudo python3 -I {snapshot}/lib/om_release_lane.py recover --transaction ' + '8' * 32
+                record = {
+                    'schema': 1, 'transaction_id': '8' * 32, 'status': 'RESTORE', 'phase': 'RESTORE',
+                    'prior': prior_id, 'candidate': cand_id, 'highest_attempted_version': '5.0.2',
+                    'interrupted': False, 'snapshot': str(snapshot), 'restorable': True,
+                    'snapshot_manifest_sha256': prior_id['manifest_sha256'],
+                    'prior_runner_sha256': runner_sha, 'prior_recover_capable': True, 'reason': '',
+                    'restore': {
+                        'state': 'restore_intent_recorded', 'step': 'exchange',
+                        'installed_path': str(installed), 'snapshot_path': str(snapshot),
+                        'failed_path': str(snapshot), 'runner_path': str(snapshot),
+                        'runner_sha256': runner_sha, 'runner_manifest_sha256': prior_id['manifest_sha256'],
+                        'recovery_command': cmd,
+                        'prior_inode': lane._inode(snapshot), 'candidate_inode': lane._inode(installed),
+                        'prior_manifest_sha256': prior_id['manifest_sha256'],
+                        'failed_manifest_sha256': cand_id['manifest_sha256'],
+                        'checks': {}, 'units': [], 'left_as_before': {}, 'unit_progress': {},
+                    },
+                }
+                lane.save(record)
+                # 3a: reentrant management lock still held refuses run_pending_recover
+                with patch.object(om_orca_update, '_MANAGEMENT_DEPTH', 1):
+                    with self.assertRaisesRegex(lane.LaneHold, 'management_lock_still_held'):
+                        lane.run_pending_recover({'recovery': 'restore_intent_recorded', 'record': record})
+                # 3b: check_previous refuses new install while RESTORE record exists
+                with self.assertRaisesRegex(lane.LaneHold, 'previous_lane_unsettled'):
+                    lane.check_previous()
+                # 3c: reconcile_interrupted reports RESTORE with recovery_command and mutates nothing
+                before_bytes = rec.read_bytes()
+                rep = lane.reconcile_interrupted()
+                self.assertEqual(rep['status'], 'RESTORE')
+                self.assertEqual(rep['recovery_command'], cmd)
+                self.assertEqual(rec.read_bytes(), before_bytes)
+                # 3b two-process real flock: child holds flock -> run_pending_recover gets lock_busy and leaves RESTORE
+                holder = sp.Popen(
+                    [sys.executable, '-c',
+                     f'import fcntl, sys, time; f = open({str(lock_file)!r}, "w"); fcntl.flock(f, fcntl.LOCK_EX); print("LOCKED", flush=True); sys.stdin.read()'],
+                    stdin=sp.PIPE, stdout=sp.PIPE, text=True,
+                )
+                try:
+                    self.assertEqual(holder.stdout.readline().strip(), 'LOCKED')
+                    def real_lock_recover(snap, tx_id):
+                        with open(lock_file, 'r+') as f:
+                            try:
+                                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                fcntl.flock(f, fcntl.LOCK_UN)
+                                return sp.CompletedProcess([], 0, '{"status":"FAILED_RESTORED"}', '')
+                            except BlockingIOError:
+                                return sp.CompletedProcess([], 1, '{"status":"RESTORE","code":"lock_busy"}', '')
+                    with patch.object(lane, '_invoke_prior_recover', side_effect=real_lock_recover):
+                        res = lane.run_pending_recover({'recovery': 'restore_intent_recorded', 'record': record})
+                    self.assertEqual(res['status'], 'RESTORE')
+                    self.assertEqual(res['code'], 'lock_busy')
+                    self.assertEqual(res['recovery_command'], cmd)
+                    self.assertEqual(lane.load()['status'], 'RESTORE')
+                finally:
+                    holder.stdin.close()
+                    holder.wait(timeout=10)
+
+    def test_point5_services_settle_delay_crash_activating_and_oneshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = self._make_kit(base / 'installed', '5.0.2', 'b' * 40)
+            with patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROOT_UID', os.getuid()):
+                cand = lane.claimed_identity(installed)
+                record = {'schema': 1, 'transaction_id': '7' * 32, 'status': 'FORWARD', 'candidate': cand, 'unit_baseline': None}
+                tx_long = SimpleNamespace(id='7' * 32, relay={'state': 'restarted'}, browser=None, browsers={}, phases=[])
+                # Long-running unit crashes/restarts during settle delay -> definite fail
+                with (patch('om_kit.integrity', return_value=([], False)),
+                      patch.object(lane.time, 'sleep') as slp,
+                      patch.object(lane, '_kit_backed_units', return_value={om_release.RELAY_UNIT}),
+                      patch.object(lane, '_loaded_unit_names', return_value={om_release.RELAY_UNIT}),
+                      patch.object(lane, '_unit_state_and_result', side_effect=[
+                          ('simple', 'active', 'running', 'success', 0, 100),
+                          ('simple', 'active', 'running', 'success', 1, 200),
+                      ])):
+                    v = lane.verdict(record, tx=tx_long, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
+                    self.assertEqual(v['outcome'], 'fail')
+                    self.assertIn('affected_service_restarted', v['reason'])
+                    slp.assert_called_once_with(lane.UNIT_SETTLE_SECONDS)
+                # Oneshot unit (real template: om-monitor.service): inactive+success passes; activating at 2nd read -> unknown HOLD; failed -> fail
+                tx_one = SimpleNamespace(id='7' * 32, relay=None, browser=None, browsers={},
+                                         phases=[{'name': 'reconcile', 'restarted_units': ['om-monitor.service']}])
+                for reads, expected_outcome in (
+                    ([('oneshot', 'activating', 'start', 'success', 0, 100), ('oneshot', 'inactive', 'dead', 'success', 0, 100)], 'pass'),
+                    ([('oneshot', 'activating', 'start', 'success', 0, 100), ('oneshot', 'activating', 'start', 'success', 0, 100)], 'unknown'),
+                    ([('oneshot', 'activating', 'start', 'success', 0, 100), ('oneshot', 'inactive', 'dead', 'exit-code', 0, 100)], 'fail'),
+                ):
+                    with (self.subTest(expected=expected_outcome),
+                          patch('om_kit.integrity', return_value=([], False)),
+                          patch.object(lane.time, 'sleep'),
+                          patch.object(lane, '_kit_backed_units', return_value={'om-monitor.service'}),
+                          patch.object(lane, '_loaded_unit_names', return_value={'om-monitor.service'}),
+                          patch.object(lane, '_unit_state_and_result', side_effect=reads)):
+                        v = lane.verdict(record, tx=tx_one, check_command=lambda: ('pass', 'ok'), check_admission=lambda: ('pass', 'ok'))
+                        self.assertEqual(v['outcome'], expected_outcome)
+                        if expected_outcome == 'unknown':
+                            self.assertIn('om-monitor.service', v['reason'])
 
 
 if __name__ == '__main__':
