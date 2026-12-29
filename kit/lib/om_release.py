@@ -3672,8 +3672,6 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 tx.save()
             if maintenance:
                 echo(maintenance_done_line(tx))
-            if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
-                record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
             if lane_prepared is not None and os.environ.get('OM_DETACHED_RELEASE') != '1' and (code != 0 or tx.pending_activation_unknown):
                 reason = ('pending_activation_unknown' if tx.pending_activation_unknown
                           else 'config_drift' if not tx.config_reconciled else 'apply_nonzero')
@@ -3698,6 +3696,8 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False, preflight=F
                 except Exception:
                     pass
             raise
+        if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
+            record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
     if pending_recover:
         res = lane.run_pending_recover(pending_recover[0])
         if res.get('status') == 'FAILED_RESTORED':

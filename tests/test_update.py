@@ -2220,7 +2220,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 tx_drift.save()
                 with (patch.object(lane, 'AUTO_RETURN_ENABLED', True),
                       patch.object(lane, 'evaluate_and_settle') as ev):
-                    jobs._settle_job_lane_on_failure({'id': job1_id}, child_exit=1)
+                    jobs._settle_job_lane_on_failure({'id': job1_id, 'kind': 'install'}, child_exit=1)
                 ev.assert_not_called()
                 self.assertEqual((lane.load()['status'], lane.load()['reason']), ('HOLD', 'config_drift'))
 
@@ -2229,7 +2229,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 tx_other = om_release.Transaction('c' * 32, 'dev', '2026-12-28T10:00:00+00:00', status='complete')
                 tx_other.save()
                 with patch.object(lane, 'evaluate_and_settle', return_value={'status': 'HOLD'}) as ev:
-                    jobs._settle_job_lane_on_failure({'id': job1_id}, child_exit=1)
+                    jobs._settle_job_lane_on_failure({'id': job1_id, 'kind': 'install'}, child_exit=1)
                 self.assertIsNone(ev.call_args.kwargs['tx'])
 
     def test_a3_rule3_apply_missing_exception_inactive_om_comms_and_lock_busy_skip(self):
@@ -2271,7 +2271,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'missing boom'):
                     om_release.apply('dev', missing=True)
                 self.assertEqual((lane.load()['status'], lane.load()['reason']), ('HOLD', 'apply_exception'))
-                reconcile_phase = next(ph for ph in h.record()['phases'] if ph['name'] == 'reconcile-config')
+                reconcile_phase = next(ph for ph in h.tx()['phases'] if ph['name'] == 'reconcile-config')
                 self.assertNotIn(om_release.OM_COMMS_UNIT, reconcile_phase.get('restarted_units') or [])
 
             # a2.7: child_exit == InstallLockBusy.exit_code skips settlement and management_lock;
