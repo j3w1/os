@@ -5896,7 +5896,8 @@ class WatchUnreadRequestsTests(WatchCase):
         self.enterContext(patch.object(RoleRecords, 'inspect_rows', side_effect=lambda: {
             'ok': True, 'errors': [], 'rows': self.roles}))
         self.enterContext(patch.object(self.monitor, '_lead_ask_routes', return_value=('run_lead', 'run_director', 'run_director')))
-        self.enterContext(patch.object(self.monitor, '_project_lead_run', return_value='run_lead'))
+        self.lead_state = self.enterContext(patch.object(self.monitor, '_project_lead_state',
+            side_effect=lambda project: 'run_lead' if project == 'fixture' and self.roles[1]['state'] == 'running' else False))
         self.enterContext(patch.object(self.monitor, '_director_mail_runs', return_value=('run_director', 'run_director')))
         self.enterContext(patch.object(self.monitor, 'release_wait_watch', side_effect=lambda *args: (
             dict(rows=self.monitor._release_wait_rows(self.orca), dev_at=T0 - 3600), None)))
@@ -5907,6 +5908,9 @@ class WatchUnreadRequestsTests(WatchCase):
                 return asks.project(con, lead, director, **kw)
         self.enterContext(patch.object(asks, 'read', side_effect=read))
         self.outcome.return_value = {'state': 'verified', 'message': 'msg_confirmed'}
+
+        if not self._testMethodName.startswith('test_first_pass'):
+            self.assertEqual(self.watch(0)['mailed'], 0)
 
     def put(self, ident, dest='run_coord', sender='term_lead', kind='handoff', age=900, read=0):
         sent = dt.datetime.fromtimestamp(self.clock() - age, dt.timezone.utc).isoformat()
@@ -5943,15 +5947,87 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertEqual(self.watch(60)['mailed'], 1)
         self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
 
-    def test_install_history_one_summary_per_vacant_run_and_no_healthy_backlog(self):
+    def test_first_pass_records_old_mail_without_sending_and_keeps_younger_mail(self):
         self.put('msg_old', age=7200)
         self.put('msg_old_one', 'run_vacant', age=7200)
         self.put('msg_old_two', 'run_vacant', 'term_director', age=6000)
-        self.assertEqual(self.watch(0)['mailed'], 1)
-        body = self.outcome.call_args.args[3]
-        self.assertIn('2 unread', body)
-        self.assertIn('120m', body)
+        def arrive(native):
+            self.put('msg_young', age=30)
+            return dict(rows=self.monitor._release_wait_rows(native), dev_at=T0 - 3600), None
+        with patch.object(self.monitor, 'release_wait_watch', side_effect=lambda native, *args: arrive(native)):
+            self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.watch(869)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertIn('msg_young', self.outcome.call_args.args[3])
+        self.put('msg_new', 'run_vacant')
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertIn('msg_new', self.outcome.call_args.args[3])
         self.assertEqual(self.watch(1)['mailed'], 0)
+
+    def test_shell_or_disconnected_holder_is_vacant_but_incomplete_binding_is_unknown(self):
+        tab = self.orca.live['term_coord']
+        self.put('msg_shell', kind='status')
+        tab['agentIdentity'] = 'unrecognized'
+        self.assertEqual(self.watch(0)['unread_requests'], 'unknown')
+        tab['agentIdentity'] = None
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.put('msg_disconnected', kind='status', sender='term_director')
+        tab.update(connected=False, agentIdentity='claude')
+        self.assertEqual(self.watch(1)['mailed'], 1)
+
+    def test_each_send_rechecks_after_first_notice_and_persisted_intent(self):
+        self.put('msg_first')
+        self.put('msg_second')
+        def read_both(*args, **kwargs):
+            self.db.execute('UPDATE messages SET read=1')
+            self.db.commit()
+            return {'state': 'verified', 'message': 'msg_receipt'}
+        self.outcome.side_effect = read_both
+        self.assertEqual(self.watch(0)['mailed'], 1)
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertEqual(self.watch(1)['mailed'], 0)
+
+    def test_pending_director_cannot_receive_as_a_sender(self):
+        self.put('msg_pending', sender='term_director')
+        self.roles[0]['pending'] = {'action': 'resume'}
+        self.watch(0)
+        self.assertNotIn('run:run_director', [call.args[1] for call in self.outcome.call_args_list])
+
+    def test_stop_does_not_recreate_deferred_warning_across_epochs(self):
+        self.put('msg_before_stop')
+        with patch.object(self.monitor, 'watch_mail', return_value=None):
+            self.watch(0)
+        self.assertTrue(self.record()['rows'])
+        self.store.set_mode('stopped', by='test')
+        self.store.set_mode('normal', by='test')
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.put('msg_after_stop')
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertIn('msg_after_stop', self.outcome.call_args.args[3])
+
+    def test_pod_key_lookup_failure_waits_then_reaches_the_registered_lead(self):
+        import om_pod_reads as pod
+        row = self.orca.objectives[0]
+        self.orca.objectives[0] = dataclasses.replace(row, repository=pod.key(row.repository))
+        self.put('msg_keyed', sender='term_gone')
+        with patch.object(self.monitor, '_project_lead_state', return_value=None):
+            self.assertEqual(self.watch(0)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_lead')
+
+    def test_receipts_rotate_when_a_full_batch_stays_unknown(self):
+        for n in range(mon.READY_WAKE_LIST + 1):
+            self.put(f'msg_{n}')
+        self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None) as receipt:
+            self.watch(0)
+            self.watch(1)
+            self.assertEqual(len(self.record()['rows']), mon.READY_WAKE_LIST + 1)
+            receipt.reset_mock()
+            self.watch(1)
+            self.watch(1)
+            self.assertEqual(len({call.args[1]['ref'] for call in receipt.call_args_list}), mon.READY_WAKE_LIST + 1)
 
     def test_unknown_inventory_defers_and_gone_sender_uses_lead_then_director(self):
         self.put('msg_absent', sender='term_gone')
