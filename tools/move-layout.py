@@ -1257,6 +1257,27 @@ def start_guard(state, phase):
     save(state, step, 'done')
 
 def lift_and_start(state, units):
+    from om_policy import unit_properties
+    sockets = {u for u in units if u.endswith('.socket')}
+    if 'reversing' in state and 'guard' in state and sockets:
+        report = run('systemctl', 'show', '--all', '-p', 'Id,ActiveState,Accept,Triggers', *sorted(sockets), read=True, timeout=30)
+        rows = {r.get('Id'): r for r in map(unit_properties, report.strip().split('\n\n'))}
+        require(rows.keys() == sockets and all(r.get('ActiveState') for r in rows.values()), 'Incomplete listener inventory.')
+        services = set()
+        for name, row in rows.items():
+            if row.get('ActiveState') == 'active' or row.get('Accept') == 'yes':
+                continue
+            target = row.get('Triggers', '')
+            require(row.get('Accept') == 'no' and target.endswith('.service') and target in guarded_units(),
+                    f'Cannot verify service for {name}: {target}')
+            services.add(target)
+        if services and (busy := services.intersection(active_units())):
+            start_guard(state, 'services')
+            for unit in sorted(busy):
+                try:
+                    control('stop', [unit])
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise ValueError(f'Cannot stop {unit} before restarting listeners.') from exc
     start_guard(state, 'lift')
     try:
         control('start', units)
@@ -1264,7 +1285,6 @@ def lift_and_start(state, units):
         print('Start failed after lifting guards: ' + ', '.join(units), file=sys.stderr, flush=True)
         raise
     if 'guard' in state and units:
-        from om_policy import unit_properties
         report = run('systemctl', 'show', '--all', '-p', 'Id,ActiveState,ConditionResult,Type,Result', *units, read=True, timeout=30)
         ready = set()
         for row in map(unit_properties, report.strip().split('\n\n')):
