@@ -67,6 +67,7 @@ HERMES_BUILD_HOSTS = (
     'pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org',
 )
 LOCK_WAIT = 15.0
+HANDLER_WAIT = 100.0  # One shutdown budget. Some requests have longer unit limits.
 HERMES_INSTALL_UNIT = re.compile(r'om-hermes-(?:build|probe)-[0-9a-f]{12}\.service\Z')
 HERMES_STOP_WAIT = 105.0
 KEEP_ENABLED = ('orca-serve.service',)
@@ -354,10 +355,10 @@ def hold():
         require(not exists(old / 'hold'), 'Release blocked by the existing maintenance hold.')
 
 
-def unit_pairs(home):
+def shipped_unit_pairs():
     # Derive names from the shipped unit inventory, never a wildcard over installed units.
     templates = TREE / 'kit/templates'
-    names = {p.name for p in templates.glob('om-*') if p.suffix in
+    names = {p.name for p in templates.iterdir() if p.name.startswith('om-') and p.suffix in
              ('.service', '.socket', '.timer', '.path', '.slice')}
     names.update(('om-workloads.slice', 'om-hermes.slice', 'om.slice'))
     for name in sorted(names):
@@ -370,6 +371,10 @@ def unit_pairs(home):
         else:
             old = 'ce-' + name[3:]
         yield old, name
+
+
+def unit_pairs(home):
+    yield from shipped_unit_pairs()
     path = Path(home) / 'Downloads/ce-browser'
     if exists(path):
         yield tuple(run('systemd-escape', '--path', '--suffix=mount', str(p), read=True).strip()
@@ -1174,14 +1179,25 @@ def control(action, units):
         run('systemctl', action, *units)
 
 
+def admission_patterns(*, undo):
+    units = {new: old for old, new in shipped_unit_pairs()}
+    patterns = []
+    for new, old in units.items():
+        if not new.endswith('@.service'):
+            continue
+        socket = new.removesuffix('@.service') + '.socket'
+        if socket in units and re.search(r'(?m)^\s*Accept\s*=\s*yes\s*$',
+                                         (TREE / 'kit/templates' / socket).read_text()):
+            patterns.append((new if undo else old).replace('@.', '@*.'))
+    require(patterns, 'Cannot find the shipped admission handlers.')
+    return patterns
+
+
 def check_admission_handlers(*, undo=False):
     # Accept=yes handlers can outlive the listener before publishing an operation.
-    prefix = 'om' if undo else 'ce'
-    patterns = tuple(f'{prefix}-{name}@*.service' for name in ('gov-admission', 'owner-requests', 'hermes-broker'))
-
-    def busy():
+    def busy(timeout):
         listing = run('systemctl', 'list-units', '--all', '--plain', '--no-pager', '--no-legend',
-                      *patterns, read=True, timeout=5)
+                      *patterns, read=True, timeout=timeout)
         require(isinstance(listing, str), 'Cannot read admission handler state.')
         instances = []
         for line in listing.splitlines():
@@ -1196,20 +1212,39 @@ def check_admission_handlers(*, undo=False):
         return instances
 
     try:
-        if not busy():
+        patterns = admission_patterns(undo=undo)
+        deadline = time.monotonic() + HANDLER_WAIT
+        remaining = busy(5)
+        if not remaining:
             return
-        time.sleep(15)
-        remaining = busy()
+        if undo:
+            print('Still running during rollback: ' + ', '.join(remaining), file=sys.stderr, flush=True)
+            return
+        print(f'Waiting up to {HANDLER_WAIT:g} seconds for requests: ' + ', '.join(remaining),
+              file=sys.stderr, flush=True)
+        while remaining:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(1, left))
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                remaining = busy(min(5, left))
+            except subprocess.TimeoutExpired:
+                if time.monotonic() < deadline:
+                    raise
+                break
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if not undo:
             raise
         print(f'Cannot check admission handlers during rollback: {exc}', file=sys.stderr, flush=True)
         return
     if remaining:
-        message = 'Still running after admission sockets stopped: ' + ', '.join(remaining)
-        if not undo:
-            raise ValueError(message + '. Let the request finish and retry.')
-        print(message, file=sys.stderr, flush=True)
+        raise ValueError('Requests still busy: ' + ', '.join(remaining) +
+                         '. The rename is undoing itself and nothing was moved. After undo finishes, '
+                         'wait a few minutes and start again with the move line.')
 
 
 def quiesce(state):
