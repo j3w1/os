@@ -4592,6 +4592,65 @@ class CoordinatorCardSuccessorTests(RoleAnswerCase):
         self.assertNotIn('attempted_at', row['delivery'])
         self.assertEqual(self.deliver()['state'], 'delivered')
 
+    def test_owner_only_scope_keeps_its_job_without_a_delegated_binding(self):
+        from dataclasses import replace
+        self.native.pod_objective = lambda oid, **kw: dict(objective=oid, state='open', run='run_job')
+        self.card = self.service.internal(dict(v=1, op='owner.ask', reference='owner-scope', question='Which change?',
+            options=['Keep it', 'Wait'], recommend=0, sender=self._sender_attr('term_original'),
+            pod_card=dict(kind='scope', objective='issue-42', excluded=[]),
+            afk=dict(types=['owner', 'hold'], excluded=[])), WHO, Peer())['request']
+        row = self._bind_and_answer(self.card, option=0, mid=44)
+        self.assertNotIn('pod_card', row)
+        self.assertEqual(row['afk']['pod']['objective'], 'issue-42')
+        self.switch()
+        wait = replace(self.wait, value=row['id'])
+        sibling = replace(self.job, objective='other', waits=(replace(wait, objective='other'),))
+        self.native.pod_objective = lambda oid, **kw: None
+        for jobs in ([sibling], []):
+            self.jobs[:] = jobs
+            self.assertTrue(q.is_orphaned_answer(self.deliver()))
+        self.jobs[:] = [replace(self.job, waits=(wait,))]
+        self.assertEqual(self.deliver()['state'], 'delivered')
+
+    def test_successor_control_read_failures_before_transport_allow_exactly_one_retry(self):
+        self._bind_and_answer(self.card)
+        self.switch()
+        original = self.admin.state
+        for fail_at in (1, 2):
+            calls = 0
+            def state():
+                nonlocal calls
+                if self.requests._read(self.card['id'])['delivery'].get('attempted_at'):
+                    calls += 1
+                    if calls == fail_at:
+                        raise st.ControlStateError('read_eagain', 'temporary failure')
+                return original()
+            with self.subTest(fail_at), patch.object(self.admin, 'state', side_effect=state):
+                row = self.deliver()
+                self.assertTrue(q.is_orphaned_answer(row))
+                self.assertNotIn('attempted_at', row['delivery'])
+                self.assertNotIn('successor', row['delivery'])
+        self.assertEqual(self.deliver()['state'], 'delivered')
+        self.assertEqual(sum(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls), 1)
+
+    def test_owner_answer_expires_during_final_run_read_even_with_frozen_watch_clock(self):
+        self._bind_and_answer(self.card)
+        self.switch()
+        self.now += 86399
+        tick = self.now
+        self.service = q.Service(self.admin, native=self.native, clock=lambda: tick)
+        original = self.native.orca
+        def orca(*words, **kw):
+            if words[:2] == ('orchestration', 'run-show') and self.requests.get(self.card['id'])['delivery'].get('attempted_at'):
+                self.now += 2
+            return original(*words, **kw)
+        with patch.object(self.native, 'orca', side_effect=orca):
+            row = self.deliver()
+        self.assertGreater(self.now, tick)
+        self.assertTrue(q.is_orphaned_answer(row))
+        self.assertNotIn('attempted_at', row['delivery'])
+        self.assertFalse(any(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls))
+
     def test_job_or_holder_change_after_intent_keeps_the_answer_unsent(self):
         self._bind_and_answer(self.card)
         self.switch()

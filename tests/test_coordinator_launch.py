@@ -21774,7 +21774,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
     def _run_seat(self, *, whole_seat=True, write_fails=False, closed_objective=None, tiers=None,
                   worker_screen=None, recheck_closed=None, only_primary=False, opened_late=False,
                   launch_fails=False, prompt_fails=False, receipt_fails=False, send_prompt=True,
-                  create_error=None):
+                  create_error=None, text_jobs=(), reserved=None, cards=()):
         import om_core as c
         import om_quota_handoff as qh
         import om_roles_thin as roles_thin
@@ -21871,6 +21871,18 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                     om_pod_reads.Row(objective='issue-253', repository='os',
                                      worktree=str(seat_wts['issue-253']), run='run_1095')]
             tier_of = tiers or {}
+            original_tier = launch._coordinator_objective_tier_inputs
+            def tier(path, status):
+                if status['objective'] not in text_jobs:
+                    return tier_of.get(status['objective'], 'standard' if tiers is None else None), ()
+                log = dict(worktree=str(path), repository=f'{c.OWNER}/os', state='open', run='run_1095',
+                           source=dict(kind='text', text='Check the reports'))
+                with patch.object(om_pod_reads, 'read_objective_log', return_value=log):
+                    return original_tier(path, status)
+            for status in statuses.values():
+                if status['objective'] in text_jobs:
+                    status['source'] = 'Check the reports'
+            statuses[str(wt)]['waits'] = [dict(type='owner', value=card, at=1) for card in cards]
             if only_primary:
                 rows = rows[:1]
             late = om_pod_reads.Row(objective='issue-260', repository='os', worktree=str(job_wt), run='run_1095')
@@ -21891,8 +21903,12 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                     patch.object(launch, '_run_pod', side_effect=run_pod), \
                     patch.object(roles_thin, 'write_status_file', side_effect=write_status), \
                     patch.object(launch, '_coordinator_objective_tier_inputs',
-                                 side_effect=lambda w, st: (tier_of.get(st['objective']), ())), \
+                                 side_effect=tier), \
                     patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                if reserved:
+                    old_route = launch._CoordinatorRecoveryRoute(roles_thin.COORDINATOR_ROUTES_BY_TIER[reserved][1],
+                                                                reserved_tier=reserved)
+                    fails.enter_context(patch.object(launch, '_latest_stored_coordinator_receipt_route', return_value=old_route))
                 if launch_fails:
                     fails.enter_context(patch.object(launch, '_launch_coordinator_pane',
                                                      side_effect=launch.Refused('coordinator_launch_unproved')))
@@ -21911,7 +21927,8 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                                                      return_value=(None, 'receipt_missing')))
                 try:
                     res = launch.resume_coordinator(
-                        wt, route='antigravity/gemini-4-neon/medium', native=native_seat, whole_seat=whole_seat,
+                        wt, route='antigravity/gemini-4-neon/' + ('high' if reserved == 'complex' else 'medium'),
+                        native=native_seat, whole_seat=whole_seat,
                         send_prompt=send_prompt,
                         pod_status_reader=status_reader,
                         pod_config_reader=lambda: dict(self._pod_config(), path=str(qh.POD_CONFIG_DEFAULT)),
@@ -21922,6 +21939,39 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                     res = exc
             return res, events, closed, created, sent, {'wt': str(wt), 'job': str(job_wt),
                                                         **{k: str(v) for k, v in seat_wts.items()}}
+
+    def test_whole_seat_needs_evidence_then_accepts_verified_text_and_keeps_reservation(self):
+        jobs = ('issue-1095', *self.SEAT)
+        refusal, _, closed, created, _, _ = self._run_seat(tiers={})
+        self.assertIsInstance(refusal, launch.Refused)
+        self.assertIn('source', refusal.detail)
+        self.assertEqual((closed, created), ([], []))
+        for reserved in ('standard', 'complex'):
+            with self.subTest(reserved):
+                result, _, _, _, sent, _ = self._run_seat(text_jobs=jobs, reserved=reserved)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(result['selection']['reserved_tier'], reserved)
+                prompt = next(text for _, text in sent if 'pod resume' in text)
+                for job in jobs:
+                    self.assertIn('pod resume --objective ' + job, prompt)
+
+    def test_text_job_can_move_with_standard_but_not_complex_issue(self):
+        result, *_ = self._run_seat(text_jobs=self.SEAT)
+        self.assertIsInstance(result, dict, getattr(result, 'detail', result))
+        self.assertTrue(result['ok'])
+        refusal, _, closed, created, _, _ = self._run_seat(text_jobs=('issue-1095',),
+                                                           tiers=dict.fromkeys(self.SEAT, 'complex'))
+        self.assertIsInstance(refusal, launch.Refused)
+        self.assertIn('finish', refusal.detail.lower())
+        self.assertEqual((closed, created), ([], []))
+
+    def test_unconfirmed_switch_keeps_owner_waits_in_the_result(self):
+        cards = ['oq-' + 'a' * 24]
+        for fault in ('prompt_fails', 'receipt_fails'):
+            with self.subTest(fault):
+                result, *_ = self._run_seat(cards=cards, **{fault: True})
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['owner_waits'], cards)
 
     def test_whole_seat_lists_owner_waits_without_answer_text(self):
         original = launch._read_seat_status
