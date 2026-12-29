@@ -839,7 +839,8 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
             # (#1334), refused-worker wakes (#1334), or bad-address notices (#1322): what an earlier release
             # still had queued for them is never sent and its retired state is dropped cleanly.
             # Retired reports are not live mail or corrupt data. Keep unrelated wakes and receipts.
-            for key in ('pending_late_ci_alarms', 'late_ci_wakes', 'empty_queue', 'applied_empty_gaps'):
+            for key in ('pending_late_ci_alarms', 'late_ci_wakes', 'empty_queue', 'applied_empty_gaps',
+                        'replaced_mail_cursor', 'replaced_mail_run_cursor', 'replaced_mail_next'):
                 watch.pop(key, None)
             report = watch.get('stale_waits')
             if isinstance(report, dict):
@@ -870,8 +871,6 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
             watch.pop('unread_worker_pending_reports', None)
             watch.pop('bad_address_scan', None)
             watch.pop('idle_lead_cursor', None)
-            for obsolete in ('replaced_mail_cursor', 'replaced_mail_run_cursor', 'replaced_mail_next'):
-                watch.pop(obsolete, None)
             for name in ('rows', 'seen'):
                 watch[name] = {key: value for key, value in watch[name].items()
                                if not key.startswith((
@@ -5960,8 +5959,7 @@ class Monitor:
         except Exception as error:
             done['problem'] = 'Former coordinator mail ' + type(error).__name__
         try:
-            problem = self.replaced_seat_mail_watch(native, watch, save, letter, quiet, now=now, former_coordinators=former)
-            if problem:
+            if problem := self.replaced_seat_mail_watch(native, watch, save, letter, quiet, now=now, former_coordinators=former):
                 done.setdefault('problem', problem)
         except Exception as error:
             done['problem'] = 'Replaced seat mail ' + type(error).__name__
@@ -7604,9 +7602,9 @@ class Monitor:
         try:
             inventory = RoleRecords(self.store).inspect_rows()
         except (RecordError, OSError, ValueError, st.StoreError):
-            return
+            inventory = None
         if not isinstance(inventory, dict) or inventory.get('ok') is not True:
-            return
+            inventory, former_coordinators = {}, None  # Skip new reads but retain recent failures.
         rows = [r for r in (inventory.get('rows') or ()) if isinstance(r, dict)]
 
         living_mailboxes: set[str] = set()
@@ -7674,10 +7672,10 @@ class Monitor:
                  if isinstance(v, list) and len(v) == 3 and type(v[0]) in (float, int) and now - 7 * 86400 < v[0] < now + 1
                  and type(v[1]) is int and v[1] >= 0 and v[2] in ('', 'unknown form', 'Orca error', 'time limit')
                  } if isinstance(previous, dict) else {}
-        order = sorted(addresses, key=lambda entry: reads.get(entry[0], [0])[0])
+        to_check = sorted(addresses, key=lambda entry: reads.get(entry[0], [0])[0])[:READY_WAKE_LIST]
         last = max(now, max((v[0] for v in reads.values()), default=0))
         deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
-        for mailbox, recipient in order[:READY_WAKE_LIST]:
+        for mailbox, recipient in to_check:
             remaining = deadline - time.monotonic()
             if remaining < 2:
                 break
@@ -7732,7 +7730,7 @@ class Monitor:
             watch_change(self.store, lambda w: w.update(replaced_mail_reads=reads), now)
             watch['replaced_mail_reads'] = reads
         return next((f'mailbox {box} unreadable three times ({cause})'
-                     for box, (_, count, cause) in reads.items() if count >= 3), None)
+                     for box, (at, count, cause) in reads.items() if count >= 3 and at > now - 3600), None)
 
     def waiting_issue_watch(self, native, watch, save, letter, now, quiet, *, deadline=None):
         """Once a day from 09:00 China, mail each running lead its repository's waiting issues that need a look (#1317)."""

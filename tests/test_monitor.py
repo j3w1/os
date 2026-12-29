@@ -3891,6 +3891,35 @@ class WatchMailboxReceiptTests(WatchCase):
         self.outcome.assert_not_called()
         self.assertFalse(self.record()['rows'])
 
+    def test_closed_job_warning_expires_after_an_hour_but_retains_its_count(self):
+        self.fail_inbox('term_former')
+        with patch.object(self.monitor, '_former_coordinator_terminals', return_value={'term_former': 'run_coord'}) as former:
+            for _ in range(3):
+                result = self.watch(1)
+            self.assertIn('term_former', result['problem'])
+            former.return_value = {}
+            self.assertIn('term_former', self.watch(600)['problem'])
+            self.assertNotIn('problem', self.watch(51 * 60))
+            self.assertEqual(self.record()['replaced_mail_reads']['term_former'][1], 3)
+            self.fail_inbox('term_other')
+            former.return_value = {'term_other': 'run_coord'}
+            for _ in range(3):
+                result = self.watch(1)
+            self.assertIn('term_other', result['problem'])
+
+    def test_recent_warning_survives_discovery_gaps_and_fresh_failures_renew_it(self):
+        self.fail_inbox('term_former')
+        with patch.object(self.monitor, '_former_coordinator_terminals', return_value={'term_former': 'run_coord'}) as former:
+            for _ in range(3):
+                self.watch(1)
+            former.return_value = None
+            self.assertIn('term_former', self.watch(300)['problem'])
+            with patch.object(RoleRecords, 'inspect_rows', return_value={'ok': False, 'rows': []}):
+                self.assertIn('term_former', self.watch(300)['problem'])
+            former.return_value = {'term_former': 'run_coord'}
+            self.assertIn('term_former', self.watch(2 * 3600)['problem'])
+            self.assertEqual(self.record()['replaced_mail_reads']['term_former'][1], 4)
+
     def test_failed_read_does_not_delay_another_mailbox_or_overwrite_an_existing_problem(self):
         self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former', 'terminal': 'term_old'}}]
         self.fail_inbox('run:run_former')

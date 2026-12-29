@@ -3331,7 +3331,8 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   receipts of the same worktree and objective, the newest eight. Those receipts are in the cache folder
   `~/.cache/om/claude-status`: once they are deleted, Watch no longer knows the old terminals.
   After three consecutive failed reads, the existing `monitor/watch` finding names the mailbox and cause.
-  A successful read resets the count. Watch forgets a mailbox after seven days without a read.
+  Watch reports the failure for one hour after the last failed read, even if a scan skips the mailbox.
+  A successful read clears the warning and resets the count. Watch forgets the count after seven days without a read.
   Watch reads the least recently checked addresses first across Runs and terminals.
   With less than two seconds left it defers the next read without counting a failure.
   A parked lead receives no standstill mail. Watch sends findings about its open jobs to the Director.
