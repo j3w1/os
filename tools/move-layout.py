@@ -397,20 +397,16 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
     errors, seen = [], []
     def load_json(path):
         try:
-            doc = json.loads(path.read_bytes())
-        except (OSError, ValueError, UnicodeDecodeError) as exc:
-            errors.append(f'Unreadable stored record {path}: {type(exc).__name__}')
-            return None
-        if not isinstance(doc, dict):
+            if isinstance(doc := json.loads(path.read_bytes()), dict):
+                return doc
             errors.append(f'Stored record is not a JSON object: {path}')
-            return None
-        return doc
+        except (OSError, ValueError) as exc:
+            errors.append(f'Unreadable stored record {path}: {type(exc).__name__}')
 
     def check_field(path, key, expected):
         if _lstat_opt(path, errors, 'stored record') is None or (doc := load_json(path)) is None:
             return
-        val = doc.get(key)
-        if not isinstance(val, str) or not val:
+        if not isinstance(val := doc.get(key), str) or not val:
             errors.append(f'Missing {key} in stored record {path}')
         elif val != expected:
             errors.append(f'Unknown {key} {val!r} in {path} (expected {expected!r})')
@@ -461,13 +457,16 @@ def check_stored_formats(home, *, var=Path('/var/lib/ce-dev'), pm_dir=Path('/var
             errors.append(f'Missing Hermes schedule marker {marker}')
     for wf in _dir_items(var / 'admin/orca-resume', errors, 'stored format dir', 'win-*.json'):
         check_field(wf, 'schema', om_orca_resume.SCHEMA)
-    sr_dir = Path(home) / '.cache/ce-dev/claude-status/.start-ready'
-    for entry in _dir_items(sr_dir, errors, 'stored format dir'):
-        if fnmatch.fnmatchcase(entry.name, 'issue-*.json'):
-            check_field(entry, 'schema', om_start_ready.RECORD_SCHEMA)
-        else:
-            for rec in _dir_items(entry, errors, 'stored format dir', 'issue-*.json'):
+    for entry in _dir_items(Path(home) / '.cache/ce-dev/claude-status/.start-ready', errors, 'stored format dir'):
+        info = _lstat_opt(entry, errors, 'start-ready entry')
+        issues = [entry] if fnmatch.fnmatchcase(entry.name, 'issue-*.json') else []
+        if not issues and info and not stat.S_ISREG(info.st_mode):
+            issues = _dir_items(entry, errors, 'stored format dir', 'issue-*.json')
+        for rec in issues:
+            if (info := _lstat_opt(rec, errors, 'issue record')) and stat.S_ISREG(info.st_mode):
                 check_field(rec, 'schema', om_start_ready.RECORD_SCHEMA)
+            else:
+                errors.append(f'Expected a regular issue record: {rec}')
     for rf in _dir_items(var / 'admin/owner-requests', errors, 'stored format dir', '*.json'):
         doc = load_json(rf)
         if doc is not None:
@@ -1131,19 +1130,22 @@ def login_inputs(state, *, undo=False):
     folder = SSH.with_name('sshd_config.d')
     checked_dir(folder)
     pairs = {Path(a): Path(b) for a, b in state['access']}
-    drops = listing(folder, '*.conf')
-    managed = [p for p in drops if p in pairs]
-    require(len(managed) == 1, 'Expected exactly one managed SSH include.')
-    inputs = {}
+    inputs, drops = {}, listing(folder, '*.conf')
+    require(len(pairs.keys() & set(drops)) == 1, 'Expected exactly one managed SSH include.')
     for path in dict.fromkeys([*drops, *pairs, *(p for p in pairs.values() if exists(p))]):
-        require(re.fullmatch(r'[A-Za-z0-9_.-]+', path.name) and om_kit._owned(path, False), f'Unsafe login file: {path}')
-        info, raw = om_manage.read_regular_stable(path, require_single_link=True)
+        source, rel = path, 'usr/lib/systemd/sshd_config.d/20-systemd-userdb.conf'
+        if path == folder / '20-systemd-userdb.conf' and path.is_symlink():
+            require(path not in pairs and path not in pairs.values() and path.lstat().st_uid == om_kit.PROTECTED_OWNER
+                    and os.readlink(path) == '../../../' + rel, f'Unsafe login file: {path}')
+            source = folder.parents[2] / rel
+            checked_dir(source.parent)
+        require(re.fullmatch(r'[A-Za-z0-9_.-]+', path.name) and om_kit._owned(source, False), f'Unsafe login file: {path}')
+        info, raw = om_manage.read_regular_stable(source, require_single_link=True)
         require(info is not None, f'Missing login file: {path}')
         inputs[path] = (raw, stat.S_IMODE(info.st_mode))
     for old, new in pairs.items():
         require(undo or new not in inputs or inputs[new] == inputs[old], 'Login policy changed.')
-        if old in managed:
-            require(not any(inputs[p][0] == inputs[old][0] for p in drops if p not in (old, new)), 'Duplicate SSH policy.')
+        require(old not in drops or all(inputs[p][0] != inputs[old][0] for p in set(drops) - {old, new}), 'Duplicate SSH policy.')
     return inputs, pairs, drops
 
 def access(state):
