@@ -4957,7 +4957,8 @@ class MoveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'Unexpected source'):
                 m.back_preflight(dict(swapped_state), set(swapped_state['attempted']))
         # New boot with wrong inode -> MUST refuse!
-        bad_ino = dict(swapped_state, moves=[[str(recreated_ce), str(moved_om), swapped_dev, om_st.st_ino + 1]])
+        wrong_inode = max(om_st.st_ino, recreated_ce.lstat().st_ino) + 1
+        bad_ino = dict(swapped_state, moves=[[str(recreated_ce), str(moved_om), swapped_dev, wrong_inode]])
         with patch.object(m, 'boot_id', return_value='boot-2', create=True):
             with self.assertRaisesRegex(ValueError, r'Unexpected source'):
                 m.back_preflight(bad_ino, set(bad_ino['attempted']))
@@ -5448,6 +5449,207 @@ class MoveTests(unittest.TestCase):
                     original_login=[os.getpid(), '0'], moves=[], absent_targets=[], edits=[], accounts=[],
                     active=[], enabled=[], units=[], originals=[], targets=[], access=[], branches=[],
                     records={}, backup=hashlib.sha256(b'archive').hexdigest())
+
+    def _record_layout(self, state, root, pairs):
+        import hashlib
+        m = self.move
+        home, var = root / 'home/demo', root / 'var/lib/ce-dev'
+        moves = []
+        for a, b in pairs:
+            a, b = root / a.relative_to('/'), root / b.relative_to('/')
+            a.mkdir(parents=True)
+            moves.append([str(a), str(b)])
+        for path in (var / 'admin/watch.json', var / 'admin/owner-requests/request.json',
+                     var / 'monitor/state.json', var.with_name('ce-telegram') / 'offset.json',
+                     home / '.local/state/pod/entry.json'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{"value":1}\n')
+        creator = m.TMPFILES / 'ce-admin.conf'
+        creator.write_bytes(b'original')
+        (m.BASE / 'before.tar').write_bytes(b'archive')
+        state.update(home=str(home), moves=moves, boot='second',
+                     creators=[{str(creator): hashlib.sha256(b'original').hexdigest()}, {}])
+        return var
+
+    def test_record_identity_across_every_layout_move_and_return_boundary(self):
+        import copy
+        import io
+        import json
+        import shutil
+        m, template = self.move, self._a8_state()
+        pairs = list(m.paths('/home/demo'))
+        saved = {'/usr/local/lib/ce-dev': '/usr/local/lib/.os-before-move', '/opt/ce-hermes': '/opt/.os-before-hermes'}
+        pairs = [(a, pathlib.Path(saved.get(str(a), b))) for a, b in pairs]
+        groups = {'monitor', 'owner-requests', 'pod', 'telegram', 'watch.json'}
+        class Break(BaseException):
+            pass
+        save = m.save
+        def checkpoint(state, step, outcome):
+            # Persist the pending checkpoint. An effect can land before its done write.
+            state['last'] = [step, outcome]
+            if step == cut and outcome == 'pending':
+                save(state, step, outcome)
+                if not after:
+                    raise Break
+            if step == cut and outcome == 'done':
+                raise Break
+            if (step, outcome) == ('back', 'done'):
+                save(state, step, outcome)
+        def remap(p):
+            return var if str(p) == '/var/lib/ce-dev' else pathlib.Path(p)
+        for index, (source, _) in enumerate(pairs):
+            for reversing in (False, True):
+                for after in (False, True):
+                    for reboot in (False, True):
+                        with self.subTest(path=source, reverse=reversing, effect=after, reboot=reboot), \
+                                tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                            root, state = pathlib.Path(tmp), copy.deepcopy(template)
+                            var = self._record_layout(state, root, pairs)
+                            cut = ('back-move:' if reversing else 'move:') + state['moves'][index][0]
+                            expected = m.records(state['home'], var)
+                            self.assertEqual(set(expected), groups)
+                            with patch.object(m, 'Path', new=remap), patch.object(m, 'DATA', var.with_name('om')), \
+                                    patch.object(m, 'save', new=checkpoint), patch.object(m, 'backup'), \
+                                    patch.object(m.om_settings, 'load', side_effect=Break), \
+                                    patch('sys.stderr', new_callable=io.StringIO):
+                                with self.assertRaises(Break):
+                                    m.forward(state, {})
+                                if reversing:
+                                    with self.assertRaises(Break):
+                                        m.back(state)
+                                pending = json.loads(m.JOURNAL.read_bytes())
+                                self.assertEqual(pending['last'], [cut, 'pending'])
+                                if reboot:
+                                    shutil.rmtree(root / 'run')
+                                    for pair in pending['moves']:
+                                        pair[2] += 1  # device numbers from the earlier boot
+                                cut = None
+                                with patch.object(m, 'boot_id', return_value='third' if reboot else 'second'), \
+                                        patch.object(m, '_is_run_path', new=lambda p: pathlib.Path(p).is_relative_to(root / 'run')):
+                                    m.back(pending)
+                                self.assertEqual(pending['last'], ['back', 'done'])
+                                self.assertFalse(m.JOURNAL.exists())
+                                self.assertEqual(pending['records'], expected)
+                                self.assertEqual(pending['back_records'], expected)
+                                self.assertEqual(m.records(state['home'], var), expected)
+
+    def test_occupied_forward_destination_returns_once_without_borrowing_stray_records(self):
+        import copy
+        import io
+        import json
+        m, template = self.move, self._a8_state()
+        pairs = [(a, b) for a, b in m.paths('/home/demo') if str(a) in (
+            '/home/ce-dev-phone', '/var/lib/ce-dev', '/var/lib/ce-telegram')]
+        for collision in ('om', 'om-telegram', 'phone-store'):
+            with self.subTest(collision=collision):
+                root, state = self.root / collision, copy.deepcopy(template)
+                var = self._record_layout(state, root, pairs)
+                expected = m.records(state['home'], var)
+                old_phone, new_phone = root / 'home/ce-dev-phone', root / 'home/om-phone'
+                store = old_phone / 'store'
+                store.mkdir()
+                (store / 'original').write_text('saved')
+                saved = '.os-before-phone-store'
+                state['phone_store'] = [str(store), str(new_phone / 'store'), str(new_phone / saved)]
+                stray = old_phone / saved if collision == 'phone-store' else var.with_name(collision)
+                stray.mkdir()
+                (stray / 'offset.json').write_text('unrelated')
+                identity = stray.stat().st_ino
+                def remap(p):
+                    return var if str(p) == '/var/lib/ce-dev' else pathlib.Path(p)
+                with patch.object(m, 'Path', new=remap), patch.object(m, 'DATA', var.with_name('om')), \
+                        patch.object(m, 'backup'), patch('sys.stderr', new_callable=io.StringIO) as log:
+                    with self.assertRaisesRegex(ValueError, 'Occupied target'):
+                        m.forward(state, {})
+                    pending = json.loads(m.JOURNAL.read_bytes())
+                    log.seek(0)
+                    log.truncate()
+                    m.back_preflight(pending, set(pending['attempted']))
+                    self.assertNotIn(stray.name, log.getvalue())
+                    m.back(pending)
+                    named = new_phone / saved if collision == 'phone-store' else stray
+                    self.assertEqual(log.getvalue().count(str(named)), 1)
+                    self.assertEqual(pending['back_records'], expected)
+                    self.assertEqual(m.records(state['home'], var), expected)
+                    self.assertEqual(pending['last'], ['back', 'done'])
+                    self.assertFalse(m.JOURNAL.exists())
+                self.assertEqual(stray.stat().st_ino, identity)
+                self.assertEqual((stray / 'offset.json').read_text(), 'unrelated')
+                self.assertEqual((store / 'original').read_text(), 'saved')
+
+    def test_forward_replay_does_not_accept_a_replaced_source_or_unproven_destination(self):
+        m = self.move
+        a, b = self.root / 'old', self.root / 'new'
+        a.mkdir()
+        ident = a.stat().st_dev, a.stat().st_ino
+        m.rename(a, b, *ident)
+        a.mkdir()
+        with self.assertRaisesRegex(ValueError, 'Unexpected source'):
+            m.rename(a, b, *ident)
+        b.rename(self.root / 'elsewhere')
+        b.mkdir()
+        for inspect in (False, True):
+            with self.assertRaisesRegex(ValueError, 'Unexpected source'):
+                m.rename(b, a, *ident, aside=[], inspect_only=inspect)
+
+    def test_snapshot_checks_both_record_identities_and_restore_detects_real_change(self):
+        import copy
+        import errno
+        m, template = self.move, self._a8_state()
+        pairs = [(a, b) for a, b in m.paths('/home/demo') if str(a) in ('/var/lib/ce-dev', '/var/lib/ce-telegram')]
+        for case in ('stray', 'missing', 'unreadable', 'incomplete', 'changed', 'recreated'):
+            with self.subTest(case=case):
+                root, state = self.root / case, copy.deepcopy(template)
+                var = self._record_layout(state, root, pairs)
+                telegram = var.with_name('ce-telegram')
+                def remap(p):
+                    return var if str(p) == '/var/lib/ce-dev' else pathlib.Path(p)
+                with patch.object(m, 'Path', new=remap), patch.object(m, 'DATA', var.with_name('om')):
+                    m.quiesce(state)
+                    state['done'] += ['stop', 'backup', 'creators-off']
+                    state['attempted'] = state['done'].copy()
+                    if case == 'recreated':
+                        for a, b, dev, ino in state['moves']:
+                            m.rename(pathlib.Path(a), pathlib.Path(b), dev, ino)
+                            state['attempted'].append('move:' + a)
+                            pathlib.Path(a).mkdir()
+                            (pathlib.Path(a) / 'extra').write_text('keep')
+                        m.back(state)
+                        self.assertEqual(state['back_records'], state['records'])
+                        self.assertEqual(len(state['aside']), 2)
+                        for _, path in state['aside']:
+                            self.assertEqual((pathlib.Path(path) / 'extra').read_text(), 'keep')
+                    elif case == 'stray':
+                        for _, b, *_ in state['moves']:
+                            pathlib.Path(b).mkdir()
+                            (pathlib.Path(b) / 'extra').write_text('keep')
+                        m.back(state)
+                        self.assertEqual(state['back_records'], state['records'])
+                        for _, b, *_ in state['moves']:
+                            self.assertEqual((pathlib.Path(b) / 'extra').read_text(), 'keep')
+                    elif case == 'changed':
+                        restore = m.restore
+                        def mutate(current):
+                            (telegram / 'offset.json').write_text('{"value":2}\n')
+                            restore(current)
+                        with patch.object(m, 'restore', new=mutate), self.assertRaisesRegex(ValueError, 'Saved records changed'):
+                            m.back(state)
+                        self.assertEqual(state['last'], ['back-restore', 'pending'])
+                    else:
+                        original = pathlib.Path.lstat
+                        def metadata(p):
+                            if case == 'unreadable' and p == telegram.with_name('om-telegram'):
+                                raise PermissionError(errno.EACCES, 'refused', str(p))
+                            return original(p)
+                        if case == 'missing':
+                            telegram.rename(root / 'displaced')
+                            telegram.mkdir()
+                        if case == 'incomplete':
+                            del state['moves'][1][2:]
+                        with patch.object(pathlib.Path, 'lstat', new=metadata), \
+                                self.assertRaisesRegex((OSError, ValueError), 'telegram'):
+                            m.back(state)
+                        self.assertNotIn('back-records', state['done'])
 
     def test_a8_empty_original_survives_reboot_before_forward_rename(self):
         import json
