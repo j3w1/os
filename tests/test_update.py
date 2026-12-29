@@ -2116,6 +2116,119 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 with patch.object(jobs, '_installed_transaction', return_value=None):
                     self.assertIsNone(jobs._completed_transaction('b' * 40))
 
+    def test_a2_precheck_resumed_owner_run_settlement_and_child_code1_drift(self):
+        import io
+        import os
+        import tempfile
+        import om_hold
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+        from om_browser_instances import MAIN
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            job_dir = root / 'release-jobs' / 'install'
+            job_dir.mkdir(parents=True)
+            rec = root / 'release-lane.json'
+            tx_path = root / 'tx.json'
+            lock_file = root / 'orca.lock'
+            commit = 'b' * 40
+            job1_id = commit + '-' + '1' * 32
+            job2_id = commit + '-' + '2' * 32
+            foreign_id = commit + '-' + 'f' * 32
+            tx_id = 'a' * 32
+            ctrl = MAIN.unit('-controller')
+            base_lane = {
+                'schema': 1, 'transaction_id': tx_id, 'owner_job_id': job1_id,
+                'status': 'FORWARD', 'phase': 'FORWARD',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
+            }
+            receipt = {'id': tx_id, 'to_version': '5.0.2', 'services': {ctrl: {'state': 'restarted'}}}
+
+            with (patch.object(jobs.core, 'VAR', root),
+                  patch.object(jobs.core, 'LOCKS', {**jobs.core.LOCKS, 'orca': str(lock_file)}),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch('os.chown'),
+                  patch.object(jobs, 'management_lock', return_value=contextlib.nullcontext()),
+                  patch.object(om_release, 'RECORD', tx_path),
+                  patch.object(lane, 'RECORD', rec),
+                  patch.object(lane, 'ROOT_UID', os.getuid())):
+                # Point 1: foreign job cannot claim ownership; valid resumed job claims ownership
+                lane.save(dict(base_lane))
+                jobs._claim_resumed_lane_owner({'id': foreign_id, 'resumes': 'wrong', 'transaction': tx_id})
+                self.assertEqual(lane.load()['owner_job_id'], job1_id)
+                jobs._claim_resumed_lane_owner({'id': job2_id, 'resumes': job1_id, 'transaction': tx_id})
+                self.assertEqual(lane.load()['owner_job_id'], job2_id)
+                # Killed resumed job reconciles to HOLD via _finish
+                log2 = job_dir / (job2_id + '.log')
+                log2.write_text('resumed killed\n')
+                job2 = {'id': job2_id, 'kind': 'install', 'commit': commit, 'run': 'run_1',
+                        'resumes': job1_id, 'transaction': tx_id, 'log': str(log2),
+                        'created': 1.0, 'state': 'running', 'step': 'projects check'}
+                (job_dir / (job2_id + '.json')).write_text(json.dumps(job2) + '\n')
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm1'}):
+                    jobs._finish(job2)
+                self.assertEqual(lane.load()['status'], 'HOLD')
+                self.assertTrue(lane.load()['interrupted'])
+
+                # Point 1 + 2: resumed job failing _check_projects settles HOLD in _run
+                lane.save(dict(base_lane))
+                job2_proj = {'id': job2_id, 'kind': 'install', 'commit': commit, 'run': 'run_1',
+                             'resumes': job1_id, 'transaction': tx_id, 'controller_units': [],
+                             'log': str(log2), 'created': 1.0, 'state': 'queued', 'step': 'unit start'}
+                (job_dir / (job2_id + '.json')).write_text(json.dumps(job2_proj) + '\n')
+                with (patch.object(jobs, '_completed_transaction', return_value=receipt),
+                      patch.object(jobs, '_check_projects', return_value=1),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    self.assertEqual(jobs._run(job2_proj), 1)
+                self.assertEqual(lane.load()['status'], 'HOLD')
+
+                # Point 2: _install raising after exchange settles HOLD in _run
+                lane.save({**base_lane, 'owner_job_id': job2_id})
+                job2_exc = {'id': job2_id, 'kind': 'install', 'commit': commit, 'run': 'run_1',
+                            'resumes': job1_id, 'transaction': tx_id, 'controller_units': [],
+                            'log': str(log2), 'created': 1.0, 'state': 'queued', 'step': 'unit start'}
+                (job_dir / (job2_id + '.json')).write_text(json.dumps(job2_exc) + '\n')
+                with (patch.object(jobs, '_completed_transaction', return_value=None),
+                      contextlib.redirect_stderr(io.StringIO())):
+                    self.assertEqual(jobs._run(job2_exc), 1)
+                self.assertEqual(lane.load()['status'], 'HOLD')
+
+                # Point 2: StageDHoldError on _retry_controllers leaves lane FORWARD (resume possible)
+                lane.save(dict(base_lane))
+                receipt_owed = {'id': tx_id, 'to_version': '5.0.2', 'services': {ctrl: {'state': 'deferred'}}}
+                job2_hold = {'id': job2_id, 'kind': 'install', 'commit': commit, 'run': 'run_1',
+                             'resumes': job1_id, 'transaction': tx_id, 'controller_units': [ctrl],
+                             'log': str(log2), 'created': 1.0, 'state': 'queued', 'step': 'unit start'}
+                (job_dir / (job2_id + '.json')).write_text(json.dumps(job2_hold) + '\n')
+                with (patch.object(jobs, '_completed_transaction', return_value=receipt_owed),
+                      patch.object(jobs, '_retry_controllers', side_effect=om_hold.StageDHoldError('held')),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    self.assertEqual(jobs._run(job2_hold), 1)
+                self.assertEqual(lane.load()['status'], 'FORWARD')
+                self.assertEqual(lane.load()['owner_job_id'], job2_id)
+
+                # Point 3: child code 1 with complete matching tx (config_drift) settles HOLD config_drift, not fail child_exit_1
+                lane.save({**base_lane, 'owner_job_id': job1_id})
+                tx_drift = om_release.Transaction(tx_id, 'dev', '2026-12-28T10:00:00+00:00',
+                                                  to_version='5.0.2', source_commit=commit,
+                                                  status='complete', completed_at='2026-12-28T10:00:01+00:00',
+                                                  config_reconciled=False, pending_activation_unknown=False)
+                tx_drift.save()
+                with (patch.object(lane, 'AUTO_RETURN_ENABLED', True),
+                      patch.object(lane, 'evaluate_and_settle') as ev):
+                    jobs._settle_job_lane_on_failure({'id': job1_id}, child_exit=1)
+                ev.assert_not_called()
+                self.assertEqual((lane.load()['status'], lane.load()['reason']), ('HOLD', 'config_drift'))
+
+                # Point 3: mismatched Transaction id is never passed to evaluate_and_settle
+                lane.save({**base_lane, 'owner_job_id': job1_id})
+                tx_other = om_release.Transaction('c' * 32, 'dev', '2026-12-28T10:00:00+00:00', status='complete')
+                tx_other.save()
+                with patch.object(lane, 'evaluate_and_settle', return_value={'status': 'HOLD'}) as ev:
+                    jobs._settle_job_lane_on_failure({'id': job1_id}, child_exit=1)
+                self.assertIsNone(ev.call_args.kwargs['tx'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -475,12 +475,26 @@ def _completed_transaction(commit):
     return receipt
 
 
+def _claim_resumed_lane_owner(job):
+    """Transfer lane ownership to a resumed job once it proves the exact transaction and prior owner."""
+    import om_release_lane as lane
+    with management_lock():
+        lstate, ldata = lane.read_record()
+        if (lstate == 'good' and ldata.get('transaction_id') == job.get('transaction')
+                and ldata.get('owner_job_id') == job.get('resumes')
+                and ldata.get('status') not in lane.SETTLED | {'RESTORE'}):
+            ldata['owner_job_id'] = job['id']
+            lane.save(ldata)
+
+
 def _install(job):
     from om_release import CONTROLLER_UNITS
     # Pre-import om_orca_update before swap so post-swap management_lock never mixes new code with frozen modules.
     import om_orca_update  # noqa: F401
     from om_hold import StageDHoldError
 
+    job.pop('lane_awaiting_resume', None)
+    job.pop('child_exit', None)
     commit = job['commit']
     receipt = _completed_transaction(commit)
     if job.get('expected_base') and receipt is not None:
@@ -494,12 +508,13 @@ def _install(job):
         rc = _execute(job, 'install', [INSTALL, 'host', 'update', 'apply', '--no-pull', '--commit', commit, '--yes'],
                       env=env)
         if rc:
+            job['child_exit'] = rc
             _install_failure(job, rc)
-            _settle_job_lane_on_failure(job, child_exit=rc)
             return rc
     _save(job, step='release.json readback')
     if job.get('resumes'):
         _require_transaction(receipt, job['transaction'])
+        _claim_resumed_lane_owner(job)
     elif receipt is None:
         receipt = _completed_transaction(commit)
         for _ in range(5):
@@ -517,6 +532,7 @@ def _install(job):
     retry_units = sorted(set(job.get('controller_units', [])).intersection(owed)) if job.get('resumes') else owed
     _save(job, transaction=pinned, controller_units=retry_units, retry=_retry_command(job))
     if _hermes_pending(job, receipt):
+        job['lane_awaiting_resume'] = True
         if owed:
             print('Also awaiting controller activation: ' + ', '.join(owed), flush=True)
         return 1
@@ -525,6 +541,7 @@ def _install(job):
         try:
             _retry_controllers(job)
         except StageDHoldError as error:
+            job['lane_awaiting_resume'] = True
             _save(job, state='held')
             print(str(error), flush=True)
             return 1
@@ -533,6 +550,7 @@ def _install(job):
         owed = _controller_debt(receipt, controllers)
         _save(job, controller_units=owed)
     if owed:
+        job['lane_awaiting_resume'] = True
         step = owed[0] + ' restart'
         services = receipt['services']
         state = 'failed' if any(services[unit]['state'] == 'failed' for unit in owed) else 'held'
@@ -548,7 +566,6 @@ def _install(job):
     if not job.get('projects_checked'):
         rc = _check_projects(job)
         if rc:
-            _settle_job_lane_on_failure(job, reason='projects_check_failed')
             return rc
         _save(job, projects_checked=True)
     rc = _check_capabilities(job)
@@ -643,7 +660,7 @@ def _retry_controllers(job):
 
 
 def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
-    """Settle any unsettled lane record owned by this job after a child or pre-verdict failure."""
+    """Settle any unsettled lane record owned by this job after a non-owed exit or exception."""
     import om_release_lane as lane
     pending_recover = None
     try:
@@ -653,9 +670,16 @@ def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
                 return
             if child_exit is not None:
                 from om_release import Transaction
-                settled = lane.evaluate_and_settle(ldata, tx=Transaction.load(), child_exit=child_exit)
-                if settled.get('recovery') == 'restore_intent_recorded':
-                    pending_recover = settled
+                tx = Transaction.load()
+                matching_tx = tx if (tx is not None and tx.id == ldata.get('transaction_id')) else None
+                if matching_tx is not None and matching_tx.status == 'complete':
+                    hold_reason = ('pending_activation_unknown' if matching_tx.pending_activation_unknown
+                                   else 'config_drift' if not matching_tx.config_reconciled else 'apply_nonzero')
+                    lane.settle_hold(ldata, hold_reason)
+                else:
+                    settled = lane.evaluate_and_settle(ldata, tx=matching_tx, child_exit=child_exit)
+                    if settled.get('recovery') == 'restore_intent_recorded':
+                        pending_recover = settled
             else:
                 lane.settle_hold(ldata, reason or 'worker_failed')
     except Exception as error:
@@ -857,6 +881,8 @@ def _run(job):
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr, flush=True)
         code = 1
+    if code != 0 and not job.get('lane_awaiting_resume'):
+        _settle_job_lane_on_failure(job, child_exit=job.get('child_exit'), reason=job.get('step'))
     if job['state'] == 'running':
         job['state'] = 'passed' if code == 0 else 'failed'
     _save(job, exit=code)
