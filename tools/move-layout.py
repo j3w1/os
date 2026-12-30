@@ -1304,7 +1304,7 @@ def admission_patterns(*, undo):
     require(patterns, 'Cannot find the shipped admission handlers.')
     return patterns
 
-def wait_busy(read, timeout, label, interval=1):
+def wait_busy(read, timeout, label, interval=1, *, retry_timeout=False):
     deadline = time.monotonic() + HANDLER_WAIT
     remaining = read(timeout)
     if remaining:
@@ -1316,6 +1316,8 @@ def wait_busy(read, timeout, label, interval=1):
             try:
                 remaining = read(min(timeout, left))
             except subprocess.TimeoutExpired:
+                if not retry_timeout and time.monotonic() < deadline:
+                    raise
                 continue  # Only a successful read may replace the last known blockers.
     return remaining
 
@@ -1337,7 +1339,7 @@ def check_admission_handlers(*, undo=False, old=False, state=None):
                 raise
             return busy(timeout)
     try:
-        remaining = wait_busy(read, 5, 'requests')
+        remaining = wait_busy(read, 5, 'requests', retry_timeout=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         if not undo:
             raise
