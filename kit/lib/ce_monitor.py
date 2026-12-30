@@ -214,7 +214,7 @@ WATCH_RESTART_STOPPED_CODE = (
     'print(json.dumps(result if result["ok"] else {k: result[k] for k in ("ok", "code", "passed", "never_started", "never_started_more", "unseen") if k in result}))'
 )
 WATCH_QUOTA_RESUME_CODE = (
-    'import contextlib, json, sys; sys.path.insert(0, sys.argv[1]); '
+    'import time; started = time.monotonic(); import contextlib, json, sys; sys.path.insert(0, sys.argv[1]); '
     'import ce_coordinator_launch as launch\n'
     'req = json.loads(sys.argv[2])\n'
     'with contextlib.redirect_stdout(sys.stderr):\n'
@@ -225,11 +225,11 @@ WATCH_QUOTA_RESUME_CODE = (
     '            prior_handle=req.get("prior_handle"), prior_route=req.get("prior_route"),\n'
     '            reserved_tier=req.get("reserved_tier"),\n'
     '            trigger=req.get("trigger"), run_id=req.get("run_id"),\n'
-    '            pod_status_reader=lambda w: launch._read_worktree_pod_status(w, objective=req["objective"]),\n'
+    '            pod_status_reader=((lambda w: launch._read_worktree_pod_status(w, objective=req["objective"])) if req.get("trigger") == "pane_content_refusal" else None),\n'
     '            pod_config_reader=(lambda: req["holds"]) if "holds" in req else None,\n'
     '            quota_reader=(lambda: req["quota_snapshot"]) if "quota_snapshot" in req else None,\n'
     '            claude_reader=(lambda: req["claude_reading"]) if "claude_reading" in req else None,\n'
-    '            now=req.get("now"), seen=req.get("seen", ()),\n'
+    '            now=req.get("now"), seen=req.get("seen", ()), unit_started=started,\n'
     '        )\n'
     '    except launch.Refused as exc:\n'
     '        result = {"ok": False, "code": exc.code}\n'
@@ -10767,11 +10767,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     else 'quota_resume_prepare_failed'
                 )
                 if isinstance(prepared, dict) and prepared.get('nothing_started') is True:
-                    # A tab opened after the look. Nothing was closed or started, so the next sweep tries again.
-                    return {'ok': False, 'code': 'coordinator_old_tab_open', 'nothing_started': True,
-                            'detail': str(prepared.get('detail'))[:300]}
-                if code in ('coordinator_tier_conflict', 'coordinator_issue_labels_unproved', 'coordinator_objective_missing'):
-                    return {'ok': False, 'code': code, 'detail': 'Check the open objective, Run and issue labels before retrying.'}
+                    return {'ok': False, 'code': code, 'nothing_started': True, 'detail': str(prepared.get('detail'))[:300]}
+                if code in ('coordinator_tier_conflict', 'coordinator_complex_label_required'):
+                    import shlex
+                    command = shlex.join(['/usr/bin/python3', '-I', '/usr/local/lib/ce-dev/bin/ce-coordinator-launch',
+                                          'resume', '--worktree', str(worktree), '--objective', objective])
+                    return {'ok': False, 'code': code, 'detail': f'Tier conflict. Correct the label or objective, then run {command}'}
                 return {'ok': False, 'code': code}
             from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 

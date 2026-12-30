@@ -393,7 +393,7 @@ class Refused(Exception):
         super().__init__(code)
         self.code = code
         self.detail = detail
-        self.nothing_started = False    # True when an open old tab stopped the start: a later try may start it.
+        self.nothing_started = False    # True only when a later sweep can safely retry the same pane.
 
 
 def boottime():
@@ -15554,8 +15554,9 @@ def recover_restored_coordinators(native, *, effect_check=None, on_item=None, be
 def prepare_quota_resume(worktree, *, objective, refused_reason, refused_agent, prior_handle=None,
                          prior_route=None, reserved_tier=None, trigger=None, run_id=None, native=None,
                          pod_status_reader=None, pod_config_reader=None, quota_reader=None,
-                         claude_reader=None, now=None, seen=()):
+                         claude_reader=None, now=None, seen=(), unit_started=None):
     """Owner-unit half of monitor-triggered quota fallback: select next #863 step, retire prior pane, launch replacement."""
+    started = time.monotonic() if unit_started is None else unit_started
     import ce_agents
     import ce_quota_handoff as qh
     from ce_redact import sanitize
@@ -15604,6 +15605,11 @@ def prepare_quota_resume(worktree, *, objective, refused_reason, refused_agent, 
             detail='Content-refusal handoff requires a connected, idle, holder-matched live coordinator pane.',
         )
 
+    def retry(code, detail):
+        error = Refused(code, detail=detail + ' The next sweep will retry.')
+        error.nothing_started = True
+        raise error from None
+
     with _coordinator_worktree_lock(wt):
         status = None
         status_reader = (
@@ -15616,7 +15622,7 @@ def prepare_quota_resume(worktree, *, objective, refused_reason, refused_agent, 
             try:
                 status = status_reader(wt)
             except (OSError, ValueError, Refused, subprocess.TimeoutExpired):
-                raise Refused('coordinator_objective_missing', detail='Could not verify objective status.') from None
+                retry('coordinator_objective_missing', 'Could not verify objective status.')
             if (not isinstance(status, dict) or status.get('state') != 'open'
                     or status.get('objective') != objective_id):
                 raise Refused('coordinator_objective_missing', detail='Objective is no longer open to resume.')
@@ -15631,26 +15637,36 @@ def prepare_quota_resume(worktree, *, objective, refused_reason, refused_agent, 
                 'coordinator_active',
                 detail=f'Objective {objective_id} Run changed ({req_run} -> {status_run or "none"}); refusing stale close.',
             )
-        # Monitor's route and tier came from a different read. Prove both again
-        # under the worktree lock before selecting a replacement or closing a pane.
+        # Prove Monitor's hints independently under lock.
         run_id = status_run or req_run
-        holder = _run_coordinator_holder(run_id, native=native, raise_on_error=True)
+        try:
+            holder = _run_coordinator_holder(run_id, native=native, raise_on_error=True)
+        except Refused as exc:
+            if exc.code != 'coordinator_active':
+                raise
+            retry(exc.code, 'Cannot verify the current Run holder.')
         scope = dict(objective=objective_id, run=run_id)
         effective_prior = (_stored_coordinator_receipt_route(wt, prior_handle, **scope)
                            or _latest_stored_coordinator_receipt_route(wt, **scope)
                            or _stored_coordinator_receipt_route(wt, holder, watch_holder=True, **scope))
         reserved = _route_reserved_tier(effective_prior)
-        if reserved is None and status is None:
-            status = _read_worktree_pod_status(wt, objective=objective_id)
-            if (not isinstance(status, dict) or status.get('state') != 'open'
-                    or status.get('objective') != objective_id or status.get('run') != run_id):
-                raise Refused('coordinator_objective_missing', detail='Check the open objective and Run before retrying.')
-        issue_tier, texts = _coordinator_objective_tier_inputs(wt, status or {})
+        try:
+            if reserved is None and status is None:
+                status = _read_worktree_pod_status(wt, objective=objective_id)
+                if (not isinstance(status, dict) or status.get('state') != 'open'
+                        or status.get('objective') != objective_id or status.get('run') != run_id):
+                    raise Refused('coordinator_objective_missing')
+            issue_tier, texts = _coordinator_objective_tier_inputs(wt, status) if status else (None, ())
+        except (OSError, ValueError, Refused, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, Refused) and exc.code == 'coordinator_complex_label_required':
+                raise
+            if isinstance(exc, Refused) and exc.code == 'coordinator_issue_labels_unproved':
+                retry(exc.code, 'Could not verify the issue labels.')
+            retry('coordinator_objective_missing', 'Could not verify the open objective, Run or issue source.')
         rec_reserved_tier = coordinator_issue_resume_tier(reserved, issue_tier)
         if rec_reserved_tier is None:
-            if not isinstance((status or {}).get('source'), str):
-                raise Refused('coordinator_tier_conflict', detail='Cannot prove the quota handoff tier. '
-                              'Check the objective binding and issue labels before retrying.')
+            if not isinstance(status.get('source'), str):
+                retry('coordinator_tier_conflict', 'Cannot prove the tier. Check the job source.')
             rec_reserved_tier = 'standard'  # Verified text objective without a Complex marker.
         _require_coordinator_complex_label(rec_reserved_tier, *texts, project=project)
         prior_route = effective_prior
@@ -15729,6 +15745,9 @@ def prepare_quota_resume(worktree, *, objective, refused_reason, refused_agent, 
             # Before the running seat closes: a refusal here leaves it alone.
             _require_seen_tabs(wt, lambda *words: _local_call(native, *words, timeout=COORDINATOR_RECEIPT_CALL_TIMEOUT),
                                {*seen, prior_handle})
+            # Leave 25 seconds of the 60-second owner unit for close, launch and overhead.
+            if reserved is None and time.monotonic() - started >= 35:
+                retry('coordinator_launch_unproved', 'Too little time left to close and restart safely.')
             try:
                 _local_call(native, 'terminal', 'close', '--terminal', prior_handle,
                             timeout=COORDINATOR_RECEIPT_CALL_TIMEOUT)

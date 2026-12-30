@@ -3573,8 +3573,8 @@ def sweep_coordinator_quota_fallbacks(admin, records, *, quota_snapshot=None, cl
             'ok': ok,
             'code': err_code,
             'at': now,
-            **({'detail': res['detail']} if err_code in ('coordinator_old_tab_open', 'coordinator_tier_conflict',
-                'coordinator_issue_labels_unproved', 'coordinator_objective_missing') and res.get('detail') else {}),
+            **({'detail': res['detail']} if isinstance(res, dict) and res.get('detail') and
+               (res.get('nothing_started') or err_code in ('coordinator_tier_conflict', 'coordinator_complex_label_required')) else {}),
         }
         if repository:
             entry['repository'] = repository
