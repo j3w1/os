@@ -8517,6 +8517,93 @@ class MoveTests(unittest.TestCase):
     def test_a10_missing_recorded_drop_blocks_final_publication(self):
         self._a10_pair_before_final_publication(True)
 
+    def _a10_access_only_repair(self, *, missing=False, cut=None):
+        import io
+        import json
+        import stat
+        m, state, original, old, _ = self._a9_proved_login()
+        state.update(done=['access'], attempted=['access'])
+        partner = pathlib.Path(state['access'][0][1])
+        expected, mode = old.read_bytes(), stat.S_IMODE(old.stat().st_mode)
+        edit = b'# local change\n' + expected
+        if missing:
+            old.unlink()
+        else:
+            old.write_bytes(edit)
+        keep, write = m.keep_copy, m.store.write_atomic
+        class Cut(BaseException):
+            pass
+        def after_copy(copy, raw, notice):
+            keep(copy, raw, notice)
+            if cut == 'copy' and raw == edit:
+                raise Cut
+        def after_write(path, *args, **kwargs):
+            write(path, *args, **kwargs)
+            if cut == 'write' and path == old:
+                raise Cut
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            if cut:
+                with patch.object(m, 'keep_copy', side_effect=after_copy), \
+                        patch.object(m.store, 'write_atomic', side_effect=after_write), \
+                        patch.object(m, 'publish_ssh') as publish, self.assertRaises(Cut):
+                    m.back(state)
+                publish.assert_not_called()
+                self.assertEqual(old.read_bytes(), edit if cut == 'copy' else expected)
+                self.assertEqual(partner.read_bytes(), expected)
+                kept, = [p for p in self._a10_copies(edit) if p != old]
+                saved = kept.stat()
+                state = json.loads(m.JOURNAL.read_bytes())
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertEqual(m.SSH.read_bytes(), original)
+        self.assertEqual(old.read_bytes(), expected)
+        self.assertEqual(stat.S_IMODE(old.stat().st_mode), mode)
+        self.assertFalse(partner.exists())
+        if not missing:
+            copy, = self._a10_copies(edit)
+            self.assertEqual(copy.parent, m.BASE)
+            self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o600)
+            self.assertIn(str(old), log.getvalue())
+            self.assertIn(str(copy), log.getvalue())
+            if cut:
+                self.assertEqual(copy.stat().st_ino, saved.st_ino)
+
+    def test_a10_access_only_keeps_old_edit_and_recovers_from_partner(self):
+        self._a10_access_only_repair()
+
+    def test_a10_access_only_recovers_missing_old_file(self):
+        self._a10_access_only_repair(missing=True)
+
+    def test_a10_access_only_replays_after_copy(self):
+        self._a10_access_only_repair(cut='copy')
+
+    def test_a10_access_only_replays_after_write(self):
+        self._a10_access_only_repair(cut='write')
+
+    def _a10_unproved_partner(self, reason):
+        m, state, original, old, _ = self._a9_proved_login()
+        state.update(done=['access'], attempted=['access'])
+        partner = pathlib.Path(state['access'][0][1])
+        active = m.SSH.read_bytes()
+        old.write_bytes(b'# owner edit\n')
+        if reason == 'content':
+            partner.write_bytes(b'# unknown\n')
+        else:
+            partner.chmod(state['ssh_inputs'][str(partner)][1] ^ 0o040)
+        with patch.object(m, 'publish_ssh') as publish, self.assertRaisesRegex(ValueError, 'Login conflict'):
+            m.back(state)
+        publish.assert_not_called()
+        self.assertEqual(m.SSH.read_bytes(), active)
+        self.assertEqual(old.read_bytes(), b'# owner edit\n')
+        self.assertTrue(partner.exists())
+
+    def test_a10_access_only_partner_bytes_changed(self):
+        self._a10_unproved_partner('content')
+
+    def test_a10_access_only_partner_mode_changed(self):
+        self._a10_unproved_partner('mode')
+
     def test_a10_parked_metadata_in_scanned_folder_does_not_block_next_start(self):
         import io
         import os
