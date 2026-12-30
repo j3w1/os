@@ -9687,16 +9687,6 @@ def _read_booting_coordinator_receipt(worktree, terminal, placement):
     return None
 
 
-def _default_coordinator_route_for_agent(agent):
-    """Do not manufacture an ambiguous historical route from a pane's agent alone."""
-    from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES, recorded_coordinator_tiers
-
-    for route in COORDINATOR_DEFAULT_ROUTES:
-        if route.get('agent') == agent and len(recorded_coordinator_tiers(route)) == 1:
-            return dict(route)
-    return None
-
-
 def _infer_refusal_reason_provider(reason):
     """Return the single provider explicitly named in a refusal reason, or None if generic/ambiguous."""
     if not isinstance(reason, str) or not reason.strip():
@@ -10222,9 +10212,10 @@ def _worktree_coordinator_panes(worktree, *, native=None, run_id=None, run_holde
     seen = set()
     worker_handles = None
 
-    def route_hint(agent):
-        route = _latest_stored_coordinator_receipt_route(worktree, agent=agent)
-        return dict(route) if route is not None else _default_coordinator_route_for_agent(agent)
+    def archived_route(agent):
+        if objective and run_id:
+            return _latest_stored_coordinator_receipt_route(worktree, agent=agent, **receipt_scope)
+        return None
 
     for row in raw_terms:
         if not isinstance(row, dict):
@@ -10275,18 +10266,14 @@ def _worktree_coordinator_panes(worktree, *, native=None, run_id=None, run_holde
         elif receipt is None and handoff is None and booting_receipt is None and is_holder:
             restored = True
         booting = (handoff is not None or booting_receipt is not None)
-        route = (
-            _receipt_recovery_route(receipt, **receipt_scope) if receipt is not None
-            else _receipt_recovery_route(handoff, **receipt_scope) if handoff is not None
-            else _receipt_recovery_route(booting_receipt, **receipt_scope) if booting_receipt is not None
-            else None
-        )
+        record = receipt or handoff or booting_receipt
+        route = _receipt_recovery_route(record, watch_holder=is_holder, **receipt_scope) if record else None
         if route is None:
-            stored = _stored_coordinator_receipt_route(worktree, handle, **receipt_scope)
+            stored = _stored_coordinator_receipt_route(worktree, handle, watch_holder=is_holder, **receipt_scope)
             if stored is not None and (norm_agent is None or stored['agent'] == norm_agent):
                 route = stored
             elif norm_agent is not None:
-                route = route_hint(norm_agent)
+                route = archived_route(norm_agent)
         agent = route['agent'] if route is not None else norm_agent
         idle = False if booting else _terminal_is_idle(handle, native=native, term_raw=term, timeout=_call_budget())
         quota_banner = (
@@ -10326,9 +10313,8 @@ def _worktree_coordinator_panes(worktree, *, native=None, run_id=None, run_holde
             )
             in_wt = (holder_term.get('worktreePath') == wt_str)
             route = (
-                _stored_coordinator_receipt_route(worktree, effective_holder, **receipt_scope)
-                or (route_hint(norm_agent) if in_wt and norm_agent else None)
-                or (_default_coordinator_route_for_agent(norm_agent) if norm_agent else None)
+                _stored_coordinator_receipt_route(worktree, effective_holder, watch_holder=True, **receipt_scope)
+                or (archived_route(norm_agent) if in_wt and norm_agent else None)
             )
             idle = (
                 _terminal_is_idle(effective_holder, native=native, term_raw=holder_term, timeout=_call_budget())
@@ -10387,17 +10373,25 @@ def _worktree_coordinator_panes(worktree, *, native=None, run_id=None, run_holde
     return panes
 
 
-def _receipt_recovery_route(record, *, objective=None, run=None):
+def _receipt_recovery_route(record, *, objective=None, run=None, watch_holder=False):
     from ce_roles_thin import COORDINATOR_DEFAULT_ROUTES, coordinator_route_tier, recorded_coordinator_tiers
 
     route = record['route']
-    if objective is not None and (
-        record.get('objective') not in (None, objective) or record.get('run') not in (None, run)
-    ):
-        return dict(route)
-    approval_in_scope = objective is None or (
-        run is not None and record.get('objective') == objective and record.get('run') == run
-    )
+    # Only the verified holder can bind a pre-binding receipt. A conflict never
+    # supplies a model, effort, tier or approval, even for the same provider.
+    if objective is not None:
+        bound = (record.get('objective'), record.get('run'))
+        if bound != (objective, run):
+            if not watch_holder or bound[0] not in (None, objective) or bound[1] not in (None, run):
+                return None
+            # A legacy holder is a fallback only. The archive reader filters for
+            # both identifiers before calling us, so this lookup cannot recurse.
+            if run and record.get('schema') == COORDINATOR_RECORD_SCHEMA:
+                exact = _latest_stored_coordinator_receipt_route(
+                    record['terminal']['worktreePath'], objective=objective, run=run)
+                if exact is not None:
+                    return exact
+    approval_in_scope = objective is None or bool(run) or watch_holder
     route_tier = coordinator_route_tier(route, recorded=True)
     step = record.get('tier', record.get('step_tier'))
     rs = record.get('route_switch')
@@ -10441,17 +10435,11 @@ def _stored_coordinator_receipt_route(worktree, handle, *, objective=None, run=N
     if (_valid_coordinator_record(rec)
             and rec['terminal']['handle'] == handle
             and rec['terminal']['worktreePath'] == str(worktree)):
-        if watch_holder:
-            if rec.get('objective') not in (None, objective) or rec.get('run') not in (None, run):
-                return None
-            # The verified Run holder also binds a legacy receipt from before either field existed.
-            if 'objective' not in rec and 'run' not in rec:
-                return _receipt_recovery_route(rec)
-        return _receipt_recovery_route(rec, objective=objective, run=run)
+        return _receipt_recovery_route(rec, objective=objective, run=run, watch_holder=watch_holder)
     return None
 
 
-def _latest_stored_coordinator_receipt_route(worktree, *, agent=None, objective=None, run=None, legacy_only=False):
+def _latest_stored_coordinator_receipt_route(worktree, *, agent=None, objective=None, run=None):
     """Read the latest valid receipt route, optionally requiring the exact objective and Run."""
     from ce_roles_thin import RecordError, read_status_file
 
@@ -10477,8 +10465,6 @@ def _latest_stored_coordinator_receipt_route(worktree, *, agent=None, objective=
                 or rec['terminal']['worktreePath'] != wt_str):
             continue
         if agent is not None and rec['route']['agent'] != agent:
-            continue
-        if legacy_only and ('objective' in rec or 'run' in rec):
             continue
         if objective is not None and (rec.get('objective') != objective or rec.get('run') != run):
             continue
@@ -11378,20 +11364,9 @@ def prepare_watch_restart_pane(worktree, route, *, objective, run_id=None,
             'coordinator_launch_unproved',
             detail='Watch restart requires a valid coordinator route.',
         )
-    if route_tier is None:
-        stored_prev = _latest_stored_coordinator_receipt_route(wt)
-        approved_kept = (
-            effective_reserved in ('standard', 'complex')
-            and stored_prev is not None
-            and dict(stored_prev) == dict(route)
-            and _route_approved_out_of_chain(stored_prev)
-            and _route_reserved_tier(stored_prev) == effective_reserved
-        )
-        if not approved_kept:
-            raise Refused(
-                'coordinator_launch_unproved',
-                detail='Watch restart requires a step of the permanent coordinator fallback chain or a previously approved out-of-chain receipt.',
-            )
+    if route_tier is None and effective_reserved is None:
+        raise Refused('coordinator_launch_unproved', detail='No reservation for this off-chain route. '
+                      'Check the job’s approved switch before restarting.')
     launch_reserved = (
         effective_reserved
         if effective_reserved in ('standard', 'complex') and effective_reserved != route_tier
@@ -11407,6 +11382,14 @@ def prepare_watch_restart_pane(worktree, route, *, objective, run_id=None,
     with _coordinator_worktree_lock(wt):
         existing_run_id = run_id if isinstance(run_id, str) and run_id.strip() else _worktree_open_objective_run(wt)
         run_holder = _run_coordinator_holder(existing_run_id, native=native)
+        if route_tier is None or launch_reserved:
+            scope = dict(objective=objective, run=existing_run_id)
+            previous = (_latest_stored_coordinator_receipt_route(wt, **scope)
+                        or _stored_coordinator_receipt_route(wt, run_holder, watch_holder=True, **scope))
+            if (not _route_approved_out_of_chain(previous) or previous != route
+                    or _route_reserved_tier(previous) != effective_reserved):
+                raise Refused('coordinator_launch_unproved', detail='Watch could not prove this job’s approved route. '
+                              'Check the current Run holder and its receipt before restarting.')
         existing_panes = _worktree_coordinator_panes(wt, native=native, run_id=existing_run_id, run_holder=run_holder)
         if existing_panes:
             handles = ', '.join(p['terminal']['handle'] for p in existing_panes)
@@ -12307,6 +12290,9 @@ def _coordinator_resume_tier(prior_pane, prior_route, issue_tier):
         # None must not be overwritten by another job's raw receipt.
         if 'reserved_tier' in prior_pane:
             reserved = prior_pane['reserved_tier']
+            if reserved is None and issue_tier is None and prior_route is not None:
+                raise Refused('coordinator_tier_conflict', detail='No matching tier for the restored pane. '
+                              'Check the objective’s Run and issue labels before retrying.')
         else:
             reserved = _coordinator_reserved_tier(prior_pane, prior_route, infer=issue_tier is None)
     return _require_recovery_tier(prior_route, coordinator_issue_resume_tier(reserved, issue_tier))
@@ -13456,7 +13442,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
             )
         holder_route = (
             prior_pane.get('route') if prior_pane is not None
-            else _stored_coordinator_receipt_route(wt, run_holder, **receipt_scope)
+            else _stored_coordinator_receipt_route(wt, run_holder, watch_holder=True, **receipt_scope)
         )
         if _route_reserved_tier(holder_route) is None:
             holder_route = _latest_stored_coordinator_receipt_route(wt, **receipt_scope) or holder_route
@@ -13613,7 +13599,7 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
             if prior_route is None and prior_handle is not None:
                 prior_route = _stored_coordinator_receipt_route(wt, prior_handle, **receipt_scope)
             if prior_route is None and run_holder is not None:
-                prior_route = _stored_coordinator_receipt_route(wt, run_holder, **receipt_scope)
+                prior_route = _stored_coordinator_receipt_route(wt, run_holder, watch_holder=True, **receipt_scope)
             reserved_tier = _coordinator_resume_tier(prior_pane, prior_route, bound_tier) or 'standard'
             reserved_chain = COORDINATOR_ROUTES_BY_TIER[reserved_tier]
             in_chain = explicit_route in reserved_chain
@@ -13753,9 +13739,9 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                         recorded_source = 'Stored coordinator receipt'
                         holder_corroborated = True
             if prior_agent is None and prior_route is None:
-                latest_route = _latest_stored_coordinator_receipt_route(wt)
+                latest_route = _latest_stored_coordinator_receipt_route(wt, **receipt_scope)
                 if latest_route is not None:
-                    prior_route = dict(latest_route)
+                    prior_route = latest_route
                     prior_agent = latest_route['agent']
                     recorded_source = 'Stored coordinator receipt'
 
@@ -13957,6 +13943,9 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                 'exception_card': None,
             }
 
+        if prior_pane and handoff_reason != 'lead_route_switch' and prior_route is None and rec_reserved_tier is None:
+            raise Refused('coordinator_tier_conflict', detail='Cannot prove the tier before replacing this pane. '
+                          'Check the objective’s Run and issue labels before retrying.')
         executable = agent_executable(selected_route['agent'])
         if handoff_reason == 'lead_route_switch':
             _preflight_route_switch_launch(launch_wt, selected_route, executable=executable, native=native)
@@ -15642,18 +15631,29 @@ def prepare_quota_resume(worktree, *, objective, refused_reason, refused_agent, 
                 'coordinator_active',
                 detail=f'Objective {objective_id} Run changed ({req_run} -> {status_run or "none"}); refusing stale close.',
             )
-        matched_stored = _stored_coordinator_receipt_route(wt, prior_handle) if prior_handle is not None else None
-        latest_stored = _latest_stored_coordinator_receipt_route(wt) if matched_stored is None else None
-        matched_for_tier = matched_stored
-        if matched_for_tier is None and latest_stored is not None:
-            if prior_route is None or (isinstance(prior_route, dict) and dict(latest_stored) == dict(prior_route)):
-                matched_for_tier = latest_stored
-        effective_prior = prior_route or matched_stored or latest_stored
-        rec_reserved_tier = (
-            _route_reserved_tier(matched_for_tier)
-            or (reserved_tier if reserved_tier in ('standard', 'complex') else None)
-            or _route_reserved_tier(prior_route)
-        )
+        # Monitor's route and tier came from a different read. Prove both again
+        # under the worktree lock before selecting a replacement or closing a pane.
+        run_id = status_run or req_run
+        holder = _run_coordinator_holder(run_id, native=native, raise_on_error=True)
+        scope = dict(objective=objective_id, run=run_id)
+        effective_prior = (_stored_coordinator_receipt_route(wt, prior_handle, **scope)
+                           or _latest_stored_coordinator_receipt_route(wt, **scope)
+                           or _stored_coordinator_receipt_route(wt, holder, watch_holder=True, **scope))
+        reserved = _route_reserved_tier(effective_prior)
+        if reserved is None and status is None:
+            status = _read_worktree_pod_status(wt, objective=objective_id)
+            if (not isinstance(status, dict) or status.get('state') != 'open'
+                    or status.get('objective') != objective_id or status.get('run') != run_id):
+                raise Refused('coordinator_objective_missing', detail='Check the open objective and Run before retrying.')
+        issue_tier, texts = _coordinator_objective_tier_inputs(wt, status or {})
+        rec_reserved_tier = coordinator_issue_resume_tier(reserved, issue_tier)
+        if rec_reserved_tier is None:
+            if not isinstance((status or {}).get('source'), str):
+                raise Refused('coordinator_tier_conflict', detail='Cannot prove the quota handoff tier. '
+                              'Check the objective binding and issue labels before retrying.')
+            rec_reserved_tier = 'standard'  # Verified text objective without a Complex marker.
+        _require_coordinator_complex_label(rec_reserved_tier, *texts, project=project)
+        prior_route = effective_prior
         selection = select_coordinator_recovery_route(
             effective_prior,
             reserved_tier=rec_reserved_tier,
@@ -15674,7 +15674,7 @@ def prepare_quota_resume(worktree, *, objective, refused_reason, refused_agent, 
         if selected_route['agent'] == 'antigravity':
             _preflight_coordinator_agy(wt, executable)
         # A pane that Orca restored has no record of its own yet, so the Run's holder comes first, as in resume_coordinator.
-        lead_holder = _run_coordinator_holder(run_id, native=native) or prior_handle
+        lead_holder = holder or prior_handle
         # Re-verify under lock right before closing prior_handle (prevents active-pane displacement / duplicates).
         try:
             list_reply = _local_call(native, 'terminal', 'list', '--worktree', 'path:' + str(wt),

@@ -2946,7 +2946,7 @@ def watch_receipt_digest(receipt):
     return hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()
 
 
-def _prepared_watch_pane(record, env, lead_run, *, allow_approved_restart=False):
+def _prepared_watch_pane(record, env, lead_run, *, allow_approved_restart=False, run_holder=None):
     import ce_coordinator_launch as launch
 
     if not (record.get('source') == 'watch' and record.get('state') == 'unknown'
@@ -2967,9 +2967,10 @@ def _prepared_watch_pane(record, env, lead_run, *, allow_approved_restart=False)
     if wt.parent != env.resolved_worktrees_root() / env.project or not wt.name or wt.name in ('.', '..'):
         return False
     handle = record['terminal']['handle']
-    stored = launch._stored_coordinator_receipt_route(wt, handle)
-    if stored is None:
-        stored = launch._latest_stored_coordinator_receipt_route(wt)
+    scope = dict(objective=record['objective'], run=record.get('run'))
+    stored = (launch._stored_coordinator_receipt_route(wt, handle, **scope)
+              or launch._latest_stored_coordinator_receipt_route(wt, **scope)
+              or launch._stored_coordinator_receipt_route(wt, run_holder, watch_holder=True, **scope))
     return (
         stored is not None
         and dict(stored) == dict(route)

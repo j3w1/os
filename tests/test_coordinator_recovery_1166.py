@@ -438,7 +438,8 @@ class DispatchingLeadVerifierTests(CoordinatorDesk):
                     select.return_value = dict(selected=CODEX, reserved_tier='standard', step_index=2)
                     fallback = cl.prepare_quota_resume(
                         self.worktree, objective='issue-1166', run_id=RUN, prior_route=CLAUDE,
-                        refused_reason='usage limit reached', refused_agent='claude', seen=(PANE,))
+                        refused_reason='usage limit reached', refused_agent='claude', seen=(PANE,),
+                        pod_status_reader=lambda _: status)
                 handle = fallback['terminal']['handle']
                 self.assertNotIn(handle, (OLD, PANE))
                 self.assertLead(lead, handle) if lead else self.assertUnrecorded(handle)

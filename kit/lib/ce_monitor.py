@@ -225,7 +225,7 @@ WATCH_QUOTA_RESUME_CODE = (
     '            prior_handle=req.get("prior_handle"), prior_route=req.get("prior_route"),\n'
     '            reserved_tier=req.get("reserved_tier"),\n'
     '            trigger=req.get("trigger"), run_id=req.get("run_id"),\n'
-    '            pod_status_reader=((lambda w: launch._read_worktree_pod_status(w, objective=req["objective"])) if req.get("trigger") == "pane_content_refusal" else None),\n'
+    '            pod_status_reader=lambda w: launch._read_worktree_pod_status(w, objective=req["objective"]),\n'
     '            pod_config_reader=(lambda: req["holds"]) if "holds" in req else None,\n'
     '            quota_reader=(lambda: req["quota_snapshot"]) if "quota_snapshot" in req else None,\n'
     '            claude_reader=(lambda: req["claude_reading"]) if "claude_reading" in req else None,\n'
@@ -8929,18 +8929,11 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         expected_reserved = prepared.get('reserved_tier')
         recorded_tier = prepared.get('recorded_tier')
         route_ok = _is_permanent_coordinator_route(route, recorded_tier=recorded_tier)
-        if not route_ok and launch.valid_coordinator_route(route) and expected_reserved in ('standard', 'complex') and path is not None:
-            stored_prev = launch._latest_stored_coordinator_receipt_route(path)
-            if (stored_prev is not None and dict(stored_prev) == dict(route)
-                    and launch._route_approved_out_of_chain(stored_prev)
-                    and launch._route_reserved_tier(stored_prev) == expected_reserved):
-                route_ok = True
         if (prepared.get('state') != 'prepared'
                 or not isinstance(objective, str) or not OBJECTIVE_ID_RE.fullmatch(objective)
                 or path is None or path.parent != worktrees_parent or not path.name or path.name in ('.', '..')
                 or not launch.valid_coordinator_binding(terminal)
-                or terminal['worktreePath'] != str(path)
-                or not route_ok):
+                or terminal['worktreePath'] != str(path)):
             return {'ok': False, 'code': 'watch_restart_unconfirmed'}
 
         native = Native('os', store=self.store)
@@ -8954,6 +8947,18 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 raise launch.Refused('watch_orca_unproved')
             runtime = observed
             return reply['result']
+
+        if not route_ok:
+            if not launch.valid_coordinator_route(route) or expected_reserved not in ('standard', 'complex'):
+                return {'ok': False, 'code': 'watch_restart_unconfirmed'}
+            scope = dict(objective=objective, run=prepared.get('run'))
+            previous = launch._latest_stored_coordinator_receipt_route(path, **scope)
+            if previous is None:
+                holder = launch._run_coordinator_holder(scope['run'], native=local_orca)
+                previous = launch._stored_coordinator_receipt_route(path, holder, watch_holder=True, **scope)
+            if (previous != route or not launch._route_approved_out_of_chain(previous)
+                    or launch._route_reserved_tier(previous) != expected_reserved):
+                return {'ok': False, 'code': 'watch_restart_unconfirmed'}
 
         expected_reserved = (
             prepared.get('reserved_tier')
@@ -10677,11 +10682,12 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             live = {row.get('worktreePath') for row in terminals if row.get('connected') is True}
 
             def read(seat):
-                worktree, run_id = seat
+                worktree, run_id, *job = seat
                 if worktree not in live:
                     return []
                 try:
-                    return _panes_reader(worktree, run_id=run_id, inventory=inventory, terminals=terminals)
+                    return _panes_reader(worktree, run_id=run_id, inventory=inventory, terminals=terminals,
+                                         **({'objective': job[0]} if job else {}))
                 except Exception as error:
                     return error
 
@@ -10710,24 +10716,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             )
             native, local_orca = _make_local_orca(project)
             prior_reserved = launch._route_reserved_tier(prior_route)
-            if prior_reserved is None:
-                try:
-                    wt_path = pathlib.Path(worktree)
-                    stored_prior = (
-                        launch._stored_coordinator_receipt_route(wt_path, prior_handle)
-                        if prior_handle is not None else None
-                    )
-                    if stored_prior is None:
-                        latest_prior = launch._latest_stored_coordinator_receipt_route(wt_path)
-                        if latest_prior is not None and (prior_route is None or (isinstance(prior_route, dict) and dict(latest_prior) == dict(prior_route))):
-                            stored_prior = latest_prior
-                    prior_reserved = launch._route_reserved_tier(stored_prior)
-                except (OSError, ValueError, TypeError):
-                    prior_reserved = None
-            try:
-                launch._require_recovery_tier(prior_route, prior_reserved)
-            except launch.Refused as exc:
-                return {'ok': False, 'code': exc.code, 'detail': exc.detail}
+            # The scoped scan can supply a hint. Only the owner unit may resolve
+            # a missing tier and it rechecks the holder and job under lock.
             req_payload = {
                 'worktree': str(worktree),
                 'objective': objective,
@@ -10780,6 +10770,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     # A tab opened after the look. Nothing was closed or started, so the next sweep tries again.
                     return {'ok': False, 'code': 'coordinator_old_tab_open', 'nothing_started': True,
                             'detail': str(prepared.get('detail'))[:300]}
+                if code in ('coordinator_tier_conflict', 'coordinator_issue_labels_unproved', 'coordinator_objective_missing'):
+                    return {'ok': False, 'code': code, 'detail': 'Check the open objective, Run and issue labels before retrying.'}
                 return {'ok': False, 'code': code}
             from ce_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
@@ -10943,7 +10935,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             pod_config_reader=self._pod_config_reader,
             objectives_reader=_objectives_reader,
             panes_reader=_panes_reader,
-            candidates_reader=_candidates_reader,
+            candidates_reader=_candidates_reader, scoped_panes=True,
             resumer=_resumer,
             shared_handoff_reader=_shared_handoff_reader,
             woken={slot.rsplit(':', 1)[0] for slot in self._read_watch_state().get('limit_menus') or {}},

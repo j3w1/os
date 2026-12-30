@@ -3185,14 +3185,14 @@ def sweep_coordinator_quota_fallbacks(admin, records, *, quota_snapshot=None, cl
                                       panes_reader=None, resumer=None,
                                       shared_handoff_reader=None,
                                       unclassified_refusal_observer=None,
-                                      candidates_reader=None, woken=(),
+                                      candidates_reader=None, woken=(), scoped_panes=False,
                                       now: float | None = None) -> dict:
     """Automatically resume quota-exhausted or content-refused idle coordinators on the next #863 step (#915, #1086).
 
     `woken` names the tabs that Watch freed from Claude's limit menu; an old limit line there is no reason to move the seat.
 
     `candidates_reader` reads all seats at once from shared lists: [(worktree, run)] -> panes or an Exception for
-    each. It only finds candidates; `panes_reader` reads a seat again before anything is done to it (#1293).
+    each. With scoped_panes, both readers also receive the objective. Only the fresh read can trigger a move (#1293).
     """
     now = time.time() if now is None else float(now)
     summary: dict = {
@@ -3440,7 +3440,7 @@ def sweep_coordinator_quota_fallbacks(admin, records, *, quota_snapshot=None, cl
     found = None
     if callable(candidates_reader) and seats:
         try:
-            found = list(candidates_reader([(seat[1], seat[3]) for seat in seats]))
+            found = list(candidates_reader([(s[1], s[3], s[0]) if scoped_panes else (s[1], s[3]) for s in seats]))
             if len(found) != len(seats):
                 raise ValueError('candidates')
         except Exception as exc:
@@ -3450,7 +3450,8 @@ def sweep_coordinator_quota_fallbacks(admin, records, *, quota_snapshot=None, cl
     for index, (objective_id, worktree, repository, run_id, hop_key, multi_obj_wt) in enumerate(seats):
         summary['checked'] += 1
         try:
-            panes = panes_reader(worktree, run_id=run_id) if found is None else found[index]
+            scope = {'objective': objective_id} if scoped_panes else {}
+            panes = panes_reader(worktree, run_id=run_id, **scope) if found is None else found[index]
             if isinstance(panes, Exception):
                 raise panes
         except Exception as exc:
@@ -3484,7 +3485,7 @@ def sweep_coordinator_quota_fallbacks(admin, records, *, quota_snapshot=None, cl
 
         if found is not None:
             try:
-                panes = panes_reader(worktree, run_id=run_id)
+                panes = panes_reader(worktree, run_id=run_id, **scope)
             except Exception as exc:
                 summary['errors'].append({'objective': objective_id, 'code': 'panes_unreadable', 'error': type(exc).__name__})
                 continue
@@ -3572,7 +3573,8 @@ def sweep_coordinator_quota_fallbacks(admin, records, *, quota_snapshot=None, cl
             'ok': ok,
             'code': err_code,
             'at': now,
-            **({'detail': res['detail']} if err_code == 'coordinator_old_tab_open' and res.get('detail') else {}),
+            **({'detail': res['detail']} if err_code in ('coordinator_old_tab_open', 'coordinator_tier_conflict',
+                'coordinator_issue_labels_unproved', 'coordinator_objective_missing') and res.get('detail') else {}),
         }
         if repository:
             entry['repository'] = repository

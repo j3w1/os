@@ -804,7 +804,7 @@ def run_resume_objective(objective_id: str, *, env: ResumeStoppedEnv | None = No
             'objective': resumed.get('objective') or objective_id,
             'run': resumed.get('run') or item.get('run'),
             'worktree': resumed.get('worktree') or item['worktree'],
-            'route': resumed.get('route') or {},
+            'route': resumed.get('route'),
             'terminal': resumed.get('terminal') or {},
             'action': resumed.get('action') or 'resumed',
             'handoff_reason': resumed.get('handoff_reason'),
@@ -1203,8 +1203,6 @@ def _watch_restart_route(item, path, env):
     route = term_route
     if launch._route_reserved_tier(route) is None:
         route = launch._latest_stored_coordinator_receipt_route(path, **scope) or route
-    if route is None and not holder:
-        route = launch._latest_stored_coordinator_receipt_route(path, legacy_only=True)
     reserved = launch._route_reserved_tier(route) or coordinator_route_tier(route, recorded=True)
     return term_route, route, _watch_restart_tier(item.get('number'), env, reserved)
 
@@ -1410,7 +1408,8 @@ def _eligible_prepared_restarts(
             ) is not None:
                 continue
             pending = records.get(item['objective'], {})
-            if (not sr._prepared_watch_pane(pending, sr_env, lead_run, allow_approved_restart=True)
+            if (not sr._prepared_watch_pane(pending, sr_env, lead_run, allow_approved_restart=True,
+                                            run_holder=item.get('run_holder'))
                     or item['worktree'] != pending.get('worktree')
                     or item.get('run') != pending.get('run') or item['seat'] not in ('live_idle', 'restored_idle')
                     or not sr._prepared_pane_live(pending, live_terminals)):
@@ -1921,6 +1920,7 @@ def submit_watch_restart(
             if (
                 launch.coordinator_terminal_binding(terminal) != binding
                 or ce_agents.normalize(terminal.get('agentIdentity')) != route['agent']
+                or receipt.get('objective') not in (None, objective_id) or receipt.get('run') not in (None, record.get('run'))
                 or ('tier' in record and (receipt.get('tier') != record['tier'] or receipt.get('route') != route))
                 or ('reserved_tier' in record and receipt.get('reserved_tier') != record['reserved_tier'])
                 or sr.watch_receipt_digest(receipt) != receipt_digest
