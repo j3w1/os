@@ -2075,7 +2075,7 @@ def preserve_restore(state, path, info, expected):
     copies = state.setdefault('return_copies', [])
     if row not in copies:
         copies.append(row)
-        save(state, 'back-restore', 'copy')
+        save(state, 'back-restore', 'pending')
     return True
 
 def sync_restore(path):

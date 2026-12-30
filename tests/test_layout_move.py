@@ -200,6 +200,13 @@ class MoveTests(unittest.TestCase):
         def fixture_members(archive, roots, trees):
             # Earlier tests model tar with a stub command and a sentinel instead of an archive.
             if archive.stat().st_size < 16 and archive.read_bytes() in (b'bak', b'archive'):
+                # Checkpoint inventory of tests using the legacy tar port.
+                import atexit
+                import sys
+                if not getattr(self, '_reported_tar_fixture', False):
+                    self._reported_tar_fixture = True
+                    line = getattr(type(self), self._testMethodName).__code__.co_firstlineno
+                    atexit.register(print, 'Tar fixture line', line, file=sys.stderr)
                 return {name: None for name in roots}
             return inspect(archive, roots, trees)
         self.enterContext(patch.object(self.move, 'restore_members', side_effect=fixture_members))
@@ -8116,6 +8123,37 @@ class MoveTests(unittest.TestCase):
         self.assertIn(str(shell).lstrip('/'), self.extractions[0])
         self.assertEqual(len(self._a10_copies(edit)), 1)
 
+    def test_a10_replay_immediately_after_saving_copy_association(self):
+        import json
+        m = self.move
+        shell, state, _ = self._a10_shell()
+        edit = b'# changed before the first copy\n'
+        shell.write_bytes(edit)
+        save = m.save
+        def cut(current, step, outcome):
+            save(current, step, outcome)
+            if current.get('return_copies'):
+                raise InterruptedError
+        with patch.object(m, 'save', side_effect=cut), self.assertRaises(InterruptedError):
+            m.once(state, 'back-restore', lambda: m.restore(state))
+        pending = json.loads(m.JOURNAL.read_bytes())
+        self.assertEqual(pending['last'], ['back-restore', 'pending'])
+        self.assertNotIn('back-restore', pending['done'])
+        row, = pending['return_copies']
+        self.assertEqual(row[0], str(shell))
+        copy = pathlib.Path(row[1])
+        identity = copy.stat()
+        self.assertEqual(copy.read_bytes(), edit)
+        self.assertEqual(shell.read_bytes(), edit)
+        self.assertEqual(self.extractions, [])
+        m.once(pending, 'back-restore', lambda: m.restore(pending))
+        self.assertEqual(pending['last'], ['back-restore', 'done'])
+        self.assertEqual(pending['return_copies'], [row])
+        self.assertEqual(self._a10_copies(edit), [copy])
+        self.assertEqual(copy.stat().st_ino, identity.st_ino)
+        self.assertEqual(shell.read_bytes(), b'# original\n')
+        self.assertEqual(len(self.extractions), 1)
+
     def test_a10_restore_no_space_before_tar_and_second_edit_after_copy(self):
         import errno
         shell, state, _ = self._a10_shell()
@@ -8212,7 +8250,12 @@ class MoveTests(unittest.TestCase):
         with self.subTest('release'):
             self.assertEqual(len(self._a10_copies(b'new release state')), 1)
         with self.subTest('command'):
-            self.assertEqual([os.readlink(p) for p in self.root.rglob('*') if p.is_symlink()], ['unrelated-target'])
+            import json
+            self.assertCountEqual([os.readlink(p) for p in self.root.rglob('*') if p.is_symlink()],
+                                  ['original-target', 'unrelated-target'])
+            saved = json.loads(m.JOURNAL.read_bytes())
+            kept, = [row[1] for row in saved['aside'] if row[0] == str(command)]
+            self.assertEqual(os.readlink(kept), 'unrelated-target')
 
     def test_a10_restore_preserves_metadata_only_change(self):
         import os
