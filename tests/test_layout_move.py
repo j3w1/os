@@ -196,6 +196,13 @@ class MoveTests(unittest.TestCase):
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(self.move, 'BASE', self.root))
         self.enterContext(patch.object(self.move, 'JOURNAL', self.root / 'move.json'))
+        inspect = self.move.restore_members
+        def fixture_members(archive, roots, trees):
+            # Earlier tests model tar with a stub command and a sentinel instead of an archive.
+            if archive.stat().st_size < 16 and archive.read_bytes() in (b'bak', b'archive'):
+                return {name: None for name in roots}
+            return inspect(archive, roots, trees)
+        self.enterContext(patch.object(self.move, 'restore_members', side_effect=fixture_members))
         census = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.proc = census / 'proc'
         self.groups = census / 'cgroup'
@@ -1114,6 +1121,10 @@ class MoveTests(unittest.TestCase):
         h_cfg.write_text('old: true\n')
         archive = self.root / 'before.tar'
         with tarfile.open(archive, 'w') as tar:
+            import io
+            member = tarfile.TarInfo('var/lib/ce-dev/install-files.json')
+            member.size = 3
+            tar.addfile(member, io.BytesIO(b'{}\n'))
             tar.add(h_home, arcname='home/ce-hermes')
             tar.add(h_state, arcname='var/lib/ce-dev/hermes')
             tar.add(h_cfg, arcname='etc/hermes/config.yaml')
@@ -1750,6 +1761,10 @@ class MoveTests(unittest.TestCase):
         status_file.write_text('{"to_version": "0.6.634"}\n')
         archive = self.root / 'before.tar'
         with tarfile.open(archive, 'w') as tar:
+            import io
+            member = tarfile.TarInfo('var/lib/ce-dev/install-files.json')
+            member.size = 3
+            tar.addfile(member, io.BytesIO(b'{}\n'))
             tar.add(status_file, arcname='var/lib/ce-dev/release-update-status.json')
         # Simulate forward install overwriting status_file and creating lane_file.
         status_file.write_text('{"to_version": "0.6.635"}\n')
@@ -2345,6 +2360,10 @@ class MoveTests(unittest.TestCase):
         pending_file.write_text(orig_pending)
         archive = self.root / 'before.tar'
         with tarfile.open(archive, 'w') as tar:
+            import io
+            member = tarfile.TarInfo('var/lib/ce-dev/install-files.json')
+            member.size = 3
+            tar.addfile(member, io.BytesIO(b'{}\n'))
             tar.add(lock_file, arcname='var/lib/ce-dev/toolchain-lock.json')
             tar.add(pending_file, arcname='var/lib/ce-dev/pending-toolchain-release.json')
         # Simulate forward install updating kit version and clearing rebuild_release_pending + pending file.
@@ -2375,7 +2394,9 @@ class MoveTests(unittest.TestCase):
         # Also verify absent toolchain-lock.json before move is removed if install created one.
         rstate_absent = dict(rstate, release_state=[])
         with tarfile.open(archive, 'w') as tar:
-            pass
+            member = tarfile.TarInfo('var/lib/ce-dev/install-files.json')
+            member.size = 3
+            tar.addfile(member, io.BytesIO(b'{}\n'))
         rstate_absent['backup'] = hashlib.sha256(archive.read_bytes()).hexdigest()
         with patch.object(m, 'Path', side_effect=remap), patch.object(m, 'run', side_effect=fake_tar), \
                 patch.object(m, 'records', return_value={}):
@@ -6353,12 +6374,16 @@ class MoveTests(unittest.TestCase):
             path.mkdir(parents=True)
             (path / 'live').write_bytes(b'preserve')
         state.update(hermes_backup=names, reversing=['install'], aside=[], back_records={})
+        attempts = []
         def extract(*args, **kw):
             if args[0] == 'tar':
+                attempts.append(args)
                 for path in roots.values():
-                    path.mkdir(exist_ok=True)
+                    self.assertFalse(path.exists())
+                    path.mkdir()
                     (path / 'restored').write_bytes(b'from archive')
-                raise InterruptedError
+                if len(attempts) <= 2:
+                    raise InterruptedError
         park = m.move_aside
         def cut(*args, **kw):
             park(*args, **kw)
@@ -6374,11 +6399,17 @@ class MoveTests(unittest.TestCase):
                 state = json.loads(m.JOURNAL.read_bytes())
                 with patch.object(m, 'run', side_effect=extract), self.assertRaises(InterruptedError):
                     m.restore(state)
-            m.restore(json.loads(m.JOURNAL.read_bytes()))
+            with patch.object(m, 'run', side_effect=extract):
+                m.restore(json.loads(m.JOURNAL.read_bytes()))
+            self.assertEqual(len(attempts), 3)
         for path in roots.values():
             kept = list(path.parent.glob('.os-return-hermes-state-*'))
             self.assertEqual(len(kept), 1)
             self.assertEqual((kept[0] / 'live').read_bytes(), b'preserve')
+            partial = list(path.parent.glob('.os-return-partial-*'))
+            self.assertEqual(len(partial), 2)
+            for copy in partial:
+                self.assertEqual((copy / 'restored').read_bytes(), b'from archive')
             self.assertEqual((path / 'restored').read_bytes(), b'from archive')
 
     def test_a9_first_cleanup_keeps_changed_and_unknown_bytes_before_any_unlink(self):
@@ -6502,14 +6533,21 @@ class MoveTests(unittest.TestCase):
         m, state = self.move, self._a8_state()
         prior = self.root / 'returned-1.json'
         prior.write_text('{"last":["back","done"]}')
+        import io
+        import tarfile
+        generated = io.BytesIO()
+        with tarfile.open(fileobj=generated, mode='w') as tar:
+            member = tarfile.TarInfo('var/lib/ce-dev/install-files.json')
+            member.size = 3
+            tar.addfile(member, io.BytesIO(b'{}\n'))
         def archive(*args, **kw):
             if '-cpf' in args:
-                (m.BASE / 'before.tar').write_bytes(b'new archive')
+                (m.BASE / 'before.tar').write_bytes(generated.getvalue())
             return ''
         with patch.object(m, 'check_backup_space', return_value=[]), patch.object(m, 'run', side_effect=archive), \
                 patch.object(m, 'verify_hermes_backup', return_value={}):
             m.backup(state)
-        self.assertEqual((m.BASE / 'before.tar').read_bytes(), b'new archive')
+        self.assertEqual((m.BASE / 'before.tar').read_bytes(), generated.getvalue())
         self.assertEqual(len([p for p in m.BASE.iterdir() if p.is_file() and p.read_bytes() == b'archive']), 1)
         self.assertTrue(prior.exists())
 
@@ -8022,6 +8060,7 @@ class MoveTests(unittest.TestCase):
         m, state = self.move, self._a8_state()
         archive = self.root / 'before.tar'
         ledger = m.DATA.with_name('ce-dev') / 'install-files.json'
+        self.enterContext(patch.object(m, 'LEDGER', str(ledger)))
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_text('{}\n')
         state.update(originals=list(map(str, members)), reversing=['files'], aside=[], back_records={})
@@ -8031,15 +8070,23 @@ class MoveTests(unittest.TestCase):
             self.assertTrue(set(names) <= set(saved.getnames()))
         state['backup'] = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.enterContext(patch.object(m, 'records', return_value={}))
+        read_members = m.restore_members
+        self.archive_reads, self.extractions = [], []
+        def read(*args):
+            entries = read_members(*args)
+            self.assertTrue(entries and all(v is not None for v in entries.values()))
+            self.archive_reads.append(set(entries))
+            return entries
+        self.enterContext(patch.object(m, 'restore_members', new=read))
         def extract(*args, **kw):
             self.assertEqual(args[0], 'tar')
             self.assertIn('-xpf', args)
             selected = [str(n) for n in args[args.index('--') + 1:]]
-            # The release ledger lives at a fixed system path in the original program.
-            selected = [names[-1] if n == 'var/lib/ce-dev/install-files.json' else n for n in selected]
             self.assertTrue(selected and set(selected) <= set(names))
             subprocess.run([*args[:args.index('-C')], '-C', self.root,
                             '--strip-components=' + str(len(self.root.parts) - 1), '--', *selected], check=True)
+            self.assertTrue(self.archive_reads)
+            self.extractions.append(selected)
             return ''
         self.enterContext(patch.object(m, 'run', side_effect=extract))
         return state, extract
@@ -8066,6 +8113,7 @@ class MoveTests(unittest.TestCase):
         shell.write_bytes(edit)
         self.move.restore(state)
         self.assertEqual(shell.read_bytes(), b'# original\n')
+        self.assertIn(str(shell).lstrip('/'), self.extractions[0])
         self.assertEqual(len(self._a10_copies(edit)), 1)
 
     def test_a10_restore_no_space_before_tar_and_second_edit_after_copy(self):
@@ -8081,12 +8129,15 @@ class MoveTests(unittest.TestCase):
             return keep(copy, raw, notice)
         with patch.object(m, 'keep_copy', side_effect=full), self.assertRaisesRegex(OSError, 'space'):
             m.restore(state)
+        self.assertEqual(len(self.archive_reads), 1)
+        self.assertEqual(self.extractions, [])
         self.assertEqual(shell.read_bytes(), first)
         with patch.object(m, 'run', side_effect=InterruptedError), self.assertRaises(InterruptedError):
             m.restore(state)
         self.assertTrue(any(p != shell for p in self._a10_copies(first)))
         shell.write_bytes(second)
         m.restore(state)
+        self.assertEqual(len(self.extractions), 1)
         self.assertEqual(shell.read_bytes(), b'# original\n')
         for raw in (first, second):
             self.assertEqual(len(self._a10_copies(raw)), 1)
@@ -8114,6 +8165,7 @@ class MoveTests(unittest.TestCase):
         sibling.write_bytes(b'keep this')
         m.restore(json.loads(m.JOURNAL.read_bytes()))
         self.assertEqual(child.read_bytes(), b'original')
+        self.assertIn(str(child).lstrip('/'), self.extractions[0])
         self.assertEqual(sibling.read_bytes(), b'keep this')
         self.assertEqual(len(self._a10_copies(b'new occupant')), 1)
 
@@ -8145,6 +8197,7 @@ class MoveTests(unittest.TestCase):
         file = self.root / 'original'
         file.write_bytes(b'original')
         state, _ = self._a10_restore(file)
+        file.unlink()
         release = self.root / 'release-lane.json'
         command = self.root / 'omctl'
         release.write_bytes(b'new release state')
@@ -8153,6 +8206,8 @@ class MoveTests(unittest.TestCase):
         with patch.object(m, 'RELEASE_STATE', (str(release),)), patch.object(m, 'BIN', command):
             m.restore(state)
         self.assertFalse(release.exists())
+        self.assertEqual(file.read_bytes(), b'original')
+        self.assertEqual(len(self.extractions), 1)
         self.assertEqual(os.readlink(command), 'original-target')
         with self.subTest('release'):
             self.assertEqual(len(self._a10_copies(b'new release state')), 1)
@@ -8166,6 +8221,7 @@ class MoveTests(unittest.TestCase):
         shell.chmod(0o600)
         self.move.restore(state)
         self.assertEqual(shell.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(len(self.extractions), 1)
         kept = [p for p in self._a10_copies(b'# original\n') if 'user.layout-test' in os.listxattr(p)]
         self.assertEqual(len(kept), 1)
         self.assertNotEqual(kept[0], shell)
@@ -8182,18 +8238,15 @@ class MoveTests(unittest.TestCase):
         data.write_bytes(b'stock')
         state, extract = self._a10_restore(folder)
         data.write_bytes(b'live')
-        state.update(hermes_backup=[name], originals=[], reversing=['install'])
-        def remap(path, *parts):
-            return folder if str(path) == name else pathlib.Path(path, *parts)
+        state.update(hermes_backup=[str(folder)], originals=[], reversing=['install'])
         seen = []
         def unpack(*args, **kw):
             seen.append(folder.exists())
-            mapped = tuple(str(folder).lstrip('/') if arg == name[1:] else arg for arg in args)
-            extract(*mapped, **kw)
+            extract(*args, **kw)
             if len(seen) < 3:
                 data.write_bytes(f'partial {len(seen)}'.encode())
                 raise InterruptedError
-        with patch.object(m, 'Path', new=remap), patch.object(m, 'run', side_effect=unpack):
+        with patch.object(m, 'HERMES_TREES', (str(folder),)), patch.object(m, 'run', side_effect=unpack):
             for _ in range(2):
                 with self.assertRaises(InterruptedError):
                     m.once(state, 'back-restore', lambda: m.restore(state))
@@ -8201,8 +8254,58 @@ class MoveTests(unittest.TestCase):
             m.once(state, 'back-restore', lambda: m.restore(state))
         self.assertEqual(data.read_bytes(), b'stock')
         self.assertEqual(seen, [False, False, False])
+        self.assertEqual(len(self.extractions), 3)
         for content in (b'live', b'partial 1', b'partial 2'):
             self.assertEqual(len(self._a10_copies(content)), 1)
+
+    def test_a10_backup_validates_even_the_cron_leaf_before_any_rename(self):
+        m, state = self.move, self._a8_state()
+        tree = self.root / 'home/ce-hermes'
+        cron = tree / '.hermes/cron/jobs.json'
+        cron.parent.mkdir(parents=True)
+        cron.write_bytes(b'[]\n')
+        ledger = self.root / 'install-files.json'
+        ledger.write_bytes(b'{}\n')
+        creator = m.TMPFILES / 'ce-admin.conf'
+        creator.write_bytes(b'original')
+        release = self.root / 'release-status'
+        release.write_bytes(b'present')
+        state.update(edits=[str(cron)], originals=[str(creator)], creators=[{str(creator): 'digest'}, {}])
+        state.pop('backup')
+        self.enterContext(patch.object(m, 'LEDGER', str(ledger)))
+        self.enterContext(patch.object(m, 'HERMES_TREES', (str(tree),)))
+        self.enterContext(patch.object(m, 'RELEASE_STATE', (str(release),)))
+        self.enterContext(patch.object(m, 'check_backup_space', return_value=[]))
+        self.enterContext(patch.object(m, 'verify_hermes_backup', return_value={}))
+        # Use real archives. A tree can be present while its separately requested edit is missing.
+        missing = True
+        def create(*args, **kw):
+            if '-cpf' in args:
+                opts = ['--exclude=' + str(cron).lstrip('/')] if missing else []
+                subprocess.run(['tar', *opts, '-cpf', self.root / 'before.tar', '-C', '/', '--',
+                                *(str(p).lstrip('/') for p in (ledger, creator, release, tree))], check=True)
+            return ''
+        with patch.object(m, 'run', side_effect=create):
+            with self.assertRaisesRegex(ValueError, 'Missing backup members.*jobs.json'):
+                m.backup(state)
+            self.assertNotIn('backup', state)
+            self.assertTrue(creator.exists())
+            missing = False
+            m.backup(state)
+        self.assertIn('backup', state)
+        all_names, trees = m.restore_set(state)
+        self.assertEqual(all_names, set(map(str, (tree, cron, creator, release, ledger))))
+        self.assertEqual(trees, {str(tree)})
+        from itertools import combinations
+        steps = ('creators-off', 'files', 'edit:' + str(cron), 'install', 'hermes-config')
+        for n in range(len(steps) + 1):
+            for subset in combinations(steps, n):
+                names, selected = m.restore_set(state, set(subset))
+                self.assertLessEqual(names, all_names)
+                self.assertLessEqual(selected, trees)
+                m.restore_members(self.root / 'before.tar', m.archive_roots(names), selected)
+        early = m.restore_set(state, {'creators-off', 'edit:' + str(cron)})
+        self.assertEqual(early, ({str(creator), str(cron)}, set()))
 
     def _a10_preflight_errors(self):
         import os
@@ -8309,7 +8412,10 @@ class MoveTests(unittest.TestCase):
         second = copy.deepcopy(first)
         def create(*args, **kw):
             if '-cpf' in args:
-                archive.write_bytes(b'first backup')
+                ledger = self.root / m.LEDGER.lstrip('/')
+                ledger.parent.mkdir(parents=True, exist_ok=True)
+                ledger.write_bytes(b'{}\n')
+                subprocess.run(['tar', '-cpf', archive, '-C', self.root, m.LEDGER.lstrip('/')], check=True)
             return ''
         with patch.object(m, 'check_backup_space', return_value=[]), patch.object(m, 'run', side_effect=create), \
                 patch.object(m, 'verify_hermes_backup', return_value={}):

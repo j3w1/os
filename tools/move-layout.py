@@ -1066,11 +1066,11 @@ def backup(state):
     excluded = backup_excludes(state['home'])
     subtrees = backup_subtree_excludes(state['home'])
     state['backup_excluded'] = sorted(p for p in (*excluded, *subtrees) if exists(Path(p)))
-    hermes_paths = ('/home/ce-hermes', '/var/lib/ce-dev/hermes', '/etc/hermes/config.yaml', '/etc/hermes/.env')
+    hermes_paths = (*HERMES_TREES, '/etc/hermes/config.yaml', '/etc/hermes/.env')
     state['hermes_backup'] = sorted(p for p in hermes_paths if exists(Path(p)))
     state['release_state'] = [p for p in RELEASE_STATE if exists(Path(p))]
-    names = {'/etc/passwd', '/etc/shadow', '/etc/group', '/etc/gshadow', '/var/lib/ce-dev/install-files.json',
-             *state['originals'], *state['edits'], *state['hermes_backup']}
+    names = {'/etc/passwd', '/etc/shadow', '/etc/group', '/etc/gshadow', LEDGER,
+             *state['originals'], *state['edits'], *state['hermes_backup'], *state['release_state']}
     names.update(old for old, new, *_ in state['moves'] if not old.startswith('/run/') and old not in excluded)
     # Do not descend through unrelated mounts or copy transient sockets.
     roots = [n.lstrip('/') for n in archive_roots(names) if exists(Path(n))]
@@ -1083,6 +1083,7 @@ def backup(state):
     run('tar', '--acls', '--xattrs', '--one-file-system', '--sparse', *excl, '-cpf', archive, '-C', '/', '--', *roots)
     run('tar', '--acls', '--xattrs', '--compare', *excl, '-f', archive, '-C', '/')
     state['hermes_backup_verified'] = verify_hermes_backup(archive)
+    restore_members(archive, *restore_set(state))
     with archive.open('rb') as stream:
         os.fsync(stream.fileno())
         state['backup'] = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -1990,40 +1991,172 @@ def needs_restore(state, attempted):
     return bool({'files', 'install'} & attempted or any(s.startswith('edit:') for s in attempted)
                 or ('creators-off' in attempted and state.get('creators', [{}])[0]))
 
+LEDGER = '/var/lib/ce-dev/install-files.json'
+HERMES_TREES = ('/home/ce-hermes', '/var/lib/ce-dev/hermes')
+
+def restore_members(archive, roots, trees):
+    """Check individual requests even if a later install would select their whole tree."""
+    entries, types = {}, {}
+    prefixes = tuple(folder + '/' for folder in trees)
+    with tarfile.open(archive, 'r:') as tf:
+        for member in tf:
+            name = '/' + member.name
+            if name not in roots and not name.startswith(prefixes):
+                continue
+            require(name not in types and not any(c in ('', '.', '..') for c in member.name.split('/')),
+                    f'Ambiguous backup member: {name}')
+            require(not any(k.startswith('SCHILY.xattr.') and not k.startswith('SCHILY.xattr.user.')
+                            for k in member.pax_headers), f'Unsupported backup attributes: {name}')
+            types[name] = member.isdir()
+            if name in trees:
+                require(member.isdir(), f'Expected backup folder: {name}')
+                entries[name] = member
+            elif name in roots:
+                require(member.isfile(), f'Expected regular backup file: {name}')
+                with tf.extractfile(member) as stream:
+                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                entries[name] = (member.uid, member.gid, member.mode, digest, bool(
+                    any(k.startswith(('SCHILY.acl.', 'SCHILY.xattr.')) for k in member.pax_headers)))
+            else:
+                require(member.isdir() or member.isfile() or member.issym(), f'Unsafe backup member: {name}')
+    for name in types:
+        if name.startswith(prefixes):
+            require(types.get(name.rpartition('/')[0]), f'Unsafe backup parent: {name}')
+    missing = set(roots) - entries.keys()
+    require(not missing, 'Missing backup members: ' + ', '.join(sorted(missing)))
+    return entries
+
+def restore_set(state, attempted=None):
+    """At backup take the union of all later selections, before collapsing descendants."""
+    all_steps = attempted is None
+    files = set(state.get('creators', [{}])[0])
+    if all_steps or {'files', 'install'} & attempted or 'creators-off' not in attempted:
+        files.update([*state['originals'], LEDGER])
+    files.update(p for p in state['edits'] if all_steps or 'edit:' + p in attempted)
+    files = {p for p in files if not (ROLES.is_relative_to(p) or Path(p).is_relative_to(ROLES))}
+    if all_steps or {'install', 'hermes-config'} & attempted:
+        files.update(state.get('hermes_backup', ()))
+    if all_steps or 'install' in attempted:
+        files.update(state.get('release_state', ()))
+    return files, set(HERMES_TREES).intersection(files)
+
+def return_entry(path):
+    """Inspect only through a real parent, even after the root move is marked done."""
+    try:
+        fd = om_manage._open_parent_nofollow(path)
+    except FileNotFoundError:
+        return None
+    try:
+        parent = os.fstat(fd)
+        require(not parent.st_mode & 0o022, f'Unsafe return parent: {path.parent}')
+        with contextlib.suppress(FileNotFoundError):
+            return os.lstat(path.name, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+def park_return(state, path, info, prefix='.os-return-'):
+    require(not os.path.ismount(path), f'Mounted return target: {path}')
+    move_aside(path, prefix + str(time.time_ns()), state.setdefault('aside', []), state=state, info=info)
+
+def preserve_restore(state, path, info, expected):
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > om_manage.MAX_MANAGED_BYTES
+            or os.listxattr(path, follow_symlinks=False)):
+        park_return(state, path, info)
+        return True
+    current, raw = om_manage.read_regular_stable(path, require_single_link=True)
+    require(current and move_agents.stat_key(current) == move_agents.stat_key(info), f'Changing file: {path}')
+    digest = hashlib.sha256(raw).hexdigest()
+    attrs = (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), digest)
+    if (*attrs, False) == expected:
+        return False
+    copy = BASE / ('return-copy-' + digest)
+    keep_copy(copy, raw, f'{path} saved at')
+    row = [str(path), str(copy), *attrs]
+    copies = state.setdefault('return_copies', [])
+    if row not in copies:
+        copies.append(row)
+        save(state, 'back-restore', 'copy')
+    return True
+
+def sync_restore(path):
+    def sync(parent, name):
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    def failed(exc):
+        raise exc
+    if stat.S_ISDIR(path.lstat().st_mode):
+        for _, dirs, files, fd in os.fwalk(path, topdown=False, onerror=failed):
+            for name in files:
+                if stat.S_ISREG(os.lstat(name, dir_fd=fd).st_mode):
+                    sync(fd, name)
+            os.fsync(fd)
+    else:
+        sync(None, path)
+    om_manage._sync_parent(path)
+
 def restore(state):
-    with (BASE / 'before.tar').open('rb') as stream:
+    archive = BASE / 'before.tar'
+    with archive.open('rb') as stream:
         require(hashlib.file_digest(stream, 'sha256').hexdigest() == state['backup'], 'Backup changed.')
     attempted = set(state.get('reversing', ()))
-    files = set(state.get('creators', [{}])[0])
-    if 'files' in attempted or 'install' in attempted or 'creators-off' not in attempted:
-        files.update(state['originals'] + ['/var/lib/ce-dev/install-files.json'])
-    files.update(p for p in state['edits'] if 'edit:' + p in attempted)
-    files = {p for p in files if not (ROLES.is_relative_to(p) or Path(p).is_relative_to(ROLES))}
-    hermes_backup = state.get('hermes_backup', ())
-    if hermes_backup and ('install' in attempted or 'hermes-config' in attempted):
-        aside = state.setdefault('aside', [])
-        for folder in ('/home/ce-hermes', '/var/lib/ce-dev/hermes'):
-            if folder in hermes_backup and folder not in state.get('parked', ()):
-                if exists(Path(folder)):
-                    move_aside(Path(folder), '.os-return-hermes-state-' + str(time.time_ns()), aside, state=state)
-                state.setdefault('parked', []).append(folder)
-                save(state, 'back-park:' + folder, 'done')
-        files.update(hermes_backup)
-    if 'install' in attempted:
-        present = set(state.get('release_state', ()))
-        files.update(present)
-        for p in RELEASE_STATE:
-            if p not in present and exists(Path(p)) and not Path(p).is_symlink():
-                mutate(Path(p), Path(p).lstat())
-    extract = [n.lstrip('/') for n in archive_roots(files)]
+    files, trees = restore_set(state, attempted)
+    roots = archive_roots(files)
+    members = restore_members(archive, roots, trees)
+    absent = set(RELEASE_STATE) - set(state.get('release_state', ())) if 'install' in attempted else set()
+    links = [(path, state[key]) for path, key in ((BIN, 'entry'), (LINK, 'alias')) if key in state]
+    paths = [*(Path(p) for p in [*roots, *absent]), *(p for p, _ in links)]
+    check_writers(paths)
+    prior = {path: return_entry(path) for path in paths}
+    extract = []
+    for name in roots:
+        path = Path(name)
+        info = prior[path]
+        if name in trees:
+            parked = state.setdefault('parked', [])
+            if name not in parked:
+                if info:
+                    park_return(state, path, info, '.os-return-hermes-state-')
+                parked.append(name)
+                save(state, 'back-park:' + name, 'done')
+            elif info:
+                park_return(state, path, info, '.os-return-partial-')
+        elif info and not preserve_restore(state, path, info, members[name]):
+            continue
+        extract.append(name)
+    for name in sorted(absent):
+        path = Path(name)
+        if prior[path]:
+            park_return(state, path, prior[path])
     if extract:
-        run('tar', '--acls', '--xattrs', '--numeric-owner', '-xpf', BASE / 'before.tar', '-C', '/', '--', *extract)
-    for link, key in ((BIN, 'entry'), (LINK, 'alias')):
-        if key in state:
-            require(not exists(link) or link.is_symlink(), 'Command path occupied.')
-            temp = link.with_name('.rollback-' + str(time.time_ns()))
-            temp.symlink_to(state[key])
-            mutate(temp, temp.lstat(), link, replace=True)
+        check_writers(paths)
+        for name in extract:
+            path = Path(name)
+            current = return_entry(path)
+            if current:
+                require(name not in trees and prior[path] and move_agents.stat_key(current) ==
+                        move_agents.stat_key(prior[path]), f'Changing restore destination: {path}')
+        run('tar', '--acls', '--xattrs', '--numeric-owner', '-xpf', archive, '-C', '/', '--',
+            *(n.lstrip('/') for n in extract))
+    for name in roots:
+        path = Path(name)
+        if exists(path):
+            sync_restore(path)
+    for path, target in links:
+        info = return_entry(path)
+        if info and stat.S_ISLNK(info.st_mode) and os.readlink(path) == target:
+            om_manage._sync_parent(path)
+            continue
+        if info:
+            park_return(state, path, info)
+        parent = om_manage._open_parent_nofollow(path)
+        try:
+            os.symlink(target, path.name, dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            os.close(parent)
     expected = state['back_records'] if 'back_records' in state else state['records']
     require(records(state['home'], Path('/var/lib/ce-dev')) == expected, 'Saved records changed.')
 
@@ -2133,8 +2266,8 @@ def back_preflight(state, attempted, *, automatic=False):
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != state.get('backup'):
                     errors.append(f'Backup archive digest mismatch: {archive}')
         for link, key in ((BIN, 'entry'), (LINK, 'alias')):
-            if key in state and exists(link) and not link.is_symlink():
-                errors.append(f'Command path occupied: {link}')
+            if key in state:
+                return_entry(link)
     boot_changed = bool(state.get('boot')) and boot_id() != state['boot']
     mounted_download = (state['download_mount'][1]
                         if 'download_mount' in state and os.path.ismount(state['download_mount'][1]) else None)
