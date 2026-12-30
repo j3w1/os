@@ -200,13 +200,6 @@ class MoveTests(unittest.TestCase):
         def fixture_members(archive, roots, trees):
             # Earlier tests model tar with a stub command and a sentinel instead of an archive.
             if archive.stat().st_size < 16 and archive.read_bytes() in (b'bak', b'archive'):
-                # Checkpoint inventory of tests using the legacy tar port.
-                import atexit
-                import sys
-                if not getattr(self, '_reported_tar_fixture', False):
-                    self._reported_tar_fixture = True
-                    line = getattr(type(self), self._testMethodName).__code__.co_firstlineno
-                    atexit.register(print, 'Tar fixture line', line, file=sys.stderr)
                 return {name: None for name in roots}
             return inspect(archive, roots, trees)
         self.enterContext(patch.object(self.move, 'restore_members', side_effect=fixture_members))
@@ -8384,6 +8377,44 @@ class MoveTests(unittest.TestCase):
         unit.write_text('[Service]\nExecStart=/usr/bin/true\n')
         self.assertIn(unit.name, errors())
         self.assertTrue(unit.exists())
+
+    def test_a10_group_writable_restore_parent_refused_before_access(self):
+        m = self.move
+        errors = self._a10_preflight_errors()
+        parent = self.root / 'managed'
+        parent.mkdir()
+        original = parent / 'config'
+        original.write_bytes(b'unchanged')
+        parent.chmod(0o775)
+        m.plan_files.side_effect = lambda state, check: state.update(originals=[str(original)])
+        with patch.object(m, 'access') as access:
+            self.assertIn('Unsafe return parent: ' + str(parent), errors())
+            access.assert_not_called()
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertEqual(original.read_bytes(), b'unchanged')
+        self.assertTrue((m.BASE / 'before.tar').read_bytes() == b'archive')
+
+    def test_a10_parked_metadata_in_scanned_folder_does_not_block_next_start(self):
+        import io
+        import os
+        m = self.move
+        home = self.root / 'home/demo'
+        file = home / '.local/bin/personal'
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b'original\n')
+        state, _ = self._a10_restore(file)
+        state['home'] = str(home)
+        edit = b'# preserved reference /usr/local/lib/ce-dev/lib\n'
+        file.write_bytes(edit)
+        os.setxattr(file, 'user.layout-test', b'keep')
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.restore(state)
+        self.assertEqual(file.read_bytes(), b'original\n')
+        saved, = self._a10_copies(edit)
+        self.assertEqual(os.getxattr(saved, 'user.layout-test'), b'keep')
+        self.assertIn(str(file), log.getvalue())
+        self.assertIn(str(saved), log.getvalue())
+        self.assertEqual(m.check_settings_paths(home, etc=self.root / 'etc', base=self.root), [])
 
     def test_a10_late_unit_survives_installer_retirement(self):
         import om_install
