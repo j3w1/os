@@ -19968,6 +19968,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             forged_escalate = [False]
             effects = []
             embedded_unit = False
+            owner_replies = []
 
             def fake_launch_orca(*argv, timeout=None, local=False):
                 if argv[:2] in (('terminal', 'close'), ('terminal', 'create')):
@@ -20044,6 +20045,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                             with patch.object(sys, 'argv', ['-c', str(pathlib.Path(launch.__file__).parent), argv[6]]), \
                                     patch.object(sys, 'path', list(sys.path)), contextlib.redirect_stdout(io.StringIO()) as out:
                                 exec(mon.WATCH_QUOTA_RESUME_CODE, {})
+                            owner_replies.append(json.loads(out.getvalue()))
                             return 0, out.getvalue().encode(), b''
                         if forged_escalate[0]:
                             prepared = {
@@ -20189,11 +20191,26 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             embedded_unit = True
             for fault, expected in (('exact', None), ('pod', 'coordinator_objective_missing'),
                                     ('github', 'coordinator_issue_labels_unproved'),
-                                    ('holder', 'coordinator_active'), ('slow', 'coordinator_launch_unproved')):
+                                    ('holder', 'coordinator_active'), ('slow', 'coordinator_launch_unproved'),
+                                    ('slow_content', 'coordinator_launch_unproved')):
                 effects.clear()
+                owner_replies.clear()
                 history, reads = {}, []
                 elapsed = [0]
                 clock_now = time.monotonic
+                content = fault == 'slow_content'
+                observed, target = unproved, neon_medium
+                if content:
+                    # Unlike quota exhaustion, content refusal rechecks the issue even with an exact receipt.
+                    session = '22222222-3333-4444-5555-666666666666'
+                    screen = ("ⓘ This content can’t be shown\n  We take extra care with some cybersecurity requests.\n"
+                              f"› Ask Codex to do anything\n  gpt-6.3-astra medium · {session} · 5h 90% left · weekly 40% left")
+                    observed = dict(pane, terminal=dict(pane['terminal'], preview=screen), screen_text=screen,
+                                    route=roles_thin.COORDINATOR_DEFAULT_ROUTES[1], reserved_tier='standard')
+                    target = roles_thin.COORDINATOR_DEFAULT_ROUTES[2]
+                    claude = bin_dir / 'claude'
+                    claude.write_text('#!/bin/sh\nexit 0\n')
+                    claude.chmod(0o755)
 
                 def read_status(*args, **kwargs):
                     reads.append('pod')
@@ -20205,11 +20222,13 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     reads.append('github')
                     if fault == 'exact' or (fault == 'github' and reads.count('github') == 1):
                         return None
-                    if fault == 'slow' and reads.count('github') == 1:
+                    if (fault == 'slow' or content) and reads.count('github') == 1:
                         elapsed[0] += 36
                     return {'number': 1095, 'labels': []}
 
                 def owner_orca(*args, **kwargs):
+                    if content and args[:2] == ('terminal', 'read') and old_binding['handle'] in args:
+                        return {'terminal': {'handle': old_binding['handle'], 'source': 'screen', 'tail': screen.splitlines()}}
                     if args[:2] == ('orchestration', 'run-show'):
                         reads.append('holder')
                         if fault == 'holder' and reads.count('holder') == 1:
@@ -20223,7 +20242,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                         patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                         patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root / fault), \
                         patch.object(launch, '_is_registered_repo', return_value=True), \
-                        patch.object(launch, '_worktree_coordinator_panes', return_value=[unproved]), \
+                        patch.object(launch, '_worktree_coordinator_panes', return_value=[observed]), \
                         patch.object(launch, '_read_worktree_pod_status', side_effect=read_status), \
                         patch('ce_pod_reads.read_objective_log', return_value=dict(status, repository='j3w1/os',
                               worktree=str(wt), source={'kind': 'issue', 'number': 1095, 'repository': 'j3w1/os'})), \
@@ -20232,21 +20251,35 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                         patch('time.monotonic', side_effect=lambda: clock_now() + elapsed[0]), \
                         patch.object(launch, '_preflight_coordinator_agy'), \
                         patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                        patch.object(roles_thin, 'agent_executable', return_value=str(bin_dir / 'agy')), \
-                        patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_medium}, None)), \
+                        patch.object(roles_thin, 'agent_executable', return_value=str(claude if content else bin_dir / 'agy')), \
+                        patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': target}, None)), \
                         patch('ce_admin_fam_pod.Native', FakeNative), \
-                        patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
-                    if fault == 'exact':
+                        patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]), \
+                        contextlib.ExitStack() as stack:
+                    if fault == 'exact' or content:
                         write_receipt(wt, old_binding, roles_thin.COORDINATOR_DEFAULT_ROUTES[1],
                                       objective='issue-1095', run='run_92')
+                    if content:
+                        stack.enter_context(patch.object(qh, 'read_codex_rollout_latest_turn', return_value={
+                            'status': 'cyber_policy', 'session_id': session, 'turn_id': 'turn-1', 'size': 128, 'mtime_ns': 42}))
                     if expected:
                         refused = sweep()
+                        if content:
+                            self.assertEqual(captured_req['trigger'], 'pane_content_refusal')
+                            self.assertEqual((reads.count('github'), reads.count('pod'), elapsed[0]), (1, 2, 36))
+                            self.assertEqual(effects, [], owner_replies)
+                            self.assertIs(owner_replies[0].get('nothing_started'), True)
                         self.assertEqual(refused['errors'][0]['code'], expected, refused)
                         self.assertTrue(refused['errors'][0]['detail'])
                         self.assertEqual(effects, [])
                         self.assertFalse(history.get('coordinator_fallbacks'))
                         self.assertFalse(qh.active_sweep_handoff_hops(history, now=now))
                     moved = sweep()
+                    if content:
+                        self.assertEqual([r['to_route'] for r in moved['resumed']], [target], moved)
+                        self.assertEqual(effects, ['close', 'create'])
+                        self.assertEqual((reads.count('github'), reads.count('pod')), (2, 4))
+                        continue
                     self.assertEqual([r['to_route'] for r in moved['resumed']], [neon_medium], moved)
                     self.assertEqual(effects, ['close', 'create'])
                     if fault == 'exact':
