@@ -1613,11 +1613,33 @@ def keep_copy(copy, raw, notice):
         require(om_kit._owned(copy, False) and stat.S_IMODE(prior.st_mode) == 0o600 and data == raw, f'Unsafe copy: {copy}')
     print(f'{notice} {copy}', file=sys.stderr, flush=True)
 
+def login_repairs(state):
+    """Prove all needed partners before writing any original, including on a retry."""
+    repairs = []
+    for source, partner in state['access']:
+        old, new = Path(source), Path(partner)
+        expected = state.get('ssh_inputs', {}).get(source)
+        require(expected, f'Login conflict: no recorded proof for {old}')
+        info, raw = om_manage.read_regular_stable(old, require_single_link=True)
+        if info:
+            require(om_kit._owned(old, False), f'Unsafe login file: {old}')
+            if login_hashes({old: (raw, stat.S_IMODE(info.st_mode))}, {})[source] == expected:
+                continue
+        check_writers([old, new])
+        require(om_kit._owned(new, False), f'Login conflict: unsafe or missing partner {new}')
+        saved, data = om_manage.read_regular_stable(new, require_single_link=True)
+        require(saved and login_hashes({new: (data, stat.S_IMODE(saved.st_mode))}, {})[partner] ==
+                expected == state['ssh_inputs'].get(partner), f'Login conflict: unproved partner {new}')
+        repairs.append((old, info, raw, data, expected[1]))
+    return repairs
+
 def check_proof(state, *, undo=False, final=False, publish=False):
     if 'ssh_inputs' not in state:
         return login_inputs(state, undo=True) if publish else None
     try:
         restoring = 'files' in state.get('attempted', ()) and 'back-restore' not in state['done']
+        if undo and not publish and not restoring:
+            restoring = bool(login_repairs(state))
         inputs, pairs, drops = login_inputs(state, undo=undo, probe=final or (undo and restoring and not publish))
         wanted = state['ssh_inputs']
         if final:
@@ -2517,6 +2539,15 @@ def back(state, *, automatic=False):
     if 'access' in attempted:
         loaded = read_sshd_backup(state)
         if loaded is not None and state['access']:
+            for path, info, raw, data, mode in login_repairs(state):
+                if info:
+                    keep_copy(BASE / ('return-copy-' + hashlib.sha256(raw).hexdigest()), raw,
+                              f'{path} ({stat.S_IMODE(info.st_mode):04o}) saved at')
+                def unchanged():
+                    current, latest = om_manage.read_regular_stable(path, require_single_link=True)
+                    require(latest == raw and (info is None or move_agents.stat_key(current) == move_agents.stat_key(info)),
+                            f'Changing login file: {path}')
+                store.write_atomic(path, data, mode, before_replace=unchanged)
             # While old and new drops coexist, switch to old explicit paths before removing the new ones.
             _, pairs, drops = check_proof(state, undo=True, publish=True)
             lines = '\n'.join('Include ' + str(p) for p in drops if p not in pairs.values())
