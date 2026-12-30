@@ -7869,6 +7869,474 @@ class MoveTests(unittest.TestCase):
         self.assertIn('Do not delete', text)
         self.assertIn('creators-off', text)
 
+    def _a10_launcher(self, rel, *, starting=False):
+        import om_auth
+        home = self.root
+        path = home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lib = '/usr/local/lib/ce-dev' if starting else '/usr/local/lib/ce-devbox'
+        with patch.object(om_auth, 'HOME', home), patch.object(om_auth, 'INSTALLED', pathlib.Path(lib)):
+            om_auth.install_wrappers()
+        # Starting ce_auth and current om_auth emit the same body except for the import and LIB.
+        for name in self.move.move_agents.NEON_WRAPPERS:
+            p = home / name
+            raw = p.read_bytes().replace(b'from om_auth import', b'from ce_auth import')
+            if not starting:
+                raw = raw.replace(b'# Managed by omctl.', b'# Managed by ce-devbox.')
+            p.write_bytes(raw)
+        return path
+
+    def test_a10_starting_writer_all_three_launcher_scopes(self):
+        import os
+        a = self.move.move_agents
+        self._a10_launcher(a.NEON_WRAPPERS[0], starting=True)
+        for rel in a.NEON_WRAPPERS:
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                original = path.read_bytes()
+                scope = b"'org'" if rel.endswith('-org') else b"'account'"
+                self.assertIn(b'neon_exec(' + scope, original)
+                fields = {}
+                a.neon_wrapper(self.root, rel, os.getuid(), fields, 'plan', self.fail)
+                self.assertIn('neon_sha', fields, 'starting writer was skipped')
+                a.neon_wrapper(self.root, rel, os.getuid(), fields, 'forward', self.fail)
+                self.assertEqual(path.read_bytes(), original.replace(b'/ce-dev/', b'/om/').replace(
+                    b'from ce_auth import', b'from om_auth import'))
+                a.neon_wrapper(self.root, rel, os.getuid(), fields, 'back', self.fail)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+                for suffix in (b'# edited\n', b'#' * 600):
+                    path.write_bytes(original + suffix)
+                    with self.assertRaises(ValueError):
+                        a.neon_wrapper(self.root, rel, os.getuid(), {}, 'plan', self.fail)
+
+    def _a10_agent(self):
+        import os
+        m, state = self.move, self._a8_state()
+        a = m.move_agents
+        rel = a.NEON_WRAPPERS[0]
+        path = self._a10_launcher(rel)
+        fields = {}
+        a.neon_wrapper(self.root, rel, os.getuid(), fields, 'plan', self.fail)
+        state.update(uid=os.getuid(), agent_fields={rel: fields})
+        state['attempted'].append('agents')
+        return state, path
+
+    def _a10_scan(self):
+        errors = self.move.check_settings_paths(self.root, etc=self.root / 'etc', base=self.root)
+        self.assertEqual(errors, [], 'a retained file blocked the next preflight')
+
+    def test_a10_old_import_in_preserved_launcher_does_not_block_next_preflight(self):
+        import json
+        m = self.move
+        state, path = self._a10_agent()
+        original = path.read_bytes()
+        edit = original + b'# edit after planning\n'
+        path.write_bytes(edit)
+        with self.assertRaisesRegex(ValueError, 'neon wrapper changed'):
+            m.move_agents.main(state, 'forward')
+        m.back(state)
+        self.assertEqual(path.read_bytes(), original)
+        closed, = self.root.glob('returned-*.json')
+        kept = json.loads(closed.read_bytes())['aside']
+        self.assertEqual(pathlib.Path(kept[0][1]).read_bytes(), edit)
+        self._a10_scan()
+
+    def _a10_cut_agent_return(self, state, path, original):
+        import json
+        import os
+        m = self.move
+        replace, rename = os.replace, m.om_manage._renameat2
+        def cut(fn):
+            def publish(src, dst, *args, **kw):
+                if ((dst == path.name and str(src).startswith('.layout-')) or
+                        (args and args[0] == path.name and str(dst).startswith('.layout-'))):
+                    os._exit(73)
+                return fn(src, dst, *args, **kw)
+            return publish
+        pid = os.fork()
+        if pid == 0:
+            try:
+                with patch.object(os, 'replace', new=cut(replace)), \
+                        patch.object(m.om_manage, '_renameat2', new=cut(rename)):
+                    m.back(state)
+            finally:
+                os._exit(2)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 73)
+        pending, = path.parent.glob('.layout-*')
+        self.assertEqual(pending.read_bytes(), original)
+        m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertEqual(path.read_bytes(), original)
+        self._a10_scan()
+
+    def test_a10_interrupted_missing_wrapper_return_then_fresh_scan(self):
+        state, path = self._a10_agent()
+        original = path.read_bytes()
+        self.move.move_agents.main(state, 'forward')
+        path.unlink()
+        self._a10_cut_agent_return(state, path, original)
+
+    def test_a10_interrupted_reverse_settings_write_then_fresh_scan(self):
+        import os
+        m, state = self.move, self._a8_state()
+        a = m.move_agents
+        path = self.root / a.CODEX_RUNTIME_CONFIG
+        path.parent.mkdir(parents=True)
+        original = b'[mcp_servers.ce-browser]\ncommand = "/usr/bin/python3"\nargs = ["-I", "/usr/local/lib/ce-dev/bin/ce-browser-mcp"]\n'
+        path.write_bytes(original)
+        fields = {}
+        a.transform(path, self.root, original, fields, False, self.fail)
+        state.update(uid=os.getuid(), agent_fields={a.CODEX_RUNTIME_CONFIG: fields})
+        state['attempted'].append('agents')
+        a.main(state, 'forward')
+        self.assertNotEqual(path.read_bytes(), original)
+        self._a10_cut_agent_return(state, path, original)
+
+    def test_a10_browser_permissions_refused_before_reordering_can_change_the_wrong_rule(self):
+        import copy
+        a = self.move.move_agents
+        for bucket in ('allow', 'ask', 'deny'):
+            for namespace in ('ce-browser', 'om-browser'):
+                with self.subTest(bucket=bucket, namespace=namespace):
+                    original = {'permissions': {bucket: ['mcp__' + namespace + '__screenshot']}}
+                    doc, fields = copy.deepcopy(original), {}
+                    try:
+                        a.claude(doc, self.root, fields, False, self.fail)
+                    except ValueError as exc:
+                        self.assertIn('permission', str(exc).lower())
+                        self.assertEqual(doc, original)
+                        continue
+                    doc['permissions'][bucket].insert(0, 'mcp__om-browser__other')
+                    a.claude(doc, self.root, fields, True, self.fail)
+                    self.assertEqual(doc['permissions'][bucket][0], 'mcp__om-browser__other')
+                    self.fail('browser permission accepted for a move that cannot safely reverse it')
+        for _ in range(2):
+            doc = {'permissions': {'deny': ['mcp__om-browser__later']}}
+            a.claude(doc, self.root, {}, True, self.fail)
+            self.assertEqual(doc['permissions']['deny'], ['mcp__om-browser__later'])
+
+    def _a10_restore(self, *members):
+        """Keep the real tar format and member selection, with all effects under this fixture."""
+        import hashlib
+        import tarfile
+        m, state = self.move, self._a8_state()
+        archive = self.root / 'before.tar'
+        ledger = m.DATA.with_name('ce-dev') / 'install-files.json'
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text('{}\n')
+        state.update(originals=list(map(str, members)), reversing=['files'], aside=[], back_records={})
+        names = [str(p).lstrip('/') for p in (*members, ledger)]
+        subprocess.run(['tar', '--acls', '--xattrs', '-cpf', archive, '-C', '/', '--', *names], check=True)
+        with tarfile.open(archive) as saved:
+            self.assertTrue(set(names) <= set(saved.getnames()))
+        state['backup'] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.enterContext(patch.object(m, 'records', return_value={}))
+        def extract(*args, **kw):
+            self.assertEqual(args[0], 'tar')
+            self.assertIn('-xpf', args)
+            selected = [str(n) for n in args[args.index('--') + 1:]]
+            # The release ledger lives at a fixed system path in the original program.
+            selected = [names[-1] if n == 'var/lib/ce-dev/install-files.json' else n for n in selected]
+            self.assertTrue(selected and set(selected) <= set(names))
+            subprocess.run([*args[:args.index('-C')], '-C', self.root,
+                            '--strip-components=' + str(len(self.root.parts) - 1), '--', *selected], check=True)
+            return ''
+        self.enterContext(patch.object(m, 'run', side_effect=extract))
+        return state, extract
+
+    def _a10_copies(self, data):
+        return [p for p in self.root.rglob('*') if not p.is_symlink() and p.is_file() and p.read_bytes() == data]
+
+    def _a10_shell(self):
+        import os
+        import om_manage
+        home = self.root / 'home/demo'
+        home.mkdir(parents=True)
+        shell = home / '.zshrc'
+        with patch.object(om_manage, 'STATE', self.root / 'install-files.json'), \
+                patch.object(om_manage, 'uidgid', return_value=(os.getuid(), os.getgid())):
+            om_manage.managed_owner_write(shell, '# original\n')
+        state, extract = self._a10_restore(shell)
+        self.assertEqual(self.move.managed_name(str(shell)), str(shell))
+        return shell, state, extract
+
+    def test_a10_restore_keeps_changed_same_name_shell(self):
+        shell, state, _ = self._a10_shell()
+        edit = b'# saved after installation\n'
+        shell.write_bytes(edit)
+        self.move.restore(state)
+        self.assertEqual(shell.read_bytes(), b'# original\n')
+        self.assertEqual(len(self._a10_copies(edit)), 1)
+
+    def test_a10_restore_no_space_before_tar_and_second_edit_after_copy(self):
+        import errno
+        shell, state, _ = self._a10_shell()
+        m = self.move
+        first, second = b'# first edit\n', b'# later edit\n'
+        shell.write_bytes(first)
+        keep = m.keep_copy
+        def full(copy, raw, notice):
+            if raw == first:
+                raise OSError(errno.ENOSPC, 'No space left')
+            return keep(copy, raw, notice)
+        with patch.object(m, 'keep_copy', side_effect=full), self.assertRaisesRegex(OSError, 'space'):
+            m.restore(state)
+        self.assertEqual(shell.read_bytes(), first)
+        with patch.object(m, 'run', side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            m.restore(state)
+        self.assertTrue(any(p != shell for p in self._a10_copies(first)))
+        shell.write_bytes(second)
+        m.restore(state)
+        self.assertEqual(shell.read_bytes(), b'# original\n')
+        for raw in (first, second):
+            self.assertEqual(len(self._a10_copies(raw)), 1)
+
+    def _a10_returned_child(self, replace_root):
+        import json
+        m = self.move
+        old, new = self.root / 'etc/ce-dev', self.root / 'etc/om'
+        old.mkdir(parents=True)
+        child = old / 'AGENTS.md'
+        child.write_bytes(b'original')
+        info = old.stat()
+        state, _ = self._a10_restore(child)
+        pair = [str(old), str(new), info.st_dev, info.st_ino]
+        state.update(moves=[pair], reversing=['files', 'move:' + str(old)])
+        m.rename(old, new, *pair[2:])
+        m.once(state, 'back-move:' + str(old), lambda: m.rename(new, old, *pair[2:]))
+        if replace_root:
+            old.rename(old.with_name('saved-root'))
+            old.mkdir()
+        else:
+            child.rename(old / 'saved-child')
+        child.write_bytes(b'new occupant')
+        sibling = old / 'unselected'
+        sibling.write_bytes(b'keep this')
+        m.restore(json.loads(m.JOURNAL.read_bytes()))
+        self.assertEqual(child.read_bytes(), b'original')
+        self.assertEqual(sibling.read_bytes(), b'keep this')
+        self.assertEqual(len(self._a10_copies(b'new occupant')), 1)
+
+    def test_a10_replaced_returned_root_before_restore(self):
+        self._a10_returned_child(True)
+
+    def test_a10_replaced_returned_child_before_restore(self):
+        self._a10_returned_child(False)
+
+    def test_a10_refuse_link_parent_without_touching_referent(self):
+        m = self.move
+        parent = self.root / 'etc/ce-dev'
+        parent.mkdir(parents=True)
+        leaf = parent / 'AGENTS.md'
+        leaf.write_bytes(b'original')
+        state, _ = self._a10_restore(leaf)
+        other = parent.with_name('other')
+        parent.rename(other)
+        (other / leaf.name).write_bytes(b'outside')
+        parent.symlink_to(other, target_is_directory=True)
+        with patch.object(m, 'run') as run, self.assertRaises((ValueError, OSError)):
+            m.restore(state)
+        run.assert_not_called()
+        self.assertEqual((other / leaf.name).read_bytes(), b'outside')
+
+    def test_a10_restore_release_absence_and_command_link_preserves_arrivals(self):
+        import os
+        m = self.move
+        file = self.root / 'original'
+        file.write_bytes(b'original')
+        state, _ = self._a10_restore(file)
+        release = self.root / 'release-lane.json'
+        command = self.root / 'omctl'
+        release.write_bytes(b'new release state')
+        command.symlink_to('unrelated-target')
+        state.update(reversing=['files', 'install'], release_state=[], entry='original-target')
+        with patch.object(m, 'RELEASE_STATE', (str(release),)), patch.object(m, 'BIN', command):
+            m.restore(state)
+        self.assertFalse(release.exists())
+        self.assertEqual(os.readlink(command), 'original-target')
+        with self.subTest('release'):
+            self.assertEqual(len(self._a10_copies(b'new release state')), 1)
+        with self.subTest('command'):
+            self.assertEqual([os.readlink(p) for p in self.root.rglob('*') if p.is_symlink()], ['unrelated-target'])
+
+    def test_a10_restore_preserves_metadata_only_change(self):
+        import os
+        shell, state, _ = self._a10_shell()
+        os.setxattr(shell, 'user.layout-test', b'local')
+        shell.chmod(0o600)
+        self.move.restore(state)
+        self.assertEqual(shell.stat().st_mode & 0o777, 0o644)
+        kept = [p for p in self._a10_copies(b'# original\n') if 'user.layout-test' in os.listxattr(p)]
+        self.assertEqual(len(kept), 1)
+        self.assertNotEqual(kept[0], shell)
+        self.assertEqual(os.getxattr(kept[0], 'user.layout-test'), b'local')
+        self.assertEqual(kept[0].stat().st_mode & 0o777, 0o600)
+
+    def test_a10_two_real_unpacks_leave_each_hermes_tree_vacant_again(self):
+        import json
+        m = self.move
+        name = '/home/ce-hermes'
+        folder = self.root / name[1:]
+        folder.mkdir(parents=True)
+        data = folder / 'current'
+        data.write_bytes(b'stock')
+        state, extract = self._a10_restore(folder)
+        data.write_bytes(b'live')
+        state.update(hermes_backup=[name], originals=[], reversing=['install'])
+        def remap(path, *parts):
+            return folder if str(path) == name else pathlib.Path(path, *parts)
+        seen = []
+        def unpack(*args, **kw):
+            seen.append(folder.exists())
+            mapped = tuple(str(folder).lstrip('/') if arg == name[1:] else arg for arg in args)
+            extract(*mapped, **kw)
+            if len(seen) < 3:
+                data.write_bytes(f'partial {len(seen)}'.encode())
+                raise InterruptedError
+        with patch.object(m, 'Path', new=remap), patch.object(m, 'run', side_effect=unpack):
+            for _ in range(2):
+                with self.assertRaises(InterruptedError):
+                    m.once(state, 'back-restore', lambda: m.restore(state))
+                state = json.loads(m.JOURNAL.read_bytes())
+            m.once(state, 'back-restore', lambda: m.restore(state))
+        self.assertEqual(data.read_bytes(), b'stock')
+        self.assertEqual(seen, [False, False, False])
+        for content in (b'live', b'partial 1', b'partial 2'):
+            self.assertEqual(len(self._a10_copies(content)), 1)
+
+    def _a10_preflight_errors(self):
+        import os
+        import pwd
+        m = self.move
+        self._a8_state()
+        m.UNITS.mkdir()
+        m.SSH.parent.mkdir()
+        m.SSH.write_text('Include /etc/ssh/sshd_config.d/*.conf\n')
+        settings = dict(home=str(self.root), linux_user=pwd.getpwuid(os.getuid()).pw_name)
+        for name in ('hold', 'checked_dir', 'check_window', 'fresh_login', 'plan_files', 'role_plan'):
+            self.enterContext(patch.object(m, name))
+        for name in ('check_stored_formats', 'check_settings_paths', 'check_backup_space', 'paths'):
+            self.enterContext(patch.object(m, name, return_value=[]))
+        self.enterContext(patch.object(m, 'account', return_value=None))
+        self.enterContext(patch.object(m.om_settings, 'load', return_value=settings))
+        self.enterContext(patch.object(m.om_settings, 'check_not_invented'))
+        self.enterContext(patch.object(m.om_kit, 'installed_release', return_value={
+            'state': 'ok', 'version': '0.6.634', 'source_commit': 'b' * 40}))
+        self.enterContext(patch.object(m.move_agents, 'main'))
+        def errors():
+            # No system installation in this fixture. Look for the specific collected error.
+            with self.assertRaisesRegex(ValueError, 'Preflight refused') as exc:
+                m.preflight({'commit': 'a' * 40})
+            self.assertFalse(m.JOURNAL.exists())
+            return str(exc.exception)
+        return errors
+
+    def test_a10_preflight_names_unrelated_disabled_unit(self):
+        m = self.move
+        errors = self._a10_preflight_errors()
+        unit = m.UNITS / 'om-personal.service'
+        unit.write_text('[Service]\nExecStart=/usr/bin/true\n')
+        self.assertIn(unit.name, errors())
+        self.assertTrue(unit.exists())
+
+    def test_a10_late_unit_survives_installer_retirement(self):
+        import om_install
+        import om_release
+        m = self.move
+        self._a8_state()
+        m.UNITS.mkdir()
+        unit = m.UNITS / 'om-personal.timer'
+        unit.write_text('[Timer]\nOnBootSec=5min\n')
+        proof = {'commit': 'a' * 40, 'manifest_digest': 'b' * 64}
+        def installer(log, *args):
+            if 'apply' in args:
+                om_install.cleanup_stale_units('dev', unit_dir=m.UNITS, templates=ROOT / 'kit/templates',
+                                               preview_reg=self.root / 'previews')
+        with patch.object(m, 'checked_dir'), patch.object(m.shutil, 'copytree', side_effect=lambda a, b, **kw: b.mkdir()), \
+                patch.object(m.protected, 'verify_manifest_tree', return_value=(None, proof['manifest_digest'])), \
+                patch.object(m.om_kit, '_save'), patch.object(om_release, '_in_layout_move', return_value=True), \
+                patch.object(m, 'run_logged', side_effect=installer), patch.object(om_install, '_stop_and_disable_unit') as stop, \
+                patch.object(m.om_manage, 'STATE', self.root / 'ledger'), \
+                patch.object(m.om_kit, 'installed_release', return_value={'source_commit': proof['commit']}):
+            try:
+                m.install(proof)
+            except ValueError as exc:
+                self.assertIn(unit.name, str(exc))
+            else:
+                self.assertTrue(unit.exists(), 'installer removed a foreign unit')
+                self.fail('late unit was not refused before invoking the installer')
+            stop.assert_not_called()
+        self.assertTrue(unit.exists())
+
+    def test_a10_preflight_refuses_occupied_ssh_candidate(self):
+        m = self.move
+        errors = self._a10_preflight_errors()
+        candidate = m.SSH.with_name('.os-move-sshd_config')
+        candidate.write_bytes(b'other file')
+        with self.subTest('regular'):
+            self.assertIn(candidate.name, errors())
+        candidate.unlink()
+        candidate.symlink_to('missing')
+        with self.subTest('dangling link'):
+            self.assertIn(candidate.name, errors())
+        self.assertTrue(candidate.is_symlink())
+
+    def test_a10_publish_never_consumes_foreign_ssh_candidate(self):
+        m = self.move
+        self._a8_state()
+        m.SSH.parent.mkdir()
+        m.SSH.write_bytes(b'original')
+        candidate = m.SSH.with_name('.os-move-sshd_config')
+        for failure in (None, ValueError('invalid ssh policy')):
+            with self.subTest(failure=failure), patch.object(m, 'check_access', side_effect=failure):
+                candidate.write_bytes(b'foreign')
+                info = candidate.stat()
+                with self.assertRaises((ValueError, OSError)):
+                    m.publish_ssh('changed', 0o600)
+                self.assertTrue(candidate.exists(), 'foreign candidate disappeared')
+                self.assertEqual(candidate.stat().st_ino, info.st_ino)
+                self.assertEqual(candidate.read_bytes(), b'foreign')
+                self.assertEqual(m.SSH.read_bytes(), b'original')
+
+    def test_a10_busy_second_attempt_cannot_claim_first_archive(self):
+        import copy
+        import hashlib
+        import json
+        m, first = self.move, self._a8_state()
+        first.pop('backup')
+        archive = m.BASE / 'before.tar'
+        archive.unlink()
+        second = copy.deepcopy(first)
+        def create(*args, **kw):
+            if '-cpf' in args:
+                archive.write_bytes(b'first backup')
+            return ''
+        with patch.object(m, 'check_backup_space', return_value=[]), patch.object(m, 'run', side_effect=create), \
+                patch.object(m, 'verify_hermes_backup', return_value={}):
+            m.once(first, 'backup', lambda: m.backup(first))
+        mutation = m.mutate
+        def interrupt(path, *args, **kw):
+            mutation(path, *args, **kw)
+            if path == m.JOURNAL:
+                raise InterruptedError
+        with patch.object(m, 'mutate', side_effect=interrupt), self.assertRaises(InterruptedError):
+            m.finish_back(first, set(first['attempted']), False)
+        closed, = self.root.glob('returned-*.json')
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), json.loads(closed.read_bytes())['backup'])
+        sock = 'ce-owner-requests.socket'
+        second.update(boot='second', active=[sock], units=[[sock, 'om-owner-requests.socket']])
+        def system(*args, **kw):
+            return self._service_row('ce-owner-requests@7.service') if '*' in args else ''
+        with patch.object(m, 'HANDLER_WAIT', 0), patch.object(m, 'run', new=system), \
+                patch.object(m, 'slice_inventory', new=self.real_inventory), \
+                self.assertRaisesRegex(ValueError, 'Requests still busy'):
+            m.forward(second, {})
+        self.assertEqual(second['last'], ['back', 'done'])
+        other, = set(self.root.glob('returned-*.json')) - {closed}
+        self.assertNotIn('backup', json.loads(other.read_bytes()))
+        self.assertFalse(other.with_name(other.stem.replace('returned-', 'before-') + '.tar').exists())
+        self.assertEqual(archive.read_bytes(), b'first backup')
+
 
 if __name__ == '__main__':
     unittest.main()
