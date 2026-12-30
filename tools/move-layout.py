@@ -1623,6 +1623,10 @@ def check_proof(state, *, undo=False, final=False, publish=False):
         if final:
             wanted = {p: v for p, v in wanted.items() if Path(p).parent == SSH.with_name('sshd_config.d') and Path(p) not in pairs}
         actual = login_hashes(inputs, {})
+        if undo and publish:
+            for old in pairs:
+                require(str(old) in wanted and actual.get(str(old)) == wanted[str(old)],
+                        f'Missing or changed managed login file: {old}')
         for path in actual.keys() | wanted.keys():
             if undo and (Path(path) in pairs or Path(path) in pairs.values()):
                 continue
@@ -2534,7 +2538,8 @@ def back(state, *, automatic=False):
                     with contextlib.suppress(OSError):
                         mutate(path.parent, path.parent.lstat())
         if loaded is not None:
-            check_proof(state, undo=True, publish=True)
+            if state['access']:
+                check_proof(state, undo=True, publish=True)
             publish_ssh(loaded[0].decode(), loaded[1], state)
         else:
             check_access()

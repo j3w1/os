@@ -8666,6 +8666,7 @@ class MoveTests(unittest.TestCase):
         with patch.object(m, 'check_backup_space', return_value=[]), patch.object(m, 'run', side_effect=create), \
                 patch.object(m, 'verify_hermes_backup', return_value={}):
             m.once(first, 'backup', lambda: m.backup(first))
+        first_backup = archive.read_bytes()
         mutation = m.mutate
         def interrupt(path, *args, **kw):
             mutation(path, *args, **kw)
@@ -8674,6 +8675,7 @@ class MoveTests(unittest.TestCase):
         with patch.object(m, 'mutate', side_effect=interrupt), self.assertRaises(InterruptedError):
             m.finish_back(first, set(first['attempted']), False)
         closed, = self.root.glob('returned-*.json')
+        self.assertEqual(closed.name, 'returned-' + first['backup_number'] + '.json')
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), json.loads(closed.read_bytes())['backup'])
         sock = 'ce-owner-requests.socket'
         second.update(boot='second', active=[sock], units=[[sock, 'om-owner-requests.socket']])
@@ -8687,7 +8689,7 @@ class MoveTests(unittest.TestCase):
         other, = set(self.root.glob('returned-*.json')) - {closed}
         self.assertNotIn('backup', json.loads(other.read_bytes()))
         self.assertFalse(other.with_name(other.stem.replace('returned-', 'before-') + '.tar').exists())
-        self.assertEqual(archive.read_bytes(), b'first backup')
+        self.assertEqual(archive.read_bytes(), first_backup)
 
 
 if __name__ == '__main__':
