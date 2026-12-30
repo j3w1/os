@@ -5185,6 +5185,63 @@ class MoveTests(unittest.TestCase):
             self._undo_finished_move(calls, handlers=subprocess.CalledProcessError(1, 'systemctl'))
         self.assertEqual(sum('*' in args for args in calls), 2)
 
+    def _slow_handler_read(self, *, undo, clears):
+        m = self.move
+        unit = ('om' if undo else 'ce') + '-owner-requests@9.service'
+        now, expired, marks = [0.0], [], []
+        state = {}
+
+        def advance(seconds):
+            now[0] += seconds
+
+        def inventory(timeout):
+            self.assertGreater(timeout, 0)
+            # A full read takes 400 ms. At 95.2 s a single slow read can
+            # exhaust its shortened allocation while a later read still fits.
+            if timeout < 0.4 or (clears and not expired and now[0] >= 95):
+                advance(timeout)
+                expired.append(now[0])
+                raise subprocess.TimeoutExpired('systemctl', timeout)
+            advance(0.4)
+            if clears and expired:
+                return self.slice_view.return_value
+            return self._service_row(unit)
+
+        def record(current, step, outcome):
+            current['last'] = [step, outcome]
+            marks.append(outcome)
+
+        with patch.object(m.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(m.time, 'sleep', side_effect=advance), \
+                patch.object(m, 'slice_inventory', side_effect=inventory), \
+                patch.object(m, 'save', side_effect=record):
+            if clears:
+                m.check_admission_handlers(undo=undo, state=state)
+                self.assertLess(now[0], 100)
+                self.assertGreater(now[0], expired[0])
+                self.assertEqual(marks, ['waiting', 'done'] if undo else [])
+            else:
+                with self.assertRaises(ValueError) as refusal:
+                    m.check_admission_handlers(undo=undo, state=state)
+                prefix = 'Return waiting for requests: ' if undo else 'Requests still busy: '
+                self.assertIn(prefix + unit, str(refusal.exception))
+                self.assertIn('repeat the same --back line' if undo else 'start again with the move line',
+                              str(refusal.exception))
+                self.assertAlmostEqual(now[0], 100)
+                self.assertEqual(marks, ['waiting'] if undo else [])
+        self.assertEqual(len(expired), 1)
+        self.assertLess(expired[0], 100)
+
+    def test_short_final_handler_timeout_preserves_names_in_both_directions(self):
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                self._slow_handler_read(undo=undo, clears=False)
+
+    def test_one_handler_timeout_then_a_clear_read_allows_progress(self):
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                self._slow_handler_read(undo=undo, clears=True)
+
     def test_undo_handler_finishes_early_and_deadline_timeout_preserves_names(self):
         import io
         m = self.move
