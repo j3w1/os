@@ -15746,7 +15746,7 @@ def prepare_quota_resume(worktree, *, objective, refused_reason, refused_agent, 
             _require_seen_tabs(wt, lambda *words: _local_call(native, *words, timeout=COORDINATOR_RECEIPT_CALL_TIMEOUT),
                                {*seen, prior_handle})
             # Leave 25 seconds of the 60-second owner unit for close, launch and overhead.
-            if reserved is None and time.monotonic() - started >= 35:
+            if status is not None and time.monotonic() - started >= 35:
                 retry('coordinator_launch_unproved', 'Too little time left to close and restart safely.')
             try:
                 _local_call(native, 'terminal', 'close', '--terminal', prior_handle,
