@@ -196,6 +196,10 @@ class MoveTests(unittest.TestCase):
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(self.move, 'BASE', self.root))
         self.enterContext(patch.object(self.move, 'JOURNAL', self.root / 'move.json'))
+        commands = self.root / 'fixture-commands'
+        commands.mkdir(mode=0o755, parents=True)
+        self.enterContext(patch.object(self.move, 'BIN', commands / 'omctl'))
+        self.enterContext(patch.object(self.move, 'LINK', commands / 'ce-dev'))
         inspect = self.move.restore_members
         def fixture_members(archive, roots, trees):
             # Earlier tests model tar with a stub command and a sentinel instead of an archive.
@@ -8465,6 +8469,53 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(m.JOURNAL.exists())
         self.assertEqual(original.read_bytes(), b'unchanged')
         self.assertTrue((m.BASE / 'before.tar').read_bytes() == b'archive')
+
+    def test_a10_each_command_parent_checked_before_access(self):
+        import os
+        m = self.move
+        errors = self._a10_preflight_errors()
+        for key in ('BIN', 'LINK'):
+            folder = self.root / key
+            folder.mkdir()
+            folder.chmod(0o775)
+            command = folder / getattr(m, key).name
+            command.symlink_to('original')
+            with self.subTest(key=key), patch.object(m, key, command), patch.object(m, 'access') as access:
+                self.assertIn('Unsafe return parent: ' + str(folder), errors())
+                access.assert_not_called()
+                self.assertEqual(os.readlink(command), 'original')
+                self.assertEqual((m.BASE / 'before.tar').read_bytes(), b'archive')
+                self.assertFalse(m.JOURNAL.exists())
+
+    def _a10_pair_before_final_publication(self, missing):
+        m, state, original, old, other = self._a9_proved_login()
+        publish, calls = m.publish_ssh, []
+        def after_first(text, mode, current):
+            publish(text, mode, current)
+            calls.append(text)
+            if len(calls) == 1:
+                if missing:
+                    old.unlink()
+                else:
+                    old.write_text('AllowUsers other\n')
+        with patch.object(m, 'publish_ssh', side_effect=after_first), \
+                self.assertRaisesRegex(ValueError, 'Login conflict'):
+            m.back(state)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(m.SSH.read_text(), calls[0])
+        self.assertNotEqual(m.SSH.read_bytes(), original)
+        self.assertTrue(m.JOURNAL.exists())
+        self.assertNotIn('back-restored', state['done'])
+        old.write_text('AllowUsers demo\n')
+        m.back(state)
+        self.assertEqual(m.SSH.read_bytes(), original)
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a10_changed_recorded_drop_blocks_final_publication(self):
+        self._a10_pair_before_final_publication(False)
+
+    def test_a10_missing_recorded_drop_blocks_final_publication(self):
+        self._a10_pair_before_final_publication(True)
 
     def test_a10_parked_metadata_in_scanned_folder_does_not_block_next_start(self):
         import io
