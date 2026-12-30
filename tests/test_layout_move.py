@@ -3697,7 +3697,7 @@ class MoveTests(unittest.TestCase):
         s_file.write_text(json.dumps({
             'env': {'CLAUDE_CODE_TMPDIR': str(home / '.cache/ce-dev/claude')},
             'hooks': {'PreToolUse': list(ma.old_hooks()[:2])},
-            'permissions': {'allow': ['mcp__ce-browser__screenshot']},
+            'permissions': {'allow': ['Read']},
         }) + '\n')
         s_file.chmod(0o600)
         pod_cfg = home / '.config/pod/config.yaml'
@@ -3736,7 +3736,7 @@ class MoveTests(unittest.TestCase):
         self.assertIn(b'/usr/local/lib/om/bin/om-browser-mcp', codex_rt.read_bytes())
         self.assertIn(b'[mcp_servers.om-browser]', codex_rt.read_bytes())
         self.assertNotIn(b'/usr/local/lib/ce-dev/', codex_rt.read_bytes())
-        self.assertEqual(json.loads(s_file.read_text())['permissions']['allow'], ['mcp__om-browser__screenshot'])
+        self.assertEqual(json.loads(s_file.read_text())['permissions']['allow'], ['Read'])
         for name in orig_wrappers:
             p = neon_dir / name
             text = p.read_text()
@@ -3746,7 +3746,7 @@ class MoveTests(unittest.TestCase):
             self.assertEqual(os.stat(p).st_mode & 0o777, 0o700)
         ma.main(st, 'back')
         self.assertEqual(codex_rt.read_bytes(), codex_rt_orig)
-        self.assertEqual(json.loads(s_file.read_text())['permissions']['allow'], ['mcp__ce-browser__screenshot'])
+        self.assertEqual(json.loads(s_file.read_text())['permissions']['allow'], ['Read'])
         for name, body in orig_wrappers.items():
             p = neon_dir / name
             self.assertEqual(p.read_bytes(), body)
@@ -6559,8 +6559,7 @@ class MoveTests(unittest.TestCase):
         rel = a.NEON_WRAPPERS[0]
         path = self.root / rel
         path.parent.mkdir(parents=True)
-        original = b'# Managed by ce-devbox.\nfrom ce_auth import neon_exec\n'
-        path.write_bytes(original)
+        original = self._a10_launcher(rel).read_bytes()
         path.chmod(0o700)
         fields = {}
         a.neon_wrapper(self.root, rel, os.getuid(), fields, 'plan', self.fail)
@@ -6590,8 +6589,7 @@ class MoveTests(unittest.TestCase):
         rel = a.NEON_WRAPPERS[0]
         path = self.root / rel
         path.parent.mkdir(parents=True)
-        original = b'# Managed by ce-devbox.\nfrom ce_auth import neon_exec\n'
-        path.write_bytes(original)
+        original = self._a10_launcher(rel).read_bytes()
         path.chmod(0o700)
         fields = {}
         a.neon_wrapper(self.root, rel, os.getuid(), fields, 'plan', self.fail)
@@ -6657,8 +6655,8 @@ class MoveTests(unittest.TestCase):
         state.update(done=[], attempted=[], access=[[str(old), str(new)]])
         self.enterContext(patch.object(m, 'checked_dir'))
         publish = m.publish_ssh
-        def cut(text, mode):
-            publish(text, mode)
+        def cut(text, mode, *args, **kw):
+            publish(text, mode, *args, **kw)
             raise InterruptedError
         with patch.object(m, 'publish_ssh', side_effect=cut), self.assertRaises(InterruptedError):
             m.once(state, 'access', lambda: m.access(state))
@@ -6708,8 +6706,8 @@ class MoveTests(unittest.TestCase):
         import json
         m, state, original, old, other = self._a9_proved_login()
         publish = m.publish_ssh
-        def cut(text, mode):
-            publish(text, mode)
+        def cut(text, mode, *args, **kw):
+            publish(text, mode, *args, **kw)
             raise InterruptedError
         with patch.object(m, 'publish_ssh', side_effect=cut), self.assertRaises(InterruptedError):
             m.back(state)
@@ -7765,7 +7763,7 @@ class MoveTests(unittest.TestCase):
                 self.assertFalse(new.exists())
                 self.assertEqual(list(ssh.parent.glob('.os-move-sshd_config*')), [])
 
-    def test_ssh_candidate_replaces_links_without_writing_through_them(self):
+    def test_ssh_candidate_refuses_occupied_names_without_writing_through_them(self):
         import os
         m = self.move
         other = self.root / 'unrelated'
@@ -7783,16 +7781,16 @@ class MoveTests(unittest.TestCase):
                         os.mkfifo(candidate)
                     else:
                         candidate.mkdir()
-                    if kind == 'directory':
-                        with self.assertRaises(OSError):
-                            m.publish_ssh('changed', 0o600)
-                        self.assertTrue(candidate.is_dir())
-                        self.assertEqual(ssh.read_text(), 'original')
-                    else:
+                    before = candidate.lstat()
+                    with self.assertRaisesRegex((OSError, ValueError), candidate.name):
                         m.publish_ssh('changed', 0o600)
-                        self.assertFalse(os.path.lexists(candidate))
-                        self.assertEqual(ssh.read_text(), 'changed')
-                        self.assertFalse(ssh.is_symlink())
+                    self.assertTrue(os.path.samestat(before, candidate.lstat()))
+                    self.assertEqual(ssh.read_text(), 'original')
+                    self.assertFalse(ssh.is_symlink())
+                    if kind == 'link':
+                        self.assertEqual(os.readlink(candidate), str(other))
+                    if kind == 'directory':
+                        self.assertTrue(candidate.is_dir())
                     self.assertEqual(other.read_text(), 'keep')
 
     def test_a8_packaged_systemd_ssh_link_is_read_and_preserved_both_ways(self):
@@ -7978,6 +7976,31 @@ class MoveTests(unittest.TestCase):
         closed, = self.root.glob('returned-*.json')
         kept = json.loads(closed.read_bytes())['aside']
         self.assertEqual(pathlib.Path(kept[0][1]).read_bytes(), edit)
+        self._a10_scan()
+
+    def test_a10_second_launcher_edit_after_parking_is_kept_separately(self):
+        import json
+        m = self.move
+        state, path = self._a10_agent()
+        original = path.read_bytes()
+        m.move_agents.main(state, 'forward')
+        first, second = original + b'# first\n', original + b'# second\n'
+        path.write_bytes(first)
+        park = m.move_aside
+        class Cut(BaseException):
+            pass
+        def interrupt(*args, **kw):
+            park(*args, **kw)
+            raise Cut
+        with patch.object(m, 'move_aside', side_effect=interrupt), self.assertRaises(Cut):
+            m.back(state)
+        self.assertFalse(path.exists())
+        path.write_bytes(second)
+        path.chmod(0o700)
+        recovered = json.loads(m.JOURNAL.read_bytes())
+        m.back(recovered)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertCountEqual([pathlib.Path(row[1]).read_bytes() for row in recovered['aside']], [first, second])
         self._a10_scan()
 
     def _a10_cut_agent_return(self, state, path, original):
@@ -8222,6 +8245,16 @@ class MoveTests(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual((other / leaf.name).read_bytes(), b'outside')
 
+    def test_a10_missing_shared_parent_is_never_invented_by_tar(self):
+        m = self.move
+        shell, state, _ = self._a10_shell()
+        m.check_return_parents(state)
+        shell.parent.rename(shell.parent.with_name('displaced'))
+        with self.assertRaisesRegex(ValueError, 'Missing shared return parent'):
+            m.restore(state)
+        self.assertFalse(shell.parent.exists())
+        self.assertEqual(self.extractions, [])
+
     def test_a10_restore_release_absence_and_command_link_preserves_arrivals(self):
         import os
         m = self.move
@@ -8378,6 +8411,45 @@ class MoveTests(unittest.TestCase):
         self.assertIn(unit.name, errors())
         self.assertTrue(unit.exists())
 
+    def test_a10_browser_rules_stop_before_access_and_leave_original_bytes(self):
+        import json
+        m = self.move
+        a = m.move_agents
+        main = a.main
+        errors = self._a10_preflight_errors()
+        settings = self.root / a.CLAUDE
+        settings.parent.mkdir(parents=True)
+        with patch.object(a, 'main', new=main), patch.object(m, 'access') as access:
+            for bucket in ('allow', 'ask', 'deny'):
+                with self.subTest(bucket=bucket):
+                    raw = json.dumps({'env': {'CLAUDE_CODE_TMPDIR': str(self.root / '.cache/ce-dev/claude')},
+                                      'hooks': {'PreToolUse': list(a.old_hooks()[:2])},
+                                      'permissions': {bucket: ['mcp__ce-browser__browser_read']}},
+                                     indent=4).encode() + b'\n'
+                    settings.write_bytes(raw)
+                    self.assertIn('Browser permission rules prevent the move: ' + bucket + ' (1)', errors())
+                    self.assertEqual(settings.read_bytes(), raw)
+                    access.assert_not_called()
+
+    def test_a10_unit_controls_registered_preview_and_optional(self):
+        import om_core
+        m = self.move
+        self._a8_state()
+        m.UNITS.mkdir()
+        for unit in ('om-postgresql-dev.service', 'om-mariadb-dev.service', 'om-preview-demo.service'):
+            (m.UNITS / unit).write_text('[Service]\nExecStart=/usr/bin/true\n')
+        registry = self.root / 'om-preview-local'
+        old = registry.with_name('ce-preview-local')
+        old.mkdir()
+        (old / 'demo.json').write_text('{"id":"demo"}\n')
+        with patch.object(om_core, 'LOCAL_REG', registry):
+            m.check_retirements()
+            old.rename(registry)
+            m.check_retirements(installed=True)
+            (registry / 'demo.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'om-preview-demo.service'):
+                m.check_retirements(installed=True)
+
     def test_a10_group_writable_restore_parent_refused_before_access(self):
         m = self.move
         errors = self._a10_preflight_errors()
@@ -8474,6 +8546,55 @@ class MoveTests(unittest.TestCase):
                 self.assertEqual(candidate.stat().st_ino, info.st_ino)
                 self.assertEqual(candidate.read_bytes(), b'foreign')
                 self.assertEqual(m.SSH.read_bytes(), b'original')
+
+    def _a10_return_ssh_occupant(self, kind):
+        import io
+        import json
+        import os
+        m, state, original, old, other = self._a9_proved_login()
+        candidate = m.SSH.with_name('.os-move-sshd_config')
+        referent = self.root / 'unrelated'
+        referent.write_text('keep')
+        if kind == 'link':
+            candidate.symlink_to(referent)
+        elif kind == 'fifo':
+            os.mkfifo(candidate)
+        elif kind == 'directory':
+            candidate.mkdir()
+            (candidate / 'private').write_text('keep directory')
+        else:
+            candidate.write_text('keep occupant')
+        before = candidate.lstat()
+        with patch('sys.stderr', new_callable=io.StringIO) as messages:
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertFalse(m.JOURNAL.exists())
+        closed, = self.root.glob('returned-*.json')
+        kept, = [pathlib.Path(row[1]) for row in json.loads(closed.read_bytes())['aside']
+                 if row[0] == str(candidate)]
+        self.assertIn(str(kept), messages.getvalue())
+        self.assertIn(str(candidate), messages.getvalue())
+        self.assertTrue(os.path.samestat(before, kept.lstat()))
+        self.assertEqual(referent.read_text(), 'keep')
+        self.assertFalse(os.path.lexists(candidate))
+        self.assertFalse(m.SSH.is_symlink())
+        self.assertEqual(m.SSH.read_bytes(), original)
+        if kind == 'directory':
+            self.assertEqual((kept / 'private').read_text(), 'keep directory')
+        if kind == 'regular':
+            self.assertEqual(kept.read_text(), 'keep occupant')
+
+    def test_a10_ssh_return_keeps_link(self):
+        self._a10_return_ssh_occupant('link')
+
+    def test_a10_ssh_return_keeps_fifo(self):
+        self._a10_return_ssh_occupant('fifo')
+
+    def test_a10_ssh_return_keeps_directory(self):
+        self._a10_return_ssh_occupant('directory')
+
+    def test_a10_ssh_return_keeps_regular(self):
+        self._a10_return_ssh_occupant('regular')
 
     def test_a10_busy_second_attempt_cannot_claim_first_archive(self):
         import copy

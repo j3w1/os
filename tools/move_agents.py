@@ -1,6 +1,7 @@
 #!/usr/bin/env python3 -IB
 """One-time, field-level changes for the layout move. Never store agent documents in the journal."""
 import hashlib
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -56,32 +57,48 @@ def stat_key(info):
             info.st_uid, info.st_gid, info.st_mode)
 
 
-def write(path, before, raw, text):
+def write(path, before, raw, text, *, create=None, on_temp=None):
     data = text if isinstance(text, bytes) else text.encode()
     if data == raw:
         return
+    uid, gid, mode = create or (before.st_uid, before.st_gid, stat.S_IMODE(before.st_mode))
     parent = managed._open_parent_nofollow(path)
     temp = '.layout-' + secrets.token_hex(12)
+    opened = None
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
         with os.fdopen(fd, 'wb') as stream:
+            opened = os.fstat(fd)
+            if on_temp:
+                on_temp(path.with_name(temp), opened, hashlib.sha256(data).hexdigest())
             stream.write(data)
             stream.flush()
-            os.fchown(fd, before.st_uid, before.st_gid)
-            os.fchmod(fd, stat.S_IMODE(before.st_mode))
+            os.fchown(fd, uid, gid)
+            os.fchmod(fd, mode)
             os.fsync(fd)
-        current, latest = read(path, before.st_uid)
-        if (current is None or stat_key(current) != stat_key(before) or latest != raw
-                or stat_key(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) != stat_key(before)):
-            raise ValueError('settings changed')
-        os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+            ready = os.fstat(fd)
+        if not create:
+            current, latest = read(path, uid)
+            if (current is None or stat_key(current) != stat_key(before) or latest != raw
+                    or stat_key(os.lstat(path.name, dir_fd=parent)) != stat_key(before)):
+                raise ValueError('settings changed')
+        if stat_key(os.lstat(temp, dir_fd=parent)) != stat_key(ready):
+            raise ValueError('temporary settings changed')
+        if create:
+            managed._renameat2(parent, temp, path.name, managed._RENAME_NOREPLACE)
+        else:
+            os.replace(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        opened = None
         os.fsync(parent)
     finally:
         try:
-            os.unlink(temp, dir_fd=parent)
+            if opened and os.path.samestat(opened, os.lstat(temp, dir_fd=parent)):
+                os.unlink(temp, dir_fd=parent)
+                os.fsync(parent)
         except FileNotFoundError:
             pass
-        os.close(parent)
+        finally:
+            os.close(parent)
 
 
 def old_hooks():
@@ -98,7 +115,27 @@ def old_hooks():
     return variants
 
 
+def check_permissions(doc):
+    permissions = doc.get('permissions', {})
+    for bucket in ('allow', 'ask', 'deny'):
+        rules = permissions.get(bucket, [])
+        count = sum(isinstance(rule, str) and rule.startswith(('mcp__ce-browser', 'mcp__om-browser'))
+                    for rule in rules)
+        if count:
+            raise ValueError(f'Browser permission rules prevent the move: {bucket} ({count})')
+
+
+def check_before_access(state):
+    if CLAUDE in state.get('agent_fields', {}):
+        _, raw = read(Path(state['home']) / CLAUDE, state['uid'])
+        if raw is None:
+            raise ValueError('missing required .local/state/claude/settings.json')
+        check_permissions(json.loads(raw, object_pairs_hook=hooks.unique))
+
+
 def claude(doc, home, fields, back, warn):
+    if not back:
+        check_permissions(doc)
     env = doc.get('env', {})
     key = 'CLAUDE_CODE_TMPDIR'
     old, new = (str(home / '.cache' / folder / 'claude') for folder in ('ce-dev', 'om'))
@@ -129,29 +166,7 @@ def claude(doc, home, fields, back, warn):
                 raise ValueError('new hooks already present')
             fields['hooks'] = matches
             groups[:] = [row for row in groups if row not in previous] + current
-    perms = doc.get('permissions')
-    if isinstance(perms, dict):
-        src_p, dst_p = ('mcp__om-browser__', 'mcp__ce-browser__') if back else ('mcp__ce-browser__', 'mcp__om-browser__')
-        if back:
-            for bucket, indices in fields.get('mcp_perms', {}).items():
-                items = perms.get(bucket)
-                if isinstance(items, list):
-                    for idx in indices:
-                        if idx < len(items) and isinstance(items[idx], str) and items[idx].startswith(src_p):
-                            items[idx] = dst_p + items[idx][len(src_p):]
-        else:
-            changed = {}
-            for bucket in ('allow', 'deny', 'ask'):
-                items = perms.get(bucket)
-                if not isinstance(items, list):
-                    continue
-                idxs = [i for i, v in enumerate(items) if isinstance(v, str) and v.startswith(src_p)]
-                if idxs:
-                    changed[bucket] = idxs
-                    for i in idxs:
-                        items[i] = dst_p + items[i][len(src_p):]
-            if changed:
-                fields['mcp_perms'] = changed
+
 
 
 def servers(doc, text, toml, fields, back, warn):
@@ -312,7 +327,7 @@ def move_agent_aside(path, state, on_aside=None):
         os.close(fd)
 
 
-def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside):
+def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside, writer=write):
     path, pairs = home / rel, POLICY_LINES[rel]
     if mode == 'plan':
         if not os.path.lexists(path):
@@ -344,7 +359,7 @@ def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside):
     if mode == 'forward':
         repl = {old_l: new_l for i, (old_l, new_l) in enumerate(pairs) if i in had}
         out = [repl[ln.rstrip('\r\n')] + ln[len(ln.rstrip('\r\n')):] if ln.rstrip('\r\n') in repl else ln for ln in lines]
-        write(path, info, raw, ''.join(out))
+        writer(path, info, raw, ''.join(out))
         return
     text = ''.join(lines)
     for i, (old_l, new_l) in reversed(list(enumerate(pairs))):
@@ -361,7 +376,7 @@ def policy_lines(home, rel, uid, fields, mode, state, warn, on_aside):
                 text = text[:-len('\n' + new_l + '\n')]
             else:
                 text = ''.join(ln for ln in text.splitlines(keepends=True) if ln.rstrip('\r\n') != new_l)
-    write(path, info, raw, text)
+    writer(path, info, raw, text)
 
 
 def split_codex_fence(text):
@@ -375,7 +390,7 @@ def split_codex_fence(text):
     return ''.join(lines[:begins[0]]), ''.join(lines[begins[0] + 1:ends[0]]), ''.join(lines[ends[0] + 1:])
 
 
-def codex_policy(home, uid, fields, mode, state, warn, on_aside):
+def codex_policy(home, uid, fields, mode, state, warn, on_aside, writer=write):
     path = home / CODEX_POLICY
     if mode == 'plan':
         if not os.path.lexists(path):
@@ -422,12 +437,12 @@ def codex_policy(home, uid, fields, mode, state, warn, on_aside):
         old_policy = old_etc_policy()
         if hashlib.sha256(old_policy.encode('utf-8')).hexdigest() != fields['old_sha']:
             raise ValueError('restored etc policy mismatch')
-        write(path, info, raw, before + install.CODEX_POLICY_BEGIN + '\n' + old_policy + install.CODEX_POLICY_END + '\n' + after)
+        writer(path, info, raw, before + install.CODEX_POLICY_BEGIN + '\n' + old_policy + install.CODEX_POLICY_END + '\n' + after)
         return
-    write(path, info, raw, before + after)
+    writer(path, info, raw, before + after)
 
 
-def plugin(home, uid, fields, mode, state=None, on_aside=None):
+def plugin(home, uid, fields, mode, state=None, on_aside=None, writer=write):
     import sys
     old = home / PLUGIN
     new = home / install.AGY_PLUGIN_DIR
@@ -488,7 +503,7 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None):
                     expected_new = expected_installed_plugin()
                 if raw != expected_new[name].encode():
                     raise ValueError('changed plugin field')
-            write(path / name, info, raw, prior)
+            writer(path / name, info, raw, prior)
     if mode == 'plan':
         fields['plugin'] = True
     else:
@@ -500,7 +515,7 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None):
             os.close(fd)
 
 
-def pod_config(home, uid, fields, mode, warn):
+def pod_config(home, uid, fields, mode, warn, writer=write):
     path = home / POD_CONFIG
     info, raw = read(path, uid)
     if raw is None:
@@ -518,74 +533,90 @@ def pod_config(home, uid, fields, mode, warn):
     if mode == 'forward':
         if old_n != 1 or new_n != 0 or hashlib.sha256(raw).hexdigest() != fields.get('pod_sha'):
             raise ValueError('pod/config.yaml changed')
-        write(path, info, raw, raw.replace(POD_VERIFIER_OLD, POD_VERIFIER_NEW, 1))
+        writer(path, info, raw, raw.replace(POD_VERIFIER_OLD, POD_VERIFIER_NEW, 1))
         return
     if mode == 'back':
         if new_n == 1 and old_n == 0:
             restored = raw.replace(POD_VERIFIER_NEW, POD_VERIFIER_OLD, 1)
             if hashlib.sha256(restored).hexdigest() != fields.get('pod_sha'):
                 warn('pod_config')
-            write(path, info, raw, restored)
+            writer(path, info, raw, restored)
         elif not (old_n == 1 and new_n == 0):
             warn('pod_config')
 
 
-def neon_wrapper(home, rel, uid, fields, mode, warn, state=None, on_aside=None):
+def neon_text(rel, marker, library, module):
+    scope = 'org' if rel.endswith('-org') else 'account'
+    return f"""#!/usr/bin/env python3
+# Managed by {marker}. API key is loaded for this process only.
+import sys
+sys.path.insert(0,'/usr/local/lib/{library}/lib')
+from {module} import neon_exec
+try: neon_exec({scope!r},sys.argv[1:])
+except Exception as e: print('ERROR: '+str(e),file=sys.stderr);sys.exit(2)
+"""
+
+
+def neon_wrapper(home, rel, uid, fields, mode, warn, state=None, on_aside=None, writer=write):
     path = home / rel
     info, raw = read(path, uid)
+    updated = neon_text(rel, 'omctl', 'om', 'om_auth')
     if mode == 'plan':
-        if raw is None or len(raw) > 512:
+        if raw is None or raw == updated.encode():
             return
-        text = raw.decode('utf-8')
-        if not any(m in text for m in ('# Managed by ce-devbox', '# Managed by ce-devctl')):
+        variants = (('omctl', 'ce-dev'), ('ce-devbox', 'ce-devbox'), ('ce-devctl', 'ce-dev'))
+        if raw not in (neon_text(rel, marker, lib, 'ce_auth').encode() for marker, lib in variants):
+            if len(raw) > 512 or b'/ce-dev' in raw or b'ce_auth' in raw:
+                raise ValueError('Unrecognized old Neon launcher')
             return
-        if 'from ce_auth import neon_exec' not in text:
-            raise ValueError('unrecognized neon wrapper')
-        fields['neon_sha'] = hashlib.sha256(raw).hexdigest()
-        fields['neon_orig'] = text
-        fields['neon_mode'] = stat.S_IMODE(info.st_mode)
-        fields['neon_gid'] = info.st_gid
+        fields.update(neon_sha=hashlib.sha256(raw).hexdigest(), neon_orig=raw.decode(),
+                      neon_mode=stat.S_IMODE(info.st_mode), neon_gid=info.st_gid)
         return
     orig = fields['neon_orig']
-    updated = (orig
-               .replace('# Managed by ce-devbox.', '# Managed by omctl.')
-               .replace('# Managed by ce-devctl.', '# Managed by omctl.')
-               .replace("'/usr/local/lib/ce-devbox/lib'", "'/usr/local/lib/om/lib'")
-               .replace("'/usr/local/lib/ce-dev/lib'", "'/usr/local/lib/om/lib'")
-               .replace('from ce_auth import neon_exec', 'from om_auth import neon_exec'))
     if mode == 'forward':
         if raw is None or hashlib.sha256(raw).hexdigest() != fields['neon_sha']:
             raise ValueError('neon wrapper changed')
-        if '/ce-dev' in updated or 'ce_auth' in updated:
-            raise ValueError('neon wrapper rewrite incomplete')
-        write(path, info, raw, updated)
+        writer(path, info, raw, updated)
+    elif mode == 'back' and raw != orig.encode():
+        if raw == updated.encode():
+            writer(path, info, raw, orig)
+        else:
+            if raw is not None:
+                move_agent_aside(path, state, on_aside)
+            writer(path, None, None, orig, create=(uid, fields['neon_gid'], fields['neon_mode']))
+
+
+def resume_temp(state, home, on_aside):
+    name, dev, ino, digest = state['agent_temp']
+    path = Path(name)
+    if not path.is_relative_to(home) or '..' in path.parts or not re.fullmatch(r'\.layout-[0-9a-f]{24}', path.name):
+        raise ValueError('invalid pending agent file')
+    if not os.path.lexists(path):
         return
-    if mode != 'back' or raw == orig.encode():
-        return
-    if raw == updated.encode():
-        write(path, info, raw, orig)
-        return
-    if raw is not None:
+    info, raw = managed.read_regular_stable(path, require_single_link=True)
+    if (info.st_dev, info.st_ino) != (dev, ino) or hashlib.sha256(raw).hexdigest() != digest:
         move_agent_aside(path, state, on_aside)
-    # A previous return may have stopped just after the aside. Create without replacing a new arrival.
-    parent = managed._open_parent_nofollow(path)
+        return
+    fd = managed._open_parent_nofollow(path)
     try:
-        temp = '.layout-' + secrets.token_hex(12)
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(orig.encode())
-            stream.flush()
-            os.fchown(fd, uid, fields['neon_gid'])
-            os.fchmod(fd, fields['neon_mode'])
-            os.fsync(fd)
-        managed._renameat2(parent, temp, path.name, managed._RENAME_NOREPLACE)
-        os.fsync(parent)
+        if stat_key(os.lstat(path.name, dir_fd=fd)) != stat_key(info):
+            raise ValueError('pending agent file changed')
+        os.unlink(path.name, dir_fd=fd)
+        os.fsync(fd)
     finally:
-        os.close(parent)
+        os.close(fd)
 
 
-def main(state, mode, on_aside=None):
+def main(state, mode, on_aside=None, checkpoint=None):
+    def on_temp(path, info, digest):
+        state['agent_temp'] = [str(path), info.st_dev, info.st_ino, digest]
+        if checkpoint:
+            checkpoint(state, 'back-agents' if mode == 'back' else 'agents', 'pending')
+    writer = partial(write, on_temp=on_temp)
     home, uid = Path(state['home']), state['uid']
+    if mode == 'back' and 'agent_temp' in state:
+        resume_temp(state, home, on_aside)
+        state.pop('agent_temp')
     plan = state.setdefault('agent_fields', {})
     issues = []
     for rel in (*FILES, *POLICY_LINES, CODEX_POLICY, PLUGIN, POD_CONFIG, *NEON_WRAPPERS):
@@ -600,17 +631,17 @@ def main(state, mode, on_aside=None):
                         for name in ('plugin.json', 'rules/AGENTS.md'):
                             plan[rel][name] = hashlib.sha256(read(home / install.AGY_PLUGIN_DIR / name, uid)[1]).hexdigest()
                     continue
-                plugin(home, uid, fields, mode, state, on_aside)
+                plugin(home, uid, fields, mode, state, on_aside, writer=writer)
             elif rel == POD_CONFIG:
                 if mode != 'installed':
-                    pod_config(home, uid, fields, mode, warn)
+                    pod_config(home, uid, fields, mode, warn, writer=writer)
             elif rel in NEON_WRAPPERS:
                 if mode != 'installed':
-                    neon_wrapper(home, rel, uid, fields, mode, warn, state, on_aside)
+                    neon_wrapper(home, rel, uid, fields, mode, warn, state, on_aside, writer=writer)
             elif rel in POLICY_LINES:
-                policy_lines(home, rel, uid, fields, mode, state, warn, on_aside)
+                policy_lines(home, rel, uid, fields, mode, state, warn, on_aside, writer=writer)
             elif rel == CODEX_POLICY:
-                codex_policy(home, uid, fields, mode, state, warn, on_aside)
+                codex_policy(home, uid, fields, mode, state, warn, on_aside, writer=writer)
             elif mode != 'installed':
                 info, raw = read(home / rel, uid)
                 if raw is None and mode == 'plan':
@@ -624,7 +655,7 @@ def main(state, mode, on_aside=None):
                 if mode != 'plan':
                     if mode == 'forward' and fields != plan[rel]:
                         raise ValueError('agent field changed')
-                    write(home / rel, info, raw, text)
+                    writer(home / rel, info, raw, text)
             if mode == 'plan' and fields:
                 plan[rel] = fields
         except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
@@ -637,6 +668,8 @@ def main(state, mode, on_aside=None):
                     lineno = int(hit.group(1)) if hit else None
                 detail = f'{type(exc).__name__} line {lineno}' if isinstance(lineno, int) else type(exc).__name__
                 issues.append(f'{rel} ({detail})')
+    if mode in ('forward', 'back'):
+        state.pop('agent_temp', None)
     if mode == 'plan':
         kept = {rel: row['kept_projects'] for rel, row in plan.items() if row.get('kept_projects')}
         if kept:

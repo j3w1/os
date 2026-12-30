@@ -305,18 +305,22 @@ def mutate(path, info, dest=None, *, replace=False, root=None, fd=None):
         elif replace:
             os.replace(path.name, dest.name, src_dir_fd=fd, dst_dir_fd=fd)
         else:
-            om_manage._renameat2(fd, path.name, dest.name, om_manage._RENAME_NOREPLACE)
+            require(dest.parent in path.parents, f'Unexpected parking directory: {dest}')
+            om_manage._renameat2(fd, path.name, os.path.relpath(dest, path.parent), om_manage._RENAME_NOREPLACE)
+            if dest.parent != path.parent:
+                om_manage._sync_parent(dest)
         os.fsync(fd)
 
-def move_aside(path, target_name, aside=None, *, state=None, final_parent=None, fd=None, info=None):
-    dest = path.with_name(target_name)
+def move_aside(path, target_name, aside=None, *, state=None, final_parent=None, fd=None, info=None, folder=None):
+    dest = (folder or path.parent) / target_name
     info = info or path.lstat()
     if aside is not None:
         prior = next((r for r in aside if r[0] == str(path) and not exists(Path(r[1]))), None)
         if prior:
             dest = Path(prior[1])
+            final_parent = Path(prior[2]).parent if len(prior) > 2 else final_parent
         else:
-            if not final_parent and state:
+            if not final_parent and state and not folder:
                 final_parent = next((str(Path(a) / path.parent.relative_to(b)) for a, b, *_ in state.get('moves', ())
                                      if path.parent.is_relative_to(b)), None)
             aside.append([str(path), str(dest)] + ([str(Path(final_parent) / dest.name)] if final_parent else []))
@@ -697,6 +701,20 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
     return errors
 
 
+def check_retirements(*, installed=False):
+    import om_core
+    import om_install
+    candidates = [p for p in listing(UNITS, 'om-*')
+                  if p.name.endswith(om_install.STALE_UNIT_SUFFIXES + om_install.STALE_DROPIN_SUFFIXES)]
+    if not candidates:
+        return
+    registry = om_core.LOCAL_REG
+    if not installed:
+        registry = registry.with_name(registry.name.replace('om-', 'ce-', 1))
+    expected = om_install.managed_units('dev', TREE / 'kit/templates', preview_reg=registry)
+    for path in candidates:
+        require(path.name.removesuffix('.d') in expected, f'Unrelated unit would be retired: {path}')
+
 def preflight(proof):
     hold()
     check_orca_processes()
@@ -797,6 +815,8 @@ def preflight(proof):
             'Unexpected SSH include. Review before moving.')
     if state['access']:
         inspect(lambda: login_inputs(state))
+    candidate = SSH.with_name('.os-move-sshd_config')
+    check(not os.path.lexists(candidate), f'Occupied SSH candidate: {candidate}')
     taken = {line.split()[0] for line in run('systemctl', 'list-unit-files', '--no-legend', '--no-pager', read=True).splitlines() if line.split()}
     for line in run('systemctl', 'list-units', '--all', '--no-legend', '--no-pager', read=True).splitlines():
         cols = line.lstrip('● ').split()
@@ -819,7 +839,9 @@ def preflight(proof):
     if LINK.is_symlink() and LINK.resolve().is_relative_to('/usr/local/lib/ce-dev'):
         state['alias'] = os.readlink(LINK)
     inspect(lambda: plan_files(state, check))
+    inspect(check_retirements)
     inspect(lambda: role_plan(state, check))
+    inspect(lambda: check_return_parents(state))
     state['uid'] = inspect(lambda: pwd.getpwnam(state['owner']).pw_uid)
     inspect(lambda: move_agents.main(state, 'plan'))
     if 'download_mount' in state:
@@ -1066,9 +1088,9 @@ def backup(state):
     excluded = backup_excludes(state['home'])
     subtrees = backup_subtree_excludes(state['home'])
     state['backup_excluded'] = sorted(p for p in (*excluded, *subtrees) if exists(Path(p)))
-    hermes_paths = (*HERMES_TREES, '/etc/hermes/config.yaml', '/etc/hermes/.env')
-    state['hermes_backup'] = sorted(p for p in hermes_paths if exists(Path(p)))
+    state['hermes_backup'] = sorted(p for p in (*HERMES_TREES, *HERMES_FILES) if exists(Path(p)))
     state['release_state'] = [p for p in RELEASE_STATE if exists(Path(p))]
+    check_return_parents(state)
     names = {'/etc/passwd', '/etc/shadow', '/etc/group', '/etc/gshadow', LEDGER,
              *state['originals'], *state['edits'], *state['hermes_backup'], *state['release_state']}
     names.update(old for old, new, *_ in state['moves'] if not old.startswith('/run/') and old not in excluded)
@@ -1087,6 +1109,7 @@ def backup(state):
     with archive.open('rb') as stream:
         os.fsync(stream.fileno())
         state['backup'] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    state['backup_number'] = str(time.time_ns())
     state['backup_seconds'] = round(time.monotonic() - started, 3)
 
 
@@ -1097,17 +1120,49 @@ def check_access(candidate=None):
     run('sshd', '-t', *args)
     require(not sshd_violations(run('sshd', '-T', *args, read=True)), 'Unexpected effective SSH policy.')
 
-def publish_ssh(text, mode):
+def publish_ssh(text, mode, state=None):
     candidate = SSH.with_name('.os-move-sshd_config')
-    om_manage.atomic(candidate, text, mode)
-    info = candidate.lstat()
-    try:
-        check_access(candidate)
-        mutate(candidate, info, SSH, replace=True)
-        run('systemctl', 'reload', 'sshd')
-    finally:
+    _, previous = om_manage.read_regular_stable(SSH, require_single_link=True)
+    undo = state is not None and 'reversing' in state
+    if exists(candidate):
+        info = candidate.lstat()
+        saved = (state or {}).get('ssh_candidate')
+        if saved and list(move_agents.stat_key(info)) == saved[0] and stat.S_ISREG(info.st_mode):
+            current, raw = om_manage.read_regular_stable(candidate, require_single_link=True)
+            if hashlib.sha256(raw).hexdigest() == saved[1]:
+                mutate(candidate, current)
         if exists(candidate):
-            mutate(candidate, info)
+            require(undo, f'Occupied SSH candidate: {candidate}')
+            check_writers([candidate])
+            park_return(state, candidate, candidate.lstat())
+    parent = om_manage._open_parent_nofollow(candidate)
+    try:
+        fd = os.open(candidate.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(text.encode())
+            stream.flush()
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+            info = os.fstat(fd)
+        os.fsync(parent)
+        if state is not None:
+            state['ssh_candidate'] = [list(move_agents.stat_key(info)), hashlib.sha256(text.encode()).hexdigest()]
+            save(state, *state['last'])
+        try:
+            check_access(candidate)
+            require(om_manage.read_regular_stable(SSH, require_single_link=True)[1] == previous,
+                    f'Changing SSH file: {SSH}')
+            require(move_agents.stat_key(os.lstat(candidate.name, dir_fd=parent)) == move_agents.stat_key(info),
+                    f'Changed SSH candidate: {candidate}')
+            mutate(candidate, info, SSH, replace=True, fd=parent)
+            run('systemctl', 'reload', 'sshd')
+        finally:
+            if exists(candidate) and move_agents.stat_key(candidate.lstat()) == move_agents.stat_key(info):
+                mutate(candidate, info, fd=parent)
+            if state is not None:
+                state.pop('ssh_candidate', None)
+    finally:
+        os.close(parent)
 
 def stage_sshd_backup(state):
     if state.get('sshd_backup'):
@@ -1177,7 +1232,7 @@ def access(state):
     for old, new in pairs.items():
         if new not in inputs:
             store.write_atomic(new, *inputs[old])
-    publish_ssh(text, mode)
+    publish_ssh(text, mode, state)
     state['login_after'] = time.clock_gettime(time.CLOCK_BOOTTIME)
     state['boot'] = boot_id()
 
@@ -1521,6 +1576,7 @@ def install(proof):
     log_path = BASE / f'install-{time.time_ns()}.log'
     import om_release
     require(om_release._in_layout_move(), 'Installer did not recognize active layout move.')
+    check_retirements(installed=True)
     run_logged(log_path, '/usr/bin/python3', '-IB', source / 'kit/bin/omctl', 'host', 'update', 'apply', '--no-pull', '--yes')
     run_logged(log_path, BIN, 'host', 'update', 'integrity')
     require(om_kit.installed_release().get('source_commit') == proof['commit'], 'Wrong installed release.')
@@ -1600,7 +1656,7 @@ def prepare_files(state):
     loaded = read_sshd_backup(state)
     require(loaded is not None, 'Saved original sshd_config missing or changed.')
     check_proof(state, final=True)
-    publish_ssh(loaded[0].decode(), loaded[1])
+    publish_ssh(loaded[0].decode(), loaded[1], state)
     for old, new in state['units']:
         if old.endswith('.mount'):
             import om_browser_download_cap as cap
@@ -1638,6 +1694,8 @@ def forward(state, proof):
     # Recheck after dispatch and after the fresh-login pause.
     check_orca_processes()
     if 'access' not in state['done'] and state.get('home'):
+        move_agents.check_before_access(state)
+        check_retirements()
         fmt_errs = check_stored_formats(state['home'])
         require(not fmt_errs, 'Stored format precheck failed:\n' + '\n'.join(fmt_errs))
         set_errs = check_settings_paths(state['home'])
@@ -1673,7 +1731,7 @@ def forward(state, proof):
         raise exc
     try:
         if state.get('agent_fields'):
-            once(state, 'agents', lambda: move_agents.main(state, 'forward'))
+            once(state, 'agents', lambda: move_agents.main(state, 'forward', checkpoint=save))
         for kind, old, new, number in state['accounts']:
             once(state, kind + ':' + old, lambda: account_move(kind, old, new, number))
         for a, b, *identity in state['moves']:
@@ -1993,6 +2051,7 @@ def needs_restore(state, attempted):
 
 LEDGER = '/var/lib/ce-dev/install-files.json'
 HERMES_TREES = ('/home/ce-hermes', '/var/lib/ce-dev/hermes')
+HERMES_FILES = ('/etc/hermes/config.yaml', '/etc/hermes/.env')
 
 def restore_members(archive, roots, trees):
     """Check individual requests even if a later install would select their whole tree."""
@@ -2031,7 +2090,7 @@ def restore_set(state, attempted=None):
     all_steps = attempted is None
     files = set(state.get('creators', [{}])[0])
     if all_steps or {'files', 'install'} & attempted or 'creators-off' not in attempted:
-        files.update([*state['originals'], LEDGER])
+        files.update([*state.get('originals', ()), LEDGER])
     files.update(p for p in state['edits'] if all_steps or 'edit:' + p in attempted)
     files = {p for p in files if not (ROLES.is_relative_to(p) or Path(p).is_relative_to(ROLES))}
     if all_steps or {'install', 'hermes-config'} & attempted:
@@ -2054,9 +2113,28 @@ def return_entry(path):
     finally:
         os.close(fd)
 
+def check_return_parents(state):
+    files, _ = restore_set(state)
+    parents = set()
+    for name in sorted(files.union(RELEASE_STATE, HERMES_TREES, HERMES_FILES, (str(BIN), str(LINK)))):
+        path = Path(name)
+        return_entry(path)
+        if exists(path.parent):
+            parents.add(str(path.parent))
+    state['return_parents'] = sorted(parents)
+
 def park_return(state, path, info, prefix='.os-return-'):
     require(not os.path.ismount(path), f'Mounted return target: {path}')
-    move_aside(path, prefix + str(time.time_ns()), state.setdefault('aside', []), state=state, info=info)
+    home = Path(state['home'])
+    folder = None
+    if prefix == '.os-return-':
+        if path.is_relative_to(home):
+            folder = home
+        elif path.is_relative_to('/etc') and path.parent.name in (
+                'profile.d', 'environment.d', 'cron.d', 'logrotate.d', 'bash_completion.d'):
+            folder = Path('/etc')
+    move_aside(path, prefix + str(time.time_ns()), state.setdefault('aside', []),
+               state=state, info=info, folder=folder)
 
 def preserve_restore(state, path, info, expected):
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > om_manage.MAX_MANAGED_BYTES
@@ -2135,6 +2213,8 @@ def restore(state):
         for name in extract:
             path = Path(name)
             current = return_entry(path)
+            if str(path.parent) in state.get('return_parents', ()):
+                require(exists(path.parent), f'Missing shared return parent: {path.parent}')
             if current:
                 require(name not in trees and prior[path] and move_agents.stat_key(current) ==
                         move_agents.stat_key(prior[path]), f'Changing restore destination: {path}')
@@ -2439,7 +2519,7 @@ def back(state, *, automatic=False):
             text = loaded[0].decode().replace('Include /etc/ssh/sshd_config.d/*.conf', lines)
             state['ssh_return'] = hashlib.sha256(text.encode()).hexdigest()
             save(state, 'back-ssh', 'pending')
-            publish_ssh(text, loaded[1])
+            publish_ssh(text, loaded[1], state)
         if loaded is None:
             ssh_mutated = exists(SSH) and 'Include /etc/ssh/sshd_config.d/*.conf' not in SSH.read_text().splitlines()
             require(not ssh_mutated,
@@ -2454,7 +2534,8 @@ def back(state, *, automatic=False):
                     with contextlib.suppress(OSError):
                         mutate(path.parent, path.parent.lstat())
         if loaded is not None:
-            publish_ssh(loaded[0].decode(), loaded[1])
+            check_proof(state, undo=True, publish=True)
+            publish_ssh(loaded[0].decode(), loaded[1], state)
         else:
             check_access()
             run('systemctl', 'reload', 'sshd')
@@ -2473,11 +2554,17 @@ def finish_back(state, attempted, boot_changed):
     if 'agents' in attempted or ('install' in attempted and state.get('agent_fields')):
         def keep_agent(src, dst):
             info = src.lstat()
-            require(src.is_relative_to(state['home']) and info.st_uid == src.parent.lstat().st_uid == state['uid']
+            home = Path(state['home'])
+            temp = state.get('agent_temp', [None])[0] == str(src)
+            require(src.is_relative_to(home) and src.parent.lstat().st_uid == state['uid']
+                    and (info.st_uid == state['uid'] or temp and info.st_uid == 0)
                     and not stat.S_ISLNK(info.st_mode), f'Unexpected agent file: {src}')
             check_writers([src])
-            move_aside(src, dst.name, state['aside'], state=state, info=info)
-        agent_issues = once(state, 'back-agents', lambda: move_agents.main(state, 'back', on_aside=keep_agent),
+            launcher = str(src.relative_to(home)) in move_agents.NEON_WRAPPERS
+            outside = temp or launcher and SETTINGS_OLD_RE.search(src.read_text(errors='ignore'))
+            move_aside(src, dst.name, state['aside'], state=state, info=info, folder=home if outside else None)
+        agent_issues = once(state, 'back-agents', lambda: move_agents.main(
+            state, 'back', on_aside=keep_agent, checkpoint=save),
                             retry_on_issues=True)
     if 'stop' in attempted and state.get('started_boot') != boot_id():
         if boot_changed and 'install' in attempted and state.get('om_tmpfiles_dirs'):
@@ -2499,10 +2586,17 @@ def finish_back(state, attempted, boot_changed):
     state.pop('unrestored_agents', None)
     save(state, 'back', 'done')
     # Keep a distinct record and backup for each attempt, including a second forward run.
-    suffix = str(time.time_ns())
+    number = state.get('backup_number')
+    suffix = number or str(time.time_ns())
+    archive = BASE / 'before.tar'
+    info = archive.lstat() if number and exists(archive) else None
+    if info and stat.S_ISREG(info.st_mode):
+        with archive.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != state.get('backup'):
+                info = None
     mutate(JOURNAL, JOURNAL.lstat(), BASE / ('returned-' + suffix + '.json'))
-    if exists(BASE / 'before.tar'):
-        mutate(BASE / 'before.tar', (BASE / 'before.tar').lstat(), BASE / ('before-' + suffix + '.tar'))
+    if info and stat.S_ISREG(info.st_mode):
+        mutate(archive, info, BASE / ('before-' + suffix + '.tar'))
 
 
 def today():

@@ -151,6 +151,24 @@ Save handovers for all seats. Complete the approved shutdown of Orca and all job
 first. Keep every other update and configuration writer stopped until verification.
 Nobody changes system files, SSH, sudo or units during the move.
 
+Before the move, check the following conditions. A refusal names the affected
+file, unit or permission bucket. Keep the existing setup intact while you
+resolve it.
+
+- Claude browser permission rules in allow, ask or deny prevent this move.
+  The mover does not translate rules. Do not delete them to get past the check.
+  Rules added after the move stay as written on return. Review their scope
+  before using the browser again.
+- The three Neon launchers must match a supported writer if they use the old
+  library. Resolve an unrecognized launcher with its owner.
+- Return destinations need real parent directories without group or other
+  write access. Check the named folder before proceeding. Never replace
+  a missing shared parent with a guessed directory or a link.
+- Leave `/etc/ssh/.os-move-sshd_config` free. The mover reserves it exclusively
+  for each validation. An unrelated unit that the installer would retire
+  blocks the move, including a disabled one. Check the operator's inventory
+  before starting. The mover checks again before installation.
+
 1. Follow the archive and build proof checks above. On a protected filesystem,
    prepare the verified tree at `/var/lib/os-move/tree`. Its parent must be root-owned
    mode 0700. Prepare the sibling `source.json` described above using the actual tree
@@ -331,6 +349,22 @@ resuming work. After a verified return, start Orca even if the undo log names
 role records left unchanged. The lead checks each named seat afterwards and
 reconciles it if necessary. A conflicting or new role stays intact while the
 rest of the installation returns. The log also names settings preserved aside.
+
+Keep the recovery names in the log and the closed journal. Before extracting
+the backup, return saves changed ordinary files, including a later edit to
+`.zshrc`, in protected `return-copy-*` files under `/var/lib/os-move`.
+It parks entries with extra metadata, unexpected links and other occupants
+without replacing an earlier save. Look for parked launcher edits with old
+paths at the top of the owner's home under `.os-back-aside-*`. The mover
+also keeps `.os-return-*` entries outside scanned settings folders. Check
+the source and destination in the log before recovering an edit.
+Each interrupted Hermes extraction can
+leave a separate `.os-return-partial-*` tree beside the original live tree's
+`.os-return-hermes-state-*` copy. Allow disk space for those copies and the
+next extraction. If storage is short, keep the originals and saved copies,
+resolve the space shortage and repeat `--back`. Never clear files by pattern.
+Only a completed backup receives an archive number. An attempt that ends
+before backup leaves an earlier loose archive for the next backup to preserve.
 
 The installer may leave one extra line in each of `.bashrc`, `.profile`,
 `.bash_profile` and `.zprofile` after return. It sources
