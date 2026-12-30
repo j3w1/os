@@ -4033,7 +4033,9 @@ class WatchRestartStoppedTests(unittest.TestCase):
             # 4. Fresh-start restriction preserved: _prepared_watch_pane without allow_approved_restart rejects Astra low!
             saved_rec = json.loads((self.state_dir / 'restart-issue-1105.json').read_text())
             self.assertFalse(sr._prepared_watch_pane(saved_rec, sr_reoffer, self.lead_run))
-            self.assertTrue(sr._prepared_watch_pane(saved_rec, sr_reoffer, self.lead_run, allow_approved_restart=True))
+            self.assertFalse(sr._prepared_watch_pane(saved_rec, sr_reoffer, self.lead_run, allow_approved_restart=True))
+            self.assertTrue(sr._prepared_watch_pane(saved_rec, sr_reoffer, self.lead_run, allow_approved_restart=True,
+                                                    run_holder=prior_binding['handle']))
 
             # 5. If Astra low is disabled in Pod config, reoffer does NOT reuse the disabled route!
             env_dis, sr_dis = self._build_envs(

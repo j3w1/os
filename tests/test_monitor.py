@@ -19967,6 +19967,7 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
             sent_prompts = []
             forged_escalate = [False]
             effects = []
+            embedded_unit = False
 
             def fake_launch_orca(*argv, timeout=None, local=False):
                 if argv[:2] in (('terminal', 'close'), ('terminal', 'create')):
@@ -20038,6 +20039,12 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                     if len(argv) >= 7 and argv[4] == mon.WATCH_QUOTA_RESUME_CODE:
                         req = json.loads(argv[6])
                         captured_req.update(req)
+                        if embedded_unit:
+                            # Run the actual owner-unit entry and its error serialization in this fixture.
+                            with patch.object(sys, 'argv', ['-c', str(pathlib.Path(launch.__file__).parent), argv[6]]), \
+                                    patch.object(sys, 'path', list(sys.path)), contextlib.redirect_stdout(io.StringIO()) as out:
+                                exec(mon.WATCH_QUOTA_RESUME_CODE, {})
+                            return 0, out.getvalue().encode(), b''
                         if forged_escalate[0]:
                             prepared = {
                                 'ok': True,
@@ -20178,6 +20185,72 @@ class Issue1095MonitorQuotaFallbackTests(MonitorCase):
                 else:
                     self.assertEqual(held['errors'][0]['code'], 'coordinator_tier_conflict')
                     self.assertEqual(effects, [])
+
+            embedded_unit = True
+            for fault, expected in (('exact', None), ('pod', 'coordinator_objective_missing'),
+                                    ('github', 'coordinator_issue_labels_unproved'),
+                                    ('holder', 'coordinator_active'), ('slow', 'coordinator_launch_unproved')):
+                effects.clear()
+                history, reads = {}, []
+                elapsed = [0]
+                clock_now = time.monotonic
+
+                def read_status(*args, **kwargs):
+                    reads.append('pod')
+                    if fault == 'exact' or (fault == 'pod' and reads.count('pod') == 1):
+                        raise launch.Refused('pod_command_failed')
+                    return dict(status, source='j3w1/os#1095 Quota')
+
+                def read_issue(*args, **kwargs):
+                    reads.append('github')
+                    if fault == 'exact' or (fault == 'github' and reads.count('github') == 1):
+                        return None
+                    if fault == 'slow' and reads.count('github') == 1:
+                        elapsed[0] += 36
+                    return {'number': 1095, 'labels': []}
+
+                def owner_orca(*args, **kwargs):
+                    if args[:2] == ('orchestration', 'run-show'):
+                        reads.append('holder')
+                        if fault == 'holder' and reads.count('holder') == 1:
+                            raise launch.Refused('orca_unavailable')
+                    return fake_launch_orca(*args, **kwargs)
+
+                def sweep():
+                    return m._run_coordinator_quota_fallback(relay_admin, history, quota_snapshot=healthy_quota, now=now)
+
+                with self.subTest(fault=fault), patch.object(mon.c, 'HOME', root), \
+                        patch.object(mon.c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                        patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root / fault), \
+                        patch.object(launch, '_is_registered_repo', return_value=True), \
+                        patch.object(launch, '_worktree_coordinator_panes', return_value=[unproved]), \
+                        patch.object(launch, '_read_worktree_pod_status', side_effect=read_status), \
+                        patch('ce_pod_reads.read_objective_log', return_value=dict(status, repository='j3w1/os',
+                              worktree=str(wt), source={'kind': 'issue', 'number': 1095, 'repository': 'j3w1/os'})), \
+                        patch('ce_priority.read_issue', side_effect=read_issue), \
+                        patch('ce_orca_names.orca', side_effect=owner_orca), \
+                        patch('time.monotonic', side_effect=lambda: clock_now() + elapsed[0]), \
+                        patch.object(launch, '_preflight_coordinator_agy'), \
+                        patch.object(launch, 'codex_runtime_paths', return_value=()), \
+                        patch.object(roles_thin, 'agent_executable', return_value=str(bin_dir / 'agy')), \
+                        patch.object(launch, '_verify_coordinator_replacement', return_value=({'route': neon_medium}, None)), \
+                        patch('ce_admin_fam_pod.Native', FakeNative), \
+                        patch('ce_hermes_broker.pod_command', side_effect=lambda *a: ['pod', *a]):
+                    if fault == 'exact':
+                        write_receipt(wt, old_binding, roles_thin.COORDINATOR_DEFAULT_ROUTES[1],
+                                      objective='issue-1095', run='run_92')
+                    if expected:
+                        refused = sweep()
+                        self.assertEqual(refused['errors'][0]['code'], expected, refused)
+                        self.assertTrue(refused['errors'][0]['detail'])
+                        self.assertEqual(effects, [])
+                        self.assertFalse(history.get('coordinator_fallbacks'))
+                        self.assertFalse(qh.active_sweep_handoff_hops(history, now=now))
+                    moved = sweep()
+                    self.assertEqual([r['to_route'] for r in moved['resumed']], [neon_medium], moved)
+                    self.assertEqual(effects, ['close', 'create'])
+                    if fault == 'exact':
+                        self.assertFalse({'pod', 'github'}.intersection(reads))
 
 
 class BatchA7MonitorRegressionTests(MonitorCase):

@@ -99,7 +99,8 @@ class OneCoordinatorTabTests(unittest.TestCase):
             binding = {key: tab[key] for key in receipt['terminal']}
             self.assertTrue(cl.write_coordinator_launch(
                 cl.coordinator_status_path(self.wt, tab['handle']), binding, receipt['process'], receipt['parent'],
-                receipt['route'], receipt['placement'], receipt['pty'], receipt['executable'], exception_card=None))
+                receipt['route'], receipt['placement'], receipt['pty'], receipt['executable'], exception_card=None,
+                **({'objective': OPEN['objective'], 'run': OPEN['run']} if not live and tab is old else {})))
 
     def readers(self):
         import ce_quota_handoff as handoff

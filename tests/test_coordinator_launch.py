@@ -19466,6 +19466,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     old_receipt['terminal'], old_receipt['process'], old_receipt['parent'],
                     astra_high, old_receipt['placement'], old_receipt['pty'],
                     bins['codex'], exception_card=None, route_switch=rs, reserved_tier='standard',
+                    objective='issue-1095', run='run_1095',
                 )
                 rec_route = launch._latest_stored_coordinator_receipt_route(wt)
 
@@ -19541,6 +19542,20 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch('ce_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                with patch.object(roles_thin, 'CLAUDE_STATUS_DIR', root / 'unbound'):
+                    launch.write_coordinator_launch(
+                        launch.coordinator_status_path(wt, old_term['handle']),
+                        old_receipt['terminal'], old_receipt['process'], old_receipt['parent'],
+                        astra_high, old_receipt['placement'], old_receipt['pty'],
+                        bins['codex'], route_switch=rs, reserved_tier='standard',
+                    )
+                    with self.assertRaises(launch.Refused) as unbound:
+                        launch.prepare_watch_restart_pane(
+                            wt, astra_high, objective='issue-1095', run_id='run_1095',
+                            reserved_tier='standard', wait_ms=0, native=dead_native)
+                    self.assertEqual(unbound.exception.code, 'coordinator_launch_unproved')
+                    self.assertIn('current Run holder', unbound.exception.detail)
+                    self.assertFalse(created)
                 prep = launch.prepare_watch_restart_pane(
                     wt, dict(astra_high), objective='issue-1095', run_id='run_1095',
                     reserved_tier='standard', wait_ms=0, native=dead_native,
