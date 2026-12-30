@@ -1316,9 +1316,7 @@ def wait_busy(read, timeout, label, interval=1):
             try:
                 remaining = read(min(timeout, left))
             except subprocess.TimeoutExpired:
-                if time.monotonic() < deadline:
-                    raise
-                break  # Keep the last proven busy names at the deadline.
+                continue  # Only a successful read may replace the last known blockers.
     return remaining
 
 def check_admission_handlers(*, undo=False, old=False, state=None):
