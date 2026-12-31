@@ -153,6 +153,7 @@ BROWSER_LOADED = (
     ('lib/ce_browser_ui/__init__.py', (_CONTROLLER, _TLS)),
     ('lib/ce_browser_agents.py', ()),  # Host CLI registration and status
     ('lib/ce_browser_download_cap.py', (_BROWSER, _CONTROLLER)),
+    ('lib/ce_manage.py', (_BROWSER,)),
     ('lib/ce_browser*.py', (_CONTROLLER,)), ('lib/ce_browser_ctl/*', (_CONTROLLER,)),
     ('lib/ce_browser_ui/*', (_CONTROLLER,)), ('lib/ce_context.py', (_CONTROLLER,)), ('lib/ce_peer.py', (_CONTROLLER,)),
     ('lib/ce_owner_requests.py', (_CONTROLLER,)), ('lib/ce_telegram_relay.py', (_CONTROLLER,)),
