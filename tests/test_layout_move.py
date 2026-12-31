@@ -10175,6 +10175,37 @@ class MoveTests(unittest.TestCase):
         m.back(state)
         self.assertEqual(state['last'], ['back', 'done'])
 
+    def test_a13_older_upgrade_copy_is_visible_and_retired_only_after_success(self):
+        import json
+        import os
+        import om_browser_launch as browser
+        data = self.root / 'data'
+        previous = data / 'rollback/151.0.1.0-20260102T030405Z'
+        previous.mkdir(parents=True)
+        old = dict(schema=1, kind='ce-browser-rollback', from_version='151.0.1.0', to_version='152.0.1.0',
+                   created_at='2026-01-02T03:04:05Z', created=1, files=1, bytes=4, excluded={}, roots=['profile'])
+        (previous / 'rollback.json').write_text(json.dumps(old))
+        (previous / 'profile').mkdir()
+        (previous / 'profile/test').write_bytes(b'kept')
+        profile = data / 'profiles/demo'
+        profile.mkdir(parents=True)
+        (profile / 'Last Version').write_text('152.0.1.0')
+        with patch.multiple(browser, DATA=data, PROFILE=profile, SESSION=data / 'session'), \
+                patch.object(os, 'sync'), patch.object(browser, 'notify'), patch.object(browser, 'log'):
+            with self.subTest(phase='read'):
+                self.assertEqual(browser.rollback_copies(), [(previous, old)])
+                self.assertEqual(browser.rollback_status()['path'], str(previous))
+            versions = (152, 0, 1, 0), (153, 0, 1, 0)
+            with patch.object(browser, '_take_rollback', side_effect=OSError('no space')), self.assertRaises(browser.Refusal):
+                browser.upgrade_rollback(*versions)
+            self.assertEqual((previous / 'profile/test').read_bytes(), b'kept')
+            made = pathlib.Path(browser.upgrade_rollback(*versions)['path'])
+            with self.subTest(phase='retire'):
+                self.assertFalse(previous.exists())
+            with self.subTest(phase='write'):
+                self.assertEqual(json.loads((made / 'rollback.json').read_bytes())['kind'], old['kind'])
+            self.assertEqual(browser.rollback_status()['path'], str(made))
+
 
 if __name__ == '__main__':
     unittest.main()

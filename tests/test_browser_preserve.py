@@ -624,6 +624,52 @@ class RestoreTests(unittest.TestCase):
         root = P.scratch_root()
         return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
 
+    def _restore_preferences(self, content, *, scratch=False):
+        pref = L.PROFILE / 'Default/Preferences'
+        if content is None:
+            pref.unlink()
+        else:
+            pref.write_bytes(content)
+        self.backup = self.backup.with_name('preferences.tar.zst.age')
+        self.assertEqual(run_main('backup', str(self.backup), 'apply')[0], 0)
+        pref.write_bytes(b'{"later": true}')
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        target = 'scratch' if scratch else 'live'
+        code, output = run_main('restore', '--import', str(path), '--target', target, 'apply')
+        self.assertEqual(code, 0)
+        self.assertNotIn('private-test-value', output)
+        if scratch:
+            self.assertTrue(pref.read_bytes() == b'{"later": true}')
+            folder, = self.scratch()
+            pref = P.scratch_root() / folder / 'profile/Default/Preferences'
+        return pref.read_bytes() if pref.exists() else None
+
+    def test_live_restore_relocates_only_the_two_previous_download_folders(self):
+        def content(folder):
+            return ('{ "download" : {"default_directory":' + json.dumps(str(folder)) +
+                    '}, "savefile":{"type":1,"default_directory":' + json.dumps(str(folder / 'reports')) +
+                    '}, "sentinel":"private-test-value", "untouched":' +
+                    json.dumps(str(L.DOWNLOADS.with_name('ce-browser'))) + ' }\n').encode()
+        actual = self._restore_preferences(content(L.DOWNLOADS.with_name('ce-browser')))
+        self.assertTrue(actual == content(L.DOWNLOADS))
+
+    def test_live_restore_preserves_current_preferences_byte_for_byte(self):
+        raw = ('{ "download": { "default_directory": ' + json.dumps(str(L.DOWNLOADS)) +
+               '}, "savefile":{"default_directory":"/another/place"} }\r\n').encode()
+        self.assertTrue(self._restore_preferences(raw) == raw)
+
+    def test_live_restore_tolerates_missing_preferences(self):
+        self.assertIsNone(self._restore_preferences(None))
+
+    def test_live_restore_keeps_unreadable_preferences(self):
+        raw = b'{"private-test-value": "\xff"}'
+        self.assertTrue(self._restore_preferences(raw) == raw)
+
+    def test_scratch_restore_preserves_previous_download_folder(self):
+        raw = json.dumps({'download': {'default_directory': str(L.DOWNLOADS.with_name('ce-browser'))}}).encode()
+        self.assertTrue(self._restore_preferences(raw, scratch=True) == raw)
+
     def test_import_prepare_keeps_the_key_root_only_and_prints_only_its_recipient(self):
         recipient, out = self.prepare()
         folder = P.transport_dir()
