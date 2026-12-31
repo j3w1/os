@@ -182,7 +182,7 @@ def parse_orca(rc, out, err, *, orchestration=False) -> dict:
         result = {'ok': False, 'code': code, 'outage': code in OUTAGE, 'message': clean(value['error'].get('message'))}
         raw_code = value['error'].get('code')
         if type(rc) is int and rc != 0 and (
-                raw_code in ('terminal_handle_stale', 'terminal_not_found')
+                raw_code in ('terminal_handle_stale', 'terminal_not_found', 'selector_not_found')
                 or (orchestration and raw_code == 'run_not_found')):
             from ce_core import ORCA_REQUEST_ID, ORCA_RUNTIME_ID
             meta = value.get('_meta')
@@ -191,6 +191,11 @@ def parse_orca(rc, out, err, *, orchestration=False) -> dict:
             if (isinstance(runtime, str) and ORCA_RUNTIME_ID.fullmatch(runtime)
                     and isinstance(request, str) and ORCA_REQUEST_ID.fullmatch(request)):
                 result['_meta'] = {'runtimeId': runtime}
+                if raw_code == 'selector_not_found':
+                    data = value['error'].get('data')
+                    selector = data.get('selector') if isinstance(data, dict) else None
+                    if isinstance(selector, str) and selector:
+                        result['selector'] = selector
         return result
     return {'ok': False, 'code': 'orca_unavailable', 'outage': True,
             'message': 'Orca did not answer with its JSON envelope (exit ' + str(rc) + ')' + (': ' + _tail(err) if err else '')}
