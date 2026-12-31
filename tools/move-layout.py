@@ -988,6 +988,7 @@ def preflight(proof):
     inspect(lambda: role_plan(state, check))
     owner = inspect(lambda: pwd.getpwnam(state['owner']))
     state['uid'], state['gid'] = (owner.pw_uid, owner.pw_gid) if owner else (None, None)
+    inspect(lambda: browser_folders(state, inspect_only=True))
     inspect(lambda: move_agents.main(state, 'plan'))
     inspect(lambda: check_return_parents(state))
     inspect(lambda: check_download(state))
@@ -1900,48 +1901,54 @@ def workspace_link(state, carry=False):
         mutate(path, info, fd=fd)
         create_workspace_link(fd, path, info)
 
-def browser_folders(state, *, undo=False):
-    """Edit the stopped original profile, before its root moves or after it returns."""
+def browser_folders(state, *, undo=False, inspect_only=False):
+    """Validate before access. Write only on the stopped original tree, either way."""
     import om_browser_launch as browser
     home = Path(state['home'])
     data = home / '.local/share/ce-browser'
+    pair = next((row for row in state.get('moves', ()) if row[0] == str(data)), None)
+    if inspect_only and not pair:
+        return
     profile = data / 'profiles' / state['owner']
     path = profile / 'Default/Preferences'
     step = 'back-browser-folders' if undo else 'browser-folders'
-    pair = next(row for row in state['moves'] if row[0] == str(data))
-    root = return_entry(data, state)
-    require(root and _same_entry((root.st_dev, root.st_ino), *pair[2:], data.parent.stat().st_dev,
-                                 state['boot'] != boot_id()), f'Changed browser data directory: {data}')
+    if not inspect_only:
+        root = return_entry(data, state)
+        require(pair and root and _same_entry((root.st_dev, root.st_ino), *pair[2:], data.parent.stat().st_dev,
+                                              state['boot'] != boot_id()), f'Changed browser data directory: {data}')
+        check_writers([profile], forward=not undo)
+
     def parent_fd(entry):
         return open_parent(entry, state)
+
     def stage(temp, info, digest):
         state['profile_temp'] = [str(temp), info.st_dev, info.st_ino, digest]
         save(state, step, 'pending')
+
     def keep(src, dst):
         check_writers([src])
         move_aside(src, dst.name, state['aside'], state=state, folder=home)
+
     if undo and 'profile_temp' in state:
         move_agents.resume_temp({'agent_temp': state['profile_temp']}, home, keep, parent_fd)
         state.pop('profile_temp')
-    if not return_entry(path, state):
-        return
-    check_writers([profile], forward=not undo)
     try:
+        if not return_entry(path, state):
+            return
         _, marker = move_agents.read(profile / browser.MARKER, state['uid'])
         meta = store._decode_strict_json(marker or b'{}')
         require(isinstance(meta, dict) and meta.get('kind') == 'ce-browser-profile' and
                 meta.get('schema') == 1 and meta.get('profile') == state['owner'], 'Unrecognized profile')
         info, raw = move_agents.read(path, state['uid'])
         require(info, 'Preferences disappeared')
-        changed, fields = browser.download_preferences(raw, home / 'Downloads/om-browser',
-                                                        undo=state['profile_fields'] if undo else None)
+        changed = browser.download_preferences(raw, home / 'Downloads/om-browser', undo=undo)
     except (ValueError, OSError, RecursionError):
+        if undo:
+            print(f'Left {path} unchanged — check the download and Save As folders before using Chromium.', file=sys.stderr)
+            return
         raise ValueError(f'Unsafe or unreadable Chromium settings: {path}') from None
-    if not fields:
+    if inspect_only or changed == raw:
         return
-    if not undo:
-        state['profile_fields'] = fields
-        save(state, step, 'planned')
     move_agents.write(path, info, raw, changed, on_temp=stage, parent_fd=parent_fd)
     state.pop('profile_temp', None)
     require(move_agents.read(path, state['uid'])[1] == changed, f'Chromium settings changed: {path}')
@@ -1953,6 +1960,7 @@ def forward(state, proof):
     check_orca_processes()
     check_serve()
     if state.get('home'):
+        browser_folders(state, inspect_only=True)
         check_download(state)
         if 'workspace' in state:
             require(workspace_link(state) == state['workspace'], f'Changed link: {HERMES_TREES[0]}/workspace/AGENTS.md')
@@ -2800,7 +2808,7 @@ def back(state, *, automatic=False):
     for kind, old, new, number in reversed(state['accounts']):
         if kind + ':' + old in attempted:
             once(state, 'back-' + kind + ':' + old, lambda: account_move(kind, new, old, number))
-    if 'profile_fields' in state:
+    if 'browser-folders' in attempted:
         once(state, 'back-browser-folders', lambda: browser_folders(state, undo=True))
     if need_restore:
         once(state, 'back-restore', lambda: restore(state))
@@ -2981,6 +2989,8 @@ def main():
             return
         require(os.environ.get('SUDO_USER') == state['owner'], 'Use the owner login.')
         check_serve()
+        if exists(JOURNAL):
+            browser_folders(state, inspect_only=True)
         if args.prove_access:
             require('access' in state['done'] and 'login' not in state['done'], 'No pending access proof.')
             require(fresh_login(state) != state['original_login'], 'Keep the original connection open.')

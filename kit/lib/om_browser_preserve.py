@@ -1749,10 +1749,10 @@ def restore_download_folders(stage_fd):
         if len(raw) > MAX_MANAGED_BYTES:
             echo('Large Chromium Preferences left intact. Check download and Save As folders before use.')
             return
-        changed, fields = launch.download_preferences(raw, launch.paths().DOWNLOADS)
+        changed = launch.download_preferences(raw, launch.paths().DOWNLOADS)
     except (OSError, ValueError):
         return
-    if fields:
+    if changed != raw:
         pref.write_bytes(changed)
 
 

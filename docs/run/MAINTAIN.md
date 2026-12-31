@@ -217,10 +217,18 @@ resolve it.
   2,000,000,000 bytes, ext4, `rw,nodev,nosuid,noexec` and nodiscard.
   Compare `backing_file` with `image_path`. Missing proof blocks acceptance.
   A memory mount in rehearsal cannot prove the backing file or browser startup.
-- With Chromium stopped, the mover updates the download and Save As folders
-  in the marked profile’s `Default/Preferences` when they point to the old
-  browser download directory or below it. Undo reverses each value only if
-  it still matches what the mover wrote. It keeps later browser changes.
+- Planning and the checks before access and shutdown read the marked
+  Chromium profile’s `Default/Preferences`. A missing file is fine. An unsafe
+  or unreadable file, or a missing or invalid marker for that file, blocks
+  the move. With Chromium stopped, the mover updates the download and Save
+  As folders when they point to the old browser download root or below it.
+  Undo maps every current value at or below `Downloads/om-browser` back to
+  `Downloads/ce-browser`, including a newly selected subfolder or a field
+  that already named the new location before the move. That field can differ
+  from its original value because undo removes the new folder. Other choices
+  and unrelated browser changes stay intact. If the settings cannot be read
+  safely on return, the mover leaves them alone and names the file to check.
+  A changed data root or an open writer still blocks an unsafe return.
   After the move and after undo, verify an ordinary download and a Save As
   in the actual mounted directory. A successful save alone can hide a file
   written outside the capped mount. Keep profile contents out of reports.
