@@ -930,6 +930,33 @@ class RestoreTests(unittest.TestCase):
         for argv, env in self.m.spawned:
             self.assertNotIn(SECRET.decode(), ' '.join(argv) + json.dumps(env))
 
+    def test_live_restore_refuses_at_once_with_and_without_apply_before_touching_transport_key(self):
+        """#397 c6: --target live refuses at once, with and without apply, for main and named viewer, before touching transport key or file."""
+        from test_browser_tls import doc
+        path = self.imported()
+        for label, enable_named in (('main', False), ('named-viewer', True)):
+            if enable_named:
+                settings = ui_settings.PATH
+                settings.parent.mkdir(parents=True, exist_ok=True)
+                settings.write_text(ui_settings.render(doc()))
+            for argv in (
+                ('restore', '--import', str(path), '--target', 'live'),
+                ('restore', '--import', str(path), '--target', 'live', 'apply'),
+            ):
+                with self.subTest(browser=label, argv=argv), \
+                        patch.object(P, 'transport', side_effect=AssertionError('touched transport key')), \
+                        patch.object(P, 'destroy_transport', side_effect=AssertionError('destroyed transport key')), \
+                        patch.object(P, 'open_import', side_effect=AssertionError('opened import file')), \
+                        self.assertRaisesRegex(P.Refused, '#398|switched off|disabled'):
+                    run_main(*argv)
+        self.assertTrue((P.transport_dir() / 'transport.key').exists(), 'transport key stays untouched')
+        code, out = run_main('restore', '--import', str(path), '--target', 'scratch')
+        self.assertEqual(code, 0)
+        self.assertIn('✓ contents', out)
+        code, out = run_main('restore', '--import', str(path), '--target', 'scratch', 'apply')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.scratch()), 1)
+
 
 FAKE_CREDS = r'''#!PYTHON -I
 import json, os, sys

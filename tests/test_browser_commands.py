@@ -268,6 +268,20 @@ class PreservationStatusTests(unittest.TestCase):
             self.assertEqual(m['preservation'], {'error': 'OSError: boom'})
             self.assertIn('OSError: boom', B.render_status(m))
 
+    def test_interrupted_rollback_leftovers_are_named_in_status(self):
+        """#397 c2: a leftover of an interrupted upgrade rollback copy is named in `omctl host browser status`."""
+        with Home():
+            leftover = L.rollback_root() / '.partial-153.0.9999.1-20261014T000000Z'
+            (leftover / 'profile').mkdir(parents=True)
+            (L.rollback_root() / '.partial-unrelated').mkdir()
+            (L.rollback_root() / 'notes').mkdir()
+            m = self.model()
+            text = B.render_status(m)
+            self.assertEqual(m['preservation'].get('rollback_leftovers'), [str(leftover)])
+            self.assertIn(str(leftover), text)
+            self.assertNotIn('.partial-unrelated', text)
+            self.assertTrue(leftover.is_dir(), 'status must never delete a leftover')
+
 
 class InstallTests(unittest.TestCase):
     def test_a_release_changing_the_mcp_adapter_asks_for_a_hermes_restart(self):
