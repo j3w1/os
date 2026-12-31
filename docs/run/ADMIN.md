@@ -850,6 +850,9 @@ after ten minutes, unowned issues and unowned pull requests without checks. A jo
 it has no running worker, active check on its head, or open card. Changing a note or wait does
 not earn a second notice. Messages start with `OS Watch: Standstill`. After an hour without a
 complete check, Watch reports the gap to the lead and Director, then reports recovery.
+A standstill notice with an uncertain receipt holds its items across recipient changes for 24 hours
+from its first send attempt. Queueing alone starts no clock. After a day Watch may repeat a still-current
+notice. Older attempted rows without a timestamp start the day at first observation.
 
 #### Work requests
 
@@ -1648,6 +1651,11 @@ output with `orca_cli_no_dead_agent_prune`. Retiring those rows requires an Orca
 session by ID after verifying it has no place or live process ([Orca #62600](https://github.com/stablyai/orca/issues/62600)).
 The roles report uses connected terminal panes as its live inventory. A Pod job that a standing role runs on its own
 Run and in its own folder has no row of its own: the row of that role names it (`jobs`).
+A verified coordinator shows its job count (`job_count`). A job alone on a verified vacant Run
+with a PR, recorded waits and no unaccepted assignments shows the PR and those waits as written.
+An uncertain holder still needs inspection. The card check retains its shared-folder block.
+For a parked lead the report shows whether its Run exists, ended, is missing or could not be read.
+Inspect any pending operation or uncertain retirement even when Orca is offline.
 When resuming after an idle
 seat on an unavailable step or a last-turn provider quota or content refusal, `resume` cleanly retires the idle/refused pane first,
 opens the replacement on the next eligible step in the same worktree with no card, verifies the replacement pane is
@@ -3318,6 +3326,15 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
   receipts of the same worktree and objective, the newest eight. Those receipts are in the cache folder
   `~/.cache/ce-dev/claude-status`: once they are deleted, Watch no longer knows the old terminals.
+  After three consecutive failed reads, `monitor/watch` names one failing mailbox and its cause.
+  An earlier problem takes priority. A failure stays visible for one hour after the last failed read,
+  even if a scan skips that mailbox.
+  A successful read clears the warning and resets the count. Watch forgets the count after seven days without a read.
+  Watch reads the least recently checked addresses first across Runs and terminals.
+  With less than two seconds left it defers the next read without counting a failure.
+  A parked lead receives no standstill mail. Watch sends findings about its open jobs to the Director.
+  If the terminal list is unavailable, reminders for previously read questions from senders without a Run
+  wait for a complete read. Unread mail remains visible.
 - **An idle agent with unread mail.** A running lead, or the coordinator of an objective Pod lists as
   open, whose mail has been unread for ten minutes while its terminal has shown no output for ten
   minutes: one mail per stuck episode to the next role up (a coordinator's repository lead; a lead's
