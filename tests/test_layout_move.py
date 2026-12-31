@@ -189,6 +189,73 @@ class LegacyNames(unittest.TestCase):
 
 
 class SystemParentWalk(unittest.TestCase):
+    def test_a11_all_move_roots_match_the_shipped_directory_owners(self):
+        import stat
+        from types import SimpleNamespace
+        import om_browser_instances as browser
+        import om_browser_viewer
+        import om_core
+        import om_hermes_paths as hp
+        import om_owner_pts
+        m = support.tool('move-layout')
+        home = om_core.HOME
+        users = {'root': 0, 'om-telegram': 1701, 'om-hermes': 1702, om_core.OWNER: 1703}
+        groups = {**users, 'om-browser': 1704, 'om-phone-client': 1705, 'om-browser-auth': 1706}
+        accounts = [[kind, name.replace('om-', 'ce-'), name, number]
+                    for kind, table in (('user', users), ('group', groups))
+                    for name, number in table.items() if name.startswith('om-')]
+        state = dict(home=str(home), uid=users[om_core.OWNER], gid=groups[om_core.OWNER], accounts=accounts)
+        # Roots created outside unit and tmpfiles declarations. Lock stems
+        # supply the names of legacy directories.
+        direct = {om_core.ETC, om_core.INSTALLED, hp.ROOT, om_core.VAR, om_core.LOCAL_REG,
+                  pathlib.Path('/var/cache/om'), pathlib.Path('/var/lib/om-trust-probe'),
+                  pathlib.Path('/var/lib/om-govr'), pathlib.Path('/var/lib/om-govx')}
+        locks = [*om_core.LOCKS.values(), hp.LOCK, om_browser_viewer.LOCK,
+                 '/run/om-home-prepare.lock', '/run/om-hermes-boundary-probe.lock']
+        direct.update(pathlib.Path(name).with_suffix('') for name in locks)
+        owners = {path: ('root', 'root', '0755') for path in direct}
+        for path in (om_owner_pts.BASE, om_core.VIEWER_TLS_DIR, pathlib.Path('/home/.om-browser-downloads')):
+            owners[path] = ('root', 'root', '0700')
+        for path in (home / '.config/om', home / '.cache/om', home / '.local/share/om', om_core.STATE,
+                     home / '.local/state/om-gd', browser.MAIN.data, browser.MAIN.state, browser.MAIN.downloads):
+            owners[path] = (om_core.OWNER, om_core.OWNER, '0700')
+        for template in (ROOT / 'kit/templates').glob('om-*'):
+            if template.suffix not in ('.tmpfiles', '.service', '.socket'):
+                continue
+            lines = browser.render(template.read_text(), browser.MAIN).splitlines()
+            if template.suffix == '.tmpfiles':
+                for line in lines:
+                    if line.startswith('d '):
+                        _, name, mode, user, group, *_ = line.split()
+                        owners[pathlib.Path(name)] = (user, group, mode)
+                continue
+            unit = dict(line.split('=', 1) for line in lines if '=' in line and not line.startswith('#'))
+            stream = unit.get('ListenStream', '')
+            if stream.startswith('/run/'):
+                owners[pathlib.Path(stream).parent] = ('root', 'root', unit.get('DirectoryMode', '0755'))
+            for key, base in (('RuntimeDirectory', '/run'), ('StateDirectory', '/var/lib'), ('CacheDirectory', '/var/cache')):
+                user = unit.get('User', 'root')
+                for name in unit.get(key, '').split():
+                    owners[pathlib.Path(base) / name] = (user, unit.get('Group', user), unit.get(key + 'Mode', '0755'))
+        for old, new in m.paths(str(home)):
+            with self.subTest(old=old, new=new):
+                self.assertIn(new, owners, f'No known owner for {old} -> {new}')
+                user, group, mode = owners[new]
+                self.assertIn(user, users, f'Unknown owner for {new}')
+                self.assertIn(group, groups, f'Unknown group for {new}')
+                info = SimpleNamespace(st_mode=stat.S_IFDIR | int(mode, 8), st_uid=users[user], st_gid=groups[group])
+                for folder in (old, new):
+                    m.check_folder(folder, info, state)
+                    if str(new) == '/run/om-telegram':
+                        # The relay changes the runtime group after startup.
+                        running = SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid, st_gid=groups['om-browser-auth'])
+                        m.check_folder(folder, running, state)
+                        with self.assertRaises(ValueError):
+                            m.check_folder(folder / 'other', running, state)
+                    foreign = SimpleNamespace(st_mode=info.st_mode, st_uid=1900, st_gid=info.st_gid)
+                    with self.assertRaises(ValueError):
+                        m.check_folder(folder, foreign, state)
+
     def test_a11_real_system_parent_and_open_tmp(self):
         m = support.tool('move-layout')
         m.checked_dir(pathlib.Path('/etc'))
@@ -8871,6 +8938,123 @@ class MoveTests(unittest.TestCase):
                 m.install(proof)
             self.assertIn(str(candidate), str(raised.exception))
             run.assert_not_called()
+
+    def test_a11_sqlite_sidecars_follow_database_rule_only_for_regular_files(self):
+        m = self.move
+        orca = self.root / '.config/orca'
+        runtime = (self.root / m.move_agents.CODEX_RUNTIME_CONFIG).parent
+        data = b'helper = "/usr/local/lib/ce-dev/bin/tool"\n'
+        skipped = set()
+        for folder in (runtime, orca, self.root / '.config/another-app'):
+            folder.mkdir(parents=True, exist_ok=True)
+            for database in ('state_5.sqlite', 'thread_history_1.sqlite', 'other.db'):
+                for suffix in ('', '-wal', '-shm', '-journal'):
+                    path = folder / (database + suffix)
+                    path.write_bytes(data)
+                    skipped.add(path)
+        def scan():
+            return m.check_settings_paths(self.root, etc=self.root / 'etc', base=self.root)
+        read = pathlib.Path.read_bytes
+        def settings_only(path):
+            self.assertNotIn(path, skipped, f'Database content read during planning: {path}')
+            return read(path)
+        with patch.object(pathlib.Path, 'read_bytes', new=settings_only):
+            self.assertEqual(scan(), [])
+            checked = [runtime / name for name in ('settings.toml', 'settings-wal', 'settings-shm',
+                                                    'settings-journal', 'settings.log-wal', 'work.db-wal.txt')]
+            for path in checked:
+                path.write_bytes(data)
+            link = orca / 'linked.db-wal'
+            link.symlink_to('/usr/local/lib/ce-dev/bin/tool')
+            self.assertCountEqual(scan(), [f'Unexpected old path/env in settings file: {p}' for p in (*checked, link)])
+        self.assertTrue(link.is_symlink())
+        for path in skipped:
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_a11_hermes_pair_requires_both_files_and_matching_records(self):
+        import hashlib
+        import json
+        m = self.move
+        folder = self.root / 'etc/hermes'
+        folder.mkdir(parents=True)
+        pair = (folder / 'config.yaml', folder / '.env')
+        ledger = self.root / 'install-files.json'
+        records = {str(p): hashlib.sha256(p.name.encode()).hexdigest() for p in pair}
+        def plan(entries):
+            ledger.write_text(json.dumps(entries))
+            state = dict(home=str(self.root), units=[], access=[], active=[], enabled=[])
+            errors = []
+            with patch.object(m, 'HERMES_FILES', tuple(map(str, pair))), \
+                    patch.object(m.om_kit, '_owned', return_value=True), \
+                    patch.object(m, 'Path', side_effect=lambda p: ledger if str(p) == m.LEDGER else pathlib.Path(p)), \
+                    patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
+                m.plan_files(state, lambda ok, reason: None if ok else errors.append(reason))
+            self.assertFalse(m.JOURNAL.exists())
+            self.assertEqual(json.loads(ledger.read_text()), entries)
+            return errors
+        self.assertEqual(plan({}), [])
+        for path in pair:
+            path.write_text(path.name)
+        self.assertEqual(plan(records), [])
+        for path in pair:
+            partial = {key: value for key, value in records.items() if key != str(path)}
+            with self.subTest(path=path, fault='unrecorded'):
+                self.assertIn(f'Unrecorded managed Hermes file: {path}', plan(partial))
+                self.assertEqual(path.read_text(), path.name)
+            with self.subTest(path=path, fault='edited'):
+                path.write_text('edited')
+                self.assertIn(f'Managed file drift: {path}', plan(records))
+                self.assertEqual(path.read_text(), 'edited')
+            with self.subTest(path=path, fault='missing partner'):
+                path.unlink()
+                self.assertIn(f'Missing managed Hermes file: {path}', plan(partial))
+                self.assertFalse(path.exists())
+                path.write_text(path.name)
+
+    def test_a11_two_older_engines_require_proof_before_pruning(self):
+        import om_machine_update as update
+        m = self.move
+        engine = self.root / update.ENGINE_TREES.relative_to(update.HOME)
+        def complete(version):
+            package = '{"version": "' + version + '"}\n'
+            lock = '{"lockfileVersion": 3, "version": "' + version + '"}\n'
+            tree = engine / update.engine_ident(package, lock)
+            tree.mkdir(parents=True)
+            (tree / 'package.json').write_text(package)
+            (tree / 'package-lock.json').write_text(lock)
+            (tree / '.ce-complete').write_text(tree.name + '\n')
+            return tree
+        older, current = complete('1.0.0'), complete('2.0.0')
+        (engine / 'current').symlink_to(current.name)
+        release = update.engine_ident(*update.browser_engine_inputs(ROOT / 'kit'))
+        self.assertFalse((engine / release).exists())
+        m.check_staging(self.root)
+        def refused(path):
+            with self.assertRaises(ValueError) as error:
+                m.check_staging(self.root)
+            self.assertIn(str(path), str(error.exception))
+        unrelated = engine / 'unrelated'
+        unrelated.mkdir()
+        refused(unrelated)
+        unrelated.rmdir()
+        for name in ('package.json', 'package-lock.json', '.ce-complete'):
+            path = older / name
+            saved = older / '.saved'
+            path.rename(saved)
+            with self.subTest(name=name, fault='missing'):
+                refused(older)
+            with self.subTest(name=name, fault='wrong contents'):
+                path.write_bytes((current / name).read_bytes())
+                refused(older)
+                path.unlink()
+            with self.subTest(name=name, fault='link to the correct bytes'):
+                path.symlink_to(saved.name)
+                refused(older)
+                self.assertTrue(path.is_symlink())
+                path.unlink()
+            saved.rename(path)
+        m.check_staging(self.root)
+        self.assertEqual((engine / 'current').readlink(), pathlib.Path(current.name))
 
     def test_a11_engine_refuses_destructive_install_only_when_needed(self):
         import om_machine_update as update

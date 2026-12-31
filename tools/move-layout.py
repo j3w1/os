@@ -188,26 +188,25 @@ def _enable_with_kept(units, kept):
 def check_folder(folder, info, state):
     ids = {(kind, new): number for kind, old, new, number in state.get('accounts', ())}
     uid = state.get('uid') if state.get('home') and folder.is_relative_to(state['home']) else 0
-    special = None
+    shared = {}
     for prefix in ('ce', 'om'):
         browser = Path('/run') / (prefix + '-browser')
         if folder == browser / 'runtime':
             uid = state.get('uid')
-        if folder in (browser, browser / 'X11'):
-            special = (0, ids.get(('group', 'om-browser')), 0o2770 if folder == browser else 0o1770)
-        if folder == Path('/run') / (prefix + '-admin/om-refresh'):
-            special = (0, state.get('gid'), 0o770)
+        shared[browser] = (0, ids.get(('group', 'om-browser')), 0o2770)
+        shared[browser / 'X11'] = (0, ids.get(('group', 'om-browser')), 0o1770)
+        shared[Path(f'/run/{prefix}-admin/om-refresh')] = (0, state.get('gid'), 0o770)
         if folder.is_relative_to(f'/home/{prefix}-hermes') or folder.is_relative_to(f'/var/cache/{prefix}-hermes-build'):
             uid = ids.get(('user', 'om-hermes'))
-        if folder.is_relative_to(f'/var/lib/{prefix}-telegram'):
+        if folder.is_relative_to(f'/var/lib/{prefix}-telegram') or folder == Path(f'/run/{prefix}-telegram'):
             uid = ids.get(('user', 'om-telegram'))
     if str(folder) in ('/home/ce-dev-phone/data', '/home/om-phone/data'):
         rows = (TREE / 'kit/templates/om-phone.tmpfiles').read_text().splitlines()
         _, _, mode, user, group, _ = next(row.split() for row in rows if row.startswith('d /home/om-phone/data '))
-        special = (int(user), int(group), int(mode, 8))
+        shared[folder] = (int(user), int(group), int(mode, 8))
     valid = info.st_uid in (0, uid) and not info.st_mode & 0o022
     expected = f'root or UID {uid} without group or other write access' if uid else 'root without group or other write access'
-    if special:
+    if special := shared.get(folder):
         valid = (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == special
         expected = f'{special[0]}:{special[1]} mode {special[2]:04o}'
     retry = ' Keep the original login open. Restore that directory and repeat --back.' if 'reversing' in state else ''
@@ -701,7 +700,10 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
             if stat.S_ISLNK(pi.st_mode):
                 hit = bool(SETTINGS_OLD_RE.search(os.readlink(p)))
             elif stat.S_ISREG(pi.st_mode):
-                if pi.st_size > 2_000_000 or p.name.endswith(('.jsonl', '.log', '.sqlite', '.db', '.wal', '.shm', '.png', '.jpg', '.webp', '.pyc', '.bin', '.pak')):
+                sidecar = re.fullmatch(r'(.+\.(?:sqlite|db))-(?:wal|shm|journal)', p.name)
+                name = sidecar[1] if sidecar else p.name
+                if pi.st_size > 2_000_000 or name.endswith(('.jsonl', '.log', '.sqlite', '.db', '.wal', '.shm',
+                                                           '.png', '.jpg', '.webp', '.pyc', '.bin', '.pak')):
                     continue
                 hit = bool(SETTINGS_OLD_RE.search(p.read_bytes().decode('utf-8', 'ignore')))
             else:
@@ -731,9 +733,21 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
     return errors
 
 
+def installer_engine(tree):
+    """Only a complete install matching its own manifest and lock may be pruned."""
+    import om_machine_update as update
+    try:
+        _, marker = om_manage.read_regular_stable(tree / '.ce-complete')
+        if marker != (tree.name + '\n').encode():
+            return False
+        _, package = om_manage.read_regular_stable(tree / 'package.json')
+        _, lock = om_manage.read_regular_stable(tree / 'package-lock.json')
+        return bool(package and lock and update.engine_ident(package.decode(), lock.decode()) == tree.name)
+    except (OSError, ValueError):
+        return False
+
 def check_staging(home=None):
-    import om_hermes_paths as hp
-    import om_hermes_state as hs
+    import om_hermes_paths as hp, om_hermes_state as hs
     import om_install, om_machine_update as update
     names = []
     if home is not None:
@@ -745,12 +759,16 @@ def check_staging(home=None):
             ident = update.engine_ident(*inputs)
             names.extend((engine / '.current.om-new', engine / ('.stage-' + ident)))
             previous = os.readlink(engine / 'current') if (engine / 'current').is_symlink() else ''
-            complete = (engine / ident / '.ce-complete').is_file()
+            complete = om_manage.read_regular_stable(engine / ident / '.ce-complete')[1] == (ident + '\n').encode()
             if not complete:
                 names.append(engine / ident)
             if not complete or previous != ident:
-                names.extend(p for p in listing(engine, '*') if p.name != ident and not p.name.startswith('.')
-                             and not p.is_symlink() and p.is_dir() and p.name != os.path.basename(previous))
+                keep = {ident, os.path.basename(previous)}
+                for tree in listing(engine, '[!.]*'):
+                    if tree.name in keep or tree.is_symlink() or not tree.is_dir():
+                        continue
+                    if not installer_engine(tree):
+                        names.append(tree)
     for base, data in ((Path(HERMES_TREES[0]), Path(HERMES_TREES[1])), (hp.HOME, hp.STATE)):
         root = base / hp.HERMES_HOME.name
         for shim in map(Path, (hs.DIGEST_SHIM, hs.LEGACY_DIGEST_SHIM)):
@@ -953,6 +971,10 @@ def plan_files(state, check):
     if not isinstance(files, dict):
         check(False, 'Invalid managed-file inventory.')
         return
+    present = {name for name in HERMES_FILES if exists(Path(name))}
+    for name in HERMES_FILES:
+        check(name not in present or name in files, f'Unrecorded managed Hermes file: {name}')
+        check(not present or name in present, f'Missing managed Hermes file: {name}')
     paths = set()
     targets = set()
     for key, digest in files.items():
@@ -2207,12 +2229,10 @@ def restore_set(state, attempted=None):
 
 def return_entry(path, state):
     """Inspect only through a real parent, even after the root move is marked done."""
-    with contextlib.suppress(FileNotFoundError):
+    with contextlib.suppress(FileNotFoundError), contextlib.ExitStack() as stack:
         fd = open_parent(path, state)
-        try:
-            return os.lstat(path.name, dir_fd=fd)
-        finally:
-            os.close(fd)
+        stack.callback(os.close, fd)
+        return os.lstat(path.name, dir_fd=fd)
 
 def check_return_parents(state):
     files, _ = restore_set(state)
@@ -2571,8 +2591,7 @@ def back(state, *, automatic=False):
                 state['done'].remove('back-mount')
             once(state, 'back-mount', lambda: control('stop', mounts if os.path.ismount(path) else present))
             require(not os.path.ismount(path), 'New Downloads mount is still busy.')
-            if exists(Path(path)):
-                checked_dir(Path(path), state)
+            return_entry(Path(path) / 'entry', state)
 
     watched, displaced, targets = return_plan(state, attempted, (str(UNITS / u) for u in installed_units))
     check_writers(watched)

@@ -176,6 +176,15 @@ resolve it.
   For a conflict before shutdown, “Nothing was changed. Do not start line 1.
   Send this line to the OS lead.” If the first move command refuses before
   access after shutdown, start Orca again and tell the OS lead.
+- Before shutdown, check that the installed file inventory lists both
+  `/etc/hermes/config.yaml` and `/etc/hermes/.env` if either exists. Verify
+  both fingerprints. The mover refuses a missing partner, an unrecorded file
+  or changed contents before access. A machine without either file can proceed.
+- When the browser engine changes, the installer keeps the new version and
+  the previous one. Before it prunes any older directory, the mover checks
+  the completion marker and derives the directory name from the package and
+  lock files without following links. An unproved directory blocks the move.
+  Undo leaves the new engine selected and does not recover pruned versions.
 - Leave `/etc/ssh/.os-move-sshd_config` free. The mover reserves it exclusively
   for each validation. An unrelated unit that the installer would retire
   blocks the move, including a disabled one. Check the operator's inventory
@@ -291,6 +300,8 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --prove-access
    or return with `--back` (which restores `/opt/.os-before-hermes`,
    `/etc/hermes/config.yaml` and the matching saved Hermes state even if the new
    Hermes already ran once) and make a new rehearsed attempt.
+   Undo does not restore the previous mode of the `/etc/hermes` directory
+   or remove a newly created `hermes.json`.
 
 ```bash
 sudo python3 -IB -c "import json, pathlib, sys; sys.path.insert(0, '/usr/local/lib/om/lib'); import om_hermes_paths as hp, om_hermes_update as upd; print(upd.stage(hp.pin_of(json.loads(pathlib.Path('/usr/local/lib/om/templates/toolchain.json').read_text()))))"
