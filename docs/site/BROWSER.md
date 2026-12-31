@@ -111,11 +111,11 @@ retries it within its start limit:
 | 11 | the profile folder is missing | run setup; the launcher never creates a profile |
 | 12 | the profile does not carry the OS marker | move it aside; setup seeds only an empty folder |
 | 13 | the profile is in use: a live process holds it (a held database lock, or a process positively on this profile), or its `SingletonLock` names another host. Not retried: as the profile-check condition it is a skip | stop the other browser, then start OM Browser |
-| 14 | the installed Chromium is older than the profile's `Last Version` | install that version or newer |
+| 14 | the installed Chromium is older than the profile's `Last Version`, or an existing `Last Version` file cannot be read | install that version or newer, or inspect and fix the unreadable `Last Version` file |
 | 15 | the key store is locked, absent or unreachable, or its credential is missing | see [Key store](#key-store) |
 | 16 | a configured OS extension folder or native-messaging manifest is missing or not root's alone; OM Browser's managed policy, which the launcher reads at `/etc/chromium/policies/managed/ce-browser.json` inside its unit (bound from `/etc/ce-dev/browser-policies`), is missing, not root's, or does not set `NativeMessagingUserLevelHosts: false` and block `file://*`, `chrome://inspect`, `chrome://extensions`, `chrome-extension://mknacpmbegbabgjfeficomijcpacbidb` and `chrome://serviceworker-internals` (`URLBlocklist`), checked whenever an extension or a native host is set; or the profile's `NativeMessagingHosts` is a readable link, a file or a folder that holds anything (a dangling link or an unreadable folder there is refused earlier as `unknown`, exit 255) (the empty folder Chromium makes the first time it runs a profile does not stop a start) | reinstall the release (`sudo omctl host update apply`); for a `NativeMessagingHosts` folder in the profile, look at what it names, then move it out of the profile |
 | 17 | a program is missing (Chromium, Xvnc, openbox, dbus-daemon, gnome-keyring, busctl) | `sudo omctl host update apply --missing` |
-| 18 | the upgrade rollback copy could not be taken (no room, an unreadable file) | free space in /home, then start again; the journal names the file |
+| 18 | the upgrade rollback copy could not be taken (no room, an unreadable file, three leftovers from interrupted copies, or a swapped copy folder) | free space in /home, inspect and remove any leftover folders named in the journal or `omctl host browser status`, then start again |
 | 255 | the profile could not be proved unused (an unreadable profile, database lock or lock-PID fact, an fcntl error). Retried by `Restart=on-failure` within the start limit, then the unit is failed | read the journal line; if it repeats, fix what it names and start again |
 
 `omctl host browser status` names the last refusal of each unit.
@@ -270,7 +270,7 @@ open tabs; wait for ongoing browser work to finish before restarting.
 | `~/Downloads/ce-browser/.ce-uploads` | checked copies of uploaded files, removed when their session ends | j3w1, 0700 |
 | `/etc/ce-dev/browser.json` | the launcher settings (`extension`, `native_host`); setup writes the OS Password Manager extension and its native-messaging host | root, 0644 |
 | `/etc/ce-dev/browser-ui.json` | the private UI's settings (owner login, origin, port, frame ancestors) | root, 0644 |
-| `~/.local/share/ce-browser/rollback/<last version>-<UTC time>` | the upgrade rollback copy ([below](#upgrade-rollback-copy)); only the newest is kept | j3w1, 0700 |
+| `~/.local/share/ce-browser/rollback/<last version>-<UTC time>` | the upgrade rollback copy ([below](#upgrade-rollback-copy)); an older complete copy is removed only after the new Chromium has started and answered | j3w1, 0700 |
 | `~/.local/share/ce-browser/restore-rollback/<UTC time>` | the profile and session a live restore moved aside; never deleted | j3w1, 0700 |
 | `/var/lib/ce-dev/browser` | backup records, the one-use transport key (`import/`) and verified scratch imports (`scratch/`) | root, 0700 |
 | `/home/ce-hermes-preserve/browser-repo` | the checkout of the state repository's `ce-browser` branch, beside OM Hermes's | root, 0700 |
@@ -1665,26 +1665,25 @@ sudo omctl host browser restore --import ~/Downloads/browser-import.age --target
 - The Password Manager's accounts live in the shared root broker's local store, with optional Infisical sync,
   outside the browser profile. A browser restore neither restores nor migrates those accounts.
 
-**Replacing the live profile.** Stop OM Browser and the sockets that would start its controller
-(`sudo systemctl stop ce-browser.slice ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket ce-browser-tls.socket ce-browser-tls.service ce-browser-tls-renew.service ce-browser-tls-renew.timer`), prepare and
-re-encrypt again, then `sudo omctl host browser restore --import FILE --target live apply`. It refuses while
-any OM Browser unit or socket runs, asks `RESTORE-BROWSER`, and looks again right before it moves anything: if
-anything started meanwhile, it refuses and moves nothing (the transport key is spent once the import was
-decrypted). It then moves the current profile and session to
-`~/.local/share/ce-browser/restore-rollback/<UTC time>/` (never deleted), places the restored ones as yours,
-keeps the current credential as `keyring.cred.before-restore-<UTC time>` and makes a new one from the restored
-secret. A failure puts back everything it moved. Starting is yours: `sudo omctl host browser start apply`
-(on a rebuilt machine, run `setup apply` too if it has not run yet: it keeps a restored profile and credential),
-then `sudo omctl host browser viewer enable apply` if the private name was on.
+**Replacing the live profile.** `sudo omctl host browser restore --import FILE --target live` is switched off
+until #398 is fixed. It refuses at once, with and without `apply`, before touching the transport key or opening
+the import file. Backups and `--target scratch` (preview and `apply`) work as before.
 
 ### Upgrade rollback copy
 
 When the installed Chromium is newer than the profile's `Last Version` (the first start after an Arch upgrade,
 before Chromium migrates the profile), the launcher copies the profile and session to
-`~/.local/share/ce-browser/rollback/<last version>-<UTC time>/` first, without caches. One copy per version
-change; only the newest is kept. If the copy cannot be completed, the browser does not start (exit 18): a
-migration never starts without its rollback. `omctl host browser status` shows the copy's versions, time
-and size. To roll back an upgrade that damaged the profile:
+`~/.local/share/ce-browser/rollback/<last version>-<UTC time>/` first, without caches. The folder of a new copy
+is held open from its creation to its final name; if it is swapped meanwhile, Chromium does not start and nothing
+is deleted. A copy counts only when every folder named in its `rollback.json` record is really there as a real
+folder, and a matching copy is reused even when another copy has a later date. An older complete copy is removed
+only after the new Chromium has started and answered (keeping the newest complete copy whose target version is
+the installed Chromium). A leftover of an interrupted copy (`.partial-<last version>-<UTC time>`) is never
+deleted automatically by a later start; it is named in the journal and in `omctl host browser status`, and three
+leftovers refuse the next upgrade copy (exit 18) in plain words so the disk cannot fill up. If the copy cannot
+be completed, or if an existing `Last Version` cannot be read (exit 14), the browser does not start: a migration
+never starts without its rollback. `omctl host browser status` shows the copy's versions, time, size and any
+leftovers. To roll back an upgrade that damaged the profile:
 
 ```bash
 sudo systemctl stop ce-browser.slice ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket ce-browser-tls.socket ce-browser-tls.service ce-browser-tls-renew.service ce-browser-tls-renew.timer

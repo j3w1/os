@@ -869,6 +869,8 @@ def render_status(m) -> str:
                                          instances.prose('none (sudo omctl host browser backup)') if not last else
                                          str(last.get('result')) + ' ' + str(last.get('at') or last.get('created_at')) + ', '
                                          + _size(last.get('bytes')) + ', ' + str(last.get('path')))]
+    if pres.get('rollback_leftovers'):
+        lines.append('  Rollback leftovers   ' + ', '.join(pres['rollback_leftovers']))
     if pres.get('restore_rollbacks'):
         lines.append('  Before restores      ' + ', '.join(pres['restore_rollbacks']))
     lines += ['']

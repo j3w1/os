@@ -803,7 +803,7 @@ class RollbackCopyTests(unittest.TestCase):
         third = self.preflight()['rollback']
         self.assertTrue(third['taken'])
         self.assertNotEqual(third['path'], first['path'], 'a same-second copy gets a distinct name')
-        self.assertEqual(self.copies(), [pathlib.Path(third['path']).name])
+        self.assertEqual(self.copies(), sorted([pathlib.Path(first['path']).name, pathlib.Path(third['path']).name]))
 
     def test_a_new_version_change_keeps_only_the_newest_copy(self):
         browser_state(self.lay)
@@ -812,6 +812,9 @@ class RollbackCopyTests(unittest.TestCase):
         (L.PROFILE / 'Last Version').write_text('153.0.9999.1\n')
         second = self.preflight()['rollback']
         self.assertTrue(second['taken'])
+        self.assertEqual(self.copies(), sorted([pathlib.Path(first['path']).name, pathlib.Path(second['path']).name]))
+        self.assertFalse(any('Removed the earlier rollback copy' in line for line in self.logs))
+        L.prune_rollback_copies('154.0.8037.97')
         self.assertEqual(self.copies(), [pathlib.Path(second['path']).name])
         self.assertTrue(any('Removed the earlier rollback copy ' + first['path'] in line for line in self.logs))
         status = L.rollback_status()
@@ -868,12 +871,13 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertEqual(e.exception.code, L.EXIT_ROLLBACK)
         self.assertIn('no room', str(e.exception))
 
-    def test_an_interrupted_copy_is_removed_by_the_next(self):
+    def test_an_interrupted_copy_is_kept_and_named_by_the_next(self):
         browser_state(self.lay)
         leftover = L.rollback_root() / '.partial-153.0.9999.1-20261014T000000Z'
         (leftover / 'profile').mkdir(parents=True)
         made = self.preflight()['rollback']
-        self.assertEqual(self.copies(), [pathlib.Path(made['path']).name])
+        self.assertEqual(self.copies(), sorted([leftover.name, pathlib.Path(made['path']).name]))
+        self.assertTrue(any(str(leftover) in line for line in self.logs))
 
     def test_the_sync_after_the_copy_extends_the_start_timeout_first(self):
         """HOST-7: os.sync() of a large copy on a slow disk can outlast the copy loop's last extension."""

@@ -23,7 +23,7 @@ The recovery identity never comes to this machine. Restore is the OM Hermes arra
     sudo omctl host browser restore [--payload NAME]                         the published backups; the steps
     sudo omctl host browser restore --import-prepare                         a transport key; its recipient
     sudo omctl host browser restore --import FILE --target scratch [apply]   decrypt and verify, root-only
-    sudo omctl host browser restore --import FILE --target live apply        replace the live state
+    # --target live is switched off until #398 is fixed.
 
 A live restore needs OM Browser and every activating socket and viewer unit stopped (STOP_ALL), and
 checks that again right before it swaps anything. It moves the current profile and session aside to a dated
@@ -637,7 +637,7 @@ Restore: the recovery identity never goes to {DEV_HOST} (docs/site/BROWSER.md, "
     sudo omctl host browser restore --import-prepare        # a one-use transport key; prints its recipient
     pwsh -NoProfile -File .\\machines\\windows\\Export-BrowserRestore.ps1 -Recipient <age1...> -Identity <file> -Out <file> -Repository "<your state repository>" -Apply
     Use state_repo in /etc/ce-dev/hermes.json for the repository.
-    sudo omctl host browser restore --import <file> --target scratch       # then --target live apply
+    sudo omctl host browser restore --import <file> --target scratch apply # --target live is switched off (#398)
 """
 
 
@@ -1159,8 +1159,8 @@ def export_steps(payload='', *, repo=None) -> str:
             '-Identity <your recovery identity file> -Out <new file>' + (' -Payload ' + payload if payload else '')
             + hp.restore_repository_option(repo)
             + '  3. Copy <new file> here, then: sudo omctl host browser restore --import <file> --target scratch\n'
-            '  4. To replace the live profile: stop OM Browser and the sockets that would start it (' + paths().STOP_ALL + '), '
-            'then the same import with --target live apply (' + CONFIRM + ').')
+            '  4. Importing into the live browser (--target live) is switched off until #398 is fixed; stop OM Browser '
+            'and the sockets that would start it first (' + paths().STOP_ALL + ') before any manual recovery.')
 
 
 def repository_restore(payload, do_apply) -> int:
@@ -1727,9 +1727,8 @@ def keep_scratch(stage, unpacked) -> int:
     record({'kind': 'import', 'target': 'scratch', 'result': 'imported', 'folder': str(root / stage['name']),
             'sha256': unpacked['sha256'], 'created_at': unpacked['manifest']['created_at']})
     echo('✓ Imported and verified into ' + str(root / stage['name']) + ' (root-only; the key store secret was not '
-         'written). The live profile, the browser and the credential were not touched. To replace the live state: '
-         + paths().PREPARE + instances.prose(', re-encrypt on your workstation again, then sudo omctl host browser restore --import FILE --target live '
-         'apply'))
+         'written). The live profile, the browser and the credential were not touched. Importing into the live '
+         'browser (--target live) is switched off until #398 is fixed.')
     return 0
 
 
@@ -1870,9 +1869,12 @@ def restore_rollbacks() -> list:
 
 
 def preservation_status() -> dict:
-    """For `omctl host browser status`: the upgrade rollback copy, the folders live restores moved
-    aside, and (as root) the last backup and whether a transport key waits."""
+    """For `omctl host browser status`: the upgrade rollback copy, any leftovers from interrupted copies,
+    the folders live restores moved aside, and (as root) the last backup and whether a transport key waits."""
     out = {'upgrade_rollback': launch.rollback_status(), 'restore_rollbacks': restore_rollbacks()}
+    leftovers = [str(p) for p in launch.rollback_leftovers()]
+    if leftovers:
+        out['rollback_leftovers'] = leftovers
     if os.geteuid() != 0:
         out.update(last_backup='not-inspectable', transport_key='not-inspectable')
         return out
@@ -1925,8 +1927,12 @@ def _main(argv=None) -> int:
         if a.payload:
             raise Refused('--payload chooses what the workstation step re-encrypts; --import takes its result.')
         if not a.target:
-            raise Refused('--import needs --target scratch (a root-only scratch folder) or --target live (replaces the '
-                          'live profile).')
+            raise Refused('--import needs --target scratch (a root-only scratch folder). Importing into the live '
+                          'browser (--target live) is switched off until #398 is fixed.')
+        if a.target == 'live':
+            raise Refused('Importing a backup into the live browser (--target live) is switched off until #398 is '
+                          'fixed. Use --target scratch to decrypt and verify the backup in a root-only scratch '
+                          'folder; nothing was changed and the transport key was not touched.')
         return restore_import(a.import_file, a.target, do_apply)
     if a.target:
         raise Refused('--target belongs to --import FILE.')
