@@ -9290,6 +9290,485 @@ class MoveTests(unittest.TestCase):
                     access.assert_called_once_with(control)
                     access.reset_mock()
 
+    def _a12_engine(self):
+        import os
+        import om_machine_update as update
+        self.enterContext(patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid())))
+        engine = self.root / update.ENGINE_TREES.relative_to(update.HOME)
+        inputs = update.browser_engine_inputs(ROOT / 'kit')
+        tree = engine / update.engine_ident(*inputs)
+        tree.mkdir(parents=True)
+        for name, text in zip(('package.json', 'package-lock.json'), inputs):
+            (tree / name).write_text(text)
+        (tree / '.ce-complete').write_text(tree.name + '\n')
+        return tree, engine / 'current'
+
+    def test_a12_e1_regular_selector_and_directory(self):
+        tree, current = self._a12_engine()
+        self.move.check_staging(self.root)
+        for kind in ('file', 'directory'):
+            current.mkdir() if kind == 'directory' else current.write_bytes(b'keep')
+            with self.subTest(kind=kind):
+                original = current.lstat()
+                with self.assertRaises(ValueError) as exc:
+                    self.move.check_staging(self.root)
+                self.assertIn(str(current), str(exc.exception))
+                self.assertEqual(current.lstat(), original)
+                if current.is_file():
+                    self.assertEqual(current.read_bytes(), b'keep')
+            current.rmdir() if current.is_dir() else current.unlink()
+
+    def test_a12_e2_foreign_selector(self):
+        import os
+        import om_machine_update as update
+        tree, current = self._a12_engine()
+        alias = current.parent / ('1' * 16)
+        alias.symlink_to(tree.name)
+        for target in ('../missing', '2' * 16, alias.name, str(tree), './' + tree.name, 'other'):
+            current.symlink_to(target)
+            with self.subTest(target=target):
+                with self.assertRaises(ValueError) as exc:
+                    self.move.check_staging(self.root)
+                self.assertIn(str(current), str(exc.exception))
+                self.assertEqual(os.readlink(current), target)
+            current.unlink()
+        current.symlink_to(tree.name)
+        with patch.object(update, 'uidgid', return_value=(os.getuid() + 1, os.getgid())):
+            with self.assertRaises(ValueError) as exc:
+                self.move.check_staging(self.root)
+            self.assertIn(str(current), str(exc.exception))
+
+    def test_a12_e3_owned_selector_and_release(self):
+        import om_machine_update as update
+        tree, current = self._a12_engine()
+        inputs = ('{}\n', '{"lockfileVersion":3}\n')
+        prior = tree.with_name(update.engine_ident(*inputs))
+        prior.mkdir()
+        for name, text in zip(('package.json', 'package-lock.json'), inputs):
+            (prior / name).write_text(text)
+        (prior / '.ce-complete').write_text(prior.name + '\n')
+        current.symlink_to(prior.name)
+        self.move.check_staging(self.root)
+        update._link(current, tree)
+        self.move.check_staging(self.root)
+        self.assertEqual(current.readlink(), pathlib.Path(tree.name))
+        self.assertTrue(self.move.installer_engine(prior))
+
+    def test_a12_e4_matching_marker_does_not_prove_the_requested_release(self):
+        tree, current = self._a12_engine()
+        current.symlink_to(tree.name)
+        for name in ('package.json', 'package-lock.json'):
+            path = tree / name
+            saved = tree / '.saved'
+            path.rename(saved)
+            for fault in ('missing', 'wrong', 'linked'):
+                if fault == 'wrong':
+                    path.write_text('{}')
+                if fault == 'linked':
+                    path.symlink_to(saved.name)
+                with self.subTest(name=name, fault=fault):
+                    with self.assertRaises(ValueError) as exc:
+                        self.move.check_staging(self.root)
+                    self.assertIn(str(tree), str(exc.exception))
+                path.unlink(missing_ok=True)
+            saved.rename(path)
+
+    def test_a12_selector_replaced_after_plan(self):
+        tree, current = self._a12_engine()
+        m, state = self.move, self._a8_state()
+        current.symlink_to(tree.name)
+        m.check_staging(self.root)
+        current.unlink()
+        current.write_bytes(b'new occupant')
+        with patch.object(m, 'check_stored_formats', return_value=[]), \
+                patch.object(m, 'check_settings_paths', return_value=[]), patch.object(m, 'access') as access:
+            self.access = access
+            self._a12_block(state, current)
+        self.assertEqual(current.read_bytes(), b'new occupant')
+
+    def test_a12_selector_arrives_during_install_staging(self):
+        tree, current = self._a12_engine()
+        self._a11_install(current, current, lambda *_: current.write_bytes(b'late'))
+        self.assertEqual(current.read_bytes(), b'late')
+
+    def _a12_plan(self, state, ledger):
+        m = self.move
+        with patch.object(m, 'Path', side_effect=lambda p: ledger if str(p) == m.LEDGER else pathlib.Path(p)):
+            m.plan_files(state, m.require)
+
+    def _a12_workspace(self, original, *, cut=None, deferred=False):
+        import json
+        import os
+        import om_hermes_state as hs
+        m = self.move
+        old, new = self.root / 'home/ce-hermes', self.root / 'home/om-hermes'
+        leaf = old / 'workspace/AGENTS.md'
+        leaf.parent.mkdir(parents=True)
+        sentinel = self.root / 'outside'
+        sentinel.write_bytes(b'unchanged')
+        if original == 'foreign':
+            original = str(sentinel)
+        if isinstance(original, bytes):
+            leaf.write_bytes(original)
+        elif original:
+            leaf.symlink_to(original)
+        def snapshot(path):
+            if not os.path.lexists(path):
+                return None
+            st = path.lstat()
+            return (os.readlink(path) if path.is_symlink() else path.read_bytes(), st.st_uid, st.st_gid, st.st_mode)
+        before = snapshot(leaf)
+        inode = leaf.lstat().st_ino if before else None
+        state, extract = self._a10_restore(old)
+        state.pop('reversing')
+        state.update(boot=m.boot_id(), moves=[[str(old), str(new)]], hermes_backup=[str(old)])
+        self.enterContext(patch.object(m, 'HERMES_TREES', (str(old), str(self.root / 'data'))))
+        self.enterContext(patch.object(m, 'NEW', self.root / 'etc/om'))
+        m.NEW.mkdir(parents=True)
+        (m.NEW / 'AGENTS.md').write_bytes(b'authority')
+        with patch.object(m, 'run', return_value=''):
+            self._a12_plan(state, pathlib.Path(m.LEDGER))
+        if deferred:
+            state.update(active=['ce-hermes.service'], units=[['ce-hermes.service', 'om-hermes.service']])
+        moved = new / 'workspace/AGENTS.md'
+        save, create = m.save, os.symlink
+        def checkpoint(s, step, outcome):
+            save(s, step, outcome)
+            if step == 'workspace' and (cut, outcome) in (('before', 'pending'), ('saved', 'done')):
+                raise InterruptedError
+        def link(target, name, **kw):
+            if cut == 'inside':
+                raise InterruptedError
+            create(target, name, **kw)
+            if cut == 'after':
+                raise InterruptedError
+        with patch.object(m, 'quiesce'), patch.object(m, 'backup'), patch.object(m, 'om_settings'), \
+                patch.object(m, 'prepare_files'), patch.object(m, 'install', side_effect=lambda _: old.rename(new)), \
+                patch.object(m, 'run', return_value=''), patch.object(m, 'service_barrier'), \
+                patch.object(m, 'lift_and_start'), patch.object(m, 'save', side_effect=checkpoint), \
+                patch.object(os, 'symlink', side_effect=link):
+            if cut:
+                with self.assertRaises(InterruptedError):
+                    m.forward(state, {})
+                state = json.loads(m.JOURNAL.read_bytes())
+                self.assertEqual(state['last'], ['workspace', 'done' if cut == 'saved' else 'pending'])
+            else:
+                m.forward(state, {})
+                self.assertEqual(bool(state.get('hermes_deferred')), deferred)
+        expected = before
+        if cut == 'inside':
+            expected = None
+        elif original in ('/etc/ce-dev/AGENTS.md', '/etc/ce-devbox/AGENTS.md') and cut != 'before':
+            expected = (str(hs.AUTHORITY), *before[1:])
+        elif before:
+            self.assertEqual(moved.lstat().st_ino, inode)
+        self.assertEqual(snapshot(moved), expected)
+        if deferred or original is None:
+            with patch.object(hs, 'WORKSPACE', moved.parent), patch.object(hs, 'HERMES_HOME', new / '.hermes'), \
+                    patch.object(hs, '_seed_persona'), patch.object(hs, 'seed_digest_shim', return_value=[]), \
+                    patch.object(hs, 'retire_historical_jobs'), patch.object(hs, 'seed_skins'), patch.object(subprocess, 'run'):
+                hs.seed(ROOT / 'kit/templates/hermes-seed', self.root)
+            self.assertEqual(os.readlink(moved), str(hs.AUTHORITY))
+        self.assertIn('install', state['attempted'])
+        state['reversing'] = state['attempted']
+        new.rename(old)
+        m.once(state, 'back-restore', lambda: m.restore(state))
+        self.assertEqual(snapshot(leaf), before)
+        self.assertEqual(sentinel.read_bytes(), b'unchanged')
+        self.assertEqual(len(self.extractions), 1)
+
+    def test_a12_l1_live_link(self):
+        self._a12_workspace('/etc/ce-dev/AGENTS.md')
+
+    def test_a12_l2_dead_link(self):
+        self._a12_workspace('/etc/ce-devbox/AGENTS.md')
+
+    def test_a12_l3_foreign_link(self):
+        self._a12_workspace('foreign')
+
+    def test_a12_l4_plain_file(self):
+        self._a12_workspace(b'personal')
+
+    def test_a12_l5_before_link_change(self):
+        self._a12_workspace('/etc/ce-dev/AGENTS.md', cut='before')
+
+    def test_a12_l6_between_unlink_and_creation(self):
+        self._a12_workspace('/etc/ce-devbox/AGENTS.md', cut='inside')
+
+    def test_a12_l7_after_creation(self):
+        self._a12_workspace('/etc/ce-dev/AGENTS.md', cut='after')
+
+    def test_a12_l7_after_completion(self):
+        self._a12_workspace('/etc/ce-devbox/AGENTS.md', cut='saved')
+
+    def test_a12_l8_deferred_build(self):
+        self._a12_workspace('/etc/ce-devbox/AGENTS.md', deferred=True)
+
+    def test_a12_l9_absent_until_seed(self):
+        self._a12_workspace(None)
+
+    def _a12_cap(self, committed=True):
+        import json
+        import os
+        import om_browser_download_cap as cap
+        m = self.move
+        owned = m.om_kit._owned
+        state = self._a8_state()
+        state.update(done=[], attempted=[], ledger={})
+        self.enterContext(patch.object(m, 'OLD', self.root / 'etc/ce-dev'))
+        self.enterContext(patch.object(m, 'NEW', self.root / 'etc/om'))
+        self.enterContext(patch.object(m.om_kit, '_owned', new=owned))
+        self.enterContext(patch.object(m.om_kit, 'PROTECTED_OWNER', os.getuid()))
+        self.enterContext(patch.object(m, 'LEDGER', str(self.root / 'ledger')))
+        pathlib.Path(m.LEDGER).write_text('{}')
+        m.OLD.mkdir(parents=True)
+        m.UNITS.mkdir()
+        self.mp = self.root / 'Downloads/ce-browser'
+        self.mp.mkdir(parents=True)
+        self.unit = r'home-demo-Downloads-ce\x2dbrowser.mount'
+        self.record = m.OLD / 'browser-download-cap.json'
+        self.image = self.root / '.ce-browser-downloads/downloads.img'
+        self.marker = self.image.parent / cap.PRE_MIGRATION.name
+        self.drops = tuple(m.UNITS / p.parent.name.replace('om-', 'ce-') / 'ce-download-cap.conf'
+                           for p in cap.DROPIN_PATHS)
+        new_drops = tuple(m.UNITS / p.parent.name / p.name for p in cap.DROPIN_PATHS)
+        self.enterContext(patch.multiple(cap, IMAGE_PATH=self.root / '.om-browser-downloads/downloads.img',
+                                         MOUNTPOINT=self.mp.with_name('om-browser'), DROPIN_PATHS=new_drops,
+                                         UDEV_RULE_PATH=self.root / '90-om-browser-download-cap.rules',
+                                         MOUNT_UNIT=self.unit.replace('-ce', '-om')))
+        state.update(units=[[self.unit, cap.MOUNT_UNIT]], moves=[[str(self.mp), str(cap.MOUNTPOINT)]])
+        self.mounted = committed
+        self.active = committed
+        self.enterContext(patch.object(os.path, 'ismount', side_effect=lambda p: self.mounted and pathlib.Path(p) == self.mp))
+        def system(*args, **kw):
+            if args[0] == 'systemd-escape':
+                return self.unit if pathlib.Path(args[-1]) == self.mp else cap.MOUNT_UNIT
+            return 'active' if self.active and args[-1] == self.unit else 'inactive'
+        m.run.side_effect = system
+        self.enterContext(patch.object(m, 'check_stored_formats', return_value=[]))
+        self.enterContext(patch.object(m, 'check_settings_paths', return_value=[]))
+        self.enterContext(patch.object(m, 'check_return_parents'))
+        self.access = self.enterContext(patch.object(m, 'access'))
+        if committed:
+            state.update(active=[self.unit], download_mount=state['moves'][0].copy())
+            self.image.parent.mkdir(mode=0o700)
+            self.data = dict(schema=1, kind='ce-browser-download-cap', state='active', limit_bytes=cap.LIMIT_BYTES,
+                             mountpoint=str(self.mp), image_path=str(self.image), mount_unit=self.unit, activated_at_unix=1)
+            self.record.write_text(json.dumps(self.data))
+            for drop in self.drops:
+                drop.parent.mkdir()
+                drop.write_text(cap.dropin_text(mountpoint=self.mp, mount_unit=self.unit))
+        inspect = cap._inspect_dropins
+        def fixture(*args, **kw):
+            return inspect(*args, **dict(kw, trusted_uid=os.getuid(), boundary=self.root))
+        self.enterContext(patch.object(cap, '_inspect_dropins', new=fixture))
+        return state
+
+    def _a12_block(self, state, path):
+        with self.assertRaises(ValueError) as exc:
+            self.move.forward(dict(state, done=[], attempted=[]), {})
+        self.assertIn(str(path), str(exc.exception))
+        self.access.assert_not_called()
+        self.assertFalse(self.move.JOURNAL.exists())
+
+    def test_a12_c1_preflight_rejects_uncapped_directory(self):
+        errors = self._a10_preflight_errors()
+        mp = self.root / 'Downloads/ce-browser'
+        mp.mkdir(parents=True)
+        unit = r'home-demo-Downloads-ce\x2dbrowser.mount'
+        (self.move.UNITS / unit).touch()
+        self.move.unit_pairs = lambda home: [(unit, unit.replace('-ce', '-om'))]
+        self.move.paths.return_value = [(mp, mp.with_name('om-browser'))]
+        self.assertIn(str(self.move.OLD / 'browser-download-cap.json'), errors())
+
+    def test_a12_c1_saved_launch_refuses_before_access(self):
+        state = self._a12_cap(False)
+        self._a12_block(state, self.record)
+
+    def test_a12_c1_real_start_check_requires_a_record_for_published_drops(self):
+        import os
+        import om_browser_download_cap as cap
+        m, state = self.move, self._a12_cap(False)
+        with patch.object(m, 'check_proof'), patch.object(m, 'read_sshd_backup', return_value=(b'', 0o600)), \
+                patch.object(m, 'publish_ssh'):
+            m.prepare_files(state)
+        self.assertTrue(all(p.is_file() for p in cap.DROPIN_PATHS))
+        import om_browser_launch as browser
+        from functools import partial
+        check = partial(cap.check_startup_mount, state_path=m.NEW / self.record.name, trusted_uid=os.getuid(), boundary=self.root)
+        with patch.object(cap, 'check_startup_mount', new=check), patch.object(os, 'getresuid', return_value=(0, 0, 0)), \
+                patch.object(browser, 'paths') as paths:
+            paths.return_value.DOWNLOADS = cap.MOUNTPOINT
+            with self.assertRaisesRegex(browser.Refusal, 'without committed activation state'):
+                browser._manager_download_mount_check()
+
+    def test_a12_c2_each_required_drop(self):
+        state = self._a12_cap()
+        for drop in self.drops:
+            raw = drop.read_bytes()
+            drop.unlink()
+            with self.subTest(drop=drop):
+                self._a12_block(state, drop)
+            drop.write_bytes(raw)
+
+    def test_a12_c3_drop_and_record_must_match(self):
+        import json
+        state = self._a12_cap()
+        drop = self.drops[0]
+        raw = drop.read_bytes()
+        drop.write_bytes(raw + b'# change\n')
+        with self.subTest(fault='drop'):
+            self._a12_block(state, drop)
+        drop.write_bytes(raw)
+        for key, bad in (('kind', 'other'), ('schema', True), ('state', 'pending'), ('limit_bytes', 1),
+                         ('mountpoint', '/elsewhere'), ('mount_unit', 'other.mount'), ('image_path', '/other'),
+                         ('activated_at_unix', 0), ('activated_at_unix', float('inf')), ('extra', True)):
+            with self.subTest(key=key, value=bad):
+                self.record.write_text(json.dumps(dict(self.data, **{key: bad})))
+                self._a12_block(state, self.record)
+
+    def test_a12_c3_unsafe_record(self):
+        state = self._a12_cap()
+        saved = self.root / 'copy'
+        self.record.rename(saved)
+        for fault in ('link', 'hardlink', 'writable', 'oversize', 'corrupt'):
+            if fault == 'link':
+                self.record.symlink_to(saved)
+            elif fault == 'hardlink':
+                self.record.hardlink_to(saved)
+            else:
+                self.record.write_bytes(saved.read_bytes() if fault == 'writable' else b' ' * (17000 if fault == 'oversize' else 1))
+                if fault == 'writable':
+                    self.record.chmod(0o666)
+            with self.subTest(fault=fault):
+                self._a12_block(state, self.record)
+            self.record.unlink()
+
+    def test_a12_c4_mount_and_unit_must_both_be_live(self):
+        state = self._a12_cap()
+        for self.mounted, self.active in ((False, True), (True, False)):
+            with self.subTest(mounted=self.mounted):
+                self._a12_block(state, self.mp if self.active else self.unit)
+
+    def test_a12_c5_interrupted_migration(self):
+        state = self._a12_cap()
+        self.marker.mkdir()
+        self._a12_block(state, self.marker)
+
+    def test_a12_complete_activation_reaches_access(self):
+        state = self._a12_cap()
+        self.move.forward(state, {})
+        self.access.assert_called_once_with(state)
+
+    def test_a12_saved_launch_rechecks_pair_against_both_ledgers(self):
+        import hashlib
+        import json
+        m, state = self.move, self._a8_state()
+        ledger = self.root / 'install-files.json'
+        pair = (self.root / 'config.yaml', self.root / '.env')
+        self.enterContext(patch.object(m, 'LEDGER', str(ledger)))
+        self.enterContext(patch.object(m, 'HERMES_FILES', tuple(map(str, pair))))
+        self.enterContext(patch.object(m, 'check_stored_formats', return_value=[]))
+        self.enterContext(patch.object(m, 'check_settings_paths', return_value=[]))
+        self.enterContext(patch.object(m, 'check_return_parents'))
+        self.access = self.enterContext(patch.object(m, 'access'))
+        initial = {str(p): hashlib.sha256(p.name.encode()).hexdigest() for p in pair}
+        ledger.write_text(json.dumps(initial))
+        for p in pair:
+            p.write_text(p.name)
+        self._a12_plan(state, ledger)
+        for p in pair:
+            for fault in ('missing', 'edited', 'ledger', 'both'):
+                if fault == 'missing':
+                    p.unlink()
+                elif fault in ('edited', 'both'):
+                    p.write_bytes(b'new')
+                changed = {**initial, str(p): hashlib.sha256(b'new').hexdigest()}
+                ledger.write_text(json.dumps(changed if fault in ('ledger', 'both') else initial))
+                with self.subTest(path=p, fault=fault):
+                    self._a12_block(state, p)
+                p.write_text(p.name)
+
+    def test_a12_guide_checks_backing_and_discard_both_ways(self):
+        guide = (ROOT / 'docs/run/MAINTAIN.md').read_text().split('### Move the installed layout', 1)[1]
+        section = guide.split('### Install a verified release', 1)[0]
+        for phrase in ('before shutdown', 'after the move', 'after undo', 'downloads.img', 'discard_max_bytes',
+                       'offset', '2,000,000,000', 'ext4', 'nodev', 'nosuid', 'noexec', 'nodiscard'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section.lower())
+
+    def test_a12_installer_destinations_and_staging_are_accounted_for(self):
+        """Observe actual unit writes, retirement, alias staging and engine publication. External tools stay off."""
+        import os
+        import om_install as inst
+        import om_machine_update as update
+        import om_manage
+        import om_release as release
+        m = self.move
+        units = self.root / 'units'
+        units.mkdir()
+        stale = units / 'om-unlisted.service'
+        stale.touch()
+        writes = set()
+        with patch.object(release, 'visible_memory_gib', return_value=64), \
+                patch.object(inst, 'visible_memory_gib', return_value=64), patch.object(inst, 'DEST', ROOT / 'kit'), \
+                patch.object(inst, 'SYSTEMD_DIR', units), patch.object(m, 'UNITS', units), \
+                patch.object(om_manage, 'STATE', self.root / 'inventory'), patch.object(inst, '_preview_dev_units', return_value=set()), \
+                patch.object(inst, 'managed_write', side_effect=lambda p, *a, **kw: writes.add(str(p))), \
+                patch.object(inst, 'run'), patch.object(inst, 'quiet'), patch.object(inst, 'reload_udev_rules'), \
+                patch.object(inst, 'reconcile_browser_download_cap_loop_discard'), patch.object(inst, '_stop_and_disable_unit'):
+            planned = set(release.generated_documents('dev')) | {str(inst.CERT_WINDOW)}
+            with self.assertRaises(ValueError) as exc:
+                m.check_retirements()
+            self.assertIn(str(stale), str(exc.exception))
+            inst.configure_units()
+            self.assertFalse(stale.exists())
+            m.check_retirements()
+            self.assertIn(str(inst.NATIVE_MESSAGING_MANIFEST), writes)
+            self.assertIn(str(inst.CERT_WINDOW), writes)
+            self.assertFalse(writes - planned)
+            self.assertEqual((writes | {'/etc/unplanned'}) - planned, {'/etc/unplanned'})
+        tree, current = self._a12_engine()
+        touched = []
+        replace = os.replace
+        def publish(src, dst):
+            touched.append((src, dst, os.readlink(src)))
+            replace(src, dst)
+        with patch.object(os, 'replace', new=publish):
+            update._link(current, tree)
+        self.assertEqual(touched, [(current.with_name('.current.om-new'), current, tree.name)])
+        for candidate in [touched[0][0], *(m.BIN.with_name('.' + name + '.new') for name in inst.ALIASES)]:
+            candidate.touch()
+            with self.assertRaises(ValueError) as exc:
+                m.check_staging(self.root)
+            self.assertIn(str(candidate), str(exc.exception))
+            candidate.unlink()
+
+    def test_a12_return_restores_the_selected_browser_manifest(self):
+        import json
+        import om_browser_native
+        m = self.move
+        settings = self.root / 'etc/ce-dev/browser.json'
+        settings.parent.mkdir(parents=True)
+        host = 'org.example.ce_browser'
+        directory = self.root / 'native-messaging-hosts'
+        directory.mkdir()
+        selected = directory / (host + '.json')
+        settings.write_text(json.dumps({'native_host': host}))
+        selected.write_text(json.dumps({'name': host, 'path': '/usr/local/lib/ce-dev/bin/ce-browser-native'}))
+        before = {path: (path.read_bytes(), path.stat().st_mode) for path in (settings, selected)}
+        state, extract = self._a10_restore(settings, selected)
+        new = pathlib.Path(m.managed_name(str(settings)))
+        settings.parent.rename(new.parent)
+        m.edit(state, str(settings))
+        self.assertEqual(json.loads(new.read_bytes())['native_host'], om_browser_native.NAME)
+        selected.unlink()
+        new.parent.rename(settings.parent)
+        m.restore(state)
+        restored = directory / (json.loads(settings.read_bytes())['native_host'] + '.json')
+        self.assertEqual(restored, selected)
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_mode) for p in (settings, restored)}, before)
+
 
 if __name__ == '__main__':
     unittest.main()
