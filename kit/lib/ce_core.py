@@ -1083,6 +1083,28 @@ def preserve_room_line(room, format_size, *, label: str = 'backups') -> str:
                if room['allowed'] is not None else ''))
 
 
+def preserve_headroom(room: dict, last_bytes: int | None) -> int | None:
+    """Whole backups that fit after the reserve and all lanes' existing LFS usage."""
+    if room.get('allowed') is None or type(last_bytes) is not int or last_bytes <= 0:
+        return None
+    return max(0, room['allowed'] - room['total']) // last_bytes
+
+
+def preserve_headroom_text(room: dict, last_bytes: int | None, format_size, *,
+                           label: str = 'backups', singular: str = 'backup') -> str:
+    if room.get('allowed') is None:
+        return 'unknown (lfs_cap_bytes is not set)'
+    fits = preserve_headroom(room, last_bytes)
+    if fits is None:
+        return f'unknown (no prior {singular} size yet)'
+    size = format_size(last_bytes)
+    if fits == 0:
+        return f'no more {label} of the last size ({size}) fit'
+    if fits == 1:
+        return f'1 more {singular} of the last size ({size}) fits'
+    return f'about {fits} more {label} of the last size ({size}) fit'
+
+
 def preserve_read_transport(
     folder: pathlib.Path,
     *,

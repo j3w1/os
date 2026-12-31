@@ -55,7 +55,7 @@ GROUPS = {
         test_restart_window_1222 test_restart_window_freeze test_restart_window_plan
         test_restart_window_preflight test_resume_stopped test_return_after_reboot_152 test_roles_thin test_seat_recovery_663
         test_seat_report test_seats_return_1304 test_second_orca_start_1304 test_start_ready test_trusted_orca
-        test_unanswered_read_1304 test_worktree test_wp31_host_mcp_quota
+        test_unanswered_read_1304 test_watch_search_reason test_worktree test_wp31_host_mcp_quota
     """.split(),
     'Telegram, cards & settings': """
         test_admin test_admin_activate test_admin_binding test_admin_callers test_admin_capabilities
@@ -74,6 +74,7 @@ GROUPS = {
         test_hermes_boundary test_hermes_broker test_hermes_env test_hermes_preserve test_hermes_recovery
         test_hermes_update test_install test_install_precompile_1372 test_installed_release test_inventory
         test_links_land_854 test_machine_update test_maintenance_inputs test_manage test_native_guard
+        test_deep_review_169
         test_protected_install test_protected_tree test_rebuild test_release_build test_release_identity
         test_release_lane test_release_transaction test_report test_retention test_retired_tools
         test_ship_install test_toolchain test_tools test_update test_verification_tiers test_version_order
