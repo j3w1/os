@@ -960,7 +960,8 @@ class RestoreTests(unittest.TestCase):
                         patch.object(P, 'transport', side_effect=AssertionError('touched transport key')), \
                         patch.object(P, 'destroy_transport', side_effect=AssertionError('destroyed transport key')), \
                         patch.object(P, 'open_import', side_effect=AssertionError('opened import file')), \
-                        patch.object(P, 'live_problem', side_effect=AssertionError('checked live services')), \
+                        patch.object(P, 'unit_running', side_effect=AssertionError('checked live services')), \
+                        patch.object(P, 'systemctl', side_effect=AssertionError('touched systemctl')), \
                         self.assertRaisesRegex(P.Refused, '#398|switched off|disabled'):
                     run_main(*argv)
         for argv in (('restore', '--target', 'live'), ('restore', '--import', '', '--target', 'live')):
