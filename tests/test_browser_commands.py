@@ -274,6 +274,8 @@ class PreservationStatusTests(unittest.TestCase):
         with Home():
             leftover = L.rollback_root() / '.partial-153.0.9999.1-20261014T000000Z'
             (leftover / 'profile').mkdir(parents=True)
+            incomplete = L.rollback_root() / '153.0.9999.1-20261014T000001Z'
+            (incomplete / 'profile').mkdir(parents=True)
             (L.rollback_root() / '.partial-unrelated').mkdir()
             (L.rollback_root() / 'notes').mkdir()
             now = time.time()
@@ -290,14 +292,16 @@ class PreservationStatusTests(unittest.TestCase):
                 }))
             m = self.model()
             text = B.render_status(m)
-            self.assertEqual(m['preservation'].get('rollback_leftovers'), [str(leftover)])
+            self.assertEqual(m['preservation'].get('rollback_leftovers'), [str(leftover), str(incomplete)])
             self.assertEqual(m['preservation']['upgrade_rollback']['count'], 2)
             self.assertEqual(m['preservation']['upgrade_rollback']['total_bytes'], 5 << 20)
             self.assertGreaterEqual(m['preservation']['upgrade_rollback']['oldest_age_seconds'], 3 * 86400)
             self.assertIn('2 copies (5.0 MiB total, oldest 3d)', text)
             self.assertIn(str(leftover), text)
+            self.assertIn(str(incomplete), text)
             self.assertNotIn('.partial-unrelated', text)
             self.assertTrue(leftover.is_dir(), 'status must never delete a leftover')
+            self.assertTrue(incomplete.is_dir(), 'status must never delete an unfinished final-named folder')
 
 
 class InstallTests(unittest.TestCase):

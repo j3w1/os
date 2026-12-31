@@ -744,7 +744,8 @@ def browser_state(lay):
 
 class RollbackCopyTests(unittest.TestCase):
     """The upgrade rollback copy: taken before a newer Chromium first runs the profile, once per version
-    change, only the newest kept, and a start refused (exit 18) when it cannot be completed."""
+    change, earlier copies kept (the launcher deletes nothing in rollback/), and a start refused (exit 18)
+    when it cannot be completed."""
 
     def setUp(self):
         self.lay = Layout().__enter__()
@@ -762,6 +763,13 @@ class RollbackCopyTests(unittest.TestCase):
     def copies(self):
         root = L.rollback_root()
         return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+
+    def _held_folder(self, dir_fd):
+        st = os.fstat(dir_fd)
+        for entry in L.rollback_root().iterdir():
+            if os.path.samestat(os.lstat(entry), st):
+                return entry
+        self.fail('held rollback folder not found in rollback_root()')
 
     def test_an_upgrade_copies_the_profile_and_session_without_what_chromium_rebuilds(self):
         p = browser_state(self.lay)
@@ -1086,12 +1094,15 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
         self.assertTrue(os.path.samestat(os.lstat(planted['dest']), planted['st']),
                         'existing empty destination must not be replaced')
-        [leftover] = L.rollback_leftovers()
-        self.assertIn(str(leftover), str(caught.exception))
+        leftovers = L.rollback_leftovers()
+        partials = [p for p in leftovers if L.ROLLBACK_LEFTOVER.fullmatch(p.name)]
+        self.assertEqual(len(partials), 1)
+        self.assertIn(planted['dest'], leftovers, 'empty final-named destination must count as unfinished')
+        self.assertIn(str(partials[0]), str(caught.exception))
         self.assertEqual(L.rollback_copies(), [])
 
     def test_unreadable_rollback_folder_allows_non_upgrade_start_and_refuses_upgrade_copy(self):
-        """#397 a1.7: unreadable rollback/ logs and continues when no copy is needed, refuses exit 18 when a copy is needed."""
+        """#397 a1.7/a2.7: unreadable rollback/ logs and continues when no copy is needed, refuses exit 18 when a copy is needed."""
         if os.geteuid() == 0:
             return
         p = browser_state(self.lay)
@@ -1104,6 +1115,17 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertTrue(any(str(root) in line for line in self.logs), 'unreadable rollback folder must be logged')
         (p / 'Last Version').write_text('153.0.9999.1\n')
         with self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+        root.chmod(0o700)
+        real_listdir = L.os.listdir
+
+        def failing_listdir(target):
+            if isinstance(target, int) and os.path.samestat(os.fstat(target), os.lstat(root)):
+                raise OSError(errno.EIO, 'Input/output error')
+            return real_listdir(target)
+
+        with patch.object(L.os, 'listdir', failing_listdir), self.assertRaises(L.Refusal) as caught:
             self.preflight()
         self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
 
@@ -1133,32 +1155,275 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(L.rollback_root().stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(pathlib.Path(made['path']).stat().st_mode), 0o700)
 
-    def test_post_rename_refusal_marks_record_failed_and_next_start_takes_new_copy(self):
-        """#397: if a check after rename fails, rollback.json is renamed to rollback.json.failed and next start takes a new copy."""
+    def test_post_rename_refusal_counts_as_unfinished_and_blocks_fourth_copy(self):
+        """#397 row 3 / a2.1 / a2.3: post-rename swap + mode 0500 writes no record, counts as unfinished, and blocks the fourth copy."""
         import ce_manage
         browser_state(self.lay)
         real_rename = ce_manage._renameat2
-        published = {}
+        failed_dirs = []
+        for idx in (1, 2, 3):
+            published = {}
 
-        def swap_profile_after_rename(dir_fd, src_name, dst_name, flag):
-            real_rename(dir_fd, src_name, dst_name, flag)
-            dest = L.rollback_root() / dst_name
-            moved = L.rollback_root() / 'moved-profile-after-rename'
-            os.rename(dest / 'profile', moved)
-            (dest / 'profile').mkdir(mode=0o700)
-            published['dest'], published['moved'] = dest, moved
+            def swap_and_chmod_after_rename(dir_fd, src_name, dst_name, flag, idx=idx, published=published):
+                real_rename(dir_fd, src_name, dst_name, flag)
+                dest = L.rollback_root() / dst_name
+                moved = L.rollback_root() / f'moved-profile-{idx}'
+                os.rename(dest / 'profile', moved)
+                (dest / 'profile').mkdir(mode=0o700)
+                if os.geteuid() != 0:
+                    dest.chmod(0o500)
+                    self.addCleanup(lambda p=dest: p.chmod(0o700) if p.exists() else None)
+                published['dest'], published['moved'] = dest, moved
 
-        with patch.object(ce_manage, '_renameat2', swap_profile_after_rename), self.assertRaises(L.Refusal) as caught:
+            with patch.object(ce_manage, '_renameat2', swap_and_chmod_after_rename), self.assertRaises(L.Refusal) as caught:
+                self.preflight()
+            self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+            dest = published['dest']
+            failed_dirs.append(dest)
+            self.assertFalse((dest / L.ROLLBACK_RECORD).exists(), 'no record must be written when check 2 fails')
+            self.assertFalse((dest / (L.ROLLBACK_RECORD + '.failed')).exists(), 'no .failed file must be created')
+            self.assertTrue(published['moved'].is_dir(), 'nothing must be deleted')
+            self.assertEqual(L.rollback_copies(), [], 'failed copy must never count as complete')
+            self.assertIn(dest, L.rollback_leftovers(), 'final-named copy without record must count as unfinished')
+        self.assertEqual(len(L.rollback_leftovers()), 3)
+        with self.assertRaises(L.Refusal) as caught:
             self.preflight()
         self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
-        self.assertFalse((published['dest'] / L.ROLLBACK_RECORD).exists(), 'failed copy must not keep rollback.json')
-        self.assertTrue((published['dest'] / (L.ROLLBACK_RECORD + '.failed')).is_file(),
-                        'failed copy record must be renamed to rollback.json.failed')
-        self.assertTrue(published['moved'].is_dir(), 'nothing must be deleted')
-        self.assertEqual(L.rollback_copies(), [], 'refused copy must never count as good')
+        for dest in failed_dirs:
+            self.assertIn(dest.name, str(caught.exception))
+            self.assertTrue(dest.is_dir(), 'refusing on three failed copies must not delete any of them')
+        self.assertEqual(L.rollback_copies(), [])
+
+    def test_torn_rollback_record_is_unfinished_and_not_reused(self):
+        """#397 row 4: a torn rollback.json at several cut points stays untouched, counts as unfinished, and is not reused."""
+        browser_state(self.lay)
+        real_write = L.os.write
+        for label, cut_fn in (
+            ('empty', lambda raw: 0),
+            ('opening-brace', lambda raw: 1),
+            ('mid-record', lambda raw: len(raw) // 2),
+            ('before-closing-brace', lambda raw: raw.rindex(b'}')),
+        ):
+            with self.subTest(cut=label):
+                if L.rollback_root().exists():
+                    shutil.rmtree(L.rollback_root())
+                expected = {}
+
+                def torn_write(fd, buf):
+                    raw = bytes(buf)
+                    if not expected and raw.startswith(b'{') and b'"ce-browser-rollback"' in raw:
+                        cut = cut_fn(raw)
+                        expected['bytes'] = raw[:cut]
+                        if cut:
+                            real_write(fd, raw[:cut])
+                        raise OSError(errno.ENOSPC, 'No space left on device')
+                    return real_write(fd, buf)
+
+                with patch.object(L.os, 'write', torn_write), self.assertRaises(L.Refusal) as caught:
+                    self.preflight()
+                self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+                [folder] = L.rollback_leftovers()
+                self.assertRegex(folder.name, L.ROLLBACK_NAME)
+                self.assertEqual((folder / L.ROLLBACK_RECORD).read_bytes(), expected['bytes'],
+                                 'torn rollback.json must stay untouched on disk')
+                self.assertEqual(L.rollback_copies(), [], 'torn record must never count as complete')
+                fresh = self.preflight()['rollback']
+                self.assertTrue(fresh['taken'], 'next start must take a new copy instead of reusing a torn record')
+                self.assertNotEqual(fresh['path'], str(folder))
+                self.assertEqual((folder / L.ROLLBACK_RECORD).read_bytes(), expected['bytes'])
+
+    def test_existing_rollback_record_is_not_overwritten_and_refuses(self):
+        """#397 row 5 / a2.2 / a2.6: an existing rollback.json (unrelated or another copy's valid record) is kept untouched and rejected."""
+        p = browser_state(self.lay)
+        real_open = L.os.open
+        # (a) Unrelated regular file already at rollback.json.
+        planted = {}
+
+        def plant_unrelated(path, flags, *args, **kwargs):
+            if not planted and path in (L.ROLLBACK_RECORD, '.' + L.ROLLBACK_RECORD + '.new') and (flags & os.O_CREAT):
+                folder = self._held_folder(kwargs['dir_fd'])
+                planted['folder'] = folder
+                (folder / L.ROLLBACK_RECORD).write_bytes(b'foreign-file-do-not-touch')
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(L.os, 'open', plant_unrelated), self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+        self.assertRegex(planted['folder'].name, L.ROLLBACK_NAME)
+        self.assertEqual((planted['folder'] / L.ROLLBACK_RECORD).read_bytes(), b'foreign-file-do-not-touch')
+        self.assertEqual(L.rollback_copies(), [])
+        self.assertIn(planted['folder'], L.rollback_leftovers())
         fresh = self.preflight()['rollback']
-        self.assertTrue(fresh['taken'], 'next start must take a brand-new copy')
-        self.assertNotEqual(fresh['path'], str(published['dest']))
+        self.assertTrue(fresh['taken'])
+        self.assertNotEqual(fresh['path'], str(planted['folder']))
+        self.assertEqual((planted['folder'] / L.ROLLBACK_RECORD).read_bytes(), b'foreign-file-do-not-touch')
+
+        # (b) Foreign full valid rollback.json from another copy: preserved by O_EXCL and rejected by root_ids.
+        shutil.rmtree(L.rollback_root())
+        (p / 'Last Version').write_text('152.0.1.1\n')
+        other = pathlib.Path(self.preflight()['rollback']['path'])
+        foreign = json.loads((other / L.ROLLBACK_RECORD).read_text())
+        self.assertIn('root_ids', foreign)
+        foreign.update(from_version='153.0.9999.1', to_version='154.0.8037.97', created=time.time() + 60)
+        foreign_bytes = (json.dumps(foreign, indent=1) + '\n').encode()
+        (p / 'Last Version').write_text('153.0.9999.1\n')
+        planted_valid = {}
+
+        def plant_foreign_valid(path, flags, *args, **kwargs):
+            if not planted_valid and path in (L.ROLLBACK_RECORD, '.' + L.ROLLBACK_RECORD + '.new') and (flags & os.O_CREAT):
+                folder = self._held_folder(kwargs['dir_fd'])
+                planted_valid['folder'] = folder
+                (folder / L.ROLLBACK_RECORD).write_bytes(foreign_bytes)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(L.os, 'open', plant_foreign_valid), self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+        self.assertEqual((planted_valid['folder'] / L.ROLLBACK_RECORD).read_bytes(), foreign_bytes)
+        self.assertEqual([f for f, _ in L.rollback_copies()], [other],
+                         'foreign valid record with other copy root_ids must be rejected')
+        self.assertIn(planted_valid['folder'], L.rollback_leftovers())
+        fresh2 = self.preflight()['rollback']
+        self.assertTrue(fresh2['taken'])
+        self.assertNotIn(fresh2['path'], (str(other), str(planted_valid['folder'])))
+        self.assertEqual((planted_valid['folder'] / L.ROLLBACK_RECORD).read_bytes(), foreign_bytes)
+
+    def test_reusing_existing_copy_syncs_and_fsyncs_before_returning(self):
+        """#397 row 6: a copy whose writer stopped after writing the whole record but before fsync is synced and fsynced on reuse."""
+        browser_state(self.lay)
+
+        class SimulatedKill(BaseException):
+            pass
+
+        def kill_before_fsync(fd):
+            raise SimulatedKill()
+
+        with patch.object(L.os, 'fsync', kill_before_fsync), self.assertRaises(SimulatedKill):
+            self.preflight()
+        [(folder, _)] = L.rollback_copies()
+        self.assertEqual(L.rollback_leftovers(), [])
+        events = []
+        real_sync, real_fsync = L.os.sync, L.os.fsync
+
+        def trace_sync():
+            events.append(('sync', None))
+            return real_sync()
+
+        def trace_fsync(fd):
+            st = os.fstat(fd)
+            events.append(('fsync', (st.st_dev, st.st_ino)))
+            return real_fsync(fd)
+
+        with patch.object(L.os, 'sync', trace_sync), patch.object(L.os, 'fsync', trace_fsync):
+            reused = self.preflight()['rollback']
+        self.assertEqual(reused, {'path': str(folder), 'taken': False})
+        self.assertIn(('sync', None), events)
+        sync_idx = events.index(('sync', None))
+        fsynced_after = [ident for kind, ident in events[sync_idx + 1:] if kind == 'fsync']
+        for target in (folder / L.ROLLBACK_RECORD, folder, L.rollback_root()):
+            st = os.lstat(target)
+            self.assertIn((st.st_dev, st.st_ino), fsynced_after, f'reuse must fsync {target}')
+
+    def test_record_fsync_error_refuses_while_failing_and_reuses_once_healthy(self):
+        """#397 row 7: fsync EIO refuses start 1 and every retry while fsync keeps failing, deletes nothing, and reuses once healthy."""
+        browser_state(self.lay)
+        real_fsync = L.os.fsync
+        for fail_at in (1, 2, 3):
+            with self.subTest(fsync_call=fail_at):
+                if L.rollback_root().exists():
+                    shutil.rmtree(L.rollback_root())
+                calls = []
+
+                def fail_one_fsync(fd):
+                    calls.append(fd)
+                    if len(calls) == fail_at:
+                        raise OSError(errno.EIO, 'Input/output error')
+                    return real_fsync(fd)
+
+                with patch.object(L.os, 'fsync', fail_one_fsync), self.assertRaises(L.Refusal) as caught:
+                    self.preflight()
+                self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+                [(folder, _)] = L.rollback_copies()
+                with patch.object(L.os, 'fsync', side_effect=OSError(errno.EIO, 'Input/output error')):
+                    for _ in range(2):
+                        with self.assertRaises(L.Refusal) as retry_caught:
+                            self.preflight()
+                        self.assertEqual(retry_caught.exception.code, L.EXIT_ROLLBACK)
+                self.assertEqual([f for f, _ in L.rollback_copies()], [folder], 'nothing must be deleted on fsync failure')
+                self.assertEqual(self.preflight()['rollback'], {'path': str(folder), 'taken': False})
+
+    def test_root_swapped_after_rename_check_refuses_and_invalidates_via_root_ids(self):
+        """#397 row 8: swapping a root before step 3 refuses step 4 and invalidates via root_ids; old records without root_ids still count."""
+        browser_state(self.lay)
+        real_open = L.os.open
+        swapped = {}
+
+        def swap_root_before_record(path, flags, *args, **kwargs):
+            if not swapped and path in (L.ROLLBACK_RECORD, '.' + L.ROLLBACK_RECORD + '.new') and (flags & os.O_CREAT):
+                folder = self._held_folder(kwargs['dir_fd'])
+                moved = L.rollback_root() / 'moved-profile-row8'
+                os.rename(folder / 'profile', moved)
+                (folder / 'profile').mkdir(mode=0o700)
+                swapped['folder'], swapped['moved'] = folder, moved
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(L.os, 'open', swap_root_before_record), self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+        self.assertRegex(swapped['folder'].name, L.ROLLBACK_NAME)
+        record = json.loads((swapped['folder'] / L.ROLLBACK_RECORD).read_text())
+        self.assertEqual(record.get('root_ids', {}).get('profile'), os.lstat(swapped['moved']).st_ino)
+        self.assertTrue(swapped['moved'].is_dir(), 'nothing must be deleted')
+        self.assertEqual(L.rollback_copies(), [], 'swapped root must fail root_ids check on next scan')
+        self.assertIn(swapped['folder'], L.rollback_leftovers())
+        fresh = self.preflight()['rollback']
+        self.assertTrue(fresh['taken'])
+        self.assertNotEqual(fresh['path'], str(swapped['folder']))
+
+        # Old records without root_ids still count as valid and are reused.
+        shutil.rmtree(L.rollback_root())
+        legacy = L.rollback_root() / '153.0.9999.1-20261014T000000Z'
+        (legacy / 'profile').mkdir(parents=True, mode=0o700)
+        (legacy / 'session').mkdir(mode=0o700)
+        (legacy / L.ROLLBACK_RECORD).write_text(json.dumps({
+            'schema': 1, 'kind': 'ce-browser-rollback', 'from_version': '153.0.9999.1',
+            'to_version': '154.0.8037.97', 'created_at': '2026-10-14T00:00:00Z',
+            'created': time.time() + 10, 'files': 1, 'bytes': 10, 'roots': ['profile', 'session'],
+        }))
+        self.assertEqual([f for f, _ in L.rollback_copies()], [legacy])
+        self.assertEqual(L.rollback_leftovers(), [])
+        self.assertEqual(self.preflight()['rollback'], {'path': str(legacy), 'taken': False})
+
+    def test_folder_moved_after_rename_check_refuses_and_deletes_nothing(self):
+        """#397 row 9: moving the published folder aside before step 3 writes only to the held folder, refuses step 4, and keeps both."""
+        browser_state(self.lay)
+        real_open = L.os.open
+        swapped = {}
+
+        def move_folder_before_record(path, flags, *args, **kwargs):
+            if not swapped and path in (L.ROLLBACK_RECORD, '.' + L.ROLLBACK_RECORD + '.new') and (flags & os.O_CREAT):
+                folder = self._held_folder(kwargs['dir_fd'])
+                moved = L.rollback_root() / 'moved-copy-row9'
+                os.rename(folder, moved)
+                (folder / 'profile').mkdir(parents=True, mode=0o700)
+                (folder / 'session').mkdir(mode=0o700)
+                (folder / 'keep-me').write_text('do-not-delete')
+                swapped['folder'], swapped['moved'] = folder, moved
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(L.os, 'open', move_folder_before_record), self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+        self.assertRegex(swapped['folder'].name, L.ROLLBACK_NAME)
+        self.assertTrue((swapped['moved'] / L.ROLLBACK_RECORD).is_file(), 'record sits only in the held moved folder')
+        self.assertFalse((swapped['folder'] / L.ROLLBACK_RECORD).exists(), 'replacement folder must receive no record')
+        self.assertEqual((swapped['folder'] / 'keep-me').read_text(), 'do-not-delete')
+        self.assertEqual(L.rollback_copies(), [])
+        self.assertIn(swapped['folder'], L.rollback_leftovers())
+        restored = L.rollback_root() / '153.0.9999.1-20990101T000001Z'
+        os.rename(swapped['moved'], restored)
+        self.assertEqual([f for f, _ in L.rollback_copies()], [restored], 'moved copy is true when put back')
+        self.assertEqual(self.preflight()['rollback'], {'path': str(restored), 'taken': False})
 
 
 def shutil_usage(free):
