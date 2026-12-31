@@ -3933,6 +3933,43 @@ class WatchMailboxReceiptTests(WatchCase):
         self.assertIn('run:run_former unreadable three times', self.watch(1)['problem'])
         self.assertEqual(self.outcome.call_count, 1)
 
+    def test_interrupted_second_mailbox_keeps_first_success_and_rotation(self):
+        from ce_hermes_broker import ReadCleanupUnknown
+
+        self.roles[1].update(state='parked', runtime_history=[{'prior': {'run': 'run_former', 'terminal': 'term_old'}}])
+        original = self.orca.orca
+        self.fail_inbox('run:run_former')
+        self.watch(1)
+        self.watch(1)
+        before = self.record()['replaced_mail_reads']
+        order = []
+        def interrupt(*words, **kwargs):
+            if words[:3] == ('orchestration', 'inbox', '--terminal'):
+                order.append(words[3])
+                if words[3] == 'term_old':
+                    raise ReadCleanupUnknown('fixture.service')
+            return original(*words, **kwargs)
+        with patch.object(self.orca, 'orca', side_effect=interrupt):
+            result = self.watch(1)
+        self.assertIn('ReadCleanupUnknown', result['problem'])
+        self.assertEqual(order, ['run:run_former', 'term_old'])
+        after = self.record()['replaced_mail_reads']
+        self.assertEqual(after['term_old'], before['term_old'])
+        self.assertGreater(after['run:run_former'][0], before['run:run_former'][0])
+        self.assertEqual(after['run:run_former'][1:], [0, ''])
+        self.assertNotIn('problem', self.watch(1))
+        self.assertEqual(self.record()['replaced_mail_reads']['run:run_former'][1], 1)
+
+    def test_later_follow_up_error_does_not_hide_a_mailbox_problem(self):
+        self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_former'}}]
+        self.fail_inbox('run:run_former')
+        self.watch(1)
+        self.watch(1)
+        with patch('ce_telegram_results.ResultStore.overdue_follow_ups', side_effect=OSError('fixture')) as later:
+            result = self.watch(1)
+        later.assert_called_once()
+        self.assertIn('run:run_former unreadable three times (time limit)', result['problem'])
+
     def test_retired_mailbox_warnings_never_replay_on_upgrade(self):
         self.roles[1]['runtime_history'] = [{'prior': {'run': 'run_old', 'terminal': 'term_old'}}]
         def queue(watch):

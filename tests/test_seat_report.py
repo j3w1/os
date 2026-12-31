@@ -847,6 +847,15 @@ class SeatReportTests(unittest.TestCase):
                 self.assertIn('Retained Run', line)
                 self.assertNotIn('reestablish', line)
 
+                card = self._card_check(tr)
+                self.assertFalse(card['ok'])
+                for rendered in (line, out, card['unstartable'][0]['detail']):
+                    self.assertNotIn('adopt-this-tab', rendered)
+                    self.assertNotIn('sudo omctl', rendered)
+                for rendered in (line, card['unstartable'][0]['detail']):
+                    self.assertEqual(rendered.count('unfenced'), 1)
+                    self.assertIn('Inspect', rendered)
+
     def test_364_parked_lost_create_reply_requires_run_proof_before_inactivity(self):
         from test_roles_thin import RunWriterNative
 
@@ -3171,6 +3180,31 @@ class SeatReportTests(unittest.TestCase):
             seat, = json.loads(out)['seats']
             self.assertEqual((seat['objective'], seat['status'], seat['handle']),
                              ('job-138w', 'BACK', coord_tab['handle']), seat)
+
+            waiting = dict(_pod_row('waiting', 'j3w1/os', wt_path, 'run_wait'), pr=302)
+            wait = dict(objective='waiting', type='issue', value='17', at=1798400000)
+            active = json.loads(reclaimable_page[1])['result']
+            active['workers'][0].update(terminalState='active', dispatchStatus='running', workerState='running')
+            for state, pages in (('active', {'active': [(0, _envelope(active, rt=RT1), b'')]}),
+                                 ('reclaimable', {'active': [active_page], 'reclaimable': [reclaimable_page]})):
+                def with_wait(tabs):
+                    return MockTransport(terminals=[coord_tab, *tabs], worktrees=[tree],
+                        runs={run: _run_reply(run, coord_tab['handle']), 'run_wait': _run_reply('run_wait', None)},
+                        worker_pages_by_state=pages, objectives_payload={
+                            'schema': 'pod-objectives/v1', 'objectives': [*jobs, waiting], 'waits': [wait]})
+                for tabs, proved in (([worker_tab], True), ([worker_tab, rogue_tab], False),
+                                     ([dict(worker_tab, incarnationId='different')], False)):
+                    with self.subTest(worker=state, tabs=[t['incarnationId'] for t in tabs]):
+                        tr = with_wait(tabs)
+                        _, out, _ = self._run_cli(['tasks', 'roles', 'report', '--json'], transport=tr)
+                        seats = {s['objective']: s for s in json.loads(out)['seats']}
+                        if proved:
+                            self.assertEqual(seats['job-138w']['status'], 'BACK')
+                            self.assertEqual(seats['waiting']['reason'], 'waiting_without_agent')
+                            self.assertIn('PR #302 · issue:17', seats['waiting']['label'])
+                            self.assertFalse(self._card_check(tr)['ok'])
+                        else:
+                            self.assertEqual(seats['waiting']['status'], 'UNKNOWN')
 
             # Unlisted agent tab beside coordinator still reports UNKNOWN with live_coordinator_launch_unproved.
             transport_rogue = MockTransport(
