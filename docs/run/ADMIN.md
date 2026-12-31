@@ -940,8 +940,11 @@ the result is uncertain, inspect the role record before resuming the retained se
 [bring-back](#switch-or-bring-back-roles).
 
 Retirement requests closure of a recorded terminal that Orca shows connected before marking
-the role retired. `reestablish` requires explicit retirement and positive exit proof, preserves
-the old routes in history, and launches the replacement itself; do not start it again.
+the role retired. `reestablish` accepts a parked or retired lead or a retired Director.
+First verify that the old session has ended. OS cannot confirm this in every case.
+When the retained Run is missing, `reestablish` creates a new Run and saves the previous
+and current runtime bindings in history. It starts a fresh session itself. The old conversation is not continued.
+Do not start the role again.
 `status` is read-only;
 a transient read failure invalidates route proof without changing a known
 running/parked lifecycle. A status read that overlaps another read which recorded a failure refuses
@@ -1221,9 +1224,13 @@ previous holder is positively absent. If the program exited but its tab is still
 `bring-back` without closing the tab. OS uses the same exit evidence as a switch and checks that no
 process still holds the session or terminal. If the old pane is still listed, Orca must confirm its exit
 again before OS takes the Run. Hold on a live or reused handle, unreadable or changed binding,
-or retired Run. A missing retained Run holds the launch, including `reestablish`. Recoverable
-replacement needs native support for persisting the exact request before dispatch. First Run
-creation uses the existing start path. That path has no native request staging for a lost reply.
+or retired Run.
+
+For a parked lead, `resume` and `bring-back` hold when Orca reports `run_not_found`
+and the complete terminal inventory comes from the same runtime. If the inventory lists
+the old handle or any tab in the role worktree, the commands tell you to inspect it first.
+Otherwise they suggest `sudo omctl tasks roles lead PROJECT reestablish apply --json`.
+First Run creation uses the existing start path. That path has no native request staging for a lost reply.
 
 When `resume` or `bring-back` sees the exact recorded pane connected, OS inspects host `/proc`
 under Orca's pinned service PID rather than treating a connected terminal as a live agent:
@@ -1333,9 +1340,10 @@ details as warnings. An unfenced provider must exit normally before j3w1 resumes
 session with `adopt-this-tab`. For a foreign provider session, inspect which session occupies the
 role worktree before recovering the retained session. Operations that close a terminal still verify
 the exact target.
-A lead whose retained Run is missing can still report `BACK` with a Run warning when its process
-is verified. Without process proof, the missing Run makes the report incomplete with
-`rebind_native_unavailable` and the underlying `run_not_found` readback.
+If Orca confirms a missing Run for a verified live lead, the report shows `HELD`.
+For a running lead without process proof, a confirmed missing Run makes the report incomplete
+with `rebind_native_unavailable` and `run_not_found`. A parked lead's status alone does not
+tell you whether its Run still exists.
 For a Pod coordinator, each `TWIN` row names an extra proved coordinator pane and the current Run
 holder, with their handles, pane keys and incarnations. A pane with missing or contradictory
 evidence may leave the objective row `UNKNOWN`. See [coordinator wakes and seat reporting](../agents/ORCA.md#coordinator-wakes-and-seat-reporting).
@@ -1404,7 +1412,7 @@ holds this explicit choice instead of silently starting fresh. OS sends no
 provider input, interrupts no work and writes no global settings file. In-tab
 `/effort` also saves a global default, so it is not this per-session procedure.
 Plain resume preserves the last verified choice; a new lead starts on the
-default. Explicit reestablishment keeps its retirement and exit prerequisites.
+default. `reestablish` starts a fresh session.
 
 On Claude, standing launches for the Director, `os` lead and `pod` lead also pass
 `--autocompact 330k`. That uses Claude Code's `--autocompact <auto|tokens>` flag (`330000`

@@ -4717,6 +4717,8 @@ class LeadParentTests(unittest.TestCase):
                     selector = words[-1]
                     row = (test.dir_row if selector == rt.lead_parent()
                            else test.lead_row if selector in ('path:' + test.lead, 'id:' + test.lead_row['id'])
+                           else getattr(test, 'other_row', None)
+                           if getattr(test, 'other_row', None) and selector == 'id:' + test.other_row['id']
                            else None)
                     if row is not None:
                         return {'ok': True, 'result': {'worktree': dict(row)}}
@@ -4756,7 +4758,11 @@ class LeadParentTests(unittest.TestCase):
             ('worktree', 'set', '--worktree', 'id:' + self.lead_row['id'], '--parent-worktree', 'id:' + self.dir_row['id'])])
         self.assertEqual([w[-1] for w, _ in native.calls if w[:2] == ('worktree', 'show')],
                          ['path:' + os.path.join(os.path.dirname(self.lead), 'director'),
-                          rt.lead_parent(), 'path:' + self.lead, 'id:' + self.lead_row['id']])   # readback last
+                          rt.lead_parent(), 'path:' + self.lead, 'id:' + self.lead_row['id'], 'id:' + self.lead_row['id']])
+        parent_set, = self.parent_sets(native)
+        child_read = ('worktree', 'show', '--worktree', 'id:' + self.lead_row['id'])
+        index = native.calls.index((parent_set, True))
+        self.assertEqual(native.calls[index - 1:index + 2], [(child_read, False), (parent_set, True), (child_read, False)])
         self.assertIn(('worktree', 'set', '--worktree', self.lead, '--display-name', '◆ Lead · pod', '--comment', '',
                        '--workspace-status', 'in-progress'), [w for w, _ in native.calls])   # item 4: name re-applied
 
@@ -4836,7 +4842,8 @@ class LeadParentTests(unittest.TestCase):
             adapter.apply_missing_parent.assert_not_called()
 
     def test_another_parent_is_reported_never_replaced(self):
-        self.parent_lead({'id': self.OTHER + '::/home/j3w1/worktrees/pod/other', 'instanceId': 'inst-other'})
+        self.other_row = {'id': self.OTHER + '::/home/j3w1/worktrees/pod/other', 'instanceId': 'inst-other'}
+        self.parent_lead(self.other_row)
         native = self.native()
         res, err = self.start(native)
         self.assertEqual(res['record']['state'], 'running')          # best effort; the start stands
@@ -6692,7 +6699,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 rt.standing_role_process(self.record, proc=self.proc)
         self.assertTrue(rechecked)
         self.assertEqual(held.exception.code, 'rebind_process_unverified')
-        self.assertEqual(held.exception.conflict, 'pid=226 field=argv cause=unreadable')
+        self.assertEqual(held.exception.conflict, 'pid=226 comm=unknown unit=orca-serve.service field=argv cause=unreadable')
 
     def test_census_exit_proof_rejects_pid_reuse_during_task_listing(self):
         from ce_admin_fam_pod import LauncherScan
@@ -6763,6 +6770,253 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                          installer_process={'pid': 224, 'start_ticks': '550'})
         self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
         self.assertEqual(held.exception.conflict, 'pid=225 exe=claude')
+
+    def test_348_unreadable_owner_process_refusal_names_comm_and_unit_within_broker_limit(self):
+        import ce_hermes_broker as broker
+
+        self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
+        denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['sandbox'], environ=[], tty=0)
+        (denied / 'comm').write_text('chromium-sandbo\n')
+        (denied / 'cgroup').write_text('0::/system.slice/orca-serve.service\n')
+        real_readlink = os.readlink
+
+        def deny_cwd(path, *args, **kwargs):
+            if str(path) == str(denied / 'cwd'):
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real_readlink(path, *args, **kwargs)
+
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            stack.enter_context(patch.object(rt.time, 'sleep'))
+            stack.enter_context(patch.object(os, 'readlink', side_effect=deny_cwd))
+            with self.assertRaises(rt.RoleProblem) as held:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held.exception.code, 'rebind_process_unverified')
+            self.assertEqual(
+                held.exception.conflict,
+                'pid=231 comm=chromium-sandbo unit=orca-serve.service field=cwd cause=permission_denied',
+            )
+
+            # comm with spaces, "=" and newline is sanitized to [A-Za-z0-9._-]{1,15}
+            (denied / 'comm').write_text('bad name=x\nmore\n')
+            with self.assertRaises(rt.RoleProblem) as held_bad:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(
+                held_bad.exception.conflict,
+                'pid=231 comm=bad_name_x_more unit=orca-serve.service field=cwd cause=permission_denied',
+            )
+
+            # Unreadable/missing comm and cgroup fall back to unknown and keep the same refusal
+            (denied / 'comm').unlink()
+            (denied / 'cgroup').unlink()
+            with self.assertRaises(rt.RoleProblem) as held_unk:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(
+                held_unk.exception.conflict,
+                'pid=231 comm=unknown unit=unknown field=cwd cause=permission_denied',
+            )
+
+        # STANDING_CENSUS_DETAIL still accepts old format without comm/unit, and STANDING_CENSUS_TIMEOUT is unchanged
+        self.assertIsNotNone(rt.STANDING_CENSUS_DETAIL.fullmatch('pid=231 field=cwd cause=permission_denied'))
+        self.assertEqual(rt.STANDING_CENSUS_TIMEOUT, 'pid=unknown field=inventory cause=timeout')
+
+        # Longest possible 128-byte line passes through ce_hermes_broker (triggers second look and preserves conflict)
+        max_detail = 'pid=9999999999 comm=123456789012345 unit=12345678901234567890 field=inventory cause=permission_denied'
+        max_stdout = f'rebind_process_unverified {max_detail}\n'.encode('ascii')
+        self.assertEqual(len(max_stdout), 128)
+        self.assertIsNotNone(rt.STANDING_CENSUS_DETAIL.fullmatch(max_detail))
+        manager = {'pid': 730, 'start_ticks': '65'}
+        proof = {'process': {'pid': 600, 'start_ticks': '62'}, 'pane_key': 'tab:leaf'}
+        with (patch.object(rt, 'settled_standing_role', return_value=True),
+              patch.object(broker, '_standing_user_manager', side_effect=[None, manager]),
+              patch.object(broker, '_standing_ssh_sessions', side_effect=[{}, {}]),
+              patch.object(broker, '_role_provider_observation', side_effect=[
+                  (1, max_stdout, b''),
+                  (0, json.dumps(proof).encode(), b''),
+              ]) as observe):
+            self.assertEqual(broker.standing_role_read({}, timeout=4), proof)
+            self.assertEqual(observe.call_count, 2)
+        with (patch.object(rt, 'settled_standing_role', return_value=True),
+              patch.object(broker, '_standing_user_manager', side_effect=[manager, manager]),
+              patch.object(broker, '_standing_ssh_sessions', side_effect=[{}, {}]),
+              patch.object(broker, '_role_provider_observation', return_value=(1, max_stdout, b''))):
+            with self.assertRaises(broker.Refusal) as br:
+                broker.standing_role_read({}, timeout=4)
+            self.assertEqual(br.exception.conflict, max_detail)
+
+    def test_348_diagnostic_deadline_keeps_census_detail_and_outer_timeout(self):
+        import ce_admin_fam_pod as pod_fam
+
+        denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['helper'], environ=[], tty=0)
+        (denied / 'comm').write_text('helper\n')
+        readlink, read_text = os.readlink, pathlib.Path.read_text
+        read_proc = rt._read_bounded_proc_text
+
+        def deny_cwd(path, *args, **kwargs):
+            if path == denied / 'cwd':
+                raise PermissionError('denied')
+            return readlink(path, *args, **kwargs)
+
+        def read_comm(path, *args, **kwargs):
+            nonlocal diagnosing, now
+            text = read_text(path, *args, **kwargs)
+            if path == denied / 'comm':
+                diagnosing = True
+                if field == 'comm':
+                    now = budget.deadline
+            return text
+
+        def read_group(path, *args, **kwargs):
+            nonlocal now
+            text = read_proc(path, *args, **kwargs)
+            if diagnosing and field == 'cgroup' and path == denied / 'cgroup':
+                now = budget.deadline
+            return text
+
+        for field in ('comm', 'cgroup'):
+            for outer in (False, True):
+                with self.subTest(field=field, outer=outer), contextlib.ExitStack() as stack:
+                    now, diagnosing = 0.0, False
+                    budget = pod_fam.LauncherScan(clock=lambda: now)
+                    for ctx in self.host_patches():
+                        stack.enter_context(ctx)
+                    stack.enter_context(patch.object(pod_fam, 'LauncherScan', return_value=budget))
+                    stack.enter_context(patch.object(os, 'readlink', side_effect=deny_cwd))
+                    stack.enter_context(patch.object(pathlib.Path, 'read_text', read_comm))
+                    stack.enter_context(patch.object(rt, '_read_bounded_proc_text', side_effect=read_group))
+                    if outer:
+                        with self.assertRaises(rt.RoleProblem) as held:
+                            rt.standing_role_process(self.record, proc=self.proc)
+                        self.assertEqual((held.exception.code, held.exception.conflict),
+                                         ('rebind_process_unverified', rt.STANDING_CENSUS_TIMEOUT))
+                    else:
+                        with self.assertRaises(rt.RecordError) as error:
+                            rt._scan_owner_processes(proc=self.proc, budget=budget, session=self.SESSION,
+                                                     session_identities=set())
+                        self.assertEqual(error.exception.census,
+                                         'pid=231 comm=unknown unit=unknown field=cwd cause=permission_denied')
+                    self.assertEqual(now, budget.deadline)
+
+    def test_348_refusal_drops_names_when_process_disappears_or_pid_is_reused_during_read(self):
+        from ce_admin_fam_pod import LauncherScan
+
+        denied = self.add_proc(231, 1, exe=self.shell_bin, cmdline=['helper'], environ=[], tty=0)
+        original = (denied / 'stat').read_text()
+        read_text = pathlib.Path.read_text
+        readlink = os.readlink
+
+        def deny_cwd(path, *args, **kwargs):
+            if path == denied / 'cwd':
+                raise PermissionError('denied')
+            return readlink(path, *args, **kwargs)
+
+        def change_process(path, *args, **kwargs):
+            if path == denied / 'comm':
+                if gone:
+                    (denied / 'stat').unlink()
+                    raise FileNotFoundError()
+                (denied / 'stat').write_text(original.rsplit(' ', 1)[0] + ' 551')
+                return 'replacement\n'
+            return read_text(path, *args, **kwargs)
+
+        for gone in (True, False):
+            (denied / 'stat').write_text(original)
+            with self.subTest(gone=gone):
+                with (patch.object(rt.c, 'uidgid', return_value=(os.geteuid(), os.getegid())),
+                      patch.object(os, 'readlink', side_effect=deny_cwd),
+                      patch.object(pathlib.Path, 'read_text', change_process),
+                      self.assertRaises(rt.RecordError) as held):
+                    rt._scan_owner_processes(proc=self.proc, budget=LauncherScan(), session=self.SESSION,
+                                             session_identities=set())
+                self.assertEqual(held.exception.census,
+                                 'pid=231 comm=unknown unit=unknown field=cwd cause=permission_denied')
+
+    def test_348_bare_transcript_requires_exact_own_filename_and_descent(self):
+        self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
+        name = self.SESSION + '.jsonl'
+        other = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.jsonl'
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            helper = self.add_proc(225, 222, exe=self.shell_bin, cmdline=['zsh', name], environ=[], tty=0)
+            with self.subTest(case='own basename'):
+                self.assertEqual(rt.standing_role_process(self.record, proc=self.proc)['process']['pid'], 222)
+
+            # The scanner found our ID, but the helper may change argv before the executable and path recheck.
+            original = rt._standing_path_reference
+
+            def changed_session(entry, session, *, budget):
+                (helper / 'cmdline').write_bytes(b'zsh\0' + os.fsencode(other) + b'\0')
+                return original(entry, session, budget=budget)
+
+            with self.subTest(case='different session at recheck'), \
+                    patch.object(rt, '_standing_path_reference', changed_session):
+                with self.assertRaises(rt.RoleProblem) as held:
+                    rt.standing_role_process(self.record, proc=self.proc)
+                self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
+
+            for word in ('prefix-' + name, name + '.bak', name + ' ' + other):
+                with self.subTest(word=word):
+                    (helper / 'cmdline').write_bytes(b'zsh\0' + os.fsencode(word) + b'\0')
+                    with self.assertRaises(rt.RoleProblem) as held:
+                        rt.standing_role_process(self.record, proc=self.proc)
+                    self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
+
+            shutil.rmtree(helper)
+            self.add_proc(226, 1, exe=self.shell_bin, cmdline=['zsh', name], environ=[], tty=0)
+            with self.assertRaises(rt.RoleProblem) as held:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
+            self.assertEqual(held.exception.conflict, f'pid=226 exe={self.shell_bin.name}')
+
+    def test_348_standing_path_reference_allows_own_shell_jsonl_and_refuses_suffix_outside_or_second_agent(self):
+        jsonl_arg = f'/home/j3w1/.claude/projects/x/{self.SESSION}.jsonl'
+
+        # 1. Seat's own descendant shell reading SESSION-ID.jsonl -> allowed
+        self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
+        helper = self.add_proc(225, 222, exe=self.shell_bin, cmdline=['zsh', jsonl_arg], environ=[], tty=0)
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            self.assertEqual(rt.standing_role_process(self.record, proc=self.proc)['process']['pid'], 222)
+
+            # 2. Trailing suffix (/ID.jsonl.sh) -> still refused
+            (helper / 'cmdline').write_bytes(b'\0'.join(map(os.fsencode, ['zsh', jsonl_arg + '.sh'])) + b'\0')
+            with self.assertRaises(rt.RoleProblem) as held_suffix:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held_suffix.exception.code, 'role_session_live_elsewhere')
+
+            # Only the exact extension at the end of the argument qualifies.
+            for word in (jsonl_arg.removesuffix('.jsonl') + '.JSONL', jsonl_arg + '\n',
+                         f'cat {jsonl_arg} {self.SESSION}'):
+                with self.subTest(word=word):
+                    (helper / 'cmdline').write_bytes(b'zsh\0' + os.fsencode(word) + b'\0')
+                    with self.assertRaises(rt.RoleProblem) as refused:
+                        rt.standing_role_process(self.record, proc=self.proc)
+                    self.assertEqual(refused.exception.code, 'role_session_live_elsewhere')
+
+            # 3. Shell outside the seat's descent with the exact SESSION-ID.jsonl -> still refused
+            shutil.rmtree(helper)
+            outside = self.add_proc(226, 1, exe=self.shell_bin, cmdline=['zsh', jsonl_arg], environ=[], tty=0)
+            with self.assertRaises(rt.RoleProblem) as held_out:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held_out.exception.code, 'role_session_live_elsewhere')
+
+            # 4. Second agent on the same session -> still refused
+            shutil.rmtree(outside)
+            self.add_proc(227, 1, exe=self.claude, cmdline=rt.provider_argv(self.record), environ=[], tty=0)
+            iterdir = pathlib.Path.iterdir
+            for first_pid, expected in ((222, 'role_process_duplicate'), (227, 'role_session_live_elsewhere')):
+                with self.subTest(first_pid=first_pid):
+                    def order_inventory(path):
+                        entries = iterdir(path)
+                        return iter(sorted(entries, reverse=first_pid == 227)) if path == self.proc else entries
+
+                    with patch.object(pathlib.Path, 'iterdir', order_inventory), self.assertRaises(rt.RoleProblem) as held_agent:
+                        rt.standing_role_process(self.record, proc=self.proc)
+                    self.assertEqual(held_agent.exception.code, expected)
+                    self.assertEqual(held_agent.exception.conflict, 'pid=227 exe=claude')
 
     def test_lead_reconcile_uses_bounded_observer_when_restricted_census_cannot_read_cwd(self):
         import fcntl
@@ -6967,7 +7221,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
             with self.assertRaises(rt.RoleProblem) as held:
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=231 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=231 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
 
         original = (helper / 'cgroup').read_text()
         for scope in ('/user.slice/user-1000.slice/sandbox.scope', '/user.slice/machine-test.scope',
@@ -7024,11 +7279,12 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 raise PermissionError('Fixture manager cwd is unreadable')
             return readlink(path, *args, **kwargs)
 
-        def assert_held(pin, pid=230, sessions=None):
+        def assert_held(pin, pid=230, sessions=None, *, comm='unknown'):
             with self.assertRaises(rt.RoleProblem) as held:
                 rt.standing_role_process(self.record, proc=self.proc, user_manager=pin, ssh_sessions=sessions)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, f'pid={pid} field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             rf'^pid={pid} comm={comm} unit=[A-Za-z0-9._-]{{1,20}} field=cwd cause=permission_denied$')
 
         def stat_change(path, index, value):
             words = (path / 'stat').read_text().split()
@@ -7042,7 +7298,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                     saved = source.read_bytes()
                     try:
                         source.write_bytes(data.encode())
-                        assert_held(identity, int(path.name), **kwargs)
+                        comm = 'lookalike' if file == 'comm' else ('_sd-pam_' if path == pam else 'sshd-session')
+                        assert_held(identity, int(path.name), comm=comm, **kwargs)
                     finally:
                         source.write_bytes(saved)
 
@@ -7083,7 +7340,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                                   cwd=self.root, tty=0, start_ticks='552')
             (child / 'cgroup').write_text(unit)
             (child / 'comm').write_text('(sd-pam)\n')
-            assert_held(identity, 232)
+            assert_held(identity, 232, comm='_sd-pam_')
             shutil.rmtree(child)
 
             stub = self.add_proc(241, 240, exe=self.shell_bin, cmdline=[f'sshd-session: {rt.c.OWNER}@pts/2'],
@@ -7100,7 +7357,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 proof = rt.standing_role_process(self.record, proc=self.proc, user_manager=identity,
                                                  ssh_sessions=sessions)
                 self.assertEqual(proof['process']['pid'], 222)
-                assert_held(identity, 241)   # A session name and process title are insufficient.
+                assert_held(identity, 241, comm='sshd-session')   # A session name and process title are insufficient.
                 rejects_each(stub, (
                     ('SSH scope', 'cgroup', f'0::/user.slice/user-{uid}.slice/session-10.scope\n'),
                     ('SSH comm', 'comm', 'lookalike\n'),
@@ -7110,12 +7367,13 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                     ('SSH session', 'stat', stat_change(stub, 5, 241)),
                     ('SSH start ordering', 'stat', stat_change(stub, -1, 552)),
                 ), sessions=sessions)
-                assert_held(identity, 241, {'240': {'start_ticks': '555', 'scope': 'session-9.scope'}})
+                assert_held(identity, 241, {'240': {'start_ticks': '555', 'scope': 'session-9.scope'}},
+                            comm='sshd-session')
                 original_title = (stub / 'cmdline').read_bytes()
                 (stub / 'comm').write_text('sshd\n')
                 (stub / 'cmdline').write_bytes(f'sshd: {rt.c.OWNER}@pts/2\0'.encode())
                 try:
-                    assert_held(identity, 241, sessions)
+                    assert_held(identity, 241, sessions, comm='sshd')
                 finally:
                     (stub / 'comm').write_text('sshd-session\n')
                     (stub / 'cmdline').write_bytes(original_title)
@@ -7156,7 +7414,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 with self.assertRaises(rt.RoleProblem) as held:
                     rt.standing_role_process(self.record, proc=self.proc, user_manager=identity,
                                              ssh_sessions=sessions)
-                self.assertEqual(held.exception.conflict, 'pid=241 field=cwd cause=permission_denied')
+                self.assertRegex(held.exception.conflict,
+                                 r'^pid=241 comm=sshd-session unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
 
     def test_standing_role_process_honors_bounded_scan_seconds_without_weakening_process_cap(self):
         import ce_admin_fam_pod as pod_fam
@@ -7218,7 +7477,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                         rt.standing_role_process(self.record, proc=self.proc)
                     self.assertEqual(held.exception.code, 'rebind_process_unverified')
                     field = 'fd cause=unreadable' if claim == 'unreadable fd' else 'environ cause=permission_denied'
-                    self.assertEqual(held.exception.conflict, f'pid=230 field={field}')
+                    self.assertEqual(held.exception.conflict, f'pid=230 comm=unknown unit=orca-serve.service field={field}')
                     (other / 'cmdline').write_bytes(b'sh\0')
                     (other / 'fd/3').unlink(missing_ok=True)
                     (other / 'cwd').unlink()
@@ -7264,7 +7523,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(failures.count(transient / 'environ'), 2)
         self.assertEqual(failures.count(departing / 'environ'), 1)
         self.assertEqual(held.exception.code, 'rebind_process_unverified')
-        self.assertEqual(held.exception.conflict, 'pid=228 field=environ cause=permission_denied')
+        self.assertRegex(held.exception.conflict,
+                         r'^pid=228 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=environ cause=permission_denied$')
 
     def test_standing_callers_recheck_a_dead_leader_with_live_threads(self):
         import ce_admin_callers as callers
@@ -7672,7 +7932,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=222 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=222 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
             # 4. Persistent argv unreadable on target role's own PID -> refused fail-closed.
@@ -7686,7 +7947,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=222 field=argv cause=unreadable')
+            self.assertEqual(held.exception.conflict, 'pid=222 comm=unknown unit=orca-serve.service field=argv cause=unreadable')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
     def test_standing_census_retries_ended_and_refuses_unreadable_seat_or_spoofed_processes(self):
@@ -7771,7 +8032,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                               self.assertRaises(rt.RoleProblem) as held):
                             rt.standing_role_process(self.record, proc=self.proc)
                     self.assertEqual(held.exception.code, 'rebind_process_unverified')
-                    self.assertEqual(held.exception.conflict, f'pid={pid} field=cwd cause=permission_denied')
+                    self.assertRegex(held.exception.conflict,
+                                     rf'^pid={pid} comm=unknown unit=[A-Za-z0-9._-]{{1,20}} field=cwd cause=permission_denied$')
                     self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
                 finally:
                     shutil.rmtree(held_proc, ignore_errors=True)
@@ -7893,7 +8155,7 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=222 field=argv cause=unreadable')
+            self.assertEqual(held.exception.conflict, 'pid=222 comm=unknown unit=orca-serve.service field=argv cause=unreadable')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
             # 2. Target role PID with persistent cwd permission_denied still refuses fail-closed.
@@ -7907,7 +8169,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=222 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=222 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
             # 3. Persistent unrelated cwd permission_denied still refuses fail-closed after bounded retries.
@@ -7924,7 +8187,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=270 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=270 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
             self.assertEqual(sleeps.call_count, rt._STANDING_CENSUS_RETRIES)
 
             # 3b. Restricted root reader (euid != owner) delegates PermissionError immediately with 0 sleeps.
@@ -7936,7 +8200,8 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                   self.assertRaises(rt.RoleProblem) as held):
                 rt.standing_role_process(self.record, proc=self.proc)
             self.assertEqual(held.exception.code, 'rebind_process_unverified')
-            self.assertEqual(held.exception.conflict, 'pid=270 field=cwd cause=permission_denied')
+            self.assertRegex(held.exception.conflict,
+                             r'^pid=270 comm=unknown unit=[A-Za-z0-9._-]{1,20} field=cwd cause=permission_denied$')
             cause = held.exception.__context__
             while cause is not None and not isinstance(cause, PermissionError):
                 cause = cause.__context__
@@ -10372,6 +10637,15 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                       environ=self.pane_env(handle=rec['terminal']))
         return rec, native, reconcile
 
+    def test_367_managed_process_repair_warns_that_lead_placement_was_deferred(self):
+        rec, native, reconcile = self._started_lead_repair_1388()
+        result = reconcile()
+        self.assertEqual(result['state'], 'succeeded', result['role_result'])
+        self.assertEqual(self.records.get('lead', rec['project'])['provider_process']['pid'], 331)
+        self.assertEqual(native.mutations(), [])
+        warnings = result['role_result'].get('warnings', [])
+        self.assertTrue(any('lead os' in w and 'parent' in w and 'process repair' in w for w in warnings), warnings)
+
     def test_1388_typed_repair_refuses_conflicting_fresh_status_before_writing(self):
         with patch.object(rt, 'CLAUDE_STATUS_DIR', self.root / 'status'):
             rec, _, reconcile = self._started_lead_repair_1388()
@@ -10613,6 +10887,212 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
         self.assertEqual(len(replaced), 1)
         self.assertEqual(replaced[0]['previous']['run'], rec['run'])
         self.assertEqual(replaced[0]['current']['run'], 'run_fresh939')
+
+    def test_364_missing_run_with_occupied_workspace_gives_only_inspection_advice(self):
+        rec, _ = self._make_lead_record_923(state='parked')
+        native, pane = self._restored_native_923(rec)
+        pane['agentIdentity'] = None
+        native.overrides[('orchestration', 'run-show')] = lambda words: {
+            'ok': False, 'code': 'run_not_found', '_meta': {'runtimeId': native.runtime}}
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            for action in ('resume', 'bring-back'):
+                result = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                self.assertEqual((result['outcome'], result['code']), ('held', 'run_not_found'), result)
+                self.assertIn('Inspect', result['message'])
+                self.assertNotIn('reestablish', result['message'])
+                self.assertEqual(native.mutations(), [])
+
+    def test_364_parked_lead_never_recommends_taking_another_tabs_run(self):
+        rec, _ = self._make_lead_record_923(state='parked')
+        native = RunWriterNative(rec)
+        native.run.update(coordinator_handle='term_elsewhere', consumer_generation=7)
+        native.overrides[('terminal', 'show')] = lambda words: {
+            'ok': False, 'code': 'terminal_handle_stale', 'outage': False, '_meta': {'runtimeId': native.runtime}}
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            for boot in (self.BOOT, '11111111-1111-4111-8111-111111111111'):
+                self.records.change('lead', 'os', lambda row: row.update(boot_id=boot))
+                for action in ('resume', 'bring-back'):
+                    with self.subTest(boot=boot, action=action):
+                        result = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                        self.assertEqual((result['outcome'], result['code']), ('held', 'run_holder_unverified'), result)
+                        self.assertIn('term_elsewhere', result['message'])
+                        self.assertNotIn('bring-back', result['message'])
+                        self.assertNotIn('reestablish', result['message'])
+                        self.assertEqual(native.mutations(), [])
+
+    def test_364_cross_boot_resume_never_adopts_a_parked_lead_tab(self):
+        self._make_lead_record_923(state='parked')
+        rec = self.records.change('lead', 'os', lambda row: row.update(
+            boot_id='11111111-1111-4111-8111-111111111111', orca_runtime='rt-364-old'))
+        record_path = self.records._path('lead', 'os')
+        before = record_path.read_bytes()
+        for case in ('connected', 'old handle', 'disconnected'):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                for ctx in self.host_patches():
+                    stack.enter_context(ctx)
+                native, pane = self._restored_native_923(rec)
+                if case == 'old handle':
+                    native.panes = {rec['terminal']: native.old}
+                elif case == 'disconnected':
+                    pane['connected'] = False
+                reconcile = stack.enter_context(patch.object(rt, '_reconcile_reopened', wraps=rt._reconcile_reopened))
+                result = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+                self.assertEqual((result['ok'], result['outcome']), (False, 'held'), result)
+                reconcile.assert_not_called()
+                self.assertEqual(native.mutations(), [])
+                self.assertEqual(record_path.read_bytes(), before)
+                self.assertIn('inspect the tab', result['message'].lower())
+
+    def test_364_parked_lead_resume_and_bring_back_name_reestablish_when_run_gone_and_bring_back_when_live(self):
+        rec, _ = self._make_lead_record_923(state='parked', run_generation=6)
+        rec = self.records.change('lead', 'os', lambda row: row.update(orca_runtime='rt-364-old'))
+        native = RunWriterNative(rec, live=False)
+        native.runtime = 'rt-364-new'
+        native.panes.clear()
+
+        # Case 1: Run is positively gone (run_not_found with verified runtime) on another Orca runtime
+        native.overrides[('orchestration', 'run-show')] = lambda words: {
+            'ok': False, 'code': 'run_not_found', '_meta': {'runtimeId': native.runtime},
+        }
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            for action in ('resume', 'bring-back'):
+                res = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                self.assertEqual((res['ok'], res['outcome'], res['code']), (False, 'held', 'run_not_found'), res)
+                self.assertIn('reestablish', res['message'])
+                self.assertIn('not continued', res['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # Case 1b (a1.1): run_not_found when terminal inventory is unavailable or on a different runtime -> stays unknown, never names reestablish
+        for inv_reply in (
+            {'ok': False, 'code': 'orca_unavailable', 'outage': True},
+            {'ok': True, '_meta': {'runtimeId': 'rt-364-other'},
+             'result': {'terminals': [], 'truncated': False, 'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}},
+        ):
+            native.overrides[('terminal', 'list')] = lambda words, r=inv_reply: dict(r)
+            with contextlib.ExitStack() as stack:
+                for ctx in self.host_patches():
+                    stack.enter_context(ctx)
+                for action in ('resume', 'bring-back'):
+                    res_inv = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                    self.assertEqual((res_inv['ok'], res_inv['outcome']), (False, 'held'), res_inv)
+                    self.assertNotEqual(res_inv['code'], 'run_not_found', res_inv)
+                    self.assertNotIn('reestablish', res_inv['message'])
+        native.overrides.pop(('terminal', 'list'), None)
+        self.assertEqual(native.mutations(), [])
+
+        # Case 2: Outage or missing runtime stays unknown and does not name reestablish
+        for bad_reply in (
+            {'ok': False, 'code': 'orca_unavailable', 'outage': True},
+            {'ok': False, 'code': 'run_not_found'},
+        ):
+            native.overrides[('orchestration', 'run-show')] = lambda words, r=bad_reply: dict(r)
+            with contextlib.ExitStack() as stack:
+                for ctx in self.host_patches():
+                    stack.enter_context(ctx)
+                for action in ('resume', 'bring-back'):
+                    res = rt.lifecycle(action, 'lead', 'os', store=self.store, native=native)
+                    self.assertEqual((res['ok'], res['outcome']), (False, 'held'), res)
+                    self.assertNotEqual(res['code'], 'run_not_found', res)
+                    self.assertNotIn('reestablish', res['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # Case 3: Run still exists after a new Orca start -> resume distinguishes it and names bring-back
+        native.overrides[('orchestration', 'run-show')] = lambda words: native.reply(
+            run={'id': rec['run'], 'coordinator_handle': None, 'consumer_generation': 6, 'legacy': 0})
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_live = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_live['ok'], res_live['outcome'], res_live['code']),
+                         (False, 'held', 'rebind_operator_recovery_required'), res_live)
+        self.assertIn('bring-back', res_live['message'])
+        self.assertNotIn('reestablish', res_live['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # Case 3b (a1.4): Retired Run on new Orca start -> does NOT advise bring-back, holds as run_unverified
+        native.overrides[('orchestration', 'run-show')] = lambda words: native.reply(
+            run={'id': rec['run'], 'coordinator_handle': None, 'consumer_generation': 6, 'legacy': 0, 'status': 'retired'})
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_retired = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+        self.assertEqual((res_retired['ok'], res_retired['outcome'], res_retired['code']),
+                         (False, 'held', 'run_unverified'), res_retired)
+        self.assertNotIn('bring-back', res_retired['message'])
+        self.assertNotIn('reestablish', res_retired['message'])
+        self.assertEqual(native.mutations(), [])
+
+        # Case 3c (a1.2): Cross-boot (server reboot) parked-lead resume diagnoses both missing Run and surviving active Run,
+        # and each advised command succeeds in that exact state.
+        prior_boot = '11111111-1111-4111-8111-111111111111'
+        self.records.change('lead', 'os', lambda row: row.update(boot_id=prior_boot, orca_runtime='rt-364-old'))
+        # 3c-i: Cross-boot surviving active Run -> resume names bring-back, and bring-back succeeds in that exact state
+        # run-use, run-show and run-current must all see the same change of holder.
+        del native.overrides[('orchestration', 'run-show')]
+        native.run.update(coordinator_handle=None, consumer_generation=rec['run_generation'])
+        native.overrides[('terminal', 'show')] = lambda words: (
+            {'ok': False, 'code': 'terminal_handle_stale', 'outage': False, '_meta': {'runtimeId': native.runtime}}
+            if words[words.index('--terminal') + 1] == rec['terminal']
+            else native.reply(terminal=dict(native.panes[words[words.index('--terminal') + 1]]))
+        )
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_reboot_live = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+            self.assertEqual((res_reboot_live['ok'], res_reboot_live['code']),
+                             (False, 'rebind_operator_recovery_required'), res_reboot_live)
+            self.assertIn('bring-back', res_reboot_live['message'])
+            self.assertEqual(native.mutations(), [])
+            res_bb = rt.lifecycle('bring-back', 'lead', 'os', store=self.store, native=native)
+            self.assertTrue(res_bb['ok'], res_bb)
+        # 3c-ii: Cross-boot missing Run -> resume names reestablish, and reestablish succeeds in that exact state
+        # Start from the parked record again, without the pane and session from bring-back.
+        parked = self.records.change('lead', 'os', lambda row: (row.clear(), row.update(rec, boot_id=prior_boot)))
+        native = RunWriterNative(parked, live=False)
+        native.runtime = 'rt-364-new'
+        created_runs = {}
+        native.overrides[('orchestration', 'run-show')] = lambda words: (
+            native.reply(run=dict(created_runs[words[words.index('--id') + 1]]))
+            if words[words.index('--id') + 1] in created_runs
+            else {'ok': False, 'code': 'run_not_found', '_meta': {'runtimeId': native.runtime}}
+        )
+        native.overrides[('orchestration', 'run-current')] = lambda words: native.reply(
+            run=next((dict(r) for r in created_runs.values()
+                      if r['coordinator_handle'] == words[words.index('--from') + 1]), None)
+        )
+        native.overrides[('orchestration', 'run-create')] = lambda words: (
+            created_runs.setdefault('run_fresh364', {
+                'id': 'run_fresh364', 'coordinator_handle': words[words.index('--from') + 1],
+                'consumer_generation': 1, 'legacy': 0,
+            }) and native.reply(run=dict(created_runs['run_fresh364']))
+        )
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            res_reboot_gone = rt.lifecycle('resume', 'lead', 'os', store=self.store, native=native)
+            self.assertEqual((res_reboot_gone['ok'], res_reboot_gone['code']), (False, 'run_not_found'), res_reboot_gone)
+            self.assertIn('reestablish', res_reboot_gone['message'])
+            self.assertEqual(native.mutations(), [])
+            res_reest = rt.lifecycle('reestablish', 'lead', 'os', store=self.store, native=native)
+            self.assertTrue(res_reest['ok'], res_reest)
+
+        # Case 4: ADMIN.md describes reestablish accurately (parked or retired, fresh session) and its command works
+        admin_doc = (pathlib.Path(__file__).resolve().parents[1] / 'docs' / 'run' / 'ADMIN.md').read_text(encoding='utf-8')
+        self.assertNotIn('A missing retained Run holds the launch, including `reestablish`.', admin_doc)
+        self.assertNotIn('`reestablish` requires explicit retirement', admin_doc)
+        self.assertIn('old conversation is not continued', admin_doc)
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            rc = rt.main(['lead', 'os', 'reestablish', '--json'])
+        self.assertEqual(rc, 0)
+        plan = json.loads(out.getvalue())
+        self.assertEqual((plan['ok'], plan['plan'], plan['role'], plan['project'], plan['action']),
+                         (True, True, 'lead', 'os', 'reestablish'))
 
     def test_939_missing_run_fail_closed_for_occupied_non_reestablish_and_bad_create(self):
         rec, _ = self._make_lead_record_923(state='parked', run_generation=6)
@@ -12044,7 +12524,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             },
         )
 
-    def _native(self, project, rows_by_path, *, absent_error='selector_not_found'):
+    def _native(self, project, rows_by_path, *, absent_error='selector_not_found', runtime_id=None):
         test = self
 
         class Parenting(FakeNative):
@@ -12059,9 +12539,13 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
                         if item is not None and sel in ('path:' + item['path'], 'id:' + item['id']):
                             row = item
                             break
+                    meta = {'_meta': {'runtimeId': runtime_id}} if runtime_id else {}
                     if row is not None:
-                        return {'ok': True, 'result': {'worktree': dict(row)}}
-                    return {'ok': False, 'error': {'code': absent_error}, 'result': {}}
+                        return {'ok': True, 'result': {'worktree': dict(row)}, **meta}
+                    err = {'code': absent_error}
+                    if absent_error == 'selector_not_found' and runtime_id:
+                        err['data'] = {'selector': sel}
+                    return {'ok': False, 'error': err, 'result': {}, **meta}
                 if words[:2] == ('worktree', 'set') and '--parent-worktree' in words:
                     self.calls.append((words, write))
                     child_sel = words[words.index('--worktree') + 1]
@@ -12196,7 +12680,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
         }
         with self._cfg_patch()[0], self._cfg_patch()[1]:
             # Start acme lead while project Director is truly absent (selector_not_found) -> parented under os/director
-            native = self._native('acme', rows)
+            native = self._native('acme', rows, runtime_id='rt-1')
             res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
                                agent='claude', model='claude-sonnet-5-6', effort='medium')
             self.assertEqual(res['code'], 'started')
@@ -12212,7 +12696,7 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             # Cleanly remove acme's Director (disk + Orca): outage/ambiguous lookup refuses reverse move (a2.1/a2.3)
             shutil.rmtree(self.acme_dir)
             rows[str(self.acme_dir)] = None
-            outage_native = self._native('acme', rows, absent_error='unavailable')
+            outage_native = self._native('acme', rows, absent_error='unavailable', runtime_id='rt-1')
             outage_native.live = True
             outage_native.pane = native.pane
             outage_native.runs = native.runs
@@ -12262,12 +12746,315 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             # Arbitrary other parent is reported and NOT replaced by reconcile
             other_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/other'),
                          'instanceId': 'inst-other', 'path': str(self.home / 'worktrees/acme/other')}
+            rows[other_row['path']] = other_row
             self._set_parent(self.acme_lead_row, other_row)
             with patch('sys.stderr', new_callable=io.StringIO) as err:
                 rec3 = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
             self.assertNotIn('sidebar_parent', rec3)
             self.assertEqual(self.acme_lead_row['parentWorktreeId'], other_row['id'])
             self.assertIn('The worktree has another Orca parent', err.getvalue())
+
+    def test_dead_parent_counts_as_missing_and_unapplied_placement_warns_in_reconcile(self):
+        import ce_admin_fam_pod as fam
+
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        dead_dir = self.home / 'worktrees/old-dir/director'
+        dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
+
+        # Real Orca selector_not_found envelope preserves _meta.runtimeId and error.data.selector
+        raw_envelope = json.dumps({
+            'id': '8370495c-17c6-4639-866b-77ac886e1b25',
+            'ok': False,
+            'error': {'code': 'selector_not_found', 'message': 'selector_not_found',
+                      'data': {'selector': 'id:' + dead_row['id']}},
+            '_meta': {'runtimeId': 'rt-live-1'},
+        }).encode()
+        parsed = fam.parse_orca(1, raw_envelope, b'')
+        self.assertEqual(parsed.get('_meta'), {'runtimeId': 'rt-live-1'})
+        self.assertEqual(parsed.get('selector'), 'id:' + dead_row['id'])
+
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            # Start lead with no parent -> parented under ★ Director
+            native = self._native('acme', rows, runtime_id='rt-live-1')
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # No parent on reconcile -> set to ★ Director with no warnings
+            self.acme_lead_row.update(parentWorktreeId=None, parentWorktreeInstanceId=None, lineage={}, workspaceLineage={})
+            rec_none = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec_none.get('sidebar_parent'), 'set to ★ Director')
+            self.assertEqual(rec_none.get('warnings') or [], [])
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Dead parent (Dec 28 shape: parentWorktreeId empty, stale lineage/workspaceLineage, absent in Orca & on disk)
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            self.acme_lead_row['parentWorktreeInstanceId'] = None
+            rec_dead_empty = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec_dead_empty.get('sidebar_parent'), 'set to ★ Director')
+            self.assertEqual(rec_dead_empty.get('warnings') or [], [])
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Dead parent (non-empty parentWorktreeId pointing at deleted worktree)
+            self._set_parent(self.acme_lead_row, dead_row)
+            rec_dead_id = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertEqual(rec_dead_id.get('sidebar_parent'), 'set to ★ Director')
+            self.assertEqual(rec_dead_id.get('warnings') or [], [])
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+
+            # Living other parent -> never replaced, and warning with seat + reason in reconcile warnings
+            other_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/other'),
+                         'instanceId': 'inst-other', 'path': str(self.home / 'worktrees/acme/other'),
+                         'hostId': 'local', 'isMainWorktree': False, 'isArchived': False}
+            rows[other_row['path']] = other_row
+            self._set_parent(self.acme_lead_row, other_row)
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_living = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_living)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], other_row['id'])
+            self.assertTrue(any('lead acme' in w and 'another Orca parent' in w for w in rec_living.get('warnings') or []),
+                            rec_living.get('warnings'))
+
+            # Orca not readable during saved-ID dead-parent probe -> untouched, truthful warning (not "another Orca parent")
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            native.calls.clear()
+            orig_orca = native.orca
+
+            def dead_id_outage(*words, write=False, timeout=30):
+                if words[:2] == ('worktree', 'show') and words[-1] == 'id:' + dead_row['id']:
+                    native.calls.append((words, write))
+                    return {'ok': False, 'error': {'code': 'runtime_unavailable'}, 'result': {}}
+                return orig_orca(*words, write=write, timeout=timeout)
+
+            with patch.object(native, 'orca', side_effect=dead_id_outage), \
+                 patch('sys.stderr', new_callable=io.StringIO):
+                rec_outage = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_outage)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertIn(('worktree', 'show', '--worktree', 'id:' + dead_row['id']), [w for w, _ in native.calls])
+            self.assertEqual([w for w, _ in native.calls if w[:2] == ('worktree', 'set') and '--parent-worktree' in w], [])
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w for w in rec_outage.get('warnings') or []),
+                            rec_outage.get('warnings'))
+            self.assertFalse(any('another Orca parent' in w for w in rec_outage.get('warnings') or []),
+                             rec_outage.get('warnings'))
+
+    def test_dead_parent_refuses_different_runtime_other_host_or_unreadable_path_with_warning(self):
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        dead_dir = self.home / 'worktrees/old-dir/director'
+        dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
+
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            native = self._native('acme', rows, runtime_id='rt-live-1')
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+
+            # Different runtimeId on selector_not_found probe -> unknown, untouched, truthful warning
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            orig_orca = native.orca
+
+            def other_runtime_orca(*words, write=False, timeout=30):
+                reply = orig_orca(*words, write=write, timeout=timeout)
+                if words[:2] == ('worktree', 'show') and words[-1] == 'id:' + dead_row['id']:
+                    reply = dict(reply, _meta={'runtimeId': 'rt-other-2'})
+                return reply
+
+            with patch.object(native, 'orca', side_effect=other_runtime_orca), \
+                 patch('sys.stderr', new_callable=io.StringIO):
+                rec_rt = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_rt)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w for w in rec_rt.get('warnings') or []),
+                            rec_rt.get('warnings'))
+
+            # Mismatched selector in selector_not_found reply -> unknown, untouched, truthful warning
+            def wrong_selector_orca(*words, write=False, timeout=30):
+                reply = orig_orca(*words, write=write, timeout=timeout)
+                if words[:2] == ('worktree', 'show') and words[-1] == 'id:' + dead_row['id']:
+                    reply = {'ok': False, 'error': {'code': 'selector_not_found', 'data': {'selector': 'id:other'}},
+                             'result': {}, '_meta': {'runtimeId': 'rt-live-1'}}
+                return reply
+
+            with patch.object(native, 'orca', side_effect=wrong_selector_orca), \
+                 patch('sys.stderr', new_callable=io.StringIO):
+                rec_sel = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_sel)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w for w in rec_sel.get('warnings') or []),
+                            rec_sel.get('warnings'))
+
+            # Remote parentHostId -> unknown, untouched, truthful warning
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            self.acme_lead_row['lineage']['parentHostId'] = 'remote-box'
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_host = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_host)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w for w in rec_host.get('warnings') or []),
+                            rec_host.get('warnings'))
+
+            # Saved id without a readable local path -> unknown, untouched, truthful warning
+            opaque_row = {'id': 'opaque-remote-parent-id', 'instanceId': 'inst-opaque', 'path': ''}
+            self._set_parent(self.acme_lead_row, opaque_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_opaque = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_opaque)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w for w in rec_opaque.get('warnings') or []),
+                            rec_opaque.get('warnings'))
+
+            # lstat PermissionError and NotADirectoryError on saved parent path -> unknown, untouched, warning (only FileNotFoundError proves absence)
+            real_lstat = os.lstat
+            for exc_cls in (PermissionError, NotADirectoryError):
+                self._set_parent(self.acme_lead_row, dead_row)
+                self.acme_lead_row['parentWorktreeId'] = None
+                native.calls.clear()
+
+                def failing_lstat(path, _exc=exc_cls, *args, **kwargs):
+                    if str(path) == str(dead_dir):
+                        raise _exc(f'blocked {path}')
+                    return real_lstat(path, *args, **kwargs)
+
+                with patch('os.lstat', side_effect=failing_lstat), \
+                     patch('sys.stderr', new_callable=io.StringIO):
+                    rec_lstat = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+                self.assertNotIn('sidebar_parent', rec_lstat)
+                self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+                self.assertEqual([w for w, _ in native.calls if w[:2] == ('worktree', 'set') and '--parent-worktree' in w], [])
+                self.assertTrue(any('lead acme' in w and exc_cls.__name__ in w for w in rec_lstat.get('warnings') or []),
+                                rec_lstat.get('warnings'))
+
+            # No Orca runtime on child show -> unknown, untouched, truthful warning
+            no_rt_native = self._native('acme', rows)
+            no_rt_native.live = True
+            no_rt_native.pane = native.pane
+            no_rt_native.runs = native.runs
+            self._set_parent(self.acme_lead_row, dead_row)
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_no_rt = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=no_rt_native)
+            self.assertNotIn('sidebar_parent', rec_no_rt)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], dead_row['id'])
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w and 'runtime unverified' in w
+                                for w in rec_no_rt.get('warnings') or []), rec_no_rt.get('warnings'))
+
+            # Folder still exists on disk even though Orca says selector_not_found -> untouched, truthful warning
+            dead_dir.mkdir(parents=True, exist_ok=True)
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            with patch('sys.stderr', new_callable=io.StringIO):
+                rec_disk = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_disk)
+            self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
+            self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w and 'its folder still exists' in w
+                                for w in rec_disk.get('warnings') or []), rec_disk.get('warnings'))
+
+    def test_367_reconcile_preserves_a_parent_assigned_during_live_director_or_empty_link_lookup(self):
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {str(self.global_dir): self.global_dir_row, str(self.acme_lead): self.acme_lead_row,
+                str(self.beta_lead): self.beta_lead_row}
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            native = self._native('acme', rows, runtime_id='rt-live-1')
+            started = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                                   agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(started['code'], 'started')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+            self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+            rows[str(self.acme_dir)] = self.acme_dir_row
+            original = native.orca
+            for lookup in (self.global_dir, self.acme_lead):
+                with self.subTest(lookup=lookup):
+                    if lookup == self.acme_lead:
+                        self.acme_lead_row.update(parentWorktreeId=None, parentWorktreeInstanceId=None,
+                                                  lineage={}, workspaceLineage={})
+                    native.calls.clear()
+
+                    def concurrent_parent(*words, write=False, timeout=30):
+                        reply = original(*words, write=write, timeout=timeout)
+                        if words[:2] == ('worktree', 'show') and words[-1] == 'path:' + str(lookup):
+                            self.assertTrue(reply['ok'])
+                            self._set_parent(self.acme_lead_row, self.beta_lead_row)
+                        return reply
+
+                    with patch.object(native, 'orca', side_effect=concurrent_parent):
+                        result = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+                    self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.beta_lead_row['id'])
+                    self.assertFalse(any('--parent-worktree' in words for words, _ in native.calls))
+                    self.assertNotIn('sidebar_parent', result)
+                    self.assertTrue(any('lead acme' in w and 'parent changed' in w
+                                        for w in result.get('warnings', [])), result)
+
+    def test_dead_parent_rereads_child_before_set_and_refuses_parent_set_in_meantime(self):
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {
+            str(self.global_dir): self.global_dir_row,
+            str(self.acme_lead): self.acme_lead_row,
+        }
+        dead_dir = self.home / 'worktrees/old-dir/director'
+        dead_row = {'id': self.OS_REPO + '::' + str(dead_dir), 'instanceId': 'inst-dead-dir', 'path': str(dead_dir)}
+        raced_row = {'id': self.ACME_REPO + '::' + str(self.home / 'worktrees/acme/raced'),
+                     'instanceId': 'inst-raced', 'path': str(self.home / 'worktrees/acme/raced'),
+                     'hostId': 'local', 'isMainWorktree': False, 'isArchived': False}
+
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            native = self._native('acme', rows, runtime_id='rt-live-1')
+            res = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                               agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(res['code'], 'started')
+
+            # Race 1: general dead-parent path
+            self._set_parent(self.acme_lead_row, dead_row)
+            self.acme_lead_row['parentWorktreeId'] = None
+            native.calls.clear()
+            orig_orca = native.orca
+
+            def race_orca(*words, write=False, timeout=30):
+                reply = orig_orca(*words, write=write, timeout=timeout)
+                # Right after the dead-parent probe answers selector_not_found, another caller sets a living parent.
+                if words[:2] == ('worktree', 'show') and words[-1] == 'id:' + dead_row['id']:
+                    rows[raced_row['path']] = raced_row
+                    self._set_parent(self.acme_lead_row, raced_row)
+                return reply
+
+            with patch.object(native, 'orca', side_effect=race_orca), \
+                 patch('sys.stderr', new_callable=io.StringIO):
+                rec_race = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_race)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], raced_row['id'])
+            self.assertEqual([w for w, _ in native.calls if w[:2] == ('worktree', 'set') and '--parent-worktree' in w], [])
+            self.assertTrue(any('lead acme' in w for w in rec_race.get('warnings') or []), rec_race.get('warnings'))
+
+            # Race 2: removed project Director path also goes through dead-parent id/runtime/reread guards (a1.1)
+            self._set_parent(self.acme_lead_row, self.acme_dir_row)
+            native.calls.clear()
+
+            def race_proj_dir_orca(*words, write=False, timeout=30):
+                reply = orig_orca(*words, write=write, timeout=timeout)
+                if words[:2] == ('worktree', 'show') and words[-1] == 'id:' + self.acme_dir_row['id']:
+                    rows[raced_row['path']] = raced_row
+                    self._set_parent(self.acme_lead_row, raced_row)
+                return reply
+
+            with patch.object(native, 'orca', side_effect=race_proj_dir_orca), \
+                 patch('sys.stderr', new_callable=io.StringIO):
+                rec_proj_race = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+            self.assertNotIn('sidebar_parent', rec_proj_race)
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], raced_row['id'])
+            self.assertEqual([w for w, _ in native.calls if w[:2] == ('worktree', 'set') and '--parent-worktree' in w], [])
+            self.assertTrue(any('lead acme' in w for w in rec_proj_race.get('warnings') or []), rec_proj_race.get('warnings'))
 
     def test_doubtful_or_unprotected_project_director_is_reported_and_lead_is_not_moved(self):
         import ce_project_contract as contract
