@@ -2537,10 +2537,9 @@ def promote_ship_release(
         raise ReleaseError(
             f"Previous shipped release is {selected['prev_tag']!r}, expected {prev_tag!r}; prepare again."
         )
-    selected_live = next((r for r in live_releases if str(r.get('id')) == str(release_id)), None)
-    if selected_live is not None and 'body' in selected_live:
-        if extract_urgent_reason(selected_live.get('body'), strict=True) != expected_urgent:
-            raise ReleaseError(f'Release {tag} urgent header changed between prepare and ship; prepare again.')
+    live_body = next((r.get('body') for r in live_releases if str(r.get('id')) == selected['release_id']), None)
+    if extract_urgent_reason(live_body, strict=True) != expected_urgent:
+        raise ReleaseError(f'Release {tag} urgent header changed between prepare and ship; prepare again.')
 
     # 4. Directly before PATCH: re-verify live tag still resolves to the exact checked commit.
     live_commit = _resolve_live_tag_commit(repo, tag, api_request)
@@ -2584,6 +2583,8 @@ def promote_ship_release(
             f"Latest release is {latest_rel.get('tag_name')!r} (ID {latest_rel.get('id')!r}), "
             f'expected {tag} (ID {release_id}).'
         )
+    if extract_urgent_reason(latest_rel.get('body'), strict=True) != expected_urgent:
+        raise ReleaseError(f'Post-ship Latest urgent header does not match shipped notes for {tag}.')
 
     post_commit = _resolve_live_tag_commit(repo, tag, api_request)
     if post_commit != commit:
