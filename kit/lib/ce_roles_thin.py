@@ -177,7 +177,9 @@ class RecordError(ValueError):
 
 
 STANDING_CENSUS_DETAIL = re.compile(
-    r'pid=(?:[1-9][0-9]{0,9}|unknown) field=(?:stat|threads|cwd|exe|argv|fd|environ|inventory) '
+    r'pid=(?:[1-9][0-9]{0,9}|unknown) '
+    r'(?:comm=[A-Za-z0-9._-]{1,15} unit=[A-Za-z0-9._-]{1,20} )?'
+    r'field=(?:stat|threads|cwd|exe|argv|fd|environ|inventory) '
     r'cause=(?:permission_denied|unreadable|malformed|identity_changed|live_threads|timeout|unverified)',
     re.ASCII,
 )
@@ -712,7 +714,8 @@ def _sidebar_best_effort(adapter, row: dict, **names) -> None:
               + sanitize(str(e))[0][:200], file=sys.stderr)
 
 
-def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = False, trees=None) -> str | None:
+def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = False, trees=None,
+                             warnings: list | None = None) -> str | None:
     """Parent a running lead under its Director in Orca. Best effort like the name: a failure is reported, never undone."""
     if row.get('role') != 'lead':
         return
@@ -720,8 +723,11 @@ def _lead_parent_best_effort(adapter, row: dict, *, allow_director_move: bool = 
         return adapter.apply_lead_parent(row, allow_director_move=allow_director_move, trees=trees)
     except Exception as e:
         from ce_redact import sanitize
-        print('warning: the Orca parent of lead ' + str(row.get('project')) + ' was not applied: '
-              + type(e).__name__ + ': ' + sanitize(str(e))[0][:200], file=sys.stderr)
+        warning = ('the Orca parent of lead ' + str(row.get('project')) + ' was not applied: '
+                   + type(e).__name__ + ': ' + sanitize(str(e))[0][:200])
+        print('warning: ' + warning, file=sys.stderr)
+        if warnings is not None:
+            warnings.append(warning)
     return None
 
 
@@ -1608,8 +1614,9 @@ class Native:
     def apply_missing_parent(self, child_path: str, parent_path: str, *, child_id=None, child_instance=None,
                              replaceable_parent_paths=()) -> str:
         """Set an absent parent (or move between verified Director parents), checking native identities and lineage."""
+        from ce_admin_fam_pod import _reply_runtime
 
-        def shown(selector: str, path: str | None = None) -> dict:
+        def shown(selector: str, path: str | None = None) -> tuple[dict, str | None]:
             reply = self.orca('worktree', 'show', '--worktree', selector)
             wt = (reply.get('result') or {}).get('worktree') if isinstance(reply, dict) and reply.get('ok') is True else None
             if (not isinstance(wt, dict) or (path is not None and wt.get('path') != path)
@@ -1618,7 +1625,7 @@ class Native:
                     or not isinstance(wt.get('id'), str) or not wt['id']
                     or not isinstance(wt.get('instanceId'), str) or not wt['instanceId']):
                 raise ValueError('Orca did not prove the exact local worktree ' + selector + '.')
-            return wt
+            return wt, _reply_runtime(reply)
 
         def lineage(wt: dict):
             flat = wt.get('lineage') if isinstance(wt.get('lineage'), dict) else {}
@@ -1631,8 +1638,66 @@ class Native:
                     and wt.get('parentWorktreeId') == native[2]
                     and wt.get('parentWorktreeInstanceId') in (None, native[3]) else None)
 
-        parent = shown('path:' + parent_path, parent_path)
-        child = shown('path:' + child_path, child_path)
+        def parent_state(wt: dict):
+            return (wt.get('parentWorktreeId'), wt.get('parentWorktreeInstanceId'),
+                    wt.get('parentHostId'), wt.get('lineage'), wt.get('workspaceLineage'))
+
+        def path_proved_absent(path: str) -> tuple[bool, str | None]:
+            try:
+                os.lstat(path)
+                return False, None
+            except FileNotFoundError:
+                return True, None
+            except OSError as exc:
+                return False, type(exc).__name__
+
+        def saved_parent_id(wt: dict) -> str | None:
+            raw_flat, raw_ws = wt.get('lineage'), wt.get('workspaceLineage')
+            if (raw_flat is not None and not isinstance(raw_flat, dict)) or (raw_ws is not None and not isinstance(raw_ws, dict)):
+                return None
+            flat, ws = raw_flat or {}, raw_ws or {}
+            if any(src.get('parentHostId') not in (None, 'local') for src in (wt, flat, ws)):
+                return None
+            candidates = []
+            for raw in (wt.get('parentWorktreeId'), flat.get('parentWorktreeId')):
+                if raw in (None, ''):
+                    continue
+                if not isinstance(raw, str):
+                    return None
+                candidates.append(raw)
+            ws_key = ws.get('parentWorkspaceKey')
+            if ws_key not in (None, ''):
+                if not isinstance(ws_key, str) or not ws_key.startswith('worktree:'):
+                    return None
+                ws_id = ws_key.removeprefix('worktree:')
+                if not ws_id:
+                    return None
+                candidates.append(ws_id)
+            return candidates[0] if candidates and len(set(candidates)) == 1 else None
+
+        def saved_parent_local_path(pid: str) -> str | None:
+            repo_part, sep, path_part = pid.partition('::')
+            if (sep != '::' or not repo_part or '/' in repo_part or any(ch.isspace() for ch in repo_part)
+                    or not path_part.startswith('/') or path_part == '/' or '\x00' in path_part
+                    or '..' in pathlib.PurePosixPath(path_part).parts):
+                return None
+            return path_part
+
+        def not_found_selector(reply) -> str | None:
+            if not _is_selector_not_found(reply):
+                return None
+            sel = reply.get('selector')
+            if isinstance(sel, str) and sel:
+                return sel
+            err = reply.get('error')
+            data = err.get('data') if isinstance(err, dict) else None
+            sel = data.get('selector') if isinstance(data, dict) else None
+            return sel if isinstance(sel, str) and sel else None
+
+        parent, parent_runtime = shown('path:' + parent_path, parent_path)
+        child, child_runtime = shown('path:' + child_path, child_path)
+        if parent_runtime and child_runtime and parent_runtime != child_runtime:
+            raise ValueError('Orca runtime changed while reading parent and child worktrees.')
         if ((child_id is not None and child['id'] != child_id)
                 or (child_instance is not None and child['instanceId'] != child_instance)):
             raise ValueError('Orca lists a different worktree at the recorded path.')
@@ -1640,11 +1705,11 @@ class Native:
         cur_lineage = lineage(child)
         if cur_lineage == expected:
             return 'kept'
+        dead_parent_path = None
         if (child.get('parentWorktreeId') is not None or child.get('parentWorktreeInstanceId') is not None
                 or child.get('lineage') or child.get('workspaceLineage')):
             allowed = False
             if replaceable_parent_paths and cur_lineage is not None and cur_lineage[:2] == (child['id'], child['instanceId']):
-                global_dir = placement('director')['worktree']
                 for old_path in replaceable_parent_paths:
                     old_reply = self.orca('worktree', 'show', '--worktree', 'path:' + old_path)
                     old_wt = (old_reply.get('result') or {}).get('worktree') if isinstance(old_reply, dict) and old_reply.get('ok') is True else None
@@ -1653,19 +1718,49 @@ class Native:
                             and cur_lineage[2:] == (old_wt['id'], old_wt['instanceId'])):
                         allowed = True
                         break
-                    elif (_is_selector_not_found(old_reply)
-                            and old_path != global_dir and not os.path.lexists(old_path)
-                            and isinstance(cur_lineage[2], str) and cur_lineage[2].endswith('::' + old_path)
-                            and isinstance(cur_lineage[3], str) and cur_lineage[3]):
-                        allowed = True
-                        break
             if not allowed:
-                raise ValueError('The worktree has another Orca parent.')
+                dead_id = saved_parent_id(child)
+                if not dead_id:
+                    raise ValueError('The saved Orca parent could not be proved absent (unreadable parent lineage or non-local host).')
+                dead_sel = 'id:' + dead_id
+                dead_reply = self.orca('worktree', 'show', '--worktree', dead_sel)
+                if isinstance(dead_reply, dict) and dead_reply.get('ok') is True:
+                    raise ValueError('The worktree has another Orca parent.')
+                if not child_runtime:
+                    raise ValueError('The saved Orca parent could not be proved absent (Orca runtime unverified).')
+                if _reply_runtime(dead_reply) != child_runtime:
+                    raise ValueError('The saved Orca parent could not be proved absent (Orca runtime mismatch or unreadable).')
+                if not_found_selector(dead_reply) != dead_sel:
+                    err = dead_reply.get('error') if isinstance(dead_reply, dict) else None
+                    code = err.get('code') if isinstance(err, dict) else (dead_reply.get('code') if isinstance(dead_reply, dict) else None)
+                    raise ValueError(f'The saved Orca parent could not be proved absent ({code or "selector_mismatch"}).')
+                candidate_path = saved_parent_local_path(dead_id)
+                if not candidate_path:
+                    raise ValueError('The saved Orca parent could not be proved absent (unreadable local parent path).')
+                disk_absent, disk_err = path_proved_absent(candidate_path)
+                if disk_err is not None:
+                    raise ValueError(f'The saved Orca parent could not be proved absent (disk check failed: {disk_err}).')
+                if not disk_absent:
+                    raise ValueError('The saved Orca parent could not be proved absent (its folder still exists).')
+                dead_parent_path = candidate_path
+        # Orca has no conditional set, so another writer can still act between this last read and the set.
+        fresh_child, fresh_runtime = shown('id:' + child['id'], child_path)
+        if fresh_child['id'] != child['id'] or fresh_child['instanceId'] != child['instanceId']:
+            raise ValueError('Orca lists a different worktree at the recorded path.')
+        if fresh_runtime != child_runtime:
+            raise ValueError('Orca runtime changed before the parent update.')
+        if parent_state(fresh_child) != parent_state(child):
+            raise ValueError('The worktree parent changed before update.')
+        if dead_parent_path is not None:
+            still_absent, disk_err = path_proved_absent(dead_parent_path)
+            if not still_absent:
+                reason = f'disk check failed: {disk_err}' if disk_err else 'its folder exists again'
+                raise ValueError(f'The saved Orca parent could not be proved absent ({reason}).')
         reply = self.orca('worktree', 'set', '--worktree', 'id:' + child['id'],
                           '--parent-worktree', 'id:' + parent['id'], write=True)
         if not isinstance(reply, dict) or reply.get('ok') is not True:
             raise ValueError('Orca refused the parent.')
-        if lineage(shown('id:' + child['id'], child_path)) != expected:
+        if lineage(shown('id:' + child['id'], child_path)[0]) != expected:
             raise ValueError('Orca readback does not show the expected parent.')
         return 'set'
 
@@ -1777,6 +1872,12 @@ def _exact_role_pane(pane, record):
             and pane.get('worktreePath') == record['worktree'] and pane.get('executionHostId') == 'local')
 
 
+def _foreign_run_holder(holder, recorded_handle):
+    if holder is not None and holder != recorded_handle:
+        return f'Another tab ({holder}) holds the retained Run.'
+    return None
+
+
 def _retained_run(adapter, record, *, runtime=None, outgoing=False, replacement=None, bring_back=False,
                   exit_proof=None, vanished_exit=False, allow_forward_generation=False,
                   expected_generation=None, released=False):
@@ -1822,7 +1923,9 @@ def _retained_run(adapter, record, *, runtime=None, outgoing=False, replacement=
                 or (generation < saved_gen if allow_forward_generation or (released and holder is None)
                     else generation != saved_gen)):
             raise RoleProblem('held', 'run_generation_changed', 'The retained Run generation changed.')
-    if holder is not None and (holder != old or not isinstance(record.get('incarnation'), str)
+    if conflict := _foreign_run_holder(holder, old):
+        raise RoleProblem('held', 'run_holder_unverified', conflict)
+    if holder is not None and (not isinstance(record.get('incarnation'), str)
                                or not record['incarnation'] or (pane is not None and not (outgoing or bring_back))):
         raise RoleProblem('held', 'run_holder_unverified', 'Orca did not prove the previous Run holder absent.')
     return observed, binding
@@ -3845,6 +3948,36 @@ def _provably_foreign_process(path, pid, start_ticks, owner_uid, *, recorded_pid
     return after is not None and after['start_ticks'] == start_ticks and after['parent'] == before['parent']
 
 
+def _sanitize_diag_token(raw: str, limit: int) -> str:
+    cleaned = re.sub(r'[^A-Za-z0-9._-]', '_', raw)[:limit]
+    return cleaned or 'unknown'
+
+
+def _standing_census_diag(proc: pathlib.Path, pid: int, start_ticks: str | None, *, budget) -> tuple[str, str]:
+    """Report names only if the same process survived both diagnostic reads."""
+    from ce_coordinator_launch import Refused
+
+    unknown = ('unknown', 'unknown')
+    if not start_ticks or budget.clock() >= budget.deadline:
+        return unknown
+    pdir = proc / str(pid)
+    try:
+        raw_comm = budget.call((pdir / 'comm').read_text, encoding='ascii', errors='replace')
+        comm = _sanitize_diag_token(raw_comm.removesuffix('\n'), 15)
+    except (RoleProblem, Refused):
+        return unknown
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        comm = 'unknown'
+    try:
+        group = _proc_v2_cgroup(pdir, budget=budget)
+        current = budget.call(_stat_identity, pdir, pid, allow_exiting=True)
+    except (OSError, ValueError, RoleProblem, Refused, subprocess.TimeoutExpired):
+        return unknown
+    if current['start_ticks'] != start_ticks:
+        return unknown
+    return comm, _sanitize_diag_token((group or '').rstrip('/').rsplit('/', 1)[-1], 20)
+
+
 def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                           session_identities: set[tuple[int, int]], handle: str | None = None,
                           worktree: str | None = None, recorded_pid: int | None = None,
@@ -3865,16 +3998,20 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
     retain_pipe_candidates = bool(installer_process and installer_process.get('output_pipe'))
     field = 'stat'
 
-    def failure(message, pid, cause):
+    def failure(message, pid, cause, start_ticks=None):
         error = RecordError(message)
-        error.census = f'pid={pid} field={field} cause={cause}'
+        if cause in ('permission_denied', 'unreadable') and isinstance(pid, int) and pid > 0:
+            comm, unit = _standing_census_diag(proc, pid, start_ticks, budget=budget)
+            error.census = f'pid={pid} comm={comm} unit={unit} field={field} cause={cause}'
+        else:
+            error.census = f'pid={pid} field={field} cause={cause}'
         return error
 
-    def dead_group(path, pid, raw_stat):
+    def dead_group(path, pid, raw_stat, start_ticks):
         try:
             return read(_dead_owner_process_ok, path, pid, raw_stat)
         except PermissionError:
-            raise failure('The exiting owner process group could not be read.', pid, 'permission_denied') from None
+            raise failure('The exiting owner process group could not be read.', pid, 'permission_denied', start_ticks) from None
 
     def read_details(path, pid):
         nonlocal field
@@ -3951,7 +4088,7 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
             exiting_row = {'pid': pid, 'uid': info.st_uid, 'parent': int(fields[1]), 'start_ticks': fields[19]}
             if pid != recorded_pid and is_phone_container_process(path, exiting_row, budget=budget, allow_exiting=True):
                 continue
-            if not dead_group(path, pid, raw_stat):
+            if not dead_group(path, pid, raw_stat, fields[19]):
                 exiting.append((path, pid, fields[19]))
             continue
         row = {
@@ -3997,7 +4134,7 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
         except (FileNotFoundError, ProcessLookupError, Refused):
             if not still_owned(pid, row['start_ticks'], defer_exiting=not pid_slept):
                 continue
-            raise failure('A live owner process could not be inspected.', pid, 'unreadable') from None
+            raise failure('A live owner process could not be inspected.', pid, 'unreadable', row['start_ticks']) from None
         except RecordError as error:
             if str(error) == 'Process exited' and not still_owned(pid, row['start_ticks'], defer_exiting=not pid_slept):
                 continue
@@ -4012,7 +4149,7 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                                                   recorded_pid=recorded_pid, proc=proc, budget=budget)):
                 continue
             cause = 'permission_denied' if isinstance(error, PermissionError) else 'unreadable'
-            raise failure('A live owner process could not be inspected.', pid, cause) from None
+            raise failure('A live owner process could not be inspected.', pid, cause, row['start_ticks']) from None
         if (latest['pid'], latest['uid'], latest['start_ticks']) != (row['pid'], row['uid'], row['start_ticks']):
             raise failure('An owner process changed during inspection.', pid, 'identity_changed')
         if exe_info is None:
@@ -4061,16 +4198,16 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                     read(path.stat)
                 except (FileNotFoundError, ProcessLookupError):
                     continue
-                raise failure('The exiting owner process group could not be read.', pid, 'unreadable') from None
+                raise failure('The exiting owner process group could not be read.', pid, 'unreadable', start_ticks) from None
             except PermissionError:
-                raise failure('The exiting owner process group could not be read.', pid, 'permission_denied') from None
+                raise failure('The exiting owner process group could not be read.', pid, 'permission_denied', start_ticks) from None
             fields = raw_stat.rpartition(')')[2].split()
             if len(fields) < 20 or not raw_stat.startswith(f'{pid} (') or not re.fullmatch(r'[0-9]+', fields[19]):
                 raise failure('Malformed /proc stat.', pid, 'malformed')
             if fields[19] != start_ticks:
                 raise failure('An exiting owner process changed during inspection.', pid, 'identity_changed')
             field = 'threads'
-            if not dead_group(path, pid, raw_stat):
+            if not dead_group(path, pid, raw_stat, fields[19]):
                 still_exiting.append((path, pid, start_ticks))
         exiting = still_exiting
     return entries
@@ -4871,7 +5008,7 @@ def _standing_session_conflict(entry, code):
 
 
 def _standing_path_reference(entry, session, *, budget):
-    """An argument may mention the session as a directory in a tool output path."""
+    """Allow a session directory or an exact transcript filename at the end of an argument."""
     from ce_orca_restart import MAX_ENV
 
     try:
@@ -4881,9 +5018,18 @@ def _standing_path_reference(entry, session, *, budget):
         return False
     if (executable.st_dev, executable.st_ino) != entry['exe_id']:
         raise RecordError('A session helper changed executables during verification.')
+    basename = session + '.jsonl'
     session = session.lower()
-    path_component = re.compile(r'(?<=/)' + re.escape(session) + r'(?=/)')
-    return all(session not in path_component.sub('', word.lower()) for word in words)
+    path_component = re.compile(r'(?<=/)(?i:' + re.escape(session) + r')(?=/|\.jsonl\Z)', re.ASCII)
+    # The helper may have changed its arguments since the census found this session.
+    found = False
+    for word in words:
+        if session not in word.lower():
+            continue
+        if word != basename and session in path_component.sub('', word).lower():
+            return False
+        found = True
+    return found
 
 
 def _standing_pty_sessions(record, *, budget):
@@ -7036,6 +7182,42 @@ def _retire_role(records, adapter, role, project, row):
     return _result('retire', role, project, row, code='retired', native_state='absent')
 
 
+def _parked_lead_run_problem(project: str, *, missing: bool) -> RoleProblem:
+    if missing:
+        cmd = f'sudo omctl tasks roles lead {project} reestablish apply --json'
+        return RoleProblem(
+            'held', 'run_not_found',
+            f'The retained Run is gone (run_not_found). Run `{cmd}` to start a fresh '
+            'session with a new Run (the old conversation is not continued).',
+        )
+    cmd = f'sudo omctl tasks roles lead {project} bring-back apply --json'
+    return _rebind_hold(
+        'operator_recovery_required',
+        f'The retained Run still exists after the restart, but no restored tab was found. '
+        f'Run `{cmd}` to bring the lead back on the retained Run.',
+    )
+
+
+def _diagnose_parked_lead_run(adapter, existing: dict, project: str, action: str, reply: dict, runtime: str | None,
+                              *, require_inventory: bool = True, check_live: bool = False) -> None:
+    if existing.get('role') != 'lead' or existing.get('state') != 'parked' or not runtime:
+        return
+    if reply.get('ok') is False and reply.get('code') == 'run_not_found':
+        if require_inventory:
+            rows, _ = _rebind_inventory(adapter, runtime)
+            if existing['terminal'] in rows or any(row['worktreePath'] == existing['worktree'] for row in rows.values()):
+                raise RoleProblem('held', 'run_not_found', 'The retained Run is gone. Inspect the tab in Orca.')
+        raise _parked_lead_run_problem(project, missing=True)
+    if check_live and action == 'resume' and reply.get('ok') is True:
+        binding = _role_run_binding(_native_field(reply, 'run'), existing['run'])
+        if binding is None:
+            raise RoleProblem('held', 'run_unverified',
+                              'Orca did not prove an active Run, its holder and its generation.')
+        if conflict := _foreign_run_holder(binding[0], existing['terminal']):
+            raise RoleProblem('held', 'run_holder_unverified', conflict)
+        raise _parked_lead_run_problem(project, missing=False)
+
+
 def lifecycle(action: str, role: str, project: str | None = None, *, store=None, native=None,
               agent: str | None = None, model: str | None = None, effort: str | None = None,
               handoff: str | None = None, admin=None, source=None, rebind: bool = False,
@@ -7146,6 +7328,9 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
             if not result['ok'] or 'unproved' in result:
                 reason = (result.get('unproved') or result)['code']
                 raise _rebind_hold('process_unverified', f'The live provider process could not be proved ({reason}).')
+            if role == 'lead':
+                result.setdefault('warnings', []).append(
+                    f'The Orca parent of lead {project} was not checked during process repair. Run reconcile again.')
             return result
         matched = False
 
@@ -7272,8 +7457,9 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                       and UUID_RE.fullmatch(str(st.boot_id())))
     if (action in ('resume', 'bring-back') and existing and outgoing_shell is None
             and existing['state'] in ('running', 'parked', 'retired')
-            and (same_boot or (action == 'bring-back' and cross_boot
-                               and card_check is None and existing['state'] in ('running', 'parked', 'retired')))
+            and (same_boot or (cross_boot and (
+                (action == 'bring-back' and card_check is None and existing['state'] in ('running', 'parked', 'retired'))
+                or (action == 'resume' and role == 'lead' and existing['state'] == 'parked'))))
             and existing.get('host') == 'local'
             and (existing.get('worktree'), existing.get('branch')) == (place['worktree'], place['branch'])
             and existing.get('requested_route') == existing.get('effective_route') == route
@@ -7284,11 +7470,16 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
 
             reply = _local_role_call(adapter, 'orchestration', 'run-show', '--id', existing['run'])
             runtime = _reply_runtime(reply)
+            _diagnose_parked_lead_run(adapter, existing, project, action, reply, runtime, require_inventory=True)
             if action == 'bring-back' and not runtime:
                 raise RoleProblem('held', 'run_runtime_unverified', 'Orca did not prove the retained Run runtime.')
             if runtime and runtime != existing.get('orca_runtime'):
                 rows, _ = _rebind_inventory(adapter, runtime)
+                # Across boots, resume can diagnose a parked lead but cannot adopt a tab.
+                diagnose_only = cross_boot and action == 'resume'
                 if existing['terminal'] in rows:
+                    if diagnose_only:
+                        raise _rebind_hold('old_pane_unverified', 'The previous handle is still listed. Inspect the tab in Orca.')
                     pane = rows[existing['terminal']]
                     if (same_boot and existing['state'] == 'running' and existing.get('pending') is None
                             and pane.get('connected') is True and pane.get('orphaned') is False
@@ -7300,6 +7491,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                         return dict(_refresh_lead_sidebar(adapter, adopted), action=action)
                     raise _rebind_hold('old_pane_unverified', 'The recorded handle is still listed after the runtime changed.')
                 panes, tabs = _role_tabs(adapter, runtime, place['worktree'])
+                if diagnose_only and (panes or tabs):
+                    raise _rebind_hold('ambiguous', 'The lead workspace still has a tab. Inspect the tab in Orca.')
                 if any(pane['connected'] for pane in panes):
                     adopted = _reconcile_reopened(records, adapter, existing, place, effect_check=card_check,
                                                  expected_runtime=runtime)
@@ -7320,6 +7513,8 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
                     allow_forward_generation = True
                     cross_runtime_bring_back = runtime
                 else:
+                    _diagnose_parked_lead_run(adapter, existing, project, action, reply, runtime,
+                                              require_inventory=False, check_live=True)
                     raise _rebind_hold('operator_recovery_required', 'No restored role tab was found. Starting a replacement '
                                        'across Orca runtimes requires explicit operator recovery of the retained Run.')
             elif (runtime and runtime == existing.get('orca_runtime')
@@ -7432,11 +7627,14 @@ def _refresh_lead_sidebar(adapter, result, *, pane=None, effect_check=None):
     if not result.get('ok') or result.get('native_state') != 'live' or not row or row.get('role') != 'lead':
         return result
     adapter = writes_checked(adapter, effect_check)
-    parent = _lead_parent_best_effort(adapter, row, allow_director_move=True)
+    parent_warnings = []
+    parent = _lead_parent_best_effort(adapter, row, allow_director_move=True, warnings=parent_warnings)
     if parent == 'set':
         info = resolve_lead_parent(row.get('project'))
         result['sidebar_parent'] = ('set to ★ Director' if info['scope'] == 'global'
                                     else f"set to {row.get('project')} Director")
+    if parent_warnings:
+        result['warnings'] = list(result.get('warnings') or ()) + parent_warnings
     if pane is None:
         try:
             pane = adapter.terminal_live(row.get('terminal'))
@@ -8008,6 +8206,8 @@ def _launch_role(action, role, project, records, adapter, existing, place, route
     runtime, binding = snapshot
     replace_run = binding is None
     if replace_run and action != 'reestablish':
+        if role == 'lead' and existing.get('state') == 'parked':
+            raise _parked_lead_run_problem(project, missing=True)
         raise RoleProblem('held', 'run_not_found', 'The retained Run is absent. Only reestablish can request a replacement.')
 
     def check_launch_workspace():

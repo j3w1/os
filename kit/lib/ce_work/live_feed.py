@@ -137,7 +137,7 @@ _ROLE_WORDS = (
     ('designer', re.compile(r'design')),
     ('tester', re.compile(r'\btester\b')),
     ('builder', re.compile(r'\b(?:build\w*|implement\w*|fix\w*|remov\w*|ui-)')),
-    ('coordinator', re.compile(r'\bcoord')),
+    ('coordinator', re.compile(r'\b(?:coord|operator\b)')),
 )
 _SPEC_ROLE = re.compile(r'(?m)^[ \t]*Role:[ \t]*([^\n]{1,120})')
 _POD_TITLE_IDENTITY = re.compile(r'^\s*\[([^\s\[\]:]{1,128}):(a[1-9][0-9]*(?:\.[0-9]+)*)\]')
@@ -1427,8 +1427,9 @@ def _load_worker_tab_roles() -> dict[str, str]:
                     if kl and vs and kl not in _EXCLUDED_TAB_ROLES and vs.lower() not in _EXCLUDED_TAB_ROLES:
                         roles[kl] = vs
             break
+    from ce_orca_names import COORDINATOR_TAB_PREFIXES
     for alias, canonical in (
-        ('coordinator', 'Coordinator'),
+        *((p.lower(), 'Coordinator') for p in COORDINATOR_TAB_PREFIXES),
         ('builder', 'Builder'),
         ('reviewer', 'Reviewer'),
         ('scout', 'Scout'),
