@@ -92,7 +92,7 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         save = self._make_save(watch, queued)
         with patch.object(RoleRecords, 'inspect_rows', return_value={'ok': True, 'rows': role_rows}), \
              patch.object(self.monitor, '_director_mail_runs', return_value=(director_run, director_run)):
-            self.monitor.replaced_seat_mail_watch(native, watch, save, _letter, quiet or set(), now=NOW)
+            self.problem = self.monitor.replaced_seat_mail_watch(native, watch, save, _letter, quiet or set(), now=NOW)
         return queued
 
     def test_replaced_seat_unread_mail_reported_once_without_mail_text(self):
@@ -162,40 +162,19 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         self.assertIn('1', fourth[0][1]['body'])
         self.assertIn('2m', fourth[0][1]['body'])
 
-    def test_a1_1_unreadable_alert_marks_on_delivery_and_never_resends(self):
-        role_rows = [
-            {
-                'role': 'lead',
-                'project': 'os',
-                'state': 'running',
-                'run': 'run_lead-unrdcur',
-                'terminal': 'term_lead-unrdcur',
-                'runtime_history': [
-                    {'prior': {'run': 'run_lead-unrdold'}},
-                ],
-            },
-        ]
-        native = FakeNative({
-            'run:run_lead-unrdold': {'ok': False, 'error': 'timeout'},
-        })
+    def test_third_failure_reports_a_problem_without_creating_mail(self):
+        roles = [dict(role='lead', state='running', run='run_current',
+                      runtime_history=[{'prior': {'run': 'run_former'}}])]
+        native = FakeNative({'run:run_former': {'ok': False, 'error': 'timeout'}})
         watch = {'rows': {}, 'seen': {}}
-
-        first = self._run_round(native, role_rows, watch)
-        self.assertEqual(len(first), 1)
-        key, mail = first[0]
-        self.assertEqual(mail.get('mark'), key)
-        self.assertIn('could not be read', mail['body'])
-
-        save = self._make_save(watch, [])
-        with patch.object(fam_pod, 'send_to_run', return_value={'state': 'verified', 'message': 'msg-delivered-1'}):
-            sent = self.monitor.watch_mail(native, key, mail, save, False, lambda _r: False)
-        self.assertTrue(sent)
-        self.assertNotIn(key, watch['rows'])
-        self.assertIn(key, watch['seen'])
-
-        # Next pass must not re-queue the already-delivered unreadable alert.
-        second = self._run_round(native, role_rows, watch)
-        self.assertEqual(second, [])
+        for attempt in range(1, 5):
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            if attempt < 3:
+                self.assertIsNone(self.problem)
+            else:
+                self.assertIn('run:run_former unreadable three times', self.problem)
+                self.assertIn('time', self.problem)
+        self.assertFalse(watch['rows'] or watch['seen'])
 
     def test_a1_2_dropped_batch_does_not_suppress_unread_messages(self):
         role_rows = [
@@ -343,15 +322,92 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         watch = {'rows': {}, 'seen': {}}
 
         first = self._run_round(native, role_rows, watch)
-        self.assertEqual(len(first), 2)
-        by_body = {mail['body']: mail for _, mail in first}
-        unrd = next(m for b, m in by_body.items() if 'run:run_lead-unrd01' in b)
-        full = next(m for b, m in by_body.items() if 'run:run_lead-full01' in b)
-        self.assertIn('could not be read', unrd['body'])
+        self.assertEqual(len(first), 1)
+        full = first[0][1]
+        self.assertIn('run:run_lead-full01', full['body'])
+        self.assertEqual(self._run_round(native, role_rows, watch), [])
+        third = self._run_round(native, role_rows, watch)
+        self.assertEqual(third, [])
+        self.assertIn('run:run_lead-unrd01 unreadable three times', self.problem)
         self.assertIn('200 or more', full['body'])
 
         second = self._run_round(native, role_rows, watch)
         self.assertEqual(second, [])
+
+    def test_success_resets_streak_and_rearms_watch_problem_with_named_reason(self):
+        box = 'run:run_former'
+        roles = [dict(role='lead', state='running', run='run_current',
+                      runtime_history=[{'prior': {'run': 'run_former'}}])]
+        watch = {'rows': {}, 'seen': {}}
+        native = FakeNative({})
+        for fault, reason in (({'ok': False, 'code': 'orca_timeout'}, 'time'),
+                              ({'ok': False, 'code': 'orca_unavailable'}, 'Orca'),
+                              ({'ok': True, 'result': {}}, 'unknown form')):
+            native.responses[box] = fault
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            native.responses.clear()
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            native.responses[box] = fault
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            self.assertIsNone(self.problem)
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            self.assertIn(reason, self.problem)
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            self.assertIn(reason, self.problem)
+            native.responses.clear()
+            self.assertEqual(self._run_round(native, roles, watch), [])
+            self.assertIsNone(self.problem)
+
+    def test_short_budget_defers_run_before_next_pass_without_counting_failure(self):
+        roles = [dict(role='lead', state='running', run='run_current',
+                      runtime_history=[{'prior': {'run': r}} for r in ('run_next', 'run_first')])]
+        native = FakeNative({'run:run_next': {'ok': False, 'code': 'orca_timeout'}})
+        watch = {'rows': {}, 'seen': {}}
+        with patch.object(mon.time, 'monotonic', side_effect=[0, 0, 9.5]):
+            self.assertEqual(self._run_round(native, roles, watch), [])
+        self.assertEqual([args[3] for args in native.calls], ['run:run_first'])
+        watch = mon.watch_change(self.store, copy.deepcopy)
+        self.assertEqual(self._run_round(native, roles, watch), [])
+        self.assertEqual(native.calls[1][3], 'run:run_next')
+        self.assertEqual(self._run_round(native, roles, watch), [])
+        self.assertIsNone(self.problem)
+        self.assertEqual(self._run_round(native, roles, watch), [])
+        self.assertIn('run:run_next', self.problem)
+
+    def test_two_reads_per_pass_are_fair_across_runs_and_terminals(self):
+        for count in (1, 16):
+            watch = {'rows': {}, 'seen': {}}
+            native = FakeNative({})
+            history = [{'prior': {'run': f'run_old{i}'}} for i in range(count)]
+            history += [{'prior': {'terminal': f'term_old{i}'}} for i in range(3)]
+            roles = [dict(role='lead', state='running', run='run_current', runtime_history=history)]
+            for _ in range(count + 4):
+                with patch.object(mon.time, 'monotonic', side_effect=[0, 0, 4.5, 9]):
+                    self._run_round(native, roles, watch)
+            boxes = [args[3] for args in native.calls]
+            self.assertEqual(len(set(boxes)), count + 3)
+            self.assertTrue(all(boxes.count(b) >= 2 for b in set(boxes)), boxes)
+
+    def test_skipped_mailbox_keeps_its_streak_until_seven_days_without_a_read(self):
+        watch = {'rows': {}, 'seen': {}}
+        box = 'run:run_prior'
+        native = FakeNative({box: {'ok': False, 'code': 'orca_timeout'}})
+        roles = [dict(role='lead', state='running', run='run_current',
+                      runtime_history=[{'prior': {'run': 'run_prior'}}])]
+        self._run_round(native, roles, watch)
+        self._run_round(native, roles, watch)
+        save = self._make_save(watch, [])
+        with patch.object(self.monitor, '_director_mail_runs', return_value=('run_dir', 'run_dir')), \
+                patch.object(RoleRecords, 'inspect_rows') as inventory:
+            for ok in (False, True):
+                inventory.return_value = {'ok': ok, 'rows': []}
+                self.monitor.replaced_seat_mail_watch(native, watch, save, _letter, set(), now=NOW + 6 * 86400,
+                                                       former_coordinators={})
+                self.assertEqual(watch['replaced_mail_reads'][box][1], 2)
+            self.monitor.replaced_seat_mail_watch(native, watch, save, _letter, set(), now=NOW + 7 * 86400 + 1,
+                                                   former_coordinators={})
+            self.assertNotIn(box, watch['replaced_mail_reads'])
 
     def test_watch_json_preserves_replaced_mail_marks(self):
         def add_marks(watch):
@@ -362,7 +418,7 @@ class ReplacedSeatMailWatchTests(unittest.TestCase):
         mon.watch_change(self.store, add_marks, NOW)
         seen = mon.watch_change(self.store, lambda w: dict(w['seen']), NOW)
         self.assertIn('replaced-mail:msg:run:run_old001:msg-1', seen)
-        self.assertIn('replaced-mail:unreadable:run:run_old002', seen)
+        self.assertNotIn('replaced-mail:unreadable:run:run_old002', seen)
         self.assertIn('replaced-mail-dropped:run:run_old003:abc', seen)
 
     def test_rotation_checks_runs_first_and_rotates_tabs_to_last_mailbox(self):

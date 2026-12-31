@@ -643,6 +643,28 @@ class LeadAsksTests(unittest.TestCase):
         self.assertEqual([row['id'] for row in asks.unanswered(rows)], ['other'])
         self.assertEqual([row['id'] for row in asks.overdue(rows, {}, rows[0]['sent'] + 1200)], ['other'])
 
+    def test_failed_tab_read_does_not_revive_old_direct_questions_in_reminders(self):
+        self.message('former', sender='term_closed', read=1)
+        self.message('waiting', sender='term_sleeping', read=1)
+        self.message('new', sender='term_new')
+        self.message('still_open', read=1)
+        self.db.commit()
+        path = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / 'mail.db'
+        with contextlib.closing(sqlite3.connect(path)) as disk:
+            self.db.backup(disk)
+        tabs = {'term_sleeping', 'term_new'}
+        with patch.object(asks, '_live_terminals', side_effect=[tabs, None, tabs]):
+            for expected in ({'waiting', 'new', 'still_open'}, {'new', 'still_open'}, {'waiting', 'new', 'still_open'}):
+                rows = asks.read('run_lead', db=path)
+                now = rows[0]['sent'] + 1800
+                self.assertEqual({r['id'] for r in asks.unanswered(rows)}, expected)
+                self.assertEqual({r['id'] for r in asks.overdue(rows, {}, now)}, expected)
+                output = io.StringIO()
+                mail._stop({'stop_hook_active': False}, {'provider_session': 'demo'}, output, rows,
+                           {'shown': {r['id']: r['sent'] for r in rows}}, now)
+                self.assertNotIn('former', output.getvalue())
+                self.assertIn('still_open', output.getvalue())
+
     def test_question_from_gone_tab_without_a_run_is_settled_without_hiding_asleep_or_unread_senders(self):
         self.message('gone_open', sender='term_gone_1')
         self.message('gone_held', sender='term_gone_2')
