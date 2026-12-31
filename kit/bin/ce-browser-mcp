@@ -42,7 +42,7 @@ IDENTITY_METHOD = 'notifications/ce_browser/identity'
 PHONE_START_MARKER = 'ce/phone-start'
 PHONE_ASK_TIMEOUT = 35.0  # The owner question CLI bounds its socket exchange at 30 seconds.
 PHONE_ASK_UNCONFIRMED = 'Phone start card delivery is unconfirmed.'
-ROLES = ('Coordinator', 'Implementer', 'Reviewer', 'Follow-up reviewer', 'Fixer', 'Investigator', 'Analyst',
+ROLES = ('Coordinator', 'Operator', 'Implementer', 'Reviewer', 'Follow-up reviewer', 'Fixer', 'Investigator', 'Analyst',
          'Director', 'Lead', 'Scout', 'Builder')
 SCOPES = ('none', 'readonly', 'full')
 SCOPE_RANK = {'none': 0, 'readonly': 1, 'full': 2}

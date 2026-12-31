@@ -42,12 +42,14 @@ DEFAULT_ROUTES = {
     'coordinator': ('gemini-4-neon', 'medium'),
 }
 OPUS_LEAD_REPOS = frozenset({'os', 'pod'})
+COORDINATOR_TAB_PREFIXES = ('Coordinator', 'Operator')
 _TAB_PREFIX = {
     'director': 'Director',
     'lead': 'Lead',
     'analyst': 'Analyst',
     'coordinator': 'Coordinator',
 }
+_ACCEPTED_TAB_PREFIXES = {**{seat: (prefix,) for seat, prefix in _TAB_PREFIX.items()}, 'coordinator': COORDINATOR_TAB_PREFIXES}
 _MODEL_SHORT = (
     ('claude-opus', 'opus'),
     ('claude-sonnet', 'sonnet'),
@@ -316,7 +318,7 @@ def title_problems(title: str | None, seat: str, *, route: str | None = None, wo
     problems = []
     if text != ' '.join(text.split()) or any('│' in segment for segment in segments):
         problems.append('spacing')
-    if segments[0] != _TAB_PREFIX[seat]:
+    if segments[0] not in _ACCEPTED_TAB_PREFIXES[seat]:
         problems.append('role')
     route_segment = segments[1] if len(segments) > 1 else ''
     if seat == 'lead':
@@ -345,7 +347,7 @@ def title_problems(title: str | None, seat: str, *, route: str | None = None, wo
         elif any(is_branch_slug(word) for word in job.split()):
             problems.append('raw name')
         else:
-            for shown in (_TAB_PREFIX[seat], workspace, repo):
+            for shown in (segments[0], workspace, repo):
                 shown = ' '.join(str(shown or '').split())
                 if shown and re.search(rf'(?<![\w.-]){re.escape(shown)}(?![\w.-])', job, re.I):
                     problems.append('repeats ' + shown)
@@ -354,6 +356,7 @@ def title_problems(title: str | None, seat: str, *, route: str | None = None, wo
 
 STANDARD_TAB_ROLES = frozenset({
     *_TAB_PREFIX.values(),
+    *COORDINATOR_TAB_PREFIXES,
     'Builder', 'Builder (deep)', 'Builder (UI)',
     'Reviewer', 'Reviewer (fast)', 'Reviewer (deep)',
     'Scout', 'Scout (deep)',
@@ -370,7 +373,7 @@ def is_standard_tab_title(title: str | None) -> bool:
     segments = text.split(' │ ')
     if any('│' in segment for segment in segments):
         return False
-    seat = next((name for name, prefix in _TAB_PREFIX.items() if prefix == segments[0]), None)
+    seat = next((name for name, prefixes in _ACCEPTED_TAB_PREFIXES.items() if segments[0] in prefixes), None)
     if seat is not None:
         return not title_problems(text, seat)
     if len(segments) not in (2, 3):

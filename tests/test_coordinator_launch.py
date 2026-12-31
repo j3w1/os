@@ -22143,6 +22143,26 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertIn('orca orchestration worker-stop --dispatch ID', prompt)
         self.assertIn('answer what it waits on or re-dispatch', prompt)
 
+    def test_operator_is_never_a_worker_title_and_owner_words_match_coordinator_strictly(self):
+        import ce_core
+        route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+        worktree = ce_core.HOME / 'worktrees/demo/issue-42'
+        self.assertFalse(launch.is_worker_title('Coordinator │ neon/med │ #42'))
+        self.assertFalse(launch.is_worker_title('Operator │ neon/med │ #42'))
+        for word in ('coordinator', 'operator'):
+            with self.subTest(word=word):
+                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the #42 {word} to neon medium', route, worktree))
+                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the {word} to neon medium for #42 ({word.title()} switch)', route, worktree))
+                self.assertTrue(launch._validate_owner_words_for_switch(f'use neon medium for the #42 {word}', route, worktree))
+                self.assertTrue(launch._valid_card_subject_for_worktree(f'{word.title()} route switch', worktree))
+                self.assertTrue(launch._valid_card_subject_for_worktree(f'#42 {word.title()} route switch', worktree))
+                self.assertTrue(launch._is_valid_switch_answer(f'Switch the {word} to neon medium', route, worktree=worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'the #42 {word} says switch to neon medium', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'should we switch the #42 {word} to neon medium?', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'do not switch the #42 {word} to neon medium', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'switch other-repo {word} to neon medium', route, worktree))
+                self.assertFalse(launch._validate_owner_words_for_switch(f'switch #999 {word} to neon medium', route, worktree))
+
 
 if __name__ == '__main__':
     unittest.main()
