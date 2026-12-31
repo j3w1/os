@@ -8779,5 +8779,271 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(archive.read_bytes(), first_backup)
 
 
+    def _a11_stage(self, path, entry):
+        # Give a fixed system name a real fixture entry, including dangling links.
+        import os
+        lstat = os.lstat
+        def inspect(name, **kwargs):
+            if pathlib.Path(name) == path and kwargs.get('dir_fd') is None:
+                return lstat(entry)
+            return lstat(name, **kwargs)
+        return patch.object(os, 'lstat', new=inspect)
+
+    def test_a11_stage_occupied(self):
+        import om_machine_update as update
+        m = self.move
+        errors = self._a10_preflight_errors()
+        engine = self.root / '.npm-global/ce-browser-engine'
+        ident = update.engine_ident(*update.browser_engine_inputs(ROOT / 'kit'))
+        names = [m.BIN.with_name('.omctl.new'), pathlib.Path('/etc/sudoers.d/.om-sudoers-check'),
+                 engine / '.current.om-new', engine / ('.stage-' + ident)]
+        for prefix, base in (('ce-hermes', 'ce-dev'), ('om-hermes', 'om')):
+            home = pathlib.Path('/home') / prefix / '.hermes'
+            names += [home / 'scripts/.om-digest.py.om-tmp', home / 'scripts/.ce-om-digest.py.om-tmp',
+                      pathlib.Path('/var/lib') / base / 'hermes/env/.refused.json.new',
+                      *(home / 'skins' / ('.' + p.name + '.om-new')
+                        for p in (ROOT / 'kit/templates/hermes-seed/skins').glob('*.yaml'))]
+        entry = self.root / 'occupied'
+        for link in (False, True):
+            if link:
+                entry.symlink_to('missing')
+            else:
+                entry.write_bytes(b'keep')
+            for path in names:
+                with self.subTest(path=path, link=link), self._a11_stage(path, entry):
+                    self.assertIn(str(path), errors())
+                    self.assertEqual(entry.readlink() if link else entry.read_bytes(),
+                                     pathlib.Path('missing') if link else b'keep')
+            entry.unlink()
+
+    def _a11_install(self, candidate, entry, after_staging=None):
+        import om_release
+        m = self.move
+        self._a8_state()
+        m.UNITS.mkdir()
+        proof = {'commit': 'a' * 40, 'manifest_digest': 'b' * 64}
+        with patch.object(m, 'checked_dir'), patch.object(m.shutil, 'copytree', side_effect=lambda a, b, **kw: b.mkdir()), \
+                patch.object(m.protected, 'verify_manifest_tree', return_value=(None, proof['manifest_digest'])), \
+                patch.object(m.om_kit, '_save', side_effect=after_staging), \
+                patch.object(om_release, '_in_layout_move', return_value=True), \
+                patch.object(m.om_settings, 'load', return_value={'home': str(self.root)}), \
+                patch.object(m.om_kit, 'installed_release', return_value={'source_commit': proof['commit']}), \
+                self._a11_stage(candidate, entry), patch.object(m, 'run_logged') as run:
+            with self.assertRaises(ValueError) as raised:
+                m.install(proof)
+            self.assertIn(str(candidate), str(raised.exception))
+            run.assert_not_called()
+
+    def test_a11_late_stage(self):
+        m = self.move
+        path = m.BIN.with_name('.omctl.new')
+        self._a11_install(path, path, lambda *_: path.write_bytes(b'late file'))
+        self.assertEqual(path.read_bytes(), b'late file')
+
+    def test_a11_stage_before_access(self):
+        m, state = self.move, self._a8_state()
+        state.update(done=[], attempted=[])
+        path = m.BIN.with_name('.omctl.new')
+        path.symlink_to('missing')
+        with patch.object(m, 'check_stored_formats', return_value=[]), \
+                patch.object(m, 'check_settings_paths', return_value=[]), patch.object(m, 'access') as access:
+            with self.assertRaises(ValueError) as raised:
+                m.forward(state, {})
+            self.assertIn(str(path), str(raised.exception))
+            access.assert_not_called()
+            self.assertFalse(m.JOURNAL.exists())
+            self.assertTrue(path.is_symlink())
+
+    def test_a11_interrupted_stage(self):
+        import om_install
+        target = self.root / '10-om-editor'
+        entry = target.with_name('.om-sudoers-check')
+        def interrupted(path, text, mode):
+            self.assertEqual(path, entry)
+            path.write_text(text)
+            raise InterruptedError
+        with patch.object(om_install, 'STATIC_DOCUMENTS', {str(target): 'staged'}), \
+                patch.object(om_install, 'atomic', side_effect=interrupted), self.assertRaises(InterruptedError):
+            om_install.write_sudoers(str(target))
+        self._a11_install(pathlib.Path('/etc/sudoers.d') / entry.name, entry)
+        self.assertEqual(entry.read_text(), 'staged')
+        self.assertFalse(target.exists())
+
+    def test_a11_late_hermes_stage(self):
+        import om_hermes
+        m = self.move
+        path = pathlib.Path('/home/om-hermes/.hermes/scripts/.om-digest.py.om-tmp')
+        entry = self.root / 'occupied'
+        entry.write_bytes(b'keep')
+        with self._a11_stage(path, entry), patch.object(m, 'exists', return_value=True), \
+                patch.object(om_hermes, 'prepare_start') as prepare, self.assertRaises(ValueError) as raised:
+            m.reconcile_hermes()
+        self.assertIn(str(path), str(raised.exception))
+        prepare.assert_not_called()
+        self.assertEqual(entry.read_bytes(), b'keep')
+
+    def _a11_ids(self, overrides):
+        # Model root-owned fixture directories without chown. Only descriptors for
+        # known directory inodes change. Files, links and the walk itself stay real.
+        import os
+        import stat
+        folders = [self.root.parent, self.root, *(p for p in self.root.rglob('*') if p.is_dir())]
+        by_inode = {(p.stat().st_dev, p.stat().st_ino): p for p in folders}
+        fstat = os.fstat
+        def inspect(fd):
+            info = fstat(fd)
+            folder = by_inode.get((info.st_dev, info.st_ino))
+            if folder is None:
+                return info
+            uid, gid, mode = overrides.get(folder, (0, 0, 0o755))
+            fields = list(info)
+            fields[0] = stat.S_IFDIR | mode
+            fields[4:6] = uid, gid
+            return os.stat_result(fields)
+        self.enterContext(patch.object(os, 'fstat', new=inspect))
+
+    def _a11_return(self, *, grandparent=False, retry=False):
+        import json
+        m = self.move
+        old, new = self.root / 'etc/ce-dev', self.root / 'etc/om'
+        old.mkdir(parents=True)
+        child = old / 'AGENTS.md'
+        child.write_bytes(b'original')
+        info = old.stat()
+        state, _ = self._a10_restore(child)
+        pair = [str(old), str(new), info.st_dev, info.st_ino]
+        step = 'back-move:' + str(old)
+        state.update(home=str(self.root / 'home/demo'), uid=1501, moves=[pair], reversing=['files', 'move:' + str(old)])
+        m.rename(old, new, *pair[2:])
+        m.once(state, step, lambda: m.rename(new, old, *pair[2:]))
+        old.rename(old.with_name('saved-root'))
+        old.mkdir()
+        child.write_bytes(b'new occupant')
+        bad = old.parent if grandparent else old
+        bad.chmod(0o755)
+        owners = {}
+        self._a11_ids(owners)
+        if retry:
+            save = m.save
+            def cut(state, label, outcome):
+                save(state, label, outcome)
+                if state.get('return_copies'):
+                    raise InterruptedError
+            with patch.object(m, 'save', side_effect=cut), self.assertRaises(InterruptedError):
+                m.once(state, 'back-restore', lambda: m.restore(state))
+            copy = pathlib.Path(state['return_copies'][0][1])
+            self.assertEqual(copy.read_bytes(), b'new occupant')
+        owners[bad] = (1501, 1501, 0o755)  # Even the configured user cannot own a system parent.
+        state = json.loads(m.JOURNAL.read_bytes())
+        self.assertIn(step, state['done'])
+        with self.assertRaises(ValueError) as raised:
+            m.once(state, 'back-restore', lambda: m.restore(state))
+        self.assertIn(str(bad), str(raised.exception))
+        self.assertEqual(self.extractions, [])
+        self.assertEqual(child.read_bytes(), b'new occupant')
+        state = json.loads(m.JOURNAL.read_bytes())
+        self.assertEqual(state['last'], ['back-restore', 'pending'])
+        if retry:
+            self.assertEqual(copy.read_bytes(), b'new occupant')
+            owners.clear()
+            m.once(state, 'back-restore', lambda: m.restore(state))
+            self.assertEqual(child.read_bytes(), b'original')
+            self.assertEqual(self._a10_copies(b'new occupant'), [copy])
+            self.assertIn('back-restore', state['done'])
+
+    def test_a11_wrong_owner_after_back_move(self):
+        self._a11_return()
+
+    def test_a11_wrong_grandparent(self):
+        self._a11_return(grandparent=True)
+
+    def test_a11_repair_then_retry(self):
+        self._a11_return(retry=True)
+
+    def test_a11_root_local_above_owner_and_foreign_home_parent(self):
+        m = self.move
+        home = self.root / 'home/demo'
+        local = home / '.local'
+        folder = local / 'state/ce-dev'
+        folder.mkdir(parents=True)
+        state = dict(home=str(home), uid=1501, originals=[str(folder / 'record')], edits=[], accounts=[])
+        owners = {p: (1501, 1501, 0o700) for p in (home, folder.parent, folder)}
+        self._a11_ids(owners)
+        m.check_return_parents(state)
+        self.assertIn(str(folder), state['return_parents'])
+        owners[local] = (1502, 1502, 0o755)
+        with self.assertRaises(ValueError) as raised:
+            m.check_return_parents(state)
+        self.assertIn(str(local), str(raised.exception))
+
+    def test_a11_runtime_group_must_match(self):
+        import os
+        m = self.move
+        runtime = self.root / 'run'
+        refresh = runtime / 'ce-admin/om-refresh'
+        refresh.mkdir(parents=True)
+        state = dict(home=str(self.root / 'home/demo'), uid=1501, gid=1503, accounts=[], edits=[],
+                     originals=['/run/ce-admin/om-refresh/job'])
+        owners = {refresh: (0, 1503, 0o770)}
+        self._a11_ids(owners)
+        original = os.open
+        def redirect(name, flags, *args, **kwargs):
+            if name == 'run' and kwargs.get('dir_fd') is not None:
+                return original(runtime, flags)
+            return original(name, flags, *args, **kwargs)
+        with patch.object(os, 'open', new=redirect):
+            owners[refresh] = (0, 1504, 0o770)
+            with self.assertRaises(ValueError) as raised:
+                m.check_return_parents(state)
+            self.assertIn('/run/ce-admin/om-refresh', str(raised.exception))
+            owners[refresh] = (0, 1503, 0o770)
+            m.check_return_parents(state)
+
+    def test_a11_neon_recovery_requires_outside_scan_callback(self):
+        m = self.move
+        state, path = self._a10_agent()
+        original = path.read_bytes()
+        edited = original + b'# owner edit\n'
+        path.write_bytes(edited)
+        issues = m.move_agents.main(state, 'back')
+        self.assertTrue(issues, 'direct return parked a legacy launcher in the scan')
+        self.assertEqual(path.read_bytes(), edited)
+        self.assertFalse(state.get('aside'))
+        m.back(state)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(len(self._a10_copies(edited)), 1)
+        self._a10_scan()
+
+    def test_a11_browser_rule_after_plan_blocks_forward_before_access(self):
+        import json
+        import os
+        m, state = self.move, self._a8_state()
+        a = m.move_agents
+        settings = self.root / a.CLAUDE
+        settings.parent.mkdir(parents=True)
+        state.update(done=[], attempted=[], uid=os.getuid())
+        clean = {'env': {'CLAUDE_CODE_TMPDIR': str(self.root / '.cache/ce-dev/claude')},
+                 'hooks': {'PreToolUse': list(a.old_hooks()[:2])}}
+        settings.write_text(json.dumps(clean) + '\n')
+        settings.chmod(0o600)
+        self.assertEqual(a.main(state, 'plan'), [])
+        self.assertIn(a.CLAUDE, state['agent_fields'])
+        with patch.object(m, 'check_stored_formats', return_value=[]), \
+                patch.object(m, 'check_settings_paths', return_value=[]), patch.object(m, 'access') as access:
+            for bucket in ('allow', 'ask', 'deny'):
+                with self.subTest(bucket=bucket):
+                    raw = json.dumps(dict(clean, permissions={bucket: ['mcp__ce-browser__browser_read']})).encode()
+                    settings.write_bytes(raw)
+                    with self.assertRaisesRegex(ValueError, 'Browser permission rules prevent the move: ' + bucket):
+                        m.forward(state, {})
+                    access.assert_not_called()
+                    self.assertEqual(settings.read_bytes(), raw)
+                    with patch.object(a, 'check_before_access', return_value=None):
+                        control = dict(state, done=[], attempted=[])
+                        m.forward(control, {})
+                    access.assert_called_once_with(control)
+                    access.reset_mock()
+
+
 if __name__ == '__main__':
     unittest.main()
