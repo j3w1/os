@@ -5711,11 +5711,48 @@ class MoveTests(unittest.TestCase):
                      creators=[{str(creator): hashlib.sha256(b'original').hexdigest()}, {}])
         return var
 
+    def _record_mount(self, root, state, ports):
+        """All roots include Downloads. Model its committed mount through stop and return."""
+        import json
+        import os
+        from functools import partial
+        import om_browser_download_cap as cap
+        m = self.move
+        old, new = (pathlib.Path(state['home']) / 'Downloads' / name for name in ('ce-browser', 'om-browser'))
+        unit = r'home-demo-Downloads-ce\x2dbrowser.mount'
+        image = root / 'home/.ce-browser-downloads/downloads.img'
+        drops = tuple(root / p.relative_to('/') for p in cap.DROPIN_PATHS)
+        ports.enter_context(patch.object(m, 'OLD', root / 'etc/ce-dev'))
+        ports.enter_context(patch.multiple(cap, MOUNTPOINT=new, MOUNT_UNIT=unit.replace('-ce', '-om'),
+                                           IMAGE_PATH=root / 'home/.om-browser-downloads/downloads.img', DROPIN_PATHS=drops))
+        state.update(download_mount=[str(old), str(new)], units=[[unit, cap.MOUNT_UNIT]], active=[unit])
+        (m.OLD / 'browser-download-cap.json').write_text(json.dumps(dict(
+            schema=1, kind='ce-browser-download-cap', state='active', limit_bytes=cap.LIMIT_BYTES,
+            mountpoint=str(old), image_path=str(image), mount_unit=unit, activated_at_unix=1)))
+        for path in drops:
+            drop = root / 'etc/systemd/system' / path.parent.name.replace('om-', 'ce-') / 'ce-download-cap.conf'
+            drop.parent.mkdir(parents=True)
+            drop.write_text(cap.dropin_text(mountpoint=old, mount_unit=unit))
+        inspect = partial(cap._inspect_dropins, trusted_uid=os.getuid(), boundary=root)
+        ports.enter_context(patch.object(cap, '_inspect_dropins', new=inspect))
+        mounted = True
+        def system(*args, **kwargs):
+            nonlocal mounted
+            if args[0] == 'systemctl' and unit in args:
+                if args[1] == 'show':
+                    return 'active' if mounted else 'inactive'
+                if args[1] in ('start', 'stop'):
+                    mounted = args[1] == 'start'
+            return ''
+        ports.enter_context(patch.object(m, 'run', new=system))
+        ports.enter_context(patch.object(os.path, 'ismount', new=lambda p: mounted and pathlib.Path(p) == old))
+
     def test_record_identity_across_every_layout_move_and_return_boundary(self):
         import copy
         import io
         import json
         import shutil
+        from contextlib import ExitStack
         m, template = self.move, self._a8_state()
         pairs = list(m.paths('/home/demo'))
         saved = {'/usr/local/lib/ce-dev': '/usr/local/lib/.os-before-move', '/opt/ce-hermes': '/opt/.os-before-hermes'}
@@ -5748,10 +5785,11 @@ class MoveTests(unittest.TestCase):
                             cut = ('back-move:' if reversing else 'move:') + state['moves'][index][0]
                             expected = m.records(state['home'], var)
                             self.assertEqual(set(expected), groups)
-                            with patch.object(m, 'Path', new=remap), patch.object(m, 'DATA', var.with_name('om')), \
+                            with ExitStack() as ports, patch.object(m, 'Path', new=remap), patch.object(m, 'DATA', var.with_name('om')), \
                                     patch.object(m, 'save', new=checkpoint), patch.object(m, 'backup'), \
                                     patch.object(m.om_settings, 'load', side_effect=Break), \
                                     patch('sys.stderr', new_callable=io.StringIO):
+                                self._record_mount(root, state, ports)
                                 with self.assertRaises(Break):
                                     m.forward(state, {})
                                 if reversing:

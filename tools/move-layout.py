@@ -764,8 +764,8 @@ def check_staging(home=None):
                 if info := return_entry(current, dict(home=home, uid=uid)):
                     require(stat.S_ISLNK(info.st_mode) and info.st_uid == uid, f'Unexpected engine selector: {current}')
                     previous = os.readlink(current)
-                    require(re.fullmatch('[0-9a-f]{16}', previous) and installer_engine(engine / previous),
-                            f'Unverified engine selector: {current} -> {previous}')
+                    require(re.fullmatch('[0-9a-f]{16}', previous), f'Invalid engine link target: {current}')
+                    require(installer_engine(engine / previous), f'Unverified engine selector: {current} -> {engine / previous}')
             complete = installer_engine(engine / ident)
             if not complete:
                 names.append(engine / ident)
