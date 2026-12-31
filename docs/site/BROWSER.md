@@ -111,7 +111,7 @@ retries it within its start limit:
 | 11 | the profile folder is missing | run setup; the launcher never creates a profile |
 | 12 | the profile does not carry the OS marker | move it aside; setup seeds only an empty folder |
 | 13 | the profile is in use: a live process holds it (a held database lock, or a process positively on this profile), or its `SingletonLock` names another host. Not retried: as the profile-check condition it is a skip | stop the other browser, then start OM Browser |
-| 14 | the installed Chromium is older than the profile's `Last Version`, or an existing `Last Version` file cannot be read | install that version or newer, or inspect and fix the unreadable `Last Version` file |
+| 14 | the installed Chromium is older than the profile's `Last Version`, or an existing `Last Version` file cannot be read or parsed (on unit starts, a `Last Version` whose permissions prevent opening it is stopped earlier by the host profile-check `ExecCondition=` as retried exit 255) | install that version or newer, or inspect and fix the unreadable `Last Version` file |
 | 15 | the key store is locked, absent or unreachable, or its credential is missing | see [Key store](#key-store) |
 | 16 | a configured OS extension folder or native-messaging manifest is missing or not root's alone; OM Browser's managed policy, which the launcher reads at `/etc/chromium/policies/managed/ce-browser.json` inside its unit (bound from `/etc/ce-dev/browser-policies`), is missing, not root's, or does not set `NativeMessagingUserLevelHosts: false` and block `file://*`, `chrome://inspect`, `chrome://extensions`, `chrome-extension://mknacpmbegbabgjfeficomijcpacbidb` and `chrome://serviceworker-internals` (`URLBlocklist`), checked whenever an extension or a native host is set; or the profile's `NativeMessagingHosts` is a readable link, a file or a folder that holds anything (a dangling link or an unreadable folder there is refused earlier as `unknown`, exit 255) (the empty folder Chromium makes the first time it runs a profile does not stop a start) | reinstall the release (`sudo omctl host update apply`); for a `NativeMessagingHosts` folder in the profile, look at what it names, then move it out of the profile |
 | 17 | a program is missing (Chromium, Xvnc, openbox, dbus-daemon, gnome-keyring, busctl) | `sudo omctl host update apply --missing` |
@@ -1677,12 +1677,17 @@ before Chromium migrates the profile), the launcher copies the profile and sessi
 deletes anything in `~/.local/share/ce-browser/rollback/`: removing old copies is a job of the leads after
 the new Chromium works, never of j3w1. The folder of a new copy is held open from its creation to its final
 name; if it is swapped meanwhile, Chromium does not start and nothing is deleted. A copy counts only when
-every folder named in its `rollback.json` record is really there as a real folder, and a matching copy is
-reused even when another copy has a later date. A leftover of an interrupted or failed copy
-(`.partial-<last version>-<UTC time>`) is never deleted automatically by a later start; it is named in the
-journal and in `omctl host browser status`, and three leftovers refuse the next upgrade copy (exit 18) in
-plain words so the disk cannot fill up. If the copy cannot be completed, or if an existing `Last Version`
-cannot be read (exit 14), the browser does not start: a migration never starts without its rollback.
+every folder named in its `rollback.json` record is really there as a real folder; it is reused only when
+its `rollback.json` also names matching folder inodes (`root_ids`), even when another copy has a later date
+(copies with a valid record and present folders but missing or non-matching `root_ids` stay visible in
+`omctl host browser status` as `not checked against its folders`, are never reused, and do not count toward
+the three leftovers). A leftover of an interrupted or failed copy (`.partial-<last version>-<UTC time>`, or
+a final-named folder without a complete valid `rollback.json` or missing a recorded root) is never deleted
+automatically by a later start; it is named in the journal and in `omctl host browser status`, and three
+leftovers refuse the next upgrade copy (exit 18) in plain words so the disk cannot fill up. If the copy
+cannot be completed, or if an existing `Last Version` cannot be read or parsed (exit 14 in `preflight`, or
+retried exit 255 from the host profile-check `ExecCondition=` on unit starts when file permissions prevent
+opening it), the browser does not start: a migration never starts without its rollback.
 `omctl host browser status` shows the newest copy's versions, time and size, how many complete copies there
 are with their total size and the age of the oldest, and any leftovers. To roll back an upgrade that damaged
 the profile:
@@ -1699,8 +1704,9 @@ sudo omctl host browser start apply
 ```
 
 Without downgrading Chromium first, starting the browser with the restored older profile sees an upgrade and
-will copy and migrate the restored profile again (exit 14 only refuses a Chromium older than `Last Version`):
-downgrade Chromium before starting, or restore a backup once available. The copy is on the same disk as the
+will copy and migrate the restored profile again (for a readable `Last Version`, exit 14 only refuses a
+Chromium older than `Last Version`, not a newer one; it also refuses an existing unreadable or unparseable
+`Last Version`): downgrade Chromium before starting, or restore a backup once available. The copy is on the same disk as the
 profile: it undoes an upgrade, it is not a backup.
 
 ### What preservation does not cover

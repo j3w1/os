@@ -1012,7 +1012,7 @@ def preflight(settings, *, trusted_uid=0, hostname=None) -> dict:
     if last and installed > last:
         rollback = upgrade_rollback(last, installed)
     else:
-        _log_rollback_leftovers(rollback_root())
+        _scan_rollback(rollback_root(), log_leftovers=True)
         rollback = None
     return {'installed': version_text(installed), 'last_version': version_text(last) if last else None,
             'lock': lock['state'], 'keystore': detail, 'rollback': rollback}
@@ -1232,115 +1232,152 @@ def rollback_root() -> Path:
     return paths().DATA / 'rollback'
 
 
+def _scan_rollback(root: Path, *, strict=False, quiet=False, log_leftovers=False) -> tuple[list, list[Path]]:
+    """Return ([(folder, record, verified)], unfinished_leftovers); verified means root_ids match on folder's device."""
+    root_fd = None
+    try:
+        try:
+            root_fd = os.open(root, _DIR)
+            names = sorted(os.listdir(root_fd))
+        except (FileNotFoundError, NotADirectoryError):
+            return [], []
+        except OSError as error:
+            detail = error.strerror or type(error).__name__
+            if strict:
+                raise Refusal(EXIT_ROLLBACK, 'the rollback folder ' + str(root) + ' cannot be read (' + detail
+                              + '); Chromium was not started because rollback copies cannot be checked.') from None
+            if not quiet:
+                log('<4>Could not list rollback folder ' + str(root) + ' (' + detail + ').')
+            return [], []
+        out, leftovers = [], []
+        for name in names:
+            if ROLLBACK_LEFTOVER.fullmatch(name):
+                leftovers.append(root / name)
+            elif (m := ROLLBACK_NAME.fullmatch(name)):
+                found = _valid_copy(root_fd, name)
+                if found is None:
+                    leftovers.append(root / name)
+                else:
+                    record, verified = found
+                    created = record.get('created')
+                    created = created if isinstance(created, (int, float)) and not isinstance(created, bool) else 0
+                    out.append((m.group(2), created, name, root / name, record, verified))
+        if log_leftovers and leftovers:
+            log('<4>Leftover from an interrupted upgrade rollback copy (not removed): '
+                + ', '.join(str(p) for p in leftovers) + '.')
+        return [(folder, record, verified) for *_, folder, record, verified in sorted(out, key=lambda x: x[:3])], leftovers
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
+
+
 def rollback_leftovers(root=None) -> list[Path]:
-    """Entries left behind by interrupted upgrade rollback copies (this launcher's own name form only)."""
-    root = Path(root or rollback_root())
-    try:
-        return [root / name for name in sorted(os.listdir(root)) if ROLLBACK_LEFTOVER.fullmatch(name)]
-    except OSError:
-        return []
+    """Entries left behind by interrupted or incomplete upgrade rollback copies (launcher name forms only)."""
+    return _scan_rollback(Path(root or rollback_root()), quiet=True)[1]
 
 
-def _log_rollback_leftovers(root: Path, *, strict=False) -> list[Path]:
-    try:
-        leftovers = [root / name for name in sorted(os.listdir(root)) if ROLLBACK_LEFTOVER.fullmatch(name)]
-    except (FileNotFoundError, NotADirectoryError):
-        return []
-    except OSError as error:
-        if strict:
-            raise Refusal(EXIT_ROLLBACK, 'the rollback folder ' + str(root) + ' cannot be read ('
-                          + (error.strerror or type(error).__name__)
-                          + '); Chromium was not started because leftover copies cannot be checked.') from None
-        log('<4>Could not list rollback leftovers in ' + str(root) + ' (' + (error.strerror or type(error).__name__) + ').')
-        return []
-    if leftovers:
-        log('<4>Leftover from an interrupted upgrade rollback copy (not removed): '
-            + ', '.join(str(p) for p in leftovers) + '.')
-    return leftovers
-
-
-def _valid_copy(root_fd: int, name: str) -> dict | None:
+def _valid_copy(root_fd: int, name: str) -> tuple[dict, bool] | None:
+    folder_fd = None
     try:
         folder_fd = os.open(name, _DIR, dir_fd=root_fd)
-    except OSError:
-        return None
-    try:
+        folder_st = os.fstat(folder_fd)
         with os.fdopen(os.open(ROLLBACK_RECORD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                                dir_fd=folder_fd), 'rb') as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 return None
             record = json.loads(f.read(65536).decode('utf-8'))
-        if isinstance(record, dict) and record.get('kind') == 'ce-browser-rollback' and record.get('schema') == 1:
-            roots = record.get('roots')
-            if isinstance(roots, list) and roots and all(
-                    isinstance(t, str) and t and '/' not in t and '\0' not in t and t not in ('.', '..')
-                    and stat.S_ISDIR(os.stat(t, dir_fd=folder_fd, follow_symlinks=False).st_mode) for t in roots):
-                return record
+        roots = (record.get('roots') if isinstance(record, dict)
+                 and record.get('kind') == 'ce-browser-rollback' and record.get('schema') == 1 else None)
+        if not (isinstance(roots, list) and roots):
+            return None
+        root_ids = record.get('root_ids')
+        verified = isinstance(root_ids, dict) and set(root_ids) == set(roots)
+        for t in roots:
+            if not (isinstance(t, str) and t and '/' not in t and '\0' not in t and t not in ('.', '..')):
+                return None
+            st = os.stat(t, dir_fd=folder_fd, follow_symlinks=False)
+            if not stat.S_ISDIR(st.st_mode):
+                return None
+            ino = root_ids[t] if verified else None
+            if verified and (not isinstance(ino, int) or isinstance(ino, bool)
+                             or st.st_dev != folder_st.st_dev or st.st_ino != ino):
+                verified = False
+        return record, verified
     except (OSError, ValueError, UnicodeDecodeError):
-        pass
+        return None
     finally:
-        os.close(folder_fd)
-    return None
+        if folder_fd is not None:
+            os.close(folder_fd)
 
 
 def rollback_copies(root=None) -> list:
     """[(folder, record)] of the complete upgrade rollback copies, oldest first. A folder without its
     record (written last) or missing any folder named in its record's `roots` is not a copy."""
-    root = Path(root or rollback_root())
-    try:
-        root_fd = os.open(root, _DIR)
-    except OSError:
-        return []
-    out = []
-    try:
-        for name in os.listdir(root_fd):
-            m = ROLLBACK_NAME.fullmatch(name)
-            record = _valid_copy(root_fd, name) if m else None
-            if record is not None:
-                created = record.get('created')
-                created = created if isinstance(created, (int, float)) and not isinstance(created, bool) else 0
-                out.append((m.group(2), created, name, root / name, record))
-    finally:
-        os.close(root_fd)
-    return [(folder, record) for *_, folder, record in sorted(out, key=lambda x: x[:3])]
+    return [(folder, record) for folder, record, _ in _scan_rollback(Path(root or rollback_root()), quiet=True)[0]]
 
 
 def rollback_status(root=None) -> dict | None:
     """The newest upgrade rollback copy, copy count, total recorded size and oldest age for `status`."""
-    copies = rollback_copies(root)
-    if not copies:
+    entries = _scan_rollback(Path(root or rollback_root()), quiet=True)[0]
+    if not entries:
         return None
-    folder, record = copies[-1]
-    total = sum(r['bytes'] for _, r in copies if isinstance(r.get('bytes'), int) and not isinstance(r.get('bytes'), bool))
-    oldest = copies[0][1].get('created')
+    folder, record, _ = entries[-1]
+    total = sum(r['bytes'] for _, r, _ in entries if isinstance(r.get('bytes'), int) and not isinstance(r.get('bytes'), bool))
+    oldest = entries[0][1].get('created')
     age_s = max(0, int(time.time() - oldest)) if isinstance(oldest, (int, float)) and not isinstance(oldest, bool) else None
-    return {'path': str(folder), 'from_version': record.get('from_version'), 'to_version': record.get('to_version'),
-            'created_at': record.get('created_at'), 'files': record.get('files'), 'bytes': record.get('bytes'),
-            'count': len(copies), 'total_bytes': total, 'oldest_age_seconds': age_s,
-            'note': 'a local copy on the same disk, kept until leads remove older ones: not a backup'}
+    unchecked = [str(f) for f, _, ok in entries if not ok]
+    out = {'path': str(folder), 'from_version': record.get('from_version'), 'to_version': record.get('to_version'),
+           'created_at': record.get('created_at'), 'files': record.get('files'), 'bytes': record.get('bytes'),
+           'count': len(entries), 'total_bytes': total, 'oldest_age_seconds': age_s,
+           'note': 'a local copy on the same disk, kept until leads remove older ones: not a backup'}
+    if unchecked:
+        out.update(unchecked=unchecked, unchecked_note='not checked against its folders')
+    return out
+
+
+def _sync_copy(root: Path, name: str):
+    root_fd = folder_fd = None
+    try:
+        os.sync()
+        root_fd = os.open(root, _DIR)
+        folder_fd = os.open(name, _DIR, dir_fd=root_fd)
+        with os.fdopen(os.open(ROLLBACK_RECORD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                               dir_fd=folder_fd), 'rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise OSError(errno.EINVAL, 'rollback record is not a regular file')
+            os.fsync(f.fileno())
+        os.fsync(folder_fd)
+        os.fsync(root_fd)
+    except OSError as error:
+        raise Refusal(EXIT_ROLLBACK, 'the existing upgrade rollback copy ' + str(root / name)
+                      + ' could not be synced to disk (' + (error.strerror or type(error).__name__)
+                      + '); Chromium was not started.') from None
+    finally:
+        for fd in (folder_fd, root_fd):
+            if fd is not None:
+                os.close(fd)
 
 
 def upgrade_rollback(last: tuple, installed: tuple) -> dict:
     """A copy of the profile and session, taken before a newer Chromium first runs the profile (its Last
     Version is older than the installed Chromium) and migrates it. Nothing in the rollback folder is ever
-    deleted by the launcher: a matching complete copy newer than the profile's last run is reused even when
+    deleted by the launcher: a matching verified copy newer than the profile's last run is reused even when
     another copy has a later date."""
     root = rollback_root()
     old, new = version_text(last), version_text(installed)
-    copies = rollback_copies(root)
+    copies, leftovers = _scan_rollback(root, strict=True, log_leftovers=True)
     if copies:
         try:
             ran = os.lstat(paths().PROFILE / 'Last Version').st_mtime
         except OSError:
             ran = float('inf')
-        for folder, record in reversed(copies):
+        for folder, record, verified in reversed(copies):
             created = record.get('created')
-            if record.get('from_version') == old and record.get('to_version') == new \
+            if verified and record.get('from_version') == old and record.get('to_version') == new \
                     and isinstance(created, (int, float)) and not isinstance(created, bool) and created >= ran:
-                _log_rollback_leftovers(root)
+                _sync_copy(root, folder.name)
                 log('The upgrade rollback copy of Chromium ' + old + ' -> ' + new + ' is already there: ' + str(folder) + '.')
                 return {'path': str(folder), 'taken': False}
-    leftovers = _log_rollback_leftovers(root, strict=True)
     if len(leftovers) >= ROLLBACK_LEFTOVER_LIMIT:
         raise Refusal(EXIT_ROLLBACK, 'there are ' + str(len(leftovers)) + ' leftovers from interrupted upgrade '
                       'rollback copies in ' + str(root) + ' (' + ', '.join(p.name for p in leftovers)
@@ -1362,10 +1399,19 @@ def _same_dir(parent_fd: int | None, name: str, expected_st) -> bool:
     return stat.S_ISDIR(cur.st_mode) and os.path.samestat(cur, expected_st)
 
 
+def _verify_copy_dirs(root: Path, root_fd: int, root_st, name: str, partial_fd: int, partial_st, copied_roots: dict,
+                      when: str, *, check_path=False):
+    if not (_same_dir(None, str(root), root_st) and _same_dir(root_fd, name, partial_st)
+            and (not check_path or _same_dir(None, str(root / name), partial_st))
+            and all(_same_dir(partial_fd, top, top_st) for top, top_st in copied_roots.items())):
+        raise Refusal(EXIT_ROLLBACK, 'the new upgrade rollback copy folder ' + str(root / name)
+                      + ' was swapped ' + when + '; Chromium was not started and nothing was deleted.')
+
+
 def _take_rollback(root: Path, old: str, new: str) -> dict:
     from ce_manage import _RENAME_NOREPLACE, _renameat2
     root_fd = partial_fd = None
-    partial_name = ''
+    held_name = ''
     try:
         root.mkdir(mode=0o700, exist_ok=True)
         _, need = state_size()
@@ -1383,7 +1429,7 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
         while name in existing or '.partial-' + name in existing:
             n += 1
             name = stamp + '-' + str(n)
-        partial_name = '.partial-' + name
+        partial_name = held_name = '.partial-' + name
         os.mkdir(partial_name, 0o700, dir_fd=root_fd)
         # The launcher deletes nothing here: whatever empty own folder is opened first is held open, filled and checked to its final name.
         partial_fd = os.open(partial_name, _DIR, dir_fd=root_fd)
@@ -1427,37 +1473,40 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
         notify('EXTEND_TIMEOUT_USEC=' + str(SYNC_EXTENSION * 1_000_000) + '\nSTATUS=Upgrade rollback copy: writing '
                + str(files) + ' files to disk')
         os.sync()
+        _verify_copy_dirs(root, root_fd, root_st, partial_name, partial_fd, partial_st, copied_roots, 'before its final name')
+        _renameat2(root_fd, partial_name, name, _RENAME_NOREPLACE)
+        held_name = name
+        _verify_copy_dirs(root, root_fd, root_st, name, partial_fd, partial_st, copied_roots, 'during its final rename', check_path=True)
         record = {'schema': 1, 'kind': 'ce-browser-rollback', 'from_version': old, 'to_version': new,
                   'created_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'created': time.time(),
                   'files': files, 'bytes': size, 'excluded': {k: v for k, v in left.items() if v},
-                  'roots': list(copied_roots)}
-        write_private(Path(ROLLBACK_RECORD), (json.dumps(record, indent=1) + '\n').encode(), dir_fd=partial_fd)
-        if (not _same_dir(None, str(root), root_st) or not _same_dir(root_fd, partial_name, partial_st)
-                or not all(_same_dir(partial_fd, top, top_st) for top, top_st in copied_roots.items())):
-            raise Refusal(EXIT_ROLLBACK, 'the new upgrade rollback copy folder ' + str(root / partial_name)
-                          + ' was swapped before its final name; Chromium was not started and nothing was deleted.')
-        _renameat2(root_fd, partial_name, name, _RENAME_NOREPLACE)
-        if (not _same_dir(None, str(root), root_st) or not _same_dir(root_fd, name, partial_st)
-                or not _same_dir(None, str(root / name), partial_st)
-                or not all(_same_dir(partial_fd, top, top_st) for top, top_st in copied_roots.items())):
-            try:
-                os.rename(ROLLBACK_RECORD, ROLLBACK_RECORD + '.failed', src_dir_fd=partial_fd, dst_dir_fd=partial_fd)
-            except OSError:
-                pass
-            raise Refusal(EXIT_ROLLBACK, 'the new upgrade rollback copy folder ' + str(root / name)
-                          + ' was swapped during its final rename; Chromium was not started and nothing was deleted.')
+                  'roots': list(copied_roots), 'root_ids': {top: top_st.st_ino for top, top_st in copied_roots.items()}}
+        data = (json.dumps(record, indent=1) + '\n').encode()
+        rfd = os.open(ROLLBACK_RECORD, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=partial_fd)
+        try:
+            view = memoryview(data)
+            while view:
+                written = os.write(rfd, view)
+                if written <= 0:
+                    raise OSError(errno.EIO, 'short write')
+                view = view[written:]
+            os.fsync(rfd)
+        finally:
+            os.close(rfd)
+        os.fsync(partial_fd)
+        os.fsync(root_fd)
+        _verify_copy_dirs(root, root_fd, root_st, name, partial_fd, partial_st, copied_roots, 'after writing its record', check_path=True)
     except (OSError, ValueError) as error:
-        leftover_note = ' Leftover kept at ' + str(root / partial_name) + '.' if partial_fd is not None else ''
+        leftover_note = ' Leftover kept at ' + str(root / held_name) + '.' if partial_fd is not None else ''
         detail = (getattr(error, 'strerror', None) or str(error) or type(error).__name__)
         raise Refusal(EXIT_ROLLBACK, 'the upgrade rollback copy before Chromium ' + new + ' first runs the profile '
                       'of ' + old + ' failed (' + detail + (': ' + str(error.filename) if getattr(error, 'filename', None)
                       else '') + ').' + leftover_note + instances.prose(' Chromium was not started: a migration never '
                       'starts without its rollback. Fix the cause (omctl host browser status), then start again.')) from None
     finally:
-        if partial_fd is not None:
-            os.close(partial_fd)
-        if root_fd is not None:
-            os.close(root_fd)
+        for fd in (partial_fd, root_fd):
+            if fd is not None:
+                os.close(fd)
     return {'path': str(root / name), 'taken': True, 'files': files, 'bytes': size}
 
 

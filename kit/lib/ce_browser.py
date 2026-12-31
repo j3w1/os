@@ -867,6 +867,8 @@ def render_status(m) -> str:
                                             + ' (' + _size(copy.get('total_bytes')) + ' total, oldest '
                                             + _age(copy.get('oldest_age_seconds')) + ')'
                                             if copy.get('count') is not None else '')
+                                         + (', ' + str(len(copy['unchecked'])) + ' not checked against its folders'
+                                            if copy.get('unchecked') else '')
                                          + ' (local, not a backup)' if copy else 'none'),
               '  Last backup          ' + (pres['error'] if pres.get('error') else
                                          'run with sudo to see it' if last == 'not-inspectable' else

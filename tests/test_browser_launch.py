@@ -1280,11 +1280,12 @@ class RollbackCopyTests(unittest.TestCase):
             self.preflight()
         self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
         self.assertEqual((planted_valid['folder'] / L.ROLLBACK_RECORD).read_bytes(), foreign_bytes)
-        self.assertEqual([f for f, _ in L.rollback_copies()], [other],
-                         'foreign valid record with other copy root_ids must be rejected')
-        self.assertIn(planted_valid['folder'], L.rollback_leftovers())
+        self.assertEqual(L.rollback_status().get('unchecked'), [str(planted_valid['folder'])],
+                         'foreign valid record with other copy root_ids must be marked unchecked (kind 2)')
+        self.assertEqual(L.rollback_status().get('unchecked_note'), 'not checked against its folders')
+        self.assertEqual(L.rollback_leftovers(), [])
         fresh2 = self.preflight()['rollback']
-        self.assertTrue(fresh2['taken'])
+        self.assertTrue(fresh2['taken'], 'kind 2 copy with non-matching root_ids must never be reused')
         self.assertNotIn(fresh2['path'], (str(other), str(planted_valid['folder'])))
         self.assertEqual((planted_valid['folder'] / L.ROLLBACK_RECORD).read_bytes(), foreign_bytes)
 
@@ -1353,7 +1354,7 @@ class RollbackCopyTests(unittest.TestCase):
                 self.assertEqual(self.preflight()['rollback'], {'path': str(folder), 'taken': False})
 
     def test_root_swapped_after_rename_check_refuses_and_invalidates_via_root_ids(self):
-        """#397 row 8: swapping a root before step 3 refuses step 4 and invalidates via root_ids; old records without root_ids still count."""
+        """#397 row 8: swapping a root before step 3 refuses step 4; next scan marks it kind 2 (unchecked, never reused, never counts to 3)."""
         browser_state(self.lay)
         real_open = L.os.open
         swapped = {}
@@ -1374,14 +1375,19 @@ class RollbackCopyTests(unittest.TestCase):
         record = json.loads((swapped['folder'] / L.ROLLBACK_RECORD).read_text())
         self.assertEqual(record.get('root_ids', {}).get('profile'), os.lstat(swapped['moved']).st_ino)
         self.assertTrue(swapped['moved'].is_dir(), 'nothing must be deleted')
-        self.assertEqual(L.rollback_copies(), [], 'swapped root must fail root_ids check on next scan')
-        self.assertIn(swapped['folder'], L.rollback_leftovers())
+        self.assertEqual(L.rollback_leftovers(), [], 'kind 2 copy does not count toward the three-leftover limit')
+        self.assertEqual(L.rollback_status().get('unchecked'), [str(swapped['folder'])])
+        self.assertEqual(L.rollback_status().get('unchecked_note'), 'not checked against its folders')
         fresh = self.preflight()['rollback']
-        self.assertTrue(fresh['taken'])
+        self.assertTrue(fresh['taken'], 'kind 2 copy with swapped root must never be reused')
         self.assertNotEqual(fresh['path'], str(swapped['folder']))
+        self.assertEqual(len(L.rollback_copies()), 2)
 
-        # Old records without root_ids still count as valid and are reused.
-        shutil.rmtree(L.rollback_root())
+    def test_older_and_copied_back_kind2_copies_are_shown_never_reused_and_never_block(self):
+        """#397 kind 2: 0.6.637 records without root_ids and copied-back copies with new inodes are shown as unchecked, never reused, and four never block."""
+        browser_state(self.lay)
+        # (a) 0.6.637 record without root_ids for the exact same version change is never reused, stays and is shown.
+        L.rollback_root().mkdir(mode=0o700)
         legacy = L.rollback_root() / '153.0.9999.1-20261014T000000Z'
         (legacy / 'profile').mkdir(parents=True, mode=0o700)
         (legacy / 'session').mkdir(mode=0o700)
@@ -1392,7 +1398,48 @@ class RollbackCopyTests(unittest.TestCase):
         }))
         self.assertEqual([f for f, _ in L.rollback_copies()], [legacy])
         self.assertEqual(L.rollback_leftovers(), [])
-        self.assertEqual(self.preflight()['rollback'], {'path': str(legacy), 'taken': False})
+        self.assertEqual(L.rollback_status().get('unchecked'), [str(legacy)])
+        self.assertEqual(L.rollback_status().get('unchecked_note'), 'not checked against its folders')
+        fresh = self.preflight()['rollback']
+        self.assertTrue(fresh['taken'], '0.6.637 copy without root_ids must never be reused')
+        self.assertNotEqual(fresh['path'], str(legacy))
+        self.assertTrue(legacy.is_dir())
+        self.assertEqual(L.rollback_status()['count'], 2)
+        self.assertEqual(L.rollback_status().get('unchecked'), [str(legacy)])
+
+        # (b) Copied-back copy with new inodes is never reused, stays and is shown.
+        shutil.rmtree(L.rollback_root())
+        orig = pathlib.Path(self.preflight()['rollback']['path'])
+        self.assertNotIn('unchecked', L.rollback_status())
+        copied_back = L.rollback_root() / '153.0.9999.1-20261014T000001Z'
+        shutil.copytree(orig, copied_back)
+        shutil.rmtree(orig)
+        self.assertEqual(L.rollback_leftovers(), [])
+        self.assertEqual(L.rollback_status().get('unchecked'), [str(copied_back)])
+        fresh2 = self.preflight()['rollback']
+        self.assertTrue(fresh2['taken'], 'copied-back copy with new inodes must never be reused')
+        self.assertNotEqual(fresh2['path'], str(copied_back))
+        self.assertTrue(copied_back.is_dir())
+        self.assertEqual(L.rollback_status()['count'], 2)
+        self.assertEqual(L.rollback_status().get('unchecked'), [str(copied_back)])
+
+        # (c) Four kind 2 copies (missing root_ids + mismatched root_ids) never block a new upgrade copy.
+        shutil.rmtree(L.rollback_root())
+        L.rollback_root().mkdir(mode=0o700)
+        for idx in (1, 2, 3, 4):
+            folder = L.rollback_root() / f'150.0.0.{idx}-2026101{idx}T000000Z'
+            (folder / 'profile').mkdir(parents=True, mode=0o700)
+            rec = {'schema': 1, 'kind': 'ce-browser-rollback', 'from_version': f'150.0.0.{idx}',
+                   'to_version': f'151.0.0.{idx}', 'created_at': f'2026-10-1{idx}T00:00:00Z',
+                   'created': 1.0 + idx, 'files': 1, 'bytes': 10, 'roots': ['profile']}
+            if idx > 2:
+                rec['root_ids'] = {'profile': os.lstat(folder / 'profile').st_ino + 99999}
+            (folder / L.ROLLBACK_RECORD).write_text(json.dumps(rec))
+        self.assertEqual(L.rollback_leftovers(), [])
+        made = self.preflight()['rollback']
+        self.assertTrue(made['taken'])
+        self.assertEqual(len(L.rollback_copies()), 5)
+        self.assertEqual(len(L.rollback_status().get('unchecked', [])), 4)
 
     def test_folder_moved_after_rename_check_refuses_and_deletes_nothing(self):
         """#397 row 9: moving the published folder aside before step 3 writes only to the held folder, refuses step 4, and keeps both."""
