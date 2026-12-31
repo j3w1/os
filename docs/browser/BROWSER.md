@@ -273,7 +273,7 @@ open tabs; wait for ongoing browser work to finish before restarting.
 | `~/.local/share/om-browser/rollback/<last version>-<UTC time>` | the upgrade rollback copy ([below](#upgrade-rollback-copy)); only the newest is kept | j3w1, 0700 |
 | `~/.local/share/om-browser/restore-rollback/<UTC time>` | the profile and session a live restore moved aside; never deleted | j3w1, 0700 |
 | `/var/lib/om/browser` | backup records, the one-use transport key (`import/`) and verified scratch imports (`scratch/`) | root, 0700 |
-| `/home/om-hermes-preserve/browser-repo` | the checkout of the state repository's `om-browser` branch, beside OM Hermes's | root, 0700 |
+| `/home/om-hermes-preserve/browser-repo` | the checkout of the state repository's `ce-browser` branch, beside OM Hermes's | root, 0700 |
 | `/etc/om/browser/keyring.cred` | the key store password, encrypted | root, 0600 |
 
 The session's XDG folders keep the keyrings, Chromium's NSS certificate database
@@ -1574,7 +1574,7 @@ Set [`state_repo`](../agents/HERMES.md#preservation-and-restore) in `/etc/om/her
 before backup or restore, including a file backup or a transport key request.
 
 **To the state repository (default).** Backups go to the configured private repository on their own branch
-`om-browser`, never `main`: `om-browser/payload/<UTC time>.tar.zst.age` (Git LFS) and a record of numbers
+`ce-browser`. The encrypted file is `ce-browser/payload/<UTC time>.tar.zst.age` (Git LFS), with a record of numbers
 beside it (sizes, versions, exclusions, the SHA-256 of the encrypted file). Publishing works the way OM Hermes
 preserve does: the same root-only deploy key, GitHub's pinned host key, hooks off, objects first, a push that
 is never forced, and a read-back of the new object from a fresh clone; then the local copy is removed. A push
@@ -1638,14 +1638,14 @@ sudo omctl host browser restore --import ~/Downloads/browser-import.age --target
 ```
 
 1. The key is root-only in `/var/lib/om/browser/import/`, replaces any earlier one, and expires after 24 hours.
-2. `Export-BrowserRestore.ps1` plans by default. It clones only the `om-browser` branch, fetches only the chosen
+2. `Export-BrowserRestore.ps1` plans by default. It clones only the `ce-browser` branch, fetches only the chosen
    backup's object (the newest, or `-Payload NAME`; `-Backup FILE` for a file backup), checks it against its
    record, decrypts it with your identity and re-encrypts it at once to the recipient: the plaintext only passes
    between two `age` processes. It prints the new file's SHA-256. Without the Windows helper:
    `age -d -i IDENTITY BACKUP | age -r RECIPIENT -o OUT`.
-3. Into `~/Downloads/`, not the home folder itself. The workspace layout allows only its own entries there: a file
-   directly in `~` fails `omctl projects check` (unexpected-home-entry) and blocks every worktree and registry
-   change until it is removed. Remove the file when the restore is done, `rm ~/Downloads/browser-import.age`: once an
+3. Copy the file into `~/Downloads/`. A file directly in `~` triggers an `unexpected-home-entry` warning
+   from `omctl projects check`. Worktree and registry changes remain available.
+   Remove the file when the restore is done with `rm ~/Downloads/browser-import.age`. Once an
    import `apply` has decrypted it, its transport key is gone.
 4. The import prints the same SHA-256 (compare), decrypts with the transport key into a root-only folder and
    checks it: the archive holds exactly what its manifest counted, the profile carries the OS marker and is named
@@ -1667,13 +1667,16 @@ sudo omctl host browser restore --import ~/Downloads/browser-import.age --target
 
 **Replacing the live profile.** Stop OM Browser and the sockets that would start its controller
 (`sudo systemctl stop om-browser.slice om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket om-browser-tls.socket om-browser-tls.service om-browser-tls-renew.service om-browser-tls-renew.timer`), prepare and
-re-encrypt again, then `sudo omctl host browser restore --import FILE --target live apply`. It refuses while
-any OM Browser unit or socket runs, asks `RESTORE-BROWSER`, and looks again right before it moves anything: if
-anything started meanwhile, it refuses and moves nothing (the transport key is spent once the import was
-decrypted). It then moves the current profile and session to
+re-encrypt again, then `sudo omctl host browser restore --import FILE --target live apply`.
+Live import needs exclusive access to the browser runtime directory. A missing directory, a running
+browser or session, a concurrent backup or import, or an unanswered service check stops the operation.
+It asks `RESTORE-BROWSER` and checks again before placement. After decryption the transport key is spent.
+It then moves the current profile and session to
 `~/.local/share/om-browser/restore-rollback/<UTC time>/` (never deleted), places the restored ones as yours,
 keeps the current credential as `keyring.cred.before-restore-<UTC time>` and makes a new one from the restored
-secret. A failure puts back everything it moved. Starting is yours: `sudo omctl host browser start apply`
+secret. If either saved name is taken, both use the same numbered suffix. A failed swap attempts
+to reverse the moves without overwriting files. After a hard stop or power loss, inspect the saved
+state and credential before retrying. Start with `sudo omctl host browser start apply`
 (on a rebuilt machine, run `setup apply` too if it has not run yet: it keeps a restored profile and credential),
 then `sudo omctl host browser viewer enable apply` if the private name was on.
 
@@ -1687,8 +1690,9 @@ limit, the import leaves them alone. Check both destinations before saving.
 
 When the installed Chromium is newer than the profile's `Last Version` (the first start after an Arch upgrade,
 before Chromium migrates the profile), the launcher copies the profile and session to
-`~/.local/share/om-browser/rollback/<last version>-<UTC time>/` first, without caches. One copy per version
-change; only the newest is kept. If the copy cannot be completed, the browser does not start (exit 18): a
+`~/.local/share/om-browser/rollback/<last version>-<UTC time>/` first, without caches. Each live import
+requires a fresh copy before an upgrade, even for the same version change. The launcher retires earlier
+copies only after success. If the copy cannot be completed, the browser does not start (exit 18): a
 migration never starts without its rollback. `omctl host browser status` shows the copy's versions, time
 and size. To roll back an upgrade that damaged the profile, follow these steps.
 If you copy a pre-rename profile by hand, before starting Chromium change any
@@ -1706,9 +1710,9 @@ sudo pacman -U /var/cache/pacman/pkg/chromium-<last version>-*.pkg.tar.zst    # 
 sudo omctl host browser start apply
 ```
 
-Without the older package, the launcher refuses the restored profile (exit 14): keep the newer Chromium and
-the damaged profile aside, or restore a backup instead. The copy is on the same disk as the profile: it undoes
-an upgrade, it is not a backup.
+Without the older package, starting the newer Chromium upgrades the restored profile again.
+Exit 14 applies when the profile is newer than the installed Chromium. Keep the
+damaged profile aside. The rollback copy shares the profile disk, so keep a separate backup.
 
 ### What preservation does not cover
 

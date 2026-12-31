@@ -44,6 +44,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -144,7 +145,10 @@ def systemctl(*args, timeout=120):
 
 def unit_running(name: str) -> bool:
     rc, out = capture(['systemctl', 'is-active', name], stdin=subprocess.DEVNULL)
-    return (out.strip().splitlines() or [''])[-1] in RUNNING
+    state = out.strip()
+    if state not in (*RUNNING, 'inactive', 'failed'):
+        raise Refused(f'Cannot determine the state of {name} (systemctl exit {rc}).')
+    return state in RUNNING
 
 
 def checked_secret(data: bytes) -> bytes:
@@ -1650,7 +1654,12 @@ def restore_import(path, target, do_apply) -> int:
             if problems:
                 raise Refused('The live profile cannot be replaced now: ' + '; '.join(problems) + '. Nothing was '
                               'restored.')
-            return place_live(stage, unpacked)
+            stopped = []
+            with contextlib.ExitStack() as handlers:
+                for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                    previous = signal.signal(sig, lambda number, frame: stopped.append(number))
+                    handlers.callback(signal.signal, sig, previous)
+                return place_live(stage, unpacked, stopped)
         finally:
             unpacked = None
             discard_stage(stage)
@@ -1694,15 +1703,16 @@ def discard_stage(stage):
     """What an import staged and did not place or keep is removed: it is a copy of the import, never live state."""
     try:
         if not stage['kept']:
-            with contextlib.suppress(FileNotFoundError):
-                _remove_tree(stage['parent'], stage['name'])
+            _remove_tree(stage['parent'], stage['name'], stage['fd'])
+    except OSError as exc:
+        echo('Could not finish staging cleanup: ' + str(exc))
     finally:
         os.close(stage['fd'])
         os.close(stage['parent'])
 
 
-def _remove_tree(parent_fd, name):
-    fd = os.open(name, DIR, dir_fd=parent_fd)
+def _remove_tree(parent_fd, name, pinned=None):
+    fd = os.dup(pinned) if pinned is not None else os.open(name, DIR, dir_fd=parent_fd)
     try:
         for entry in os.listdir(fd):
             st = os.stat(entry, dir_fd=fd, follow_symlinks=False)
@@ -1710,6 +1720,9 @@ def _remove_tree(parent_fd, name):
                 _remove_tree(fd, entry)
             else:
                 os.unlink(entry, dir_fd=fd)
+        if not os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=parent_fd, follow_symlinks=False)):
+            echo('Left replaced staging entry untouched: ' + name)
+            return
     finally:
         os.close(fd)
     os.rmdir(name, dir_fd=parent_fd)
@@ -1756,13 +1769,22 @@ def restore_download_folders(stage_fd):
         pref.write_bytes(changed)
 
 
-def place_live(stage, unpacked) -> int:
+def rename_new(src, dst, *, src_dir_fd, dst_dir_fd):
+    import om_manage
+    om_manage._renameat2(src_dir_fd, src, f'/proc/self/fd/{dst_dir_fd}/{dst}', om_manage._RENAME_NOREPLACE)
+
+
+def place_live(stage, unpacked, stopped) -> int:
     """The verified import in place of the live profile and session. The current ones move to a dated
     rollback folder beside them and the current credential beside the new one; every step is a rename,
     and a failure undoes the renames done so far."""
     owner = uidgid()
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     restore_download_folders(stage['fd'])
+    profile = pathlib.Path('/proc/self/fd') / str(stage['fd']) / 'profile'
+    marker = dict(launch.read_marker(profile), restore_generation=uuid.uuid4().hex)
+    (profile / launch.MARKER).write_text(json.dumps(marker))
+    os.mkdir('session/cache', 0o700, dir_fd=stage['fd'])
     chown_tree(stage['fd'], owner)
     cred = browser.paths().CREDENTIAL_FILE
     etc_fd = os.open(root_dir(cred.parent), DIR)
@@ -1777,13 +1799,19 @@ def place_live(stage, unpacked) -> int:
     moves = []
 
     def move(src_fd, src, dst_fd, dst, label):
-        os.rename(src, dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+        rename_new(src, dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
         moves.append((src_fd, src, dst_fd, dst, label))
+        if stopped:
+            raise InterruptedError('Stopped during browser restore')
     try:
         profiles_fd = os.open(launch.paths().PROFILE.parent.name, DIR, dir_fd=data_fd)
         if os.fstat(profiles_fd).st_uid != owner[0]:
             raise Refused(str(launch.paths().PROFILE.parent) + ' is not ' + launch.OWNER + '\'s; nothing was restored.')
-        rollback_fd, rollback = rollback_folder(data_fd, stamp, owner)
+        if problems := live_problems():
+            raise Refused('; '.join(problems))
+        if stopped:
+            raise InterruptedError('Stopped before browser restore')
+        rollback_fd, rollback = rollback_folder(data_fd, stamp, owner, etc_fd, cred.name)
         if _exists(profiles_fd, launch.paths().PROFILE.name):
             move(profiles_fd, launch.paths().PROFILE.name, rollback_fd, 'profile', 'the previous profile')
         if _exists(data_fd, launch.paths().SESSION.name):
@@ -1792,7 +1820,7 @@ def place_live(stage, unpacked) -> int:
         move(stage['fd'], 'session', data_fd, launch.paths().SESSION.name, 'the restored session')
         kept_cred = None
         if _exists(etc_fd, cred.name):
-            kept_cred = cred.name + '.before-restore-' + stamp
+            kept_cred = cred.name + '.before-restore-' + rollback.name
             move(etc_fd, cred.name, etc_fd, kept_cred, 'the previous credential')
         move(etc_fd, new_cred.name, etc_fd, cred.name, 'the new credential')
     except BaseException as e:
@@ -1813,17 +1841,9 @@ def place_live(stage, unpacked) -> int:
             raise
         raise Refused('The restore stopped (' + type(e).__name__ + ': ' + str(e)[:200] + '); everything it moved is back '
                       'where it was. Nothing was restored.') from e
-    try:
-        session_fd = os.open(launch.paths().SESSION.name, DIR, dir_fd=data_fd)
-        try:
-            with contextlib.suppress(FileExistsError):
-                os.mkdir('cache', 0o700, dir_fd=session_fd)
-            os.chown('cache', *owner, dir_fd=session_fd, follow_symlinks=False)
-        finally:
-            os.close(session_fd)
-    finally:
-        for fd in (profiles_fd, rollback_fd, etc_fd):
-            os.close(fd)
+    for fd in (profiles_fd, rollback_fd, etc_fd):
+        os.close(fd)
+    os.sync()
     record({'kind': 'restore', 'result': 'restored', 'rollback': str(rollback), 'sha256': unpacked['sha256'],
             'created_at': unpacked['manifest']['created_at'],
             'credential_kept': str(cred.parent / kept_cred) if kept_cred else None})
@@ -1845,7 +1865,7 @@ def _exists(dir_fd, name) -> bool:
     return True
 
 
-def rollback_folder(data_fd, stamp, owner) -> tuple:
+def rollback_folder(data_fd, stamp, owner, etc_fd, credential) -> tuple:
     """DATA/restore-rollback/<time>: the owner's, new, made relative to DATA without following a link."""
     with contextlib.suppress(FileExistsError):
         os.mkdir('restore-rollback', 0o700, dir_fd=data_fd)
@@ -1856,7 +1876,7 @@ def rollback_folder(data_fd, stamp, owner) -> tuple:
             raise Refused(str(launch.paths().DATA / 'restore-rollback') + ' is not ' + launch.OWNER + '\'s; nothing was restored.')
         os.fchown(parent, *owner)
         name, n = stamp, 1
-        while _exists(parent, name):
+        while _exists(parent, name) or _exists(etc_fd, credential + '.before-restore-' + name):
             n += 1
             name = stamp + '-' + str(n)
         os.mkdir(name, 0o700, dir_fd=parent)
@@ -1872,7 +1892,7 @@ def undo(moves) -> list:
     left = []
     for src_fd, src, dst_fd, dst, label in reversed(moves):
         try:
-            os.rename(dst, src, src_dir_fd=dst_fd, dst_dir_fd=src_fd)
+            rename_new(dst, src, src_dir_fd=dst_fd, dst_dir_fd=src_fd)
         except OSError as e:
             left.append(label + ' is at ' + dst + ', not ' + src + ' (' + (e.strerror or type(e).__name__) + ')')
     return left
@@ -1934,7 +1954,8 @@ def _main(argv=None) -> int:
     except ValueError as e:
         raise Refused(str(e)) from None
     if a.action == 'backup':
-        return backup_main(a.dest, do_apply)
+        with launch.placement_lock(Refused):
+            return backup_main(a.dest, do_apply)
     if a.import_prepare:
         if a.import_file or a.target or a.payload:
             raise Refused('--import-prepare takes no --import, --target or --payload.')
@@ -1945,7 +1966,8 @@ def _main(argv=None) -> int:
         if not a.target:
             raise Refused('--import needs --target scratch (a root-only scratch folder) or --target live (replaces the '
                           'live profile).')
-        return restore_import(a.import_file, a.target, do_apply)
+        with launch.placement_lock(Refused, exclusive=True) if a.target == 'live' and do_apply else contextlib.nullcontext():
+            return restore_import(a.import_file, a.target, do_apply)
     if a.target:
         raise Refused('--target belongs to --import FILE.')
     return repository_restore(a.payload, do_apply)

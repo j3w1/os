@@ -889,6 +889,55 @@ class RestoreTests(unittest.TestCase):
     def test_a14_unanswered_session_before_placement(self):
         self._unanswered_session(2)
 
+    def test_a14_unanswered_session_after_credential_preparation(self):
+        self._unanswered_session(3)
+
+    def test_a14_unit_status_requires_a_conclusive_word(self):
+        for code, out in ((4, 'inactive'), (3, 'failed'), (0, 'active'), (3, 'deactivating')):
+            with self.subTest(state=out), patch.object(P, 'capture', return_value=(code, out)):
+                self.assertEqual(UNIT_RUNNING(B.SESSION_UNIT), out in ('active', 'deactivating'))
+        for out in ('', 'unknown', 'failed to connect', 'diagnostic\ninactive'):
+            with self.subTest(reply=out), patch.object(P, 'capture', return_value=(1, out)), \
+                    self.assertRaisesRegex(P.Refused, B.SESSION_UNIT):
+                UNIT_RUNNING(B.SESSION_UNIT)
+
+    def test_a14_replaced_stage_name_warns_after_success(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        seen = []
+
+        def swap(*args):
+            stage, = L.DATA.glob('.restore-*')
+            stage.rename(L.DATA / 'moved-stage')
+            stage.mkdir()
+            seen.append(stage / 'keep')
+            seen[0].write_bytes(b'untouched')
+
+        with patch.object(om_manage, 'confirm', side_effect=swap):
+            code, output = run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+        self.assertEqual(code, 0)
+        self.assertIn('Left replaced staging entry untouched', output)
+        self.assertEqual(seen[0].read_bytes(), b'untouched')
+        self.assertEqual((L.PROFILE / 'Default/Cookies').read_text(), COOKIE)
+
+    def test_a14_move_and_undo_cannot_overwrite_a_later_arrival(self):
+        src, dst = self.m.root / 'src', self.m.root / 'dst'
+        src.mkdir()
+        dst.mkdir()
+        a, b = os.open(src, P.DIR), os.open(dst, P.DIR)
+        self.addCleanup(os.close, a)
+        self.addCleanup(os.close, b)
+        (src / 'original').write_text('before')
+        (dst / 'saved').write_text('unrelated')
+        with self.assertRaises(FileExistsError):
+            P.rename_new('original', 'saved', src_dir_fd=a, dst_dir_fd=b)
+        self.assertEqual((dst / 'saved').read_text(), 'unrelated')
+        P.rename_new('original', 'other', src_dir_fd=a, dst_dir_fd=b)
+        (src / 'original').write_text('new arrival')
+        self.assertTrue(P.undo([(a, 'original', b, 'other', 'old file')]))
+        self.assertEqual((src / 'original').read_text(), 'new arrival')
+        self.assertEqual((dst / 'other').read_text(), 'before')
+
     def test_a14_cancel_keeps_a_replacement_at_the_stage_name(self):
         (L.PROFILE / 'SingletonLock').unlink()
         path = self.imported()
@@ -914,7 +963,7 @@ class RestoreTests(unittest.TestCase):
         (L.PROFILE / 'SingletonLock').unlink()
         path = self.imported()
         moved = []
-        real = os.rename
+        real = P.rename_new
 
         def interrupt(src, dst, **kwargs):
             real(src, dst, **kwargs)
@@ -926,7 +975,7 @@ class RestoreTests(unittest.TestCase):
         signals = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
         for sig in signals:
             self.addCleanup(signal.signal, sig, signal.signal(sig, signal.SIG_IGN))
-        with patch.object(P.os, 'rename', interrupt), self.assertRaises(P.Refused):
+        with patch.object(P, 'rename_new', interrupt), self.assertRaises(P.Refused):
             run_main('restore', '--import', str(path), '--target', 'live', 'apply')
         self.assertEqual(moved, [(L.PROFILE.name, 'profile'), ('profile', L.PROFILE.name)])
         for sig in signals:
@@ -1006,8 +1055,7 @@ class RestoreTests(unittest.TestCase):
         staged = {p.split('/.restore-', 1)[1].split('/', 1)[1]: (u, g) for p, u, g in chowned if '/.restore-' in p
                   and '/' in p.split('/.restore-', 1)[1]}
         restored = {'profile', 'session'} | {'profile/' + str(e.relative_to(L.PROFILE)) for e in L.PROFILE.rglob('*')} \
-            | {'session/' + str(e.relative_to(L.SESSION)) for e in L.SESSION.rglob('*')
-               if e.relative_to(L.SESSION).parts[0] != 'cache'}
+            | {'session/' + str(e.relative_to(L.SESSION)) for e in L.SESSION.rglob('*')}
         self.assertEqual(set(staged), restored)
         self.assertEqual(set(staged.values()), {P.uidgid()})
         self.assertIn(('confirm', P.CONFIRM), self.m.events)
@@ -1180,7 +1228,7 @@ class RestoreTests(unittest.TestCase):
         """The swap is six renames: the previous profile and session aside, the restored ones in, the previous
         credential aside, the new one in. A failure at each of moves 2 to 6 undoes every earlier one."""
         (L.PROFILE / 'SingletonLock').unlink()
-        real = os.rename
+        real = P.rename_new
         for n in range(2, 7):
             with self.subTest(move=n):
                 path = self.imported()
@@ -1192,7 +1240,7 @@ class RestoreTests(unittest.TestCase):
                         if len(moves) == n:
                             raise OSError(28, 'No space left on device')
                     return real(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-                with patch.object(P.os, 'rename', rename), self.assertRaisesRegex(P.Refused, 'everything it moved is back'):
+                with patch.object(P, 'rename_new', rename), self.assertRaisesRegex(P.Refused, 'everything it moved is back'):
                     run_main('restore', '--import', str(path), '--target', 'live', 'apply')
                 self.assertEqual(len(moves), 2 * n - 1, 'n moves tried, the n - 1 done undone')
                 self.assertEqual(moves[n:], [(dst, src) for src, dst in reversed(moves[:n - 1])])
@@ -1210,7 +1258,7 @@ class RestoreTests(unittest.TestCase):
         nothing changed"."""
         (L.PROFILE / 'SingletonLock').unlink()
         path = self.imported()
-        real, moves = os.rename, []
+        real, moves = P.rename_new, []
 
         def rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
             if src_dir_fd is not None:
@@ -1218,7 +1266,7 @@ class RestoreTests(unittest.TestCase):
                 if len(moves) >= 3:                         # the third move fails, and so does every undo
                     raise OSError(28, 'No space left on device')
             return real(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-        with patch.object(P.os, 'rename', rename), self.assertRaisesRegex(ValueError, 'could not put back') as e:
+        with patch.object(P, 'rename_new', rename), self.assertRaisesRegex(ValueError, 'could not put back') as e:
             run_main('restore', '--import', str(path), '--target', 'live', 'apply')
         self.assertNotIsInstance(e.exception, model.Refused)
         self.assertEqual(json.loads(P.records().read_text().splitlines()[-1])['result'], 'incomplete')

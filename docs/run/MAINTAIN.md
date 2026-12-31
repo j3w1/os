@@ -160,8 +160,9 @@ resolve it.
   configuration. The mover never changes Serve. If the old unnamed viewer
   owns the mapping, use `sudo omctl host browser viewer disable apply` on
   the old installation before the move. Verify unrelated mappings remain
-  intact. After a successful move or return, use the installed version’s
-  `sudo omctl host browser viewer enable apply` to restore that viewer.
+  intact. Keep the unnamed viewer disabled until the move is accepted
+  or the return is complete. Only then use the installed version’s
+  `sudo omctl host browser viewer enable apply` to restore it.
   A private name’s TCP forward and a gateway door are separate configurations.
 - Keep project names and settings filenames intact. The mover locates each
   record by its directory move and checks the project in each lead record.
@@ -353,6 +354,13 @@ sudo python3 -IB /var/lib/os-move/tree/tools/move-layout.py --prove-access
 ```bash
 sudo python3 -IB -c "import json, pathlib, sys; sys.path.insert(0, '/usr/local/lib/om/lib'); import om_hermes_paths as hp, om_hermes_update as upd; print(upd.stage(hp.pin_of(json.loads(pathlib.Path('/usr/local/lib/om/templates/toolchain.json').read_text()))))"
 ```
+
+If you enabled the unnamed viewer on the new layout, disable it before a planned return
+with the new kit’s `sudo omctl host browser viewer disable apply`. Check
+`tailscale serve status --json` for removal of the new viewer mapping and
+preservation of unrelated entries. Never delay an emergency return for this.
+Undo leaves Serve unchanged. If the new mapping remains, keep the old viewer
+off and report the mapping to the OS lead before trying to enable it.
 
 Through `creators-off`, a failure during shutdown, operation checks, backup or partial
 retirement of startup definitions triggers automatic undo. This step retires only

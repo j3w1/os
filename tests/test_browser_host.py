@@ -697,7 +697,8 @@ class LifecycleTests(unittest.TestCase):
         def record(argv, **kw):
             calls.append(list(argv))
             return B.subprocess.CompletedProcess(argv, 0, stdout="")
-        with patch.object(B, 'run', side_effect=record), \
+        with tempfile.TemporaryDirectory() as runtime, patch.object(L, 'RUNTIME', pathlib.Path(runtime)), \
+             patch.object(B, 'run', side_effect=record), \
              patch.object(L, '_require_manager_process_view'), \
              patch.object(CAP, 'check_startup_mount', return_value={'ok': True, 'enforced': True, 'state': 'ok', 'detail': 'ok'}), \
              patch.object(B, 'require_host'), patch.object(B, 'profile_state', return_value=state), \

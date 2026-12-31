@@ -868,6 +868,24 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertEqual(e.exception.code, L.EXIT_ROLLBACK)
         self.assertIn('no room', str(e.exception))
 
+    def test_a14_legacy_copy_is_reusable_without_a_generation_on_either_side(self):
+        browser_state(self.lay)
+        first = self.preflight()['rollback']
+        record = pathlib.Path(first['path']) / L.ROLLBACK_RECORD
+        saved = json.loads(record.read_text())
+        saved.pop('restore_generation', None)
+        record.write_text(json.dumps(saved))
+        self.assertEqual(self.preflight()['rollback'], {'path': first['path'], 'taken': False})
+
+    def test_a14_unreadable_generation_takes_a_fresh_copy(self):
+        browser_state(self.lay)
+        marker = L.PROFILE / L.MARKER
+        marker.write_text(json.dumps(dict(L.read_marker(), restore_generation='broken')))
+        first = self.preflight()['rollback']
+        second = self.preflight()['rollback']
+        self.assertTrue(second['taken'])
+        self.assertNotEqual(first['path'], second['path'])
+
     def _foreign_partial(self):
         browser_state(self.lay)
         root = L.rollback_root()
