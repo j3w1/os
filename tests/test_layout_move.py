@@ -9393,7 +9393,7 @@ class MoveTests(unittest.TestCase):
 
     def _a12_plan(self, state, ledger):
         m = self.move
-        with patch.object(m, 'Path', side_effect=lambda p: ledger if str(p) == m.LEDGER else pathlib.Path(p)):
+        with patch.object(m, 'Path', side_effect=lambda p: ledger if str(p) == '/var/lib/ce-dev/install-files.json' else pathlib.Path(p)):
             m.plan_files(state, m.require)
 
     def _a12_workspace(self, original, *, cut=None, deferred=False):
