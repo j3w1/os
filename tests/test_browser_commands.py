@@ -275,9 +275,23 @@ class PreservationStatusTests(unittest.TestCase):
             (leftover / 'profile').mkdir(parents=True)
             (L.rollback_root() / '.partial-unrelated').mkdir()
             (L.rollback_root() / 'notes').mkdir()
+            for name, fv, tv, size in (
+                ('152.0.1.1-20261013T000000Z', '152.0.1.1', '153.0.9999.1', 2 << 20),
+                ('153.0.9999.1-20261014T000000Z', '153.0.9999.1', '154.0.8037.97', 3 << 20),
+            ):
+                folder = L.rollback_root() / name
+                (folder / 'profile').mkdir(parents=True)
+                (folder / L.ROLLBACK_RECORD).write_text(json.dumps({
+                    'schema': 1, 'kind': 'ce-browser-rollback', 'from_version': fv, 'to_version': tv,
+                    'created_at': '2026-10-14T00:00:00Z', 'created': 1.0, 'files': 5, 'bytes': size,
+                    'roots': ['profile'],
+                }))
             m = self.model()
             text = B.render_status(m)
             self.assertEqual(m['preservation'].get('rollback_leftovers'), [str(leftover)])
+            self.assertEqual(m['preservation']['upgrade_rollback']['count'], 2)
+            self.assertEqual(m['preservation']['upgrade_rollback']['total_bytes'], 5 << 20)
+            self.assertIn('2 copies (5.0 MiB total)', text)
             self.assertIn(str(leftover), text)
             self.assertNotIn('.partial-unrelated', text)
             self.assertTrue(leftover.is_dir(), 'status must never delete a leftover')

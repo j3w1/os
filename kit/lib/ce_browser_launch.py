@@ -950,6 +950,7 @@ def preflight(settings, *, trusted_uid=0, hostname=None) -> dict:
                       'profile OS set up. Nothing was changed; move it aside, or run setup to adopt an empty folder.'))
     lock = lock_state(profile, hostname)
     if lock['state'] == 'unknown':
+        last_version(profile, strict=True)
         raise Refusal(EXIT_PROFILE_UNKNOWN, 'the profile could not be proved unused (SingletonLock: unknown'
                       + (' pid ' + str(lock['pid']) if lock.get('pid') else '')
                       + (', ' + lock['detail'] if lock.get('detail') else '') + '). The unit retries the start.')
@@ -1236,12 +1237,22 @@ def rollback_leftovers(root=None) -> list[Path]:
     root = Path(root or rollback_root())
     try:
         return [root / name for name in sorted(os.listdir(root)) if ROLLBACK_LEFTOVER.fullmatch(name)]
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError:
         return []
 
 
-def _log_rollback_leftovers(root: Path) -> list[Path]:
-    leftovers = rollback_leftovers(root)
+def _log_rollback_leftovers(root: Path, *, strict=False) -> list[Path]:
+    try:
+        leftovers = [root / name for name in sorted(os.listdir(root)) if ROLLBACK_LEFTOVER.fullmatch(name)]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as error:
+        if strict:
+            raise Refusal(EXIT_ROLLBACK, 'the rollback folder ' + str(root) + ' cannot be read ('
+                          + (error.strerror or type(error).__name__)
+                          + '); Chromium was not started because leftover copies cannot be checked.') from None
+        log('<4>Could not list rollback leftovers in ' + str(root) + ' (' + (error.strerror or type(error).__name__) + ').')
+        return []
     if leftovers:
         log('<4>Leftover from an interrupted upgrade rollback copy (not removed): '
             + ', '.join(str(p) for p in leftovers) + '.')
@@ -1254,7 +1265,8 @@ def _valid_copy(root_fd: int, name: str) -> dict | None:
     except OSError:
         return None
     try:
-        with os.fdopen(os.open(ROLLBACK_RECORD, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder_fd), 'rb') as f:
+        with os.fdopen(os.open(ROLLBACK_RECORD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                               dir_fd=folder_fd), 'rb') as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 return None
             record = json.loads(f.read(65536).decode('utf-8'))
@@ -1293,43 +1305,26 @@ def rollback_copies(root=None) -> list:
     return [(folder, record) for *_, folder, record in sorted(out, key=lambda x: x[:3])]
 
 
-def prune_rollback_copies(installed: str, root=None) -> None:
-    """After Chromium answers, keep the newest complete copy whose to_version is `installed` and remove
-    the other complete copies; if there is no such copy, remove nothing."""
-    copies = rollback_copies(root)
-    keep = next((folder for folder, record in reversed(copies) if record.get('to_version') == installed), None)
-    if keep is None:
-        return
-    for folder, _ in copies:
-        if folder != keep:
-            try:
-                shutil.rmtree(folder)
-            except OSError as error:
-                log('<4>The earlier rollback copy ' + str(folder) + ' could not be removed (' + str(error.strerror) + ').')
-            else:
-                log('Removed the earlier rollback copy ' + str(folder) + ': only the newest is kept.')
-
-
 def rollback_status(root=None) -> dict | None:
-    """The upgrade rollback copy for `omctl host browser status`: where it is, from and to which
-    Chromium, when it was taken and its size; None when there is none."""
+    """The newest upgrade rollback copy, copy count and total recorded size for `omctl host browser status`."""
     copies = rollback_copies(root)
     if not copies:
         return None
     folder, record = copies[-1]
+    total = sum(r['bytes'] for _, r in copies if isinstance(r.get('bytes'), int) and not isinstance(r.get('bytes'), bool))
     return {'path': str(folder), 'from_version': record.get('from_version'), 'to_version': record.get('to_version'),
             'created_at': record.get('created_at'), 'files': record.get('files'), 'bytes': record.get('bytes'),
-            'note': 'a local copy on the same disk, kept until the next version change: not a backup'}
+            'count': len(copies), 'total_bytes': total,
+            'note': 'a local copy on the same disk, kept until removed by hand: not a backup'}
 
 
 def upgrade_rollback(last: tuple, installed: tuple) -> dict:
     """A copy of the profile and session, taken before a newer Chromium first runs the profile (its Last
-    Version is older than the installed Chromium) and migrates it. One copy per version change: a matching
-    complete copy newer than the profile's last run is kept and not taken again, even when another copy has
-    a later date. Older complete copies are removed only after the new Chromium starts and answers."""
+    Version is older than the installed Chromium) and migrates it. Nothing in the rollback folder is ever
+    deleted by the launcher: a matching complete copy newer than the profile's last run is reused even when
+    another copy has a later date."""
     root = rollback_root()
     old, new = version_text(last), version_text(installed)
-    leftovers = _log_rollback_leftovers(root)
     copies = rollback_copies(root)
     if copies:
         try:
@@ -1340,23 +1335,17 @@ def upgrade_rollback(last: tuple, installed: tuple) -> dict:
             created = record.get('created')
             if record.get('from_version') == old and record.get('to_version') == new \
                     and isinstance(created, (int, float)) and not isinstance(created, bool) and created >= ran:
+                _log_rollback_leftovers(root)
                 log('The upgrade rollback copy of Chromium ' + old + ' -> ' + new + ' is already there: ' + str(folder) + '.')
                 return {'path': str(folder), 'taken': False}
+    leftovers = _log_rollback_leftovers(root, strict=True)
     if len(leftovers) >= ROLLBACK_LEFTOVER_LIMIT:
         raise Refusal(EXIT_ROLLBACK, 'there are ' + str(len(leftovers)) + ' leftovers from interrupted upgrade '
                       'rollback copies in ' + str(root) + ' (' + ', '.join(p.name for p in leftovers)
                       + '); refusing to take another upgrade rollback copy so the disk cannot fill up. Chromium was '
                       'not started. Inspect and remove those leftover folders, then start again.')
     started = time.monotonic()
-    try:
-        made = _take_rollback(root, old, new)
-    except Refusal:
-        raise
-    except OSError as error:
-        raise Refusal(EXIT_ROLLBACK, 'the upgrade rollback copy before Chromium ' + new + ' first runs the profile '
-                      'of ' + old + ' failed (' + (error.strerror or type(error).__name__) + (': ' + str(error.filename)
-                      if error.filename else '') + instances.prose('). Chromium was not started: a migration never starts without '
-                      'its rollback. Fix the cause (omctl host browser status), then start again.')) from None
+    made = _take_rollback(root, old, new)
     log('Took the upgrade rollback copy before Chromium ' + new + ' first runs the profile of ' + old + ': '
         + str(made['files']) + ' files, ' + mib(made['bytes']) + ' in ' + made['path'] + ' ('
         + str(round(time.monotonic() - started, 1)) + ' s). It is a local copy, not a backup.')
@@ -1371,33 +1360,20 @@ def _same_dir(parent_fd: int | None, name: str, expected_st) -> bool:
     return stat.S_ISDIR(cur.st_mode) and os.path.samestat(cur, expected_st)
 
 
-def _clear_dir_fd(fd: int):
-    for entry in os.listdir(fd):
-        st = os.stat(entry, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISDIR(st.st_mode):
-            child = os.open(entry, _DIR, dir_fd=fd)
-            try:
-                _clear_dir_fd(child)
-            finally:
-                os.close(child)
-            os.rmdir(entry, dir_fd=fd)
-        else:
-            os.unlink(entry, dir_fd=fd)
-
-
 def _take_rollback(root: Path, old: str, new: str) -> dict:
-    root.mkdir(mode=0o700, exist_ok=True)
-    _, need = state_size()
-    free = shutil.disk_usage(root).free
-    if free < need + ROLLBACK_MARGIN:
-        raise Refusal(EXIT_ROLLBACK, 'there is no room for the upgrade rollback copy before Chromium ' + new + ' first '
-                      'runs the profile of ' + old + ': it needs ' + mib(need) + ' and ' + mib(ROLLBACK_MARGIN) + ' to '
-                      'spare, ' + mib(free) + ' is free. Chromium was not started: a migration never starts without its '
-                      'rollback. Free space in /home, then start again.')
-    root_fd = os.open(root, _DIR)
-    partial_fd = partial_st = None
-    partial_name, swapped = '', False
+    from ce_manage import _RENAME_NOREPLACE, _renameat2
+    root_fd = partial_fd = None
+    partial_name = ''
     try:
+        root.mkdir(mode=0o700, exist_ok=True)
+        _, need = state_size()
+        free = shutil.disk_usage(root).free
+        if free < need + ROLLBACK_MARGIN:
+            raise Refusal(EXIT_ROLLBACK, 'there is no room for the upgrade rollback copy before Chromium ' + new + ' first '
+                          'runs the profile of ' + old + ': it needs ' + mib(need) + ' and ' + mib(ROLLBACK_MARGIN) + ' to '
+                          'spare, ' + mib(free) + ' is free. Chromium was not started: a migration never starts without its '
+                          'rollback. Free space in /home, then start again.')
+        root_fd = os.open(root, _DIR)
         root_st = os.fstat(root_fd)
         existing = set(os.listdir(root_fd))
         name = stamp = old + '-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
@@ -1407,22 +1383,23 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
             name = stamp + '-' + str(n)
         partial_name = '.partial-' + name
         os.mkdir(partial_name, 0o700, dir_fd=root_fd)
+        # The launcher deletes nothing here: whatever empty own folder is opened first is held open, filled and checked to its final name.
         partial_fd = os.open(partial_name, _DIR, dir_fd=root_fd)
         partial_st = os.fstat(partial_fd)
         if partial_st.st_uid != os.geteuid() or os.listdir(partial_fd):
-            swapped = True
             raise Refusal(EXIT_ROLLBACK, 'the new upgrade rollback copy folder ' + str(root / partial_name)
                           + ' changed while created; Chromium was not started and nothing was deleted.')
         files = size = 0
         left = {rule: 0 for rule in EXCLUSIONS}
-        copied_roots = []
+        copied_roots = {}
         beat = time.monotonic()
         for top, folder in state_roots():
             if not folder.is_dir():
                 continue
             os.mkdir(top, 0o700, dir_fd=partial_fd)
-            stack = [((), os.open(top, _DIR, dir_fd=partial_fd))]
-            copied_roots.append(top)
+            top_fd = os.open(top, _DIR, dir_fd=partial_fd)
+            copied_roots[top] = os.fstat(top_fd)
+            stack = [((), top_fd)]
             try:
                 for parts, kind, st, parent, rule in walk_state(top, folder):
                     if rule is not None:
@@ -1451,31 +1428,30 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
         record = {'schema': 1, 'kind': 'ce-browser-rollback', 'from_version': old, 'to_version': new,
                   'created_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'created': time.time(),
                   'files': files, 'bytes': size, 'excluded': {k: v for k, v in left.items() if v},
-                  'roots': copied_roots}
+                  'roots': list(copied_roots)}
         write_private(Path(ROLLBACK_RECORD), (json.dumps(record, indent=1) + '\n').encode(), dir_fd=partial_fd)
-        if (not _same_dir(None, str(root), root_st)
-                or not _same_dir(root_fd, partial_name, partial_st) or name in os.listdir(root_fd)):
-            swapped = True
+        if (not _same_dir(None, str(root), root_st) or not _same_dir(root_fd, partial_name, partial_st)
+                or not all(_same_dir(partial_fd, top, top_st) for top, top_st in copied_roots.items())):
             raise Refusal(EXIT_ROLLBACK, 'the new upgrade rollback copy folder ' + str(root / partial_name)
                           + ' was swapped before its final name; Chromium was not started and nothing was deleted.')
-        os.rename(partial_name, name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
-        if not _same_dir(root_fd, name, partial_st):
-            swapped = True
+        _renameat2(root_fd, partial_name, name, _RENAME_NOREPLACE)
+        if (not _same_dir(None, str(root), root_st) or not _same_dir(root_fd, name, partial_st)
+                or not _same_dir(None, str(root / name), partial_st)
+                or not all(_same_dir(partial_fd, top, top_st) for top, top_st in copied_roots.items())):
             raise Refusal(EXIT_ROLLBACK, 'the new upgrade rollback copy folder ' + str(root / name)
                           + ' was swapped during its final rename; Chromium was not started and nothing was deleted.')
-        os.fsync(root_fd)
-    except BaseException:
-        if partial_fd is not None and not swapped and _same_dir(root_fd, partial_name, partial_st):
-            try:
-                _clear_dir_fd(partial_fd)
-                os.rmdir(partial_name, dir_fd=root_fd)
-            except OSError:
-                pass
-        raise
+    except (OSError, ValueError) as error:
+        leftover_note = ' Leftover kept at ' + str(root / partial_name) + '.' if partial_fd is not None else ''
+        detail = (getattr(error, 'strerror', None) or str(error) or type(error).__name__)
+        raise Refusal(EXIT_ROLLBACK, 'the upgrade rollback copy before Chromium ' + new + ' first runs the profile '
+                      'of ' + old + ' failed (' + detail + (': ' + str(error.filename) if getattr(error, 'filename', None)
+                      else '') + ').' + leftover_note + instances.prose(' Chromium was not started: a migration never '
+                      'starts without its rollback. Fix the cause (omctl host browser status), then start again.')) from None
     finally:
         if partial_fd is not None:
             os.close(partial_fd)
-        os.close(root_fd)
+        if root_fd is not None:
+            os.close(root_fd)
     return {'path': str(root / name), 'taken': True, 'files': files, 'bytes': size}
 
 
@@ -2272,7 +2248,6 @@ async def run_browser(stop: asyncio.Event) -> int:
                 if not chrome.alive else str((answer or {}).get('error'))[:160]) + ').')
             await chrome.stop()
             return EXIT_FAILED
-        prune_rollback_copies(facts['installed'])
         await bridge.serve(paths().CDP_SOCKET)
         product = answer['result'].get('product', 'Chromium')
         notify('READY=1\nSTATUS=' + product + '; CDP on ' + str(paths().CDP_SOCKET) + ', one client at a time')

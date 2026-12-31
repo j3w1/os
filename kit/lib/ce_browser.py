@@ -863,6 +863,8 @@ def render_status(m) -> str:
     lines += ['', 'Preservation',
               '  Rollback copy        ' + (str(copy.get('from_version')) + ' → ' + str(copy.get('to_version')) + ', taken '
                                          + str(copy.get('created_at')) + ', ' + _size(copy.get('bytes'))
+                                         + (', ' + str(copy['count']) + (' copy' if copy['count'] == 1 else ' copies')
+                                            + ' (' + _size(copy.get('total_bytes')) + ' total)' if copy.get('count') is not None else '')
                                          + ' (local, not a backup)' if copy else 'none'),
               '  Last backup          ' + (pres['error'] if pres.get('error') else
                                          'run with sudo to see it' if last == 'not-inspectable' else

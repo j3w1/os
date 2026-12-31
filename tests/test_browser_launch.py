@@ -805,7 +805,7 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertNotEqual(third['path'], first['path'], 'a same-second copy gets a distinct name')
         self.assertEqual(self.copies(), sorted([pathlib.Path(first['path']).name, pathlib.Path(third['path']).name]))
 
-    def test_a_new_version_change_keeps_only_the_newest_copy(self):
+    def test_a_new_version_change_keeps_earlier_copies_and_reports_count_and_total(self):
         browser_state(self.lay)
         (L.PROFILE / 'Last Version').write_text('152.0.1.1\n')
         first = self.preflight()['rollback']
@@ -814,12 +814,11 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertTrue(second['taken'])
         self.assertEqual(self.copies(), sorted([pathlib.Path(first['path']).name, pathlib.Path(second['path']).name]))
         self.assertFalse(any('Removed the earlier rollback copy' in line for line in self.logs))
-        L.prune_rollback_copies('154.0.8037.97')
-        self.assertEqual(self.copies(), [pathlib.Path(second['path']).name])
-        self.assertTrue(any('Removed the earlier rollback copy ' + first['path'] in line for line in self.logs))
         status = L.rollback_status()
         self.assertEqual((status['from_version'], status['to_version'], status['path']),
                          ('153.0.9999.1', '154.0.8037.97', second['path']))
+        self.assertEqual(status['count'], 2)
+        self.assertEqual(status['total_bytes'], first['bytes'] + second['bytes'])
         self.assertIsInstance(status['bytes'], int)
         self.assertIn('not a backup', status['note'])
 
@@ -846,7 +845,7 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertEqual(e.exception.code, L.EXIT_KEYSTORE)
         self.assertFalse(L.rollback_root().exists())
 
-    def test_a_copy_that_fails_refuses_the_start_and_leaves_no_partial_copy(self):
+    def test_a_copy_that_fails_refuses_the_start_and_keeps_the_partial_leftover(self):
         browser_state(self.lay)
         (L.PROFILE / 'Last Version').write_text('152.0.1.1\n')
         kept = self.preflight()['rollback']['path']
@@ -863,7 +862,11 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertEqual(e.exception.code, L.EXIT_ROLLBACK)
         self.assertIn('No space left on device', str(e.exception))
         self.assertIn('Chromium was not started', str(e.exception))
-        self.assertEqual(self.copies(), [pathlib.Path(kept).name], 'no partial copy; the earlier copy is kept')
+        [leftover] = L.rollback_leftovers()
+        self.assertIn(str(leftover), str(e.exception), 'the failed partial folder is named in the refusal')
+        self.assertEqual(self.copies(), sorted([leftover.name, pathlib.Path(kept).name]),
+                         'the launcher deletes nothing: both the leftover and the earlier copy stay')
+        self.assertEqual([str(f) for f, _ in L.rollback_copies()], [kept])
         self.assertEqual(L.REFUSALS[L.EXIT_ROLLBACK], 'rollback-copy')
         with patch.object(L.shutil, 'disk_usage', return_value=shutil_usage(free=10)), \
              self.assertRaises(L.Refusal) as e:
@@ -1028,12 +1031,85 @@ class RollbackCopyTests(unittest.TestCase):
         lv.chmod(0o000)
         self.addCleanup(lambda: lv.chmod(0o600) if lv.exists() else None)
         if os.geteuid() != 0:
-            with patch.object(L, 'lock_state', return_value={'state': 'free'}), \
-                    self.assertRaises(L.Refusal) as caught:
+            # a1.6: real lock_state (unmocked) still classifies mode-000 Last Version as EXIT_DOWNGRADE (14).
+            with self.assertRaises(L.Refusal) as caught:
                 self.preflight()
             self.assertEqual(caught.exception.code, L.EXIT_DOWNGRADE)
             self.assertIn('Last Version', str(caught.exception))
             self.assertIsNone(L.last_version(p), 'status/backup helper last_version() must not raise on unreadable file')
+            # An unrelated unreadable file with a readable Last Version still exits EXIT_PROFILE_UNKNOWN (255).
+            lv.chmod(0o600)
+            cookies = p / 'Default/Cookies'
+            cookies.chmod(0o000)
+            self.addCleanup(lambda: cookies.chmod(0o600) if cookies.exists() else None)
+            with self.assertRaises(L.Refusal) as caught:
+                self.preflight()
+            self.assertEqual(caught.exception.code, L.EXIT_PROFILE_UNKNOWN)
+
+    def test_copied_root_moved_out_during_sync_refuses_publication_and_deletes_nothing(self):
+        """#397 a1.4: if a copied root moves out of the partial during sync, publication refuses and deletes nothing."""
+        browser_state(self.lay)
+        moved = L.rollback_root() / 'moved-profile'
+        real_sync = L.os.sync
+
+        def move_profile_on_sync():
+            real_sync()
+            [partial] = L.rollback_leftovers()
+            os.rename(partial / 'profile', moved)
+
+        with patch.object(L.os, 'sync', move_profile_on_sync), self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+        self.assertEqual(L.rollback_copies(), [], 'incomplete copy must not be published')
+        self.assertTrue(moved.is_dir(), 'moved profile folder must not be deleted')
+        self.assertEqual(len(L.rollback_leftovers()), 1, 'partial folder must not be deleted')
+
+    def test_publication_uses_noreplace_and_refuses_if_destination_appears(self):
+        """#397 a1.3: an empty destination appearing right before publication is never overwritten."""
+        import ce_manage
+        browser_state(self.lay)
+        real_rename = ce_manage._renameat2
+        planted = {}
+
+        def plant_dest_and_rename(dir_fd, src_name, dst_name, flag):
+            dest = L.rollback_root() / dst_name
+            dest.mkdir(mode=0o700)
+            planted['dest'], planted['st'] = dest, os.lstat(dest)
+            return real_rename(dir_fd, src_name, dst_name, flag)
+
+        with patch.object(ce_manage, '_renameat2', plant_dest_and_rename), self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+        self.assertTrue(os.path.samestat(os.lstat(planted['dest']), planted['st']),
+                        'existing empty destination must not be replaced')
+        [leftover] = L.rollback_leftovers()
+        self.assertIn(str(leftover), str(caught.exception))
+        self.assertEqual(L.rollback_copies(), [])
+
+    def test_unreadable_rollback_folder_allows_non_upgrade_start_and_refuses_upgrade_copy(self):
+        """#397 a1.7: unreadable rollback/ logs and continues when no copy is needed, refuses exit 18 when a copy is needed."""
+        if os.geteuid() == 0:
+            return
+        p = browser_state(self.lay)
+        root = L.rollback_root()
+        root.mkdir(mode=0o700)
+        root.chmod(0o000)
+        self.addCleanup(lambda: root.chmod(0o700) if root.exists() else None)
+        (p / 'Last Version').write_text('154.0.8037.97\n')
+        self.assertIsNone(self.preflight()['rollback'])
+        self.assertTrue(any(str(root) in line for line in self.logs), 'unreadable rollback folder must be logged')
+        (p / 'Last Version').write_text('153.0.9999.1\n')
+        with self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+
+    def test_fifo_in_place_of_rollback_record_does_not_hang(self):
+        """#397 a1.9: a FIFO at rollback.json is ignored without blocking."""
+        folder = L.rollback_root() / '153.0.9999.1-20261014T000000Z'
+        (folder / 'profile').mkdir(parents=True)
+        os.mkfifo(folder / L.ROLLBACK_RECORD)
+        self.assertEqual(L.rollback_copies(), [])
+        self.assertIsNone(L.rollback_status())
 
 
 def shutil_usage(free):
@@ -1509,8 +1585,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.lay.log.exists() and 'START' in self.lay.log.read_text())
         self.assertTrue(any('REFUSED' in line and 'rollback-copy' in line for line in self.logs))
 
-    async def test_earlier_complete_copy_is_kept_when_new_chromium_never_answers_and_removed_only_after_it_answers(self):
-        """#397 c1: an older complete copy stays until the new Chromium has started and answered."""
+    async def test_earlier_complete_copy_is_kept_when_new_chromium_never_answers_and_when_it_answers(self):
+        """#397 c1: the launcher deletes nothing in rollback/, so an older complete copy stays whether Chromium answers or not."""
         (L.PROFILE / 'Last Version').write_text('152.0.1.1\n')
         older = pathlib.Path(L.upgrade_rollback((152, 0, 1, 1), (153, 0, 9999, 1))['path'])
         (L.PROFILE / 'Last Version').write_text('153.0.9999.1\n')
@@ -1533,27 +1609,46 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(copies_while_waiting, 2)
         self.assertTrue(older.is_dir(), 'older complete copy must remain when the new Chromium never answers')
         self.assertEqual(len(L.rollback_copies()), 2)
-        # Next start needs no copy (Chromium already wrote the new Last Version before failing to answer);
-        # once this start answers, the newest complete copy for the installed version stays and the older one goes.
+        # Next start answers: older complete copy still stays (launcher never deletes in rollback/).
         (L.PROFILE / 'Last Version').write_text('154.0.8037.97\n')
         (self.lay.bin / 'mode').write_text('')
         self.stop = asyncio.Event()
         await self.start()
-        self.assertFalse(older.exists(), 'older complete copy is removed once the new Chromium has started and answered')
+        self.assertTrue(older.is_dir(), 'older complete copy stays untouched even after the new Chromium answers')
         copies = L.rollback_copies()
-        self.assertEqual(len(copies), 1)
-        self.assertEqual(copies[0][1]['from_version'], '153.0.9999.1')
-        self.assertEqual(copies[0][1]['to_version'], '154.0.8037.97')
+        self.assertEqual(len(copies), 2)
+        self.assertEqual(copies[-1][1]['from_version'], '153.0.9999.1')
+        self.assertEqual(copies[-1][1]['to_version'], '154.0.8037.97')
         self.stop.set()
         self.assertEqual(await asyncio.wait_for(self.task, 10), 0)
-        # If no copy matches the installed version as to_version, an answering start removes nothing.
-        shutil.rmtree(copies[0][0])
-        (L.PROFILE / 'Last Version').write_text('152.0.1.1\n')
-        unrelated = pathlib.Path(L.upgrade_rollback((152, 0, 1, 1), (153, 0, 9999, 1))['path'])
-        (L.PROFILE / 'Last Version').write_text('154.0.8037.97\n')
-        self.stop = asyncio.Event()
-        await self.start()
-        self.assertTrue(unrelated.is_dir(), 'without a copy for the installed version, nothing is removed')
+
+    async def test_parent_swapped_during_final_rename_refuses_start_and_deletes_nothing(self):
+        """#397 a1.2: moving the rollback parent aside during the final rename refuses start and deletes nothing."""
+        import ce_manage
+        (L.PROFILE / 'Last Version').write_text('153.0.9999.1\n')
+        real_rename = ce_manage._renameat2
+        moved_root = self.lay.paths['DATA'] / 'rollback-moved'
+
+        def swap_parent_on_rename(dir_fd, src_name, dst_name, flag):
+            real_rename(dir_fd, src_name, dst_name, flag)
+            os.rename(L.rollback_root(), moved_root)
+            L.rollback_root().mkdir(mode=0o700)
+            (L.rollback_root() / 'keep-in-new-root').write_text('stay')
+
+        with patch.object(ce_manage, '_renameat2', swap_parent_on_rename):
+            self.task = asyncio.ensure_future(L.run_browser(self.stop))
+            for _ in range(200):
+                if self.task.done() or L.CDP_SOCKET.exists():
+                    break
+                await asyncio.sleep(0.02)
+            if not self.task.done():
+                self.stop.set()
+            code = await asyncio.wait_for(self.task, 10)
+        self.assertEqual(code, L.EXIT_ROLLBACK)
+        self.assertFalse(self.lay.log.exists() and 'START' in self.lay.log.read_text(),
+                         'Chromium must not start when the rollback parent was swapped during final rename')
+        self.assertEqual((L.rollback_root() / 'keep-in-new-root').read_text(), 'stay')
+        self.assertTrue(moved_root.is_dir(), 'moved original rollback folder must not be deleted')
 
     async def test_a_swapped_new_copy_folder_refuses_start_and_deletes_nothing(self):
         """#397 c3: the new copy folder is held open until its final name; a swap starts no Chromium and deletes nothing."""
