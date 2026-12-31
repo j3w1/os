@@ -1332,7 +1332,11 @@ OS_RELEASE_TEXT="$(cat release-text.md)" python3 tools/build-release.py render-n
   --tag v0.6.631 --prev-tag v0.6.630 --headline 'A shorter release page'
 ```
 
-Omit `--prev-tag` for the first public release.
+Omit `--prev-tag` for the first public release. To preview an urgent release, add
+`--urgent-reason 'Repair the update lock'` to the command above. Ship takes the reason
+from the pre-release and keeps the `Urgent:` line between the release link and the
+headline. Leave that prefix out of the headline. Ship checks the reason before
+publishing and reads it back afterward.
 
 Cut publishes a pre-release. Installation is a separate step. See
 [Install a release on dev](#install-a-release-on-dev).
