@@ -6928,6 +6928,44 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                 self.assertEqual(held.exception.census,
                                  'pid=231 comm=unknown unit=unknown field=cwd cause=permission_denied')
 
+    def test_348_bare_transcript_requires_exact_own_filename_and_descent(self):
+        self.add_fenced_role(self.record, 222, RunWriterNative(self.record).old)
+        name = self.SESSION + '.jsonl'
+        other = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.jsonl'
+        with contextlib.ExitStack() as stack:
+            for ctx in self.host_patches():
+                stack.enter_context(ctx)
+            helper = self.add_proc(225, 222, exe=self.shell_bin, cmdline=['zsh', name], environ=[], tty=0)
+            with self.subTest(case='own basename'):
+                self.assertEqual(rt.standing_role_process(self.record, proc=self.proc)['process']['pid'], 222)
+
+            # The scanner found our ID, but the helper may change argv before the executable and path recheck.
+            original = rt._standing_path_reference
+
+            def changed_session(entry, session, *, budget):
+                (helper / 'cmdline').write_bytes(b'zsh\0' + os.fsencode(other) + b'\0')
+                return original(entry, session, budget=budget)
+
+            with self.subTest(case='different session at recheck'), \
+                    patch.object(rt, '_standing_path_reference', changed_session):
+                with self.assertRaises(rt.RoleProblem) as held:
+                    rt.standing_role_process(self.record, proc=self.proc)
+                self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
+
+            for word in ('prefix-' + name, name + '.bak', name + ' ' + other):
+                with self.subTest(word=word):
+                    (helper / 'cmdline').write_bytes(b'zsh\0' + os.fsencode(word) + b'\0')
+                    with self.assertRaises(rt.RoleProblem) as held:
+                        rt.standing_role_process(self.record, proc=self.proc)
+                    self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
+
+            shutil.rmtree(helper)
+            self.add_proc(226, 1, exe=self.shell_bin, cmdline=['zsh', name], environ=[], tty=0)
+            with self.assertRaises(rt.RoleProblem) as held:
+                rt.standing_role_process(self.record, proc=self.proc)
+            self.assertEqual(held.exception.code, 'role_session_live_elsewhere')
+            self.assertEqual(held.exception.conflict, f'pid=226 exe={self.shell_bin.name}')
+
     def test_348_standing_path_reference_allows_own_shell_jsonl_and_refuses_suffix_outside_or_second_agent(self):
         jsonl_arg = f'/home/j3w1/.claude/projects/x/{self.SESSION}.jsonl'
 
@@ -10595,6 +10633,15 @@ class DirectorSeatRecovery764Tests(unittest.TestCase):
                       environ=self.pane_env(handle=rec['terminal']))
         return rec, native, reconcile
 
+    def test_367_managed_process_repair_warns_that_lead_placement_was_deferred(self):
+        rec, native, reconcile = self._started_lead_repair_1388()
+        result = reconcile()
+        self.assertEqual(result['state'], 'succeeded', result['role_result'])
+        self.assertEqual(self.records.get('lead', rec['project'])['provider_process']['pid'], 331)
+        self.assertEqual(native.mutations(), [])
+        warnings = result['role_result'].get('warnings', [])
+        self.assertTrue(any('lead os' in w and 'parent' in w and 'process repair' in w for w in warnings), warnings)
+
     def test_1388_typed_repair_refuses_conflicting_fresh_status_before_writing(self):
         with patch.object(rt, 'CLAUDE_STATUS_DIR', self.root / 'status'):
             rec, _, reconcile = self._started_lead_repair_1388()
@@ -12910,6 +12957,41 @@ class ProjectDirectorSidebarParentTests(unittest.TestCase):
             self.assertIsNone(self.acme_lead_row['parentWorktreeId'])
             self.assertTrue(any('lead acme' in w and 'could not be proved absent' in w and 'its folder still exists' in w
                                 for w in rec_disk.get('warnings') or []), rec_disk.get('warnings'))
+
+    def test_367_reconcile_preserves_a_parent_assigned_during_live_director_or_empty_link_lookup(self):
+        self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
+        rows = {str(self.global_dir): self.global_dir_row, str(self.acme_lead): self.acme_lead_row,
+                str(self.beta_lead): self.beta_lead_row}
+        with self._cfg_patch()[0], self._cfg_patch()[1]:
+            native = self._native('acme', rows, runtime_id='rt-live-1')
+            started = rt.lifecycle('start', 'lead', 'acme', store=self.store, native=native,
+                                   agent='claude', model='claude-sonnet-5-6', effort='medium')
+            self.assertEqual(started['code'], 'started')
+            self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.global_dir_row['id'])
+            self._make_linked_worktree(self.acme_dir, 'orca/ce-director')
+            rows[str(self.acme_dir)] = self.acme_dir_row
+            original = native.orca
+            for lookup in (self.global_dir, self.acme_lead):
+                with self.subTest(lookup=lookup):
+                    if lookup == self.acme_lead:
+                        self.acme_lead_row.update(parentWorktreeId=None, parentWorktreeInstanceId=None,
+                                                  lineage={}, workspaceLineage={})
+                    native.calls.clear()
+
+                    def concurrent_parent(*words, write=False, timeout=30):
+                        reply = original(*words, write=write, timeout=timeout)
+                        if words[:2] == ('worktree', 'show') and words[-1] == 'path:' + str(lookup):
+                            self.assertTrue(reply['ok'])
+                            self._set_parent(self.acme_lead_row, self.beta_lead_row)
+                        return reply
+
+                    with patch.object(native, 'orca', side_effect=concurrent_parent):
+                        result = rt.lifecycle('reconcile', 'lead', 'acme', store=self.store, native=native)
+                    self.assertEqual(self.acme_lead_row['parentWorktreeId'], self.beta_lead_row['id'])
+                    self.assertFalse(any('--parent-worktree' in words for words, _ in native.calls))
+                    self.assertNotIn('sidebar_parent', result)
+                    self.assertTrue(any('lead acme' in w and 'parent changed' in w
+                                        for w in result.get('warnings', [])), result)
 
     def test_dead_parent_rereads_child_before_set_and_refuses_parent_set_in_meantime(self):
         self._make_linked_worktree(self.acme_lead, 'orca/ce-lead')
