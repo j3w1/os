@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import pwd
@@ -301,6 +302,66 @@ def read_marker(profile=None) -> dict | None:
             and data.get('profile') == OWNER:
         return data
     return None
+
+
+def download_preferences(raw: bytes, downloads: Path, *, undo=None) -> tuple[bytes, dict]:
+    """Splice only the two Chromium folder strings. Remember only hashes of values we wrote.
+
+    On return Chrome may have rewritten the file, moved a folder or dropped a key.
+    Compare decoded fields independently, without restoring an older profile snapshot.
+    """
+    old, new = str(downloads.with_name('ce-browser')), str(downloads)
+    if undo is not None:
+        old, new = new, old
+
+    def unique(items):
+        obj = dict(items)
+        if len(obj) != len(items):
+            raise ValueError('duplicate key')
+        return obj
+
+    def digest(value):
+        return hashlib.sha256(value.encode()).hexdigest()
+
+    def members(start, obj):
+        # The full parse validates separators. Skip each entire value, including nested objects.
+        pos = start + 1
+        for index in range(len(obj)):
+            if index:
+                pos = text.index(',', pos) + 1
+            key, end = decoder.raw_decode(text, space(text, pos).end())
+            value_start = space(text, text.index(':', end) + 1).end()
+            value, pos = decoder.raw_decode(text, value_start)
+            yield key, value, value_start, pos
+
+    edits, written = [], {}
+    try:
+        text = raw.decode()
+        decoder = json.JSONDecoder(object_pairs_hook=unique)
+        space = json.decoder.WHITESPACE.match
+        root = decoder.decode(text)
+        if not isinstance(root, dict):
+            raise ValueError('expected an object')
+        for group, obj, start, _ in members(space(text).end(), root):
+            if group not in ('download', 'savefile') or not isinstance(obj, dict):
+                continue
+            for key, value, left, right in members(start, obj):
+                if key != 'default_directory' or not isinstance(value, str):
+                    continue
+                if value != old and not value.startswith(old + '/'):
+                    continue
+                if '..' in Path(value).parts or '\0' in value:
+                    continue
+                if undo is not None and undo.get(group) != digest(value):
+                    continue
+                target = new + value[len(old):]
+                written[group] = digest(target)
+                edits.append((left, right, json.dumps(target)))
+    except (ValueError, RecursionError):
+        raise ValueError('Cannot safely read Chromium Preferences.') from None
+    for left, right, replacement in reversed(edits):
+        text = text[:left] + replacement + text[right:]
+    return text.encode(), written
 
 
 PF_KTHREAD = 0x00200000                 # include/linux/sched.h: the task is a kernel thread
@@ -1128,6 +1189,7 @@ EXCLUSIONS = {
 }
 ROLLBACK_NAME = re.compile(r'(\d+\.\d+\.\d+\.\d+)-(\d{8}T\d{6}Z)(?:-\d+)?\Z')
 ROLLBACK_RECORD = 'rollback.json'
+ROLLBACK_KIND = 'ce-browser-rollback'  # Shared with the previous release, including after undo.
 #: What a rollback copy leaves free on the disk beyond its own size.
 ROLLBACK_MARGIN = 512 * 1024 ** 2
 #: Seconds the start may take for the sync after the rollback copy.
@@ -1225,7 +1287,7 @@ def rollback_copies(root=None) -> list:
             record = json.loads((root / name / ROLLBACK_RECORD).read_text()[:65536])
         except (OSError, ValueError, UnicodeDecodeError):
             continue
-        if isinstance(record, dict) and record.get('kind') == 'om-browser-rollback' and record.get('schema') == 1:
+        if isinstance(record, dict) and record.get('kind') == ROLLBACK_KIND and record.get('schema') == 1:
             created = record.get('created')
             out.append((m.group(2), created if isinstance(created, (int, float)) else 0, name, root / name, record))
     return [(folder, record) for *_, folder, record in sorted(out, key=lambda x: x[:3])]
@@ -1334,7 +1396,7 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
         notify('EXTEND_TIMEOUT_USEC=' + str(SYNC_EXTENSION * 1_000_000) + '\nSTATUS=Upgrade rollback copy: writing '
                + str(files) + ' files to disk')
         os.sync()
-        record = {'schema': 1, 'kind': 'om-browser-rollback', 'from_version': old, 'to_version': new,
+        record = {'schema': 1, 'kind': ROLLBACK_KIND, 'from_version': old, 'to_version': new,
                   'created_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'created': time.time(),
                   'files': files, 'bytes': size, 'excluded': {k: v for k, v in left.items() if v},
                   'roots': [top for top, folder in state_roots() if (partial / top).is_dir()]}

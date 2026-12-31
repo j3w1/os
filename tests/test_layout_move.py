@@ -155,6 +155,8 @@ class LegacyNames(unittest.TestCase):
                 allowed |= {'ce-devbox-managed-question-hook-extra'}
             if rel == 'kit/lib/om_install.py':
                 allowed |= {'ce-dev', 'CE_CONTEXT', 'CE_AGENT_UNIT'}  # Old standard temporary folder, policy pointer, and safe-direction agent markers.
+            if rel == 'kit/lib/om_browser_launch.py':
+                allowed |= {'ce-browser-rollback'}  # Persistent upgrade-copy record kind.
             if rel in ('kit/lib/om_send_guard.py', 'kit/templates/orca-bash-env.sh'):
                 allowed |= {'CE_CONTEXT', 'CE_AGENT_UNIT'}  # Safe-direction agent markers during transition.
             if rel == 'tests/test_send_guard.py':
@@ -1131,8 +1133,8 @@ class MoveTests(unittest.TestCase):
         self.assertIn(str(cfg), state['edits'])
         before_raw = cfg.read_bytes()
         etc_old.rename(etc_new)
-        with patch.object(m, 'managed_name', side_effect=lambda s: s.replace('/etc/ce-dev', '/etc/om')), \
-                patch.object(m.os, 'chown'):
+        state['moves'] = [[str(etc_old), str(etc_new)]]
+        with patch.object(m.os, 'chown'):
             m.edit(state, str(cfg))
         updated = json.loads((etc_new / 'config.json').read_bytes())
         self.assertEqual(updated['writable_profiles'], [
@@ -7664,7 +7666,8 @@ class MoveTests(unittest.TestCase):
             current = m.DATA / 'admin/roles/director.json'
             current.parent.mkdir(parents=True)
             for kind in ('link', 'foreign', 'writable', 'missing'):
-                state = dict(done=[], moves=[], reversing=['install'], fields={source: {'branch': ['old', 'new']}})
+                state = dict(done=[], moves=[[str(m.DATA.with_name('ce-dev')), str(m.DATA)]],
+                             reversing=['install'], fields={source: {'branch': ['old', 'new']}})
                 current.unlink(missing_ok=True)
                 if kind == 'link':
                     current.symlink_to('missing')
@@ -9808,6 +9811,7 @@ class MoveTests(unittest.TestCase):
         before = {path: (path.read_bytes(), path.stat().st_mode) for path in (settings, selected)}
         state, extract = self._a10_restore(settings, selected)
         new = pathlib.Path(m.managed_name(str(settings)))
+        state['moves'] = [[str(settings.parent), str(new.parent)]]
         settings.parent.rename(new.parent)
         m.edit(state, str(settings))
         self.assertEqual(json.loads(new.read_bytes())['native_host'], om_browser_native.NAME)

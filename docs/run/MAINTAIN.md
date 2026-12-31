@@ -155,6 +155,16 @@ Before the move, check the following conditions. A refusal names the affected
 file, unit or permission bucket. Keep the existing setup intact while you
 resolve it.
 
+- Check `tailscale serve status --json` before shutdown. A proxy to the old
+  browser UI socket on any port blocks the move, as does an unreadable Serve
+  configuration. The mover never changes Serve. If the old unnamed viewer
+  owns the mapping, use `sudo omctl host browser viewer disable apply` on
+  the old installation before the move. Verify unrelated mappings remain
+  intact. After a successful move or return, use the installed version’s
+  `sudo omctl host browser viewer enable apply` to restore that viewer.
+  A private name’s TCP forward and a gateway door are separate configurations.
+- Keep project names and settings filenames intact. The mover locates each
+  record by its directory move and checks the project in each lead record.
 - Claude browser permission rules in allow, ask or deny prevent this move.
   The mover does not translate rules. Do not delete them to get past the check.
   Rules added after the move stay as written on return. Review their scope
@@ -207,6 +217,13 @@ resolve it.
   2,000,000,000 bytes, ext4, `rw,nodev,nosuid,noexec` and nodiscard.
   Compare `backing_file` with `image_path`. Missing proof blocks acceptance.
   A memory mount in rehearsal cannot prove the backing file or browser startup.
+- With Chromium stopped, the mover updates the download and Save As folders
+  in the marked profile’s `Default/Preferences` when they point to the old
+  browser download directory or below it. Undo reverses each value only if
+  it still matches what the mover wrote. It keeps later browser changes.
+  After the move and after undo, verify an ordinary download and a Save As
+  in the actual mounted directory. A successful save alone can hide a file
+  written outside the capped mount. Keep profile contents out of reports.
 - Leave `/etc/ssh/.os-move-sshd_config` free. The mover reserves it exclusively
   for each validation. An unrelated unit that the installer would retire
   blocks the move, including a disabled one. Check the operator's inventory

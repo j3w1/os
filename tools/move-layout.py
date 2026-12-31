@@ -838,6 +838,26 @@ def check_download(state, *, stopped=False):
     require(dict(state['units']).get(unit) == cap.MOUNT_UNIT and unit in state['active']
             and (stopped or unit_active(unit) == 'active'), f'Expected active download unit: {unit}')
 
+def check_serve():
+    """An unnamed viewer can leave a persistent proxy outside the trees we move."""
+    import om_browser_viewer as viewer
+    try:
+        config = viewer.read_serve()
+    except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+        raise ValueError('Cannot verify Tailscale Serve settings. Check Serve before moving.') from None
+    # Include handlers on earlier ports and inside service or foreground configurations.
+    pending = [config]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, str) and item.startswith('unix:'):
+            path = '/' + item[5:].lstrip('/')
+            require(path not in ('/run/ce-browser-api/ui.sock', '/run/ce-browser-api/ui-tls.sock'),
+                    f'Tailscale Serve still points to {path}. Disable the old viewer before moving.')
+
 def preflight(proof):
     hold()
     check_orca_processes()
@@ -861,6 +881,7 @@ def preflight(proof):
             return action()
         except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
             errors.append(str(exc))
+    inspect(check_serve)
     check(not inspect(_etc_needs_update),
           'Pending /etc update (ConditionNeedsUpdate=/etc): reboot once before renaming so systemd-sysusers will not recreate old accounts after a mid-move reboot.')
     state['original_login'] = inspect(lambda: fresh_login(state))
@@ -1879,11 +1900,58 @@ def workspace_link(state, carry=False):
         mutate(path, info, fd=fd)
         create_workspace_link(fd, path, info)
 
+def browser_folders(state, *, undo=False):
+    """Edit the stopped original profile, before its root moves or after it returns."""
+    import om_browser_launch as browser
+    home = Path(state['home'])
+    data = home / '.local/share/ce-browser'
+    profile = data / 'profiles' / state['owner']
+    path = profile / 'Default/Preferences'
+    step = 'back-browser-folders' if undo else 'browser-folders'
+    pair = next(row for row in state['moves'] if row[0] == str(data))
+    root = return_entry(data, state)
+    require(root and _same_entry((root.st_dev, root.st_ino), *pair[2:], data.parent.stat().st_dev,
+                                 state['boot'] != boot_id()), f'Changed browser data directory: {data}')
+    def parent_fd(entry):
+        return open_parent(entry, state)
+    def stage(temp, info, digest):
+        state['profile_temp'] = [str(temp), info.st_dev, info.st_ino, digest]
+        save(state, step, 'pending')
+    def keep(src, dst):
+        check_writers([src])
+        move_aside(src, dst.name, state['aside'], state=state, folder=home)
+    if undo and 'profile_temp' in state:
+        move_agents.resume_temp({'agent_temp': state['profile_temp']}, home, keep, parent_fd)
+        state.pop('profile_temp')
+    if not return_entry(path, state):
+        return
+    check_writers([profile], forward=not undo)
+    try:
+        _, marker = move_agents.read(profile / browser.MARKER, state['uid'])
+        meta = store._decode_strict_json(marker or b'{}')
+        require(isinstance(meta, dict) and meta.get('kind') == 'ce-browser-profile' and
+                meta.get('schema') == 1 and meta.get('profile') == state['owner'], 'Unrecognized profile')
+        info, raw = move_agents.read(path, state['uid'])
+        require(info, 'Preferences disappeared')
+        changed, fields = browser.download_preferences(raw, home / 'Downloads/om-browser',
+                                                        undo=state['profile_fields'] if undo else None)
+    except (ValueError, OSError, RecursionError):
+        raise ValueError(f'Unsafe or unreadable Chromium settings: {path}') from None
+    if not fields:
+        return
+    if not undo:
+        state['profile_fields'] = fields
+        save(state, step, 'planned')
+    move_agents.write(path, info, raw, changed, on_temp=stage, parent_fd=parent_fd)
+    state.pop('profile_temp', None)
+    require(move_agents.read(path, state['uid'])[1] == changed, f'Chromium settings changed: {path}')
+
 def forward(state, proof):
     require('stop' not in state.get('attempted', ()),
             'Move already stopped services; run --back first, then start fresh.')
     # Recheck after dispatch and after the fresh-login pause.
     check_orca_processes()
+    check_serve()
     if state.get('home'):
         check_download(state)
         if 'workspace' in state:
@@ -1934,6 +2002,8 @@ def forward(state, proof):
                   file=sys.stderr, flush=True)
         raise exc
     try:
+        if any(row[0] == str(Path(state['home']) / '.local/share/ce-browser') for row in state['moves']):
+            once(state, 'browser-folders', lambda: browser_folders(state))
         if state.get('agent_fields'):
             once(state, 'agents', lambda: move_agents.main(state, 'forward', checkpoint=save,
                  check=lambda folder, info: check_folder(folder, info, state)))
@@ -2101,6 +2171,8 @@ def role_plan(state, check=require):
             if not need(isinstance(project, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', project),
                         f'Invalid seat project: {path.name}'):
                 continue
+            if not need(path.name == f'lead-{project}.json', f'Lead record name and project disagree: {path}'):
+                continue
             folder = Path(state['home']) / 'worktrees' / project / 'lead'
             old, new = 'orca/ce-lead', ('os/lead' if project == 'os' else 'os/' + project + '-lead')
             if not need(seat.get('worktree') == str(folder) and folder.resolve() == folder,
@@ -2177,11 +2249,14 @@ def branch(state, folder, old, new):
 
 def edit(state, source):
     """Change known settings fields only. No substitution in arbitrary saved text."""
-    path = Path(managed_name(source))
+    path = relocated(Path(source), state['moves'])
     info, raw = om_manage.read_regular_stable(path, require_single_link=True)
     require(info is not None and path.resolve() == path, 'Missing or unsafe settings file.')
     data = json.loads(raw)
     if path.parent.name == 'roles':
+        if path.name.startswith('lead-') or data.get('role') == 'lead':
+            require(data.get('role') == 'lead' and path.name == f"lead-{data.get('project')}.json",
+                    f'Lead record name and project disagree: {path}')
         for folder, old, new in state['branches']:
             if data.get('worktree') == folder:
                 require(data['branch'] in (old, new), 'Role branch changed.')
@@ -2227,7 +2302,7 @@ def reverse_edits(state):
     def warn(name):
         print(f'Left record as it is: {name}. Start Orca. The lead must check this seat afterwards.', file=sys.stderr, flush=True)
     def reverse(source, fields):
-        path = Path(managed_name(source))
+        path = relocated(Path(source), state['moves'])
         if fields is None:
             _, raw = om_manage.read_regular_stable(path, require_single_link=True)
             if raw is not None and hashlib.sha256(raw).hexdigest() != state['settings'][source]:
@@ -2517,7 +2592,9 @@ def return_plan(state, attempted, extra=()):
     if needs_restore(state, attempted) and 'back-restore' not in state['done']:
         watched.update(map(Path, state.get('hermes_backup', ())))
         watched.update(map(Path, state.get('originals', ())))
-        watched.update(map(Path, state.get('edits', ())))
+        for source in map(Path, state.get('edits', ())):
+            watched.add(source)
+            watched.add(relocated(source, state['moves']))
     for path in map(Path, cleanup):
         base = next((r for r in roots if path.is_relative_to(r)), None)
         if (base and not roots[base]) or any(path.is_relative_to(p) for p in displaced):
@@ -2723,6 +2800,8 @@ def back(state, *, automatic=False):
     for kind, old, new, number in reversed(state['accounts']):
         if kind + ':' + old in attempted:
             once(state, 'back-' + kind + ':' + old, lambda: account_move(kind, new, old, number))
+    if 'profile_fields' in state:
+        once(state, 'back-browser-folders', lambda: browser_folders(state, undo=True))
     if need_restore:
         once(state, 'back-restore', lambda: restore(state))
         if 'install' in attempted and exists(Path('/var/lib/ce-dev/rollback')):
@@ -2901,6 +2980,7 @@ def main():
             forward(state, proof)
             return
         require(os.environ.get('SUDO_USER') == state['owner'], 'Use the owner login.')
+        check_serve()
         if args.prove_access:
             require('access' in state['done'] and 'login' not in state['done'], 'No pending access proof.')
             require(fresh_login(state) != state['original_login'], 'Keep the original connection open.')

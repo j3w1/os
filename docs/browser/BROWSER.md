@@ -1677,6 +1677,12 @@ secret. A failure puts back everything it moved. Starting is yours: `sudo omctl 
 (on a rebuilt machine, run `setup apply` too if it has not run yet: it keeps a restored profile and credential),
 then `sudo omctl host browser viewer enable apply` if the private name was on.
 
+Before placing the verified live import, restore updates the download and Save As
+folders in `Default/Preferences` if they point to the former `Downloads/ce-browser`
+folder or a subfolder. Scratch imports and the backup itself stay unchanged.
+If preferences are missing, unreadable or larger than the 4 MiB managed-file
+limit, the import leaves them alone. Check both destinations before saving.
+
 ### Upgrade rollback copy
 
 When the installed Chromium is newer than the profile's `Last Version` (the first start after an Arch upgrade,
@@ -1684,7 +1690,10 @@ before Chromium migrates the profile), the launcher copies the profile and sessi
 `~/.local/share/om-browser/rollback/<last version>-<UTC time>/` first, without caches. One copy per version
 change; only the newest is kept. If the copy cannot be completed, the browser does not start (exit 18): a
 migration never starts without its rollback. `omctl host browser status` shows the copy's versions, time
-and size. To roll back an upgrade that damaged the profile:
+and size. To roll back an upgrade that damaged the profile, follow these steps.
+If you copy a pre-rename profile by hand, before starting Chromium change any
+`Downloads/ce-browser` prefix in `download.default_directory` and `savefile.default_directory`
+in the copied `Default/Preferences` to `Downloads/om-browser`, keeping any subfolder.
 
 ```bash
 sudo systemctl stop om-browser.slice om-browser-controller.socket om-browser-ui.socket om-browser-ui-tls.socket om-browser-tls.socket om-browser-tls.service om-browser-tls-renew.service om-browser-tls-renew.timer

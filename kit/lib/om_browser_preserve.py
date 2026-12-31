@@ -1739,12 +1739,30 @@ def chown_tree(fd: int, owner):
             os.chown(name, *owner, dir_fd=here, follow_symlinks=False)
 
 
+def restore_download_folders(stage_fd):
+    """Only the verified, private staging tree. Unreadable preferences stay as imported."""
+    from om_manage import MAX_MANAGED_BYTES
+    pref = pathlib.Path('/proc/self/fd') / str(stage_fd) / 'profile/Default/Preferences'
+    try:
+        with pref.open('rb') as stream:
+            raw = stream.read(MAX_MANAGED_BYTES + 1)
+        if len(raw) > MAX_MANAGED_BYTES:
+            echo('Large Chromium Preferences left intact. Check download and Save As folders before use.')
+            return
+        changed, fields = launch.download_preferences(raw, launch.paths().DOWNLOADS)
+    except (OSError, ValueError):
+        return
+    if fields:
+        pref.write_bytes(changed)
+
+
 def place_live(stage, unpacked) -> int:
     """The verified import in place of the live profile and session. The current ones move to a dated
     rollback folder beside them and the current credential beside the new one; every step is a rename,
     and a failure undoes the renames done so far."""
     owner = uidgid()
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+    restore_download_folders(stage['fd'])
     chown_tree(stage['fd'], owner)
     cred = browser.paths().CREDENTIAL_FILE
     etc_fd = os.open(root_dir(cred.parent), DIR)
