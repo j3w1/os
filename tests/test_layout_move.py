@@ -207,7 +207,8 @@ class SystemParentWalk(unittest.TestCase):
         state = dict(home=str(home), uid=users[om_core.OWNER], gid=groups[om_core.OWNER], accounts=accounts)
         # Roots created outside unit and tmpfiles declarations. Lock stems
         # supply the names of legacy directories.
-        direct = {om_core.ETC, om_core.INSTALLED, hp.ROOT, om_core.VAR, om_core.LOCAL_REG,
+        # support.py redirects LOCAL_REG for I/O. This table only describes the shipped path.
+        direct = {om_core.ETC, om_core.INSTALLED, hp.ROOT, om_core.VAR, pathlib.Path('/var/lib/om-preview-local'),
                   pathlib.Path('/var/cache/om'), pathlib.Path('/var/lib/om-trust-probe'),
                   pathlib.Path('/var/lib/om-govr'), pathlib.Path('/var/lib/om-govx')}
         locks = [*om_core.LOCKS.values(), hp.LOCK, om_browser_viewer.LOCK,
