@@ -758,14 +758,20 @@ def check_staging(home=None):
             engine = Path(home) / update.ENGINE_TREES.relative_to(update.HOME)
             ident = update.engine_ident(*inputs)
             names.extend((engine / '.current.om-new', engine / ('.stage-' + ident)))
-            previous = os.readlink(engine / 'current') if (engine / 'current').is_symlink() else ''
-            complete = om_manage.read_regular_stable(engine / ident / '.ce-complete')[1] == (ident + '\n').encode()
+            current, previous = engine / 'current', ''
+            if exists(engine.parent):
+                uid = update.uidgid()[0]
+                if info := return_entry(current, dict(home=home, uid=uid)):
+                    require(stat.S_ISLNK(info.st_mode) and info.st_uid == uid, f'Unexpected engine selector: {current}')
+                    previous = os.readlink(current)
+                    require(re.fullmatch('[0-9a-f]{16}', previous) and installer_engine(engine / previous),
+                            f'Unverified engine selector: {current} -> {previous}')
+            complete = installer_engine(engine / ident)
             if not complete:
                 names.append(engine / ident)
             if not complete or previous != ident:
-                keep = {ident, os.path.basename(previous)}
                 for tree in listing(engine, '[!.]*'):
-                    if tree.name in keep or tree.is_symlink() or not tree.is_dir():
+                    if tree.name in (ident, previous) or tree.is_symlink() or not tree.is_dir():
                         continue
                     if not installer_engine(tree):
                         names.append(tree)
@@ -794,6 +800,43 @@ def check_retirements(*, installed=False):
     expected = om_install.managed_units('dev', TREE / 'kit/templates', preview_reg=registry)
     for path in candidates:
         require(path.name.removesuffix('.d') in expected, f'Unrelated unit would be retired: {path}')
+
+def managed_json(path, limit=om_manage.MAX_MANAGED_BYTES):
+    require(om_kit._owned(path, False), f'Missing or unsafe managed record: {path}')
+    _, raw = om_manage.read_regular_stable(path, max_bytes=limit, require_single_link=True)
+    try:
+        data = store._decode_strict_json((raw or b'').decode())
+    except ValueError:
+        raise ValueError(f'Corrupt managed record: {path}') from None
+    require(isinstance(data, dict), f'Expected a JSON object: {path}')
+    return data
+
+def check_download(state, *, stopped=False):
+    import om_browser_download_cap as cap
+    mount = Path(state['home']) / 'Downloads/ce-browser'
+    record = OLD / 'browser-download-cap.json'
+    image, *drops = [Path(str(p).replace('om-', 'ce-')) for p in (cap.IMAGE_PATH, *cap.DROPIN_PATHS)]
+    marker = image.parent / cap.PRE_MIGRATION.name
+    require(not exists(marker), f'Interrupted download migration: {marker}')
+    unit = cap.MOUNT_UNIT.replace(r'om\x2dbrowser', r'ce\x2dbrowser')
+    if unit not in dict(state.get('units', ())) and not any(map(exists, (mount, record, *drops))):
+        return
+    checked_dir(record.parent)
+    data = managed_json(record, cap._MAX_STATE_BYTES)
+    ts = data.pop('activated_at_unix', None)
+    require(type(ts) in (int, float) and 0 < ts <= sys.float_info.max and type(data.get('schema')) is int
+            and type(data.get('limit_bytes')) is int and data == dict(schema=1, state='active',
+            kind=mount.name + '-download-cap', limit_bytes=cap.LIMIT_BYTES, mountpoint=str(mount),
+            image_path=str(image), mount_unit=unit), f'Inconsistent download activation: {record}')
+    for drop in drops:
+        require(om_kit._owned(drop, False), f'Missing or unsafe download requirement: {drop}')
+        status, detail, _ = cap._inspect_dropins((drop,), state_present=True,
+                                expected_text=cap.dropin_text(mountpoint=mount, mount_unit=unit))
+        require(status == 'ok', f'{drop}: {detail}')
+    require((stopped or os.path.ismount(mount)) and state.get('download_mount') == [str(mount), str(cap.MOUNTPOINT)],
+            f'Missing or changed download mount: {mount}')
+    require(dict(state['units']).get(unit) == cap.MOUNT_UNIT and unit in state['active']
+            and (stopped or unit_active(unit) == 'active'), f'Expected active download unit: {unit}')
 
 def preflight(proof):
     hold()
@@ -926,8 +969,7 @@ def preflight(proof):
     state['uid'], state['gid'] = (owner.pw_uid, owner.pw_gid) if owner else (None, None)
     inspect(lambda: move_agents.main(state, 'plan'))
     inspect(lambda: check_return_parents(state))
-    if 'download_mount' in state:
-        check(any(u.endswith('.mount') for u in state['active']), 'Downloads mount has no active managed unit.')
+    inspect(lambda: check_download(state))
     require(not errors, 'Preflight refused:\n' + '\n'.join(dict.fromkeys(errors)))
     report_backup_exclusions(home)
     return state
@@ -963,14 +1005,7 @@ def relocated(path, moves):
 
 def plan_files(state, check):
     home = Path(state['home'])
-    ledger = Path('/var/lib/ce-dev/install-files.json')
-    if not om_kit._owned(ledger, False):
-        check(False, 'Missing managed-file inventory.')
-        return
-    files = json.loads(ledger.read_bytes())
-    if not isinstance(files, dict):
-        check(False, 'Invalid managed-file inventory.')
-        return
+    files = managed_json(Path(LEDGER))
     present = {name for name in HERMES_FILES if exists(Path(name))}
     for name in HERMES_FILES:
         check(name not in present or name in files, f'Unrecorded managed Hermes file: {name}')
@@ -1029,6 +1064,7 @@ def plan_files(state, check):
     state['originals'] = sorted(map(str, paths))
     state['targets'] = sorted(map(str, targets))
     state['ledger'] = {managed_name(k): v for k, v in files.items()}
+    state['workspace'] = workspace_link(state)
     check(len(files) == len(state['ledger']), 'Two managed paths would merge.')
     for old, new in state['units']:
         if '@.' in old:
@@ -1168,6 +1204,9 @@ def archive_roots(names):
     return [n for n in sorted(names) if not any(str(p) in names for p in Path(n).parents)]
 
 def backup(state):
+    check_download(state, stopped=True)
+    if 'workspace' in state:
+        require(workspace_link(state) == state['workspace'], f'Changed link: {HERMES_TREES[0]}/workspace/AGENTS.md')
     started = time.monotonic()
     sp_errs = check_backup_space(state['home'])
     require(not sp_errs, '\n'.join(sp_errs))
@@ -1191,6 +1230,11 @@ def backup(state):
     run('tar', '--acls', '--xattrs', '--one-file-system', '--sparse', *excl, '-cpf', archive, '-C', '/', '--', *roots)
     run('tar', '--acls', '--xattrs', '--compare', *excl, '-f', archive, '-C', '/')
     state['hermes_backup_verified'] = verify_hermes_backup(archive)
+    if link := state.get('workspace'):
+        name = HERMES_TREES[0].lstrip('/') + '/workspace/AGENTS.md'
+        with tarfile.open(archive) as tf:
+            entry = tf.getmember(name)
+            require(entry.issym() and [entry.linkname, entry.uid, entry.gid] == link[:3], f'Wrong backup: /{name}')
     restore_members(archive, *restore_set(state))
     with archive.open('rb') as stream:
         os.fsync(stream.fileno())
@@ -1807,14 +1851,53 @@ def reconcile_hermes():
         om_hermes.write_managed(om_hermes.ensure_settings(), hp.read_admin_state())
 
 
+def create_workspace_link(fd, path, info):
+    from om_hermes_state import AUTHORITY
+    os.symlink(AUTHORITY, path.name, dir_fd=fd)
+    os.chown(path.name, info.st_uid, info.st_gid, dir_fd=fd, follow_symlinks=False)
+    os.fsync(fd)
+    new = os.lstat(path.name, dir_fd=fd)
+    require(os.readlink(path.name, dir_fd=fd) == str(AUTHORITY) and (new.st_uid, new.st_gid) ==
+            (info.st_uid, info.st_gid), f'Failed to verify {path}')
+
+def workspace_link(state, carry=False):
+    path = Path(HERMES_TREES[0]) / 'workspace/AGENTS.md'
+    if not carry and not return_entry(path, state):
+        return
+    path = relocated(path, state['moves']) if carry else path
+    with contextlib.ExitStack() as stack:
+        fd = open_parent(path, state)
+        stack.callback(os.close, fd)
+        info = os.lstat(path.name, dir_fd=fd)
+        target = os.readlink(path.name, dir_fd=fd) if stat.S_ISLNK(info.st_mode) else None
+        link = [target, info.st_uid, info.st_gid, *move_agents.stat_key(info)]
+        if not carry:
+            return link if target in ('/etc/ce-dev/AGENTS.md', '/etc/ce-devbox/AGENTS.md') else None
+        require(link == state['workspace'], f'Changed workspace link: {path}')
+        require(om_kit._owned(NEW / path.name, False), f'Missing or unsafe rules: {NEW / path.name}')
+        print(f'Updating {path} from {target}', flush=True)
+        mutate(path, info, fd=fd)
+        create_workspace_link(fd, path, info)
+
 def forward(state, proof):
     require('stop' not in state.get('attempted', ()),
             'Move already stopped services; run --back first, then start fresh.')
     # Recheck after dispatch and after the fresh-login pause.
     check_orca_processes()
+    if state.get('home'):
+        check_download(state)
+        if 'workspace' in state:
+            require(workspace_link(state) == state['workspace'], f'Changed link: {HERMES_TREES[0]}/workspace/AGENTS.md')
     if 'access' not in state['done'] and state.get('home'):
         move_agents.check_before_access(state)
         check_staging(state['home'])
+        if 'ledger' in state:
+            live = managed_json(Path(LEDGER))
+            for name in HERMES_FILES:
+                info, raw = om_manage.read_regular_stable(name, require_single_link=True)
+                require(bool(info) == (name in state['originals']) and live.get(name) == state['ledger'].get(name)
+                        and (not info or hashlib.sha256(raw).hexdigest() == live.get(name)),
+                        f'Changed managed Hermes file or inventory: {name}')
         check_return_parents(state)
         check_retirements()
         fmt_errs = check_stored_formats(state['home'])
@@ -1874,6 +1957,8 @@ def forward(state, proof):
             once(state, 'mount', lambda: control('start', [u for u in dict(state['units']).values() if u.endswith('.mount')]))
             require(os.path.ismount(state['download_mount'][1]), 'New Downloads mount missing.')
         once(state, 'install', lambda: install(proof))
+        if state.get('workspace'):
+            once(state, 'workspace', lambda: workspace_link(state, carry=True))
         start_guard(state, 'services')
         service_barrier(True)
         check_window(NEW)

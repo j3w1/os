@@ -180,11 +180,33 @@ resolve it.
   `/etc/hermes/config.yaml` and `/etc/hermes/.env` if either exists. Verify
   both fingerprints. The mover refuses a missing partner, an unrecorded file
   or changed contents before access. A machine without either file can proceed.
+  On a saved launch the files must still match both inventories.
+- Check the Hermes workspace’s `AGENTS.md` entry without following it. The
+  mover carries the two known absolute links to `/etc/om/AGENTS.md`, including
+  the obsolete link to `/etc/ce-devbox/AGENTS.md`, even if the build is deferred.
+  A personal file or another link stays untouched. This does not make Hermes
+  load instructions outside its workspace. After undo compare the original
+  entry type, target and ownership, even when the original link was broken.
 - When the browser engine changes, the installer keeps the new version and
   the previous one. Before it prunes any older directory, the mover checks
   the completion marker and derives the directory name from the package and
   lock files without following links. An unproved directory blocks the move.
+  The selected and requested versions need the same proof. If present,
+  `current` must be the installer's link to a single sibling version.
   Undo leaves the new engine selected and does not recover pruned versions.
+- An existing browser download folder requires a committed activation record,
+  both matching service drop-ins and the active managed mount. An ordinary
+  folder or interrupted migration blocks the move. Keep the files intact.
+  **Before shutdown, after the move and after undo**, run
+  `sudo omctl host browser status --json` on the server before resuming work.
+  Check `download_cap.ok` and `activated` are true, `state` is `ok` and
+  `loop_discard_max_bytes` is present and zero. Check `mountpoint` against
+  the owner's `Downloads/ce-browser` before and on return, or
+  `Downloads/om-browser` after the move. The privileged check verifies the
+  exact `downloads.img` backing file for that layout, offset zero,
+  2,000,000,000 bytes, ext4, `rw,nodev,nosuid,noexec` and nodiscard.
+  Compare `backing_file` with `image_path`. Missing proof blocks acceptance.
+  A memory mount in rehearsal cannot prove the backing file or browser startup.
 - Leave `/etc/ssh/.os-move-sshd_config` free. The mover reserves it exclusively
   for each validation. An unrelated unit that the installer would retire
   blocks the move, including a disabled one. Check the operator's inventory
@@ -407,8 +429,13 @@ later day. This rule takes precedence over the busy-request retry. The next
 preflight may report `Target exists` for `/run/om-hermes`, `/run/om-secrets`
 or `/run/om-owner-pts`. Do not delete those folders or their contents by hand.
 
+After every return, repeat the privileged download check above. Verify that
+`browser.json` selects the original native host and its exact manifest is back
+with the recorded contents, ownership, permissions and executable path.
+
 After a completed move, compare the installed commit and tree with the release,
-run `sudo omctl host update integrity`, check the active units and mount, then
+run `sudo omctl host update integrity`, check the active units, repeat the
+privileged download check above, then
 verify a fresh login and sudo from each registered workstation. Verify the
 private gateway, browser extension connection, saved sign-ins, Telegram in both
 directions, Watch, scheduled digest, seat identities and pending requests. The

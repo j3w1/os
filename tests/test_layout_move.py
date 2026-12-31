@@ -2139,6 +2139,8 @@ class MoveTests(unittest.TestCase):
         old_etc.mkdir(parents=True)
         fake_udev = self.root / 'fake-udev/90-om-browser-download-cap.rules'
         fake_drop = self.root / 'fake-systemd/om-browser.service.d/om-download-cap.conf'
+        inventory = self.root / 'install-files.json'
+        inventory.write_bytes(b'{}')
         pstate = dict(
             home=str(self.root), access=[], active=[], enabled=[],
             units=[['home-u-Downloads-ce\\x2dbrowser.mount', 'home-u-Downloads-om\\x2dbrowser.mount']],
@@ -2149,7 +2151,7 @@ class MoveTests(unittest.TestCase):
                 patch.object(cap, 'UDEV_RULE_PATH', fake_udev), \
                 patch.object(cap, 'DROPIN_PATHS', (fake_drop,)), \
                 patch.object(m, 'run', return_value='inactive\n'), \
-                patch.object(pathlib.Path, 'read_bytes', return_value=b'{}'):
+                patch.object(m, 'LEDGER', str(inventory)):
             m.plan_files(pstate, lambda ok, msg: None if ok else errs.append(msg))
         self.assertEqual(errs, [])
         self.assertIn(str(fake_udev), pstate['targets'])
@@ -9013,7 +9015,9 @@ class MoveTests(unittest.TestCase):
                 path.write_text(path.name)
 
     def test_a11_two_older_engines_require_proof_before_pruning(self):
+        import os
         import om_machine_update as update
+        self.enterContext(patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid())))
         m = self.move
         engine = self.root / update.ENGINE_TREES.relative_to(update.HOME)
         def complete(version):
@@ -9058,7 +9062,9 @@ class MoveTests(unittest.TestCase):
         self.assertEqual((engine / 'current').readlink(), pathlib.Path(current.name))
 
     def test_a11_engine_refuses_destructive_install_only_when_needed(self):
+        import os
         import om_machine_update as update
+        self.enterContext(patch.object(update, 'uidgid', return_value=(os.getuid(), os.getgid())))
         m = self.move
         engine = self.root / '.npm-global/ce-browser-engine'
         ident = update.engine_ident(*update.browser_engine_inputs(ROOT / 'kit'))
@@ -9069,6 +9075,9 @@ class MoveTests(unittest.TestCase):
             m.check_staging(self.root)
         self.assertIn(str(target), str(raised.exception))
         (target / '.ce-complete').write_text(ident + '\n')
+        package, lock = update.browser_engine_inputs(ROOT / 'kit')
+        (target / 'package.json').write_text(package)
+        (target / 'package-lock.json').write_text(lock)
         other = engine / 'unrelated'
         other.mkdir()
         (other / 'mine').write_bytes(b'keep')
