@@ -120,6 +120,7 @@ jobs:
           COMMIT: ${{ steps.select.outputs.commit }}
           INPUT_HEADLINE: ${{ inputs.headline }}
           OS_RELEASE_TEXT: ${{ inputs.release_text }}
+          OS_URGENT_REASON: ${{ steps.select.outputs.urgent_reason }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/notes"
