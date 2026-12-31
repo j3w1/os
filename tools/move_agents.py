@@ -57,12 +57,34 @@ def stat_key(info):
             info.st_uid, info.st_gid, info.st_mode)
 
 
-def write(path, before, raw, text, *, create=None, on_temp=None):
+def checked_parent(path, check):
+    """Pin each real directory from / and pass its descriptor metadata to the mover."""
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError(f'Invalid managed path: {path}')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open('/', flags)
+    try:
+        for folder in reversed(path.parents):
+            if folder != Path('/'):
+                try:
+                    child = os.open(folder.name, flags, dir_fd=fd)
+                except NotADirectoryError as exc:
+                    raise ValueError(f'Unsafe return parent: {folder}, expected a real directory.') from exc
+                os.close(fd)
+                fd = child
+            check(folder, os.fstat(fd))
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def write(path, before, raw, text, *, create=None, on_temp=None, parent_fd=managed._open_parent_nofollow):
     data = text if isinstance(text, bytes) else text.encode()
     if data == raw:
         return
     uid, gid, mode = create or (before.st_uid, before.st_gid, stat.S_IMODE(before.st_mode))
-    parent = managed._open_parent_nofollow(path)
+    parent = parent_fd(path)
     temp = '.layout-' + secrets.token_hex(12)
     opened = None
     try:
@@ -442,7 +464,7 @@ def codex_policy(home, uid, fields, mode, state, warn, on_aside, writer=write):
     writer(path, info, raw, before + after)
 
 
-def plugin(home, uid, fields, mode, state=None, on_aside=None, writer=write):
+def plugin(home, uid, fields, mode, state=None, on_aside=None, writer=write, parent_fd=managed._open_parent_nofollow):
     import sys
     old = home / PLUGIN
     new = home / install.AGY_PLUGIN_DIR
@@ -476,7 +498,7 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None, writer=write):
                     if (stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
                             and st.st_nlink == 1 and st.st_uid in (0, uid)):
                         dest = path.with_name(f'.os-back-aside-{item.name}-{time.time_ns()}')
-                        fd = managed._open_parent_nofollow(item)
+                        fd = parent_fd(item)
                         try:
                             if not os.path.samestat(st, os.lstat(item.name, dir_fd=fd)):
                                 raise ValueError('plugin sibling changed')
@@ -507,7 +529,7 @@ def plugin(home, uid, fields, mode, state=None, on_aside=None, writer=write):
     if mode == 'plan':
         fields['plugin'] = True
     else:
-        fd = managed._open_parent_nofollow(path)
+        fd = parent_fd(path)
         try:
             managed._renameat2(fd, path.name, (old if mode == 'back' else new).name, managed._RENAME_NOREPLACE)
             os.fsync(fd)
@@ -582,11 +604,13 @@ def neon_wrapper(home, rel, uid, fields, mode, warn, state=None, on_aside=None, 
             writer(path, info, raw, orig)
         else:
             if raw is not None:
+                if on_aside is None:
+                    raise ValueError('Changed Neon launcher needs the mover to preserve it outside the scan')
                 move_agent_aside(path, state, on_aside)
             writer(path, None, None, orig, create=(uid, fields['neon_gid'], fields['neon_mode']))
 
 
-def resume_temp(state, home, on_aside):
+def resume_temp(state, home, on_aside, parent_fd):
     name, dev, ino, digest = state['agent_temp']
     path = Path(name)
     if not path.is_relative_to(home) or '..' in path.parts or not re.fullmatch(r'\.layout-[0-9a-f]{24}', path.name):
@@ -597,7 +621,7 @@ def resume_temp(state, home, on_aside):
     if (info.st_dev, info.st_ino) != (dev, ino) or hashlib.sha256(raw).hexdigest() != digest:
         move_agent_aside(path, state, on_aside)
         return
-    fd = managed._open_parent_nofollow(path)
+    fd = parent_fd(path)
     try:
         if stat_key(os.lstat(path.name, dir_fd=fd)) != stat_key(info):
             raise ValueError('pending agent file changed')
@@ -607,15 +631,16 @@ def resume_temp(state, home, on_aside):
         os.close(fd)
 
 
-def main(state, mode, on_aside=None, checkpoint=None):
+def main(state, mode, on_aside=None, checkpoint=None, check=None):
     def on_temp(path, info, digest):
         state['agent_temp'] = [str(path), info.st_dev, info.st_ino, digest]
         if checkpoint:
             checkpoint(state, 'back-agents' if mode == 'back' else 'agents', 'pending')
-    writer = partial(write, on_temp=on_temp)
+    parent_fd = partial(checked_parent, check=check) if check else managed._open_parent_nofollow
+    writer = partial(write, on_temp=on_temp, parent_fd=parent_fd)
     home, uid = Path(state['home']), state['uid']
     if mode == 'back' and 'agent_temp' in state:
-        resume_temp(state, home, on_aside)
+        resume_temp(state, home, on_aside, parent_fd)
         state.pop('agent_temp')
     plan = state.setdefault('agent_fields', {})
     issues = []
@@ -631,7 +656,7 @@ def main(state, mode, on_aside=None, checkpoint=None):
                         for name in ('plugin.json', 'rules/AGENTS.md'):
                             plan[rel][name] = hashlib.sha256(read(home / install.AGY_PLUGIN_DIR / name, uid)[1]).hexdigest()
                     continue
-                plugin(home, uid, fields, mode, state, on_aside, writer=writer)
+                plugin(home, uid, fields, mode, state, on_aside, writer=writer, parent_fd=parent_fd)
             elif rel == POD_CONFIG:
                 if mode != 'installed':
                     pod_config(home, uid, fields, mode, warn, writer=writer)

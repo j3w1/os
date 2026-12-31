@@ -188,12 +188,41 @@ class LegacyNames(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class LiveParentWalk(unittest.TestCase):
+    def test_a11_real_system_parent_and_open_tmp(self):
+        m = support.tool('move-layout')
+        m.checked_dir(pathlib.Path('/etc'))
+        with tempfile.TemporaryDirectory(dir='/tmp') as folder:
+            with self.assertRaisesRegex(ValueError, r'Unsafe return parent: /tmp, expected root'):
+                m.checked_dir(pathlib.Path(folder))
+
+
 class MoveTests(unittest.TestCase):
     def setUp(self):
         import os
         import om_orca_proc
         self.move = support.tool('move-layout')
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # The temporary mount stands in for /, and CI creates the system tree
+        # without root. Preserve actual child modes and any injected foreign UID.
+        check_folder = self.move.check_folder
+        def fixture_folder(folder, info, state):
+            if folder == self.root.parent or (folder.is_relative_to(self.root) and info.st_uid == os.getuid()):
+                fields = list(info)
+                fields[4] = 0
+                if folder == self.root.parent:
+                    fields[0] &= ~0o022
+                info = os.stat_result(fields)
+            check_folder(folder, info, state)
+        self.enterContext(patch.object(self.move, 'check_folder', new=fixture_folder))
+        # The interruption fixtures use these symbolic names for mocked ports.
+        open_parent = self.move.open_parent
+        def fixture_parent(path, state=None):
+            if str(path) in ('entry', 'old/entry', 'new/entry', 'folder/.git', 'settings'):
+                path = self.root / 'ports' / path
+                path.parent.mkdir(parents=True, exist_ok=True)
+            return open_parent(path, state)
+        self.enterContext(patch.object(self.move, 'open_parent', new=fixture_parent))
         self.enterContext(patch.object(self.move, 'BASE', self.root))
         self.enterContext(patch.object(self.move, 'JOURNAL', self.root / 'move.json'))
         commands = self.root / 'fixture-commands'
@@ -1483,6 +1512,7 @@ class MoveTests(unittest.TestCase):
         self.assertNotIn('om-browser.service', stopped)
         self.assertNotIn('om-browser.service', disabled)
         # Part 2 (a3.2): --back retry after unrestored_agents with download_mount must not re-stop unlinked .mount unit.
+        (self.root / 'Downloads/ce-browser').mkdir(parents=True)
         mount_unit = 'home-demo-Downloads-om\\x2dbrowser.mount'
         (units_dir / mount_unit).write_text('[Mount]\n')
         (self.root / 'before.tar').write_bytes(b'bak')
@@ -2409,6 +2439,7 @@ class MoveTests(unittest.TestCase):
 
     def test_back_disables_mapped_download_mount_before_unlink_even_on_interrupted_enable(self):
         import hashlib
+        (self.root / 'Downloads').mkdir()
         m = self.move
         units_dir = self.root / 'systemd-r5'
         units_dir.mkdir()
@@ -2595,7 +2626,7 @@ class MoveTests(unittest.TestCase):
                     patch.object(m.om_kit, 'installed_release', return_value={'state': 'ok', 'version': '0.6.634', 'source_commit': 'b' * 40}),
                     patch.object(m, 'BIN', bin_link),
                     patch.object(m, 'LINK', fs / 'usr/local/bin/ce-dev'),
-                    patch.object(m.pwd, 'getpwnam', return_value=type('P', (), {'pw_uid': uid})()),
+                    patch.object(m.pwd, 'getpwnam', return_value=type('P', (), {'pw_uid': uid, 'pw_gid': os.getgid()})()),
                 ):
                     stack.enter_context(p)
                 try:
@@ -8833,6 +8864,29 @@ class MoveTests(unittest.TestCase):
                 m.install(proof)
             self.assertIn(str(candidate), str(raised.exception))
             run.assert_not_called()
+
+    def test_a11_engine_refuses_destructive_install_only_when_needed(self):
+        import om_machine_update as update
+        m = self.move
+        engine = self.root / '.npm-global/ce-browser-engine'
+        ident = update.engine_ident(*update.browser_engine_inputs(ROOT / 'kit'))
+        target = engine / ident
+        target.mkdir(parents=True)
+        (target / 'mine').write_bytes(b'incomplete')
+        with self.assertRaises(ValueError) as raised:
+            m.check_staging(self.root)
+        self.assertIn(str(target), str(raised.exception))
+        (target / '.ce-complete').write_text(ident + '\n')
+        other = engine / 'unrelated'
+        other.mkdir()
+        (other / 'mine').write_bytes(b'keep')
+        with self.assertRaises(ValueError) as raised:
+            m.check_staging(self.root)
+        self.assertIn(str(other), str(raised.exception))
+        (engine / 'current').symlink_to(ident)
+        m.check_staging(self.root)
+        self.assertEqual((other / 'mine').read_bytes(), b'keep')
+        self.assertEqual((target / 'mine').read_bytes(), b'incomplete')
 
     def test_a11_late_stage(self):
         m = self.move

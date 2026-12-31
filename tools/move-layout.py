@@ -144,9 +144,9 @@ def retire_creators(state, undo=False):
         om_manage._sync_parent(path)
 
 
-def _unlink_stale_sockets(folder):
+def _unlink_stale_sockets(folder, state):
     # Preserve every bound path, even datagrams and sockets not yet listening.
-    fd = om_manage._open_parent_nofollow(folder / 'entry')
+    fd = open_parent(folder / 'entry', state)
     try:
         for name in os.listdir(fd):
             info = os.lstat(name, dir_fd=fd)
@@ -166,17 +166,17 @@ def _unlink_stale_sockets(folder):
     finally:
         os.close(fd)
 
-def _rmdir_tmpfiles(paths, *, om_sockets=False):
+def _rmdir_tmpfiles(paths, *, om_sockets=False, state=None):
     for raw in sorted(set(paths), key=lambda s: len(Path(s).parts), reverse=True):
         try:
             folder = Path(raw)
             if stat.S_ISDIR((info := folder.lstat()).st_mode):
                 if om_sockets and any(p == 'om' or p.startswith('om-') for p in folder.parts):
-                    _unlink_stale_sockets(folder)
-                mutate(folder, info)
+                    _unlink_stale_sockets(folder, state)
+                mutate(folder, info, state=state)
         except FileNotFoundError:
             pass
-        except (OSError, ValueError):
+        except OSError:
             print(f'Left non-empty tmpfiles directory after reboot: {raw}', file=sys.stderr, flush=True)
 
 def _enable_with_kept(units, kept):
@@ -185,11 +185,39 @@ def _enable_with_kept(units, kept):
         require(run('systemctl', 'show', '-p', 'UnitFileState', '--value', u, read=True).strip() == 'enabled',
                 f'Kept unit did not re-enable: {u}')
 
-def checked_dir(path):
-    for folder in (path, *path.parents):
-        info = folder.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
-                f'Unprotected release directory: {folder}')
+def check_folder(folder, info, state):
+    ids = {(kind, new): number for kind, old, new, number in state.get('accounts', ())}
+    uid = state.get('uid') if state.get('home') and folder.is_relative_to(state['home']) else 0
+    special = None
+    for prefix in ('ce', 'om'):
+        browser = Path('/run') / (prefix + '-browser')
+        if folder == browser / 'runtime':
+            uid = state.get('uid')
+        if folder in (browser, browser / 'X11'):
+            special = (0, ids.get(('group', 'om-browser')), 0o2770 if folder == browser else 0o1770)
+        if folder == Path('/run') / (prefix + '-admin/om-refresh'):
+            special = (0, state.get('gid'), 0o770)
+        if folder.is_relative_to(f'/home/{prefix}-hermes') or folder.is_relative_to(f'/var/cache/{prefix}-hermes-build'):
+            uid = ids.get(('user', 'om-hermes'))
+        if folder.is_relative_to(f'/var/lib/{prefix}-telegram'):
+            uid = ids.get(('user', 'om-telegram'))
+    if str(folder) in ('/home/ce-dev-phone/data', '/home/om-phone/data'):
+        rows = (TREE / 'kit/templates/om-phone.tmpfiles').read_text().splitlines()
+        _, _, mode, user, group, _ = next(row.split() for row in rows if row.startswith('d /home/om-phone/data '))
+        special = (int(user), int(group), int(mode, 8))
+    valid = info.st_uid in (0, uid) and not info.st_mode & 0o022
+    expected = f'root or UID {uid} without group or other write access' if uid else 'root without group or other write access'
+    if special:
+        valid = (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == special
+        expected = f'{special[0]}:{special[1]} mode {special[2]:04o}'
+    retry = ' Keep the original login open. Restore that directory and repeat --back.' if 'reversing' in state else ''
+    require(stat.S_ISDIR(info.st_mode) and valid, f'Unsafe return parent: {folder}, expected {expected}.' + retry)
+
+def open_parent(path, state=None):
+    return move_agents.checked_parent(path, lambda folder, info: check_folder(folder, info, state or {}))
+
+def checked_dir(path, state=None):
+    os.close(open_parent(path / 'entry', state))
 
 
 def identity():
@@ -210,6 +238,7 @@ def identity():
     return proof
 
 def save(state, step, outcome):
+    checked_dir(BASE)
     state['last'] = [step, outcome]
     om_manage.atomic(JOURNAL, json.dumps(state, sort_keys=True) + '\n', 0o600)
     with (BASE / 'steps.log').open('a') as log:
@@ -281,6 +310,7 @@ def account_move(kind, old, new, number):
     if current is None and target == number:
         return
     require(current == number and target is None, f'Unexpected {kind} identity: {old} or {new}')
+    checked_dir(Path('/etc'))
     if kind == 'group':
         run('groupmod', '-n', new, old)
     else:
@@ -289,11 +319,11 @@ def account_move(kind, old, new, number):
     require(account(kind, new) == number and account(kind, old) is None, 'Numeric identity changed.')
 
 
-def mutate(path, info, dest=None, *, replace=False, root=None, fd=None):
+def mutate(path, info, dest=None, *, replace=False, root=None, fd=None, state=None):
     """All removals and renames use the checked entry and the same pinned parent."""
     with contextlib.ExitStack() as stack:
         if fd is None:
-            fd = om_manage._open_parent_nofollow(path)
+            fd = open_parent(path, state)
             stack.callback(os.close, fd)
         if root:
             base, identity = root
@@ -327,7 +357,7 @@ def move_aside(path, target_name, aside=None, *, state=None, final_parent=None, 
         if state is not None:
             state.setdefault('aside_sources', {})[str(dest)] = [info.st_dev, info.st_ino]
             save(state, 'aside', f'{path} -> {dest}')
-    mutate(path, info, dest, fd=fd)
+    mutate(path, info, dest, fd=fd, state=state)
     label = 'Moved recreated path aside' if fd is not None else 'Moved path aside'
     print(f'{label}: {path} -> {dest}' + (f' (finally {Path(final_parent) / dest.name})' if final_parent else ''),
           file=sys.stderr, flush=True)
@@ -336,7 +366,7 @@ def move_aside(path, target_name, aside=None, *, state=None, final_parent=None, 
 def rename(old, new, dev, ino, *, aside=None, state=None, final_parent=None, boot_changed=False, inspect_only=False):
     """Only the original inode at the destination proves a completed rename."""
     require(old.parent == new.parent, 'Move must stay in the same directory.')
-    fd = om_manage._open_parent_nofollow(old)
+    fd = open_parent(old, state)
     try:
         parent_dev = os.fstat(fd).st_dev
         def entry(path):
@@ -701,6 +731,38 @@ def check_settings_paths(home, *, etc=Path('/etc'), base=None):
     return errors
 
 
+def check_staging(home=None):
+    import om_hermes_paths as hp
+    import om_hermes_state as hs
+    import om_install, om_machine_update as update
+    names = []
+    if home is not None:
+        names.extend(BIN.with_name('.' + name + '.new') for name in om_install.ALIASES)
+        names.append(Path('/etc/sudoers.d/.om-sudoers-check'))
+        names.extend(base / 'secrets' / name for base in (OLD, NEW) for name in ('.configure.pending', '.catalog.next.json'))
+        if inputs := update.browser_engine_inputs(TREE / 'kit'):
+            engine = Path(home) / update.ENGINE_TREES.relative_to(update.HOME)
+            ident = update.engine_ident(*inputs)
+            names.extend((engine / '.current.om-new', engine / ('.stage-' + ident)))
+            previous = os.readlink(engine / 'current') if (engine / 'current').is_symlink() else ''
+            complete = (engine / ident / '.ce-complete').is_file()
+            if not complete:
+                names.append(engine / ident)
+            if not complete or previous != ident:
+                names.extend(p for p in listing(engine, '*') if p.name != ident and not p.name.startswith('.')
+                             and not p.is_symlink() and p.is_dir() and p.name != os.path.basename(previous))
+    for base, data in ((Path(HERMES_TREES[0]), Path(HERMES_TREES[1])), (hp.HOME, hp.STATE)):
+        root = base / hp.HERMES_HOME.name
+        for shim in map(Path, (hs.DIGEST_SHIM, hs.LEGACY_DIGEST_SHIM)):
+            names.append(root / shim.parent / ('.' + shim.name + '.om-tmp'))
+        names.extend(root / 'skins' / ('.' + skin.name + '.om-new')
+                     for skin in (TREE / 'kit/templates/hermes-seed/skins').glob('*.yaml'))
+        names.append(data / hp.ENV_DIR.name / ('.' + hp.REFUSED_ENV.name + '.new'))
+    for path in names:
+        with contextlib.suppress(FileNotFoundError):
+            os.lstat(path)
+            raise ValueError(f'Occupied installer staging name: {path}')
+
 def check_retirements(*, installed=False):
     import om_core
     import om_install
@@ -839,11 +901,13 @@ def preflight(proof):
     if LINK.is_symlink() and LINK.resolve().is_relative_to('/usr/local/lib/ce-dev'):
         state['alias'] = os.readlink(LINK)
     inspect(lambda: plan_files(state, check))
+    inspect(lambda: check_staging(home))
     inspect(check_retirements)
     inspect(lambda: role_plan(state, check))
-    inspect(lambda: check_return_parents(state))
-    state['uid'] = inspect(lambda: pwd.getpwnam(state['owner']).pw_uid)
+    owner = inspect(lambda: pwd.getpwnam(state['owner']))
+    state['uid'], state['gid'] = (owner.pw_uid, owner.pw_gid) if owner else (None, None)
     inspect(lambda: move_agents.main(state, 'plan'))
+    inspect(lambda: check_return_parents(state))
     if 'download_mount' in state:
         check(any(u.endswith('.mount') for u in state['active']), 'Downloads mount has no active managed unit.')
     require(not errors, 'Preflight refused:\n' + '\n'.join(dict.fromkeys(errors)))
@@ -1135,7 +1199,7 @@ def publish_ssh(text, mode, state=None):
             require(undo, f'Occupied SSH candidate: {candidate}')
             check_writers([candidate])
             park_return(state, candidate, candidate.lstat())
-    parent = om_manage._open_parent_nofollow(candidate)
+    parent = open_parent(candidate, state)
     try:
         fd = os.open(candidate.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
         with os.fdopen(fd, 'wb') as stream:
@@ -1231,6 +1295,7 @@ def access(state):
     save(state, 'access', 'backup-ready')
     for old, new in pairs.items():
         if new not in inputs:
+            checked_dir(new.parent)
             store.write_atomic(new, *inputs[old])
     publish_ssh(text, mode, state)
     state['login_after'] = time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -1254,6 +1319,8 @@ def fresh_login(state):
 
 def control(action, units):
     if units:
+        if action in ('enable', 'disable'):
+            checked_dir(UNITS)
         run('systemctl', action, *units)
 
 def guarded_units():
@@ -1287,6 +1354,7 @@ def start_guard(state, phase):
     for unit in units:
         folder = UNITS / (unit + '.d')
         if not lifting:
+            checked_dir(UNITS)
             folder.mkdir(mode=0o755, exist_ok=True)
         elif not exists(folder):
             continue
@@ -1577,6 +1645,7 @@ def install(proof):
     import om_release
     require(om_release._in_layout_move(), 'Installer did not recognize active layout move.')
     check_retirements(installed=True)
+    check_staging(om_settings.load(NEW / 'settings.toml', check_machine=True)['home'])
     run_logged(log_path, '/usr/bin/python3', '-IB', source / 'kit/bin/omctl', 'host', 'update', 'apply', '--no-pull', '--yes')
     run_logged(log_path, BIN, 'host', 'update', 'integrity')
     require(om_kit.installed_release().get('source_commit') == proof['commit'], 'Wrong installed release.')
@@ -1608,6 +1677,7 @@ def policy_directory(state, undo=False):
 def keep_copy(copy, raw, notice):
     prior, data = om_manage.read_regular_stable(copy, require_single_link=True)
     if prior is None:
+        checked_dir(copy.parent)
         store.write_atomic(copy, raw)
     else:
         require(om_kit._owned(copy, False) and stat.S_IMODE(prior.st_mode) == 0o600 and data == raw, f'Unsafe copy: {copy}')
@@ -1698,7 +1768,7 @@ def prepare_files(state):
         dest = Path(managed_name(filename))
         if (current != dest or path.name in dict(state['units'])) and exists(current):
             require(not current.is_symlink() and current.is_file(), f'Unexpected original file: {current}')
-            mutate(current, current.lstat())
+            mutate(current, current.lstat(), state=state)
     if 'alias' in state and LINK.is_symlink() and os.readlink(LINK) == state['alias']:
         require(os.readlink(LINK) == state['alias'], 'Command alias changed.')
         mutate(LINK, LINK.lstat())
@@ -1708,6 +1778,7 @@ def prepare_files(state):
 def reconcile_hermes():
     import om_hermes
     import om_hermes_paths as hp
+    check_staging()
     if exists(Path('/opt/om-hermes/current')):
         om_hermes.prepare_start()
     else:
@@ -1721,6 +1792,8 @@ def forward(state, proof):
     check_orca_processes()
     if 'access' not in state['done'] and state.get('home'):
         move_agents.check_before_access(state)
+        check_staging(state['home'])
+        check_return_parents(state)
         check_retirements()
         fmt_errs = check_stored_formats(state['home'])
         require(not fmt_errs, 'Stored format precheck failed:\n' + '\n'.join(fmt_errs))
@@ -1757,12 +1830,13 @@ def forward(state, proof):
         raise exc
     try:
         if state.get('agent_fields'):
-            once(state, 'agents', lambda: move_agents.main(state, 'forward', checkpoint=save))
+            once(state, 'agents', lambda: move_agents.main(state, 'forward', checkpoint=save,
+                 check=lambda folder, info: check_folder(folder, info, state)))
         for kind, old, new, number in state['accounts']:
             once(state, kind + ':' + old, lambda: account_move(kind, old, new, number))
         for a, b, *identity in state['moves']:
             if identity:
-                once(state, 'move:' + a, lambda: rename(Path(a), Path(b), *identity))
+                once(state, 'move:' + a, lambda: rename(Path(a), Path(b), *identity, state=state))
         if 'phone_store' in state and len(state['phone_store']) == 5:
             _, om_store, saved_store, dev, ino = state['phone_store']
             once(state, 'phone-store', lambda: rename(Path(om_store), Path(saved_store), dev, ino))
@@ -1774,6 +1848,7 @@ def forward(state, proof):
         once(state, 'files', lambda: prepare_files(state))
         require(state['approved'] == today(), 'Renew owner approval before installing.')
         if 'download_mount' in state:
+            checked_dir(Path(state['download_mount'][1]), state)
             once(state, 'mount', lambda: control('start', [u for u in dict(state['units']).values() if u.endswith('.mount')]))
             require(os.path.ismount(state['download_mount'][1]), 'New Downloads mount missing.')
         once(state, 'install', lambda: install(proof))
@@ -1989,6 +2064,7 @@ def branch(state, folder, old, new):
     current = git(state, folder, 'branch', '--show-current')
     if current != new:
         require(current == old, 'Unexpected current lead branch.')
+        checked_dir(Path(folder), state)
         git(state, folder, 'branch', '-m', old, new)
     require(git(state, folder, 'branch', '--show-current') == new, 'Lead branch readback failed.')
 
@@ -2036,6 +2112,7 @@ def edit(state, source):
         state.setdefault('settings', {})[source] = hashlib.sha256(text.encode()).hexdigest()
     save(state, 'edit:' + source, 'planned')
     if data != before:
+        checked_dir(path.parent, state)
         om_manage.atomic(path, text, stat.S_IMODE(info.st_mode), owner=(info.st_uid, info.st_gid))
         om_manage._sync_parent(path)
 
@@ -2057,12 +2134,15 @@ def reverse_edits(state):
             return warn(source)
         changes = {k: old for k, (old, new) in fields.items() if old != new and row.get(k) == new}
         if changes:
+            checked_dir(path.parent)
             store.write_atomic(path, store.canonical({**row, **changes}))
     roles, admin = state.get('fields', {}), DATA / 'admin'
     scan = 'fields' in state or 'install' in state['reversing'] and 'creators' in state
     if scan and any(b == str(DATA) for a, b, *_ in state['moves']):
         scan = DATA in return_plan(state, set(state['reversing']))[0]
     scan = scan and exists(admin)
+    if scan:
+        checked_dir(admin)
     with store.Store(admin).lock() if scan else contextlib.nullcontext():
         if scan:
             for p in listing(admin / 'roles', '*.json'):
@@ -2117,7 +2197,7 @@ def restore_set(state, attempted=None):
     files = set(state.get('creators', [{}])[0])
     if all_steps or {'files', 'install'} & attempted or 'creators-off' not in attempted:
         files.update([*state.get('originals', ()), LEDGER])
-    files.update(p for p in state['edits'] if all_steps or 'edit:' + p in attempted)
+    files.update(p for p in state.get('edits', ()) if all_steps or 'edit:' + p in attempted)
     files = {p for p in files if not (ROLES.is_relative_to(p) or Path(p).is_relative_to(ROLES))}
     if all_steps or {'install', 'hermes-config'} & attempted:
         files.update(state.get('hermes_backup', ()))
@@ -2125,26 +2205,30 @@ def restore_set(state, attempted=None):
         files.update(state.get('release_state', ()))
     return files, set(HERMES_TREES).intersection(files)
 
-def return_entry(path):
+def return_entry(path, state):
     """Inspect only through a real parent, even after the root move is marked done."""
-    try:
-        fd = om_manage._open_parent_nofollow(path)
-    except FileNotFoundError:
-        return None
-    try:
-        parent = os.fstat(fd)
-        require(not parent.st_mode & 0o022, f'Unsafe return parent: {path.parent}')
-        with contextlib.suppress(FileNotFoundError):
+    with contextlib.suppress(FileNotFoundError):
+        fd = open_parent(path, state)
+        try:
             return os.lstat(path.name, dir_fd=fd)
-    finally:
-        os.close(fd)
+        finally:
+            os.close(fd)
 
 def check_return_parents(state):
     files, _ = restore_set(state)
+    files.update(state.get('edits', ()))
+    files.update(str(Path(state['home']) / rel) for rel in state.get('agent_fields', ()))
+    files.update(str(Path(folder) / '.git') for folder, *_ in state.get('branches', ()))
+    dirs = [old for old, *_ in state.get('moves', ())]
+    dirs.extend(('/home/ce-dev-phone/data', '/home/ce-dev-phone/store', '/run/ce-browser/X11', '/run/ce-browser/runtime'))
+    dirs.extend(old + '/om-refresh' for old, new, *_ in state.get('moves', ()) if new == '/run/om-admin')
+    for name in dirs:
+        mounted = name in state.get('download_mount', ()) and os.path.ismount(name)
+        return_entry(Path(name) if mounted else Path(name) / 'entry', state)
     parents = set()
     for name in sorted(files.union(RELEASE_STATE, HERMES_TREES, HERMES_FILES, (str(BIN), str(LINK)))):
         path = Path(name)
-        return_entry(path)
+        return_entry(path, state)
         if exists(path.parent):
             parents.add(str(path.parent))
     state['return_parents'] = sorted(parents)
@@ -2213,7 +2297,7 @@ def restore(state):
     links = [(path, state[key]) for path, key in ((BIN, 'entry'), (LINK, 'alias')) if key in state]
     paths = [*(Path(p) for p in [*roots, *absent]), *(p for p, _ in links)]
     check_writers(paths)
-    prior = {path: return_entry(path) for path in paths}
+    prior = {path: return_entry(path, state) for path in paths}
     extract = []
     for name in roots:
         path = Path(name)
@@ -2238,7 +2322,7 @@ def restore(state):
         check_writers(paths)
         for name in extract:
             path = Path(name)
-            current = return_entry(path)
+            current = return_entry(path, state)
             if str(path.parent) in state.get('return_parents', ()):
                 require(exists(path.parent), f'Missing shared return parent: {path.parent}')
             if current:
@@ -2251,13 +2335,13 @@ def restore(state):
         if exists(path):
             sync_restore(path)
     for path, target in links:
-        info = return_entry(path)
+        info = return_entry(path, state)
         if info and stat.S_ISLNK(info.st_mode) and os.readlink(path) == target:
             om_manage._sync_parent(path)
             continue
         if info:
             park_return(state, path, info)
-        parent = om_manage._open_parent_nofollow(path)
+        parent = open_parent(path, state)
         try:
             os.symlink(target, path.name, dir_fd=parent)
             os.fsync(parent)
@@ -2373,7 +2457,7 @@ def back_preflight(state, attempted, *, automatic=False):
                     errors.append(f'Backup archive digest mismatch: {archive}')
         for link, key in ((BIN, 'entry'), (LINK, 'alias')):
             if key in state:
-                return_entry(link)
+                return_entry(link, state)
     boot_changed = bool(state.get('boot')) and boot_id() != state['boot']
     mounted_download = (state['download_mount'][1]
                         if 'download_mount' in state and os.path.ismount(state['download_mount'][1]) else None)
@@ -2389,7 +2473,7 @@ def back_preflight(state, attempted, *, automatic=False):
         if b == mounted_download or (boot_changed and _is_run_path(a)):
             continue  # mounted target verified after unmount; /run entries are void after a reboot
         try:
-            rename(Path(b), Path(a), *ident, boot_changed=boot_changed, inspect_only=True)
+            rename(Path(b), Path(a), *ident, state=state, boot_changed=boot_changed, inspect_only=True)
         except (ValueError, OSError) as exc:
             errors.append(str(exc))
     for kind, old, new, number in reversed(state['accounts']):
@@ -2482,10 +2566,13 @@ def back(state, *, automatic=False):
             once(state, 'back-mount-disable', lambda: control('disable', present))
         if 'mount' in attempted:
             path = state['download_mount'][1]
+            checked_dir(Path(path).parent, state)
             if os.path.ismount(path) and 'back-mount' in state['done']:
                 state['done'].remove('back-mount')
             once(state, 'back-mount', lambda: control('stop', mounts if os.path.ismount(path) else present))
             require(not os.path.ismount(path), 'New Downloads mount is still busy.')
+            if exists(Path(path)):
+                checked_dir(Path(path), state)
 
     watched, displaced, targets = return_plan(state, attempted, (str(UNITS / u) for u in installed_units))
     check_writers(watched)
@@ -2516,7 +2603,7 @@ def back(state, *, automatic=False):
             move_aside(path, prefix + str(time.time_ns()), aside, state=state)
     for path, (info, root) in targets.items():
         if root and exists(path):
-            mutate(path, info, root=root)
+            mutate(path, info, root=root, state=state)
     for folder, old, new in reversed(state['branches']):
         if 'branch:' + folder in attempted:
             once(state, 'back-branch:' + folder, lambda: branch(state, folder, new, old))
@@ -2547,6 +2634,7 @@ def back(state, *, automatic=False):
                     current, latest = om_manage.read_regular_stable(path, require_single_link=True)
                     require(latest == raw and (info is None or move_agents.stat_key(current) == move_agents.stat_key(info)),
                             f'Changing login file: {path}')
+                checked_dir(path.parent)
                 store.write_atomic(path, data, mode, before_replace=unchanged)
             # While old and new drops coexist, switch to old explicit paths before removing the new ones.
             _, pairs, drops = check_proof(state, undo=True, publish=True)
@@ -2600,17 +2688,20 @@ def finish_back(state, attempted, boot_changed):
             outside = temp or launcher and SETTINGS_OLD_RE.search(src.read_text(errors='ignore'))
             move_aside(src, dst.name, state['aside'], state=state, info=info, folder=home if outside else None)
         agent_issues = once(state, 'back-agents', lambda: move_agents.main(
-            state, 'back', on_aside=keep_agent, checkpoint=save),
+            state, 'back', on_aside=keep_agent, checkpoint=save, check=lambda folder, info: check_folder(folder, info, state)),
                             retry_on_issues=True)
     if 'stop' in attempted and state.get('started_boot') != boot_id():
         if boot_changed and 'install' in attempted and state.get('om_tmpfiles_dirs'):
-            _rmdir_tmpfiles(state['om_tmpfiles_dirs'], om_sockets=True)
+            _rmdir_tmpfiles(state['om_tmpfiles_dirs'], om_sockets=True, state=state)
         if boot_changed:
             tmpfiles = [p for p in state.get('originals', ())
                         if Path(p).parent == TMPFILES and p.endswith('.conf') and exists(Path(p))]
             if tmpfiles:
+                checked_dir(TMPFILES)
                 run('systemd-tmpfiles', '--create', *tmpfiles)
         _enable_with_kept(state['enabled'], state.get('keep_enabled', ()))
+        if 'download_mount' in state and not os.path.ismount(state['download_mount'][0]):
+            checked_dir(Path(state['download_mount'][0]), state)
         lift_and_start(state, state['active'])
         if 'download_mount' in state:
             require(os.path.ismount(state['download_mount'][0]), 'Original Downloads mount missing.')

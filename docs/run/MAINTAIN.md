@@ -161,9 +161,21 @@ resolve it.
   before using the browser again.
 - The three Neon launchers must match a supported writer if they use the old
   library. Resolve an unrecognized launcher with its owner.
-- Return destinations need real parent directories without group or other
-  write access. Check the named folder before proceeding. Never replace
-  a missing shared parent with a guessed directory or a link.
+- Every parent must be a real directory owned by root or the recorded owner
+  of that tree. System paths require root. Group and other writes are forbidden
+  except on the exact refresh, browser runtime, X11 and phone data directories
+  with their configured owners, groups and modes. Never replace a missing shared
+  parent with a guessed directory or a link. If return reports an unsafe parent,
+  keep the original login open, restore that directory and repeat `--back`.
+  Keep the journal, archive and saved copies in place.
+- Check the installer staging names before shutdown, including `.omctl.new`,
+  `.om-sudoers-check`, the engine stage and link, configuration staging files
+  and both layouts' Hermes skin, script and environment staging files. An
+  occupied name, even a dangling link, blocks the move. Preserve interrupted
+  writes. The mover checks again before access, installation and Hermes setup.
+  For a conflict before shutdown, “Nothing was changed. Do not start line 1.
+  Send this line to the OS lead.” If the first move command refuses before
+  access after shutdown, start Orca again and tell the OS lead.
 - Leave `/etc/ssh/.os-move-sshd_config` free. The mover reserves it exclusively
   for each validation. An unrelated unit that the installer would retire
   blocks the move, including a disabled one. Check the operator's inventory
