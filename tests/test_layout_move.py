@@ -270,6 +270,8 @@ class MoveTests(unittest.TestCase):
         import os
         import om_orca_proc
         self.move = support.tool('move-layout')
+        # Provide the daemon response at the CLI boundary, including errors in the Serve cases.
+        self.serve_capture = self.enterContext(patch('om_browser_viewer.capture', return_value=(0, '{}')))
         self.root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         # The temporary mount stands in for /, and CI creates the system tree
         # without root. Preserve actual child modes and any injected foreign UID.
@@ -9815,6 +9817,363 @@ class MoveTests(unittest.TestCase):
         restored = directory / (json.loads(settings.read_bytes())['native_host'] + '.json')
         self.assertEqual(restored, selected)
         self.assertEqual({p: (p.read_bytes(), p.stat().st_mode) for p in (settings, restored)}, before)
+
+    def _a13_roles(self, projects, *, retired=()):
+        import om_admin_store as store
+        m, state = self.move, self._a8_state()
+        old, new = m.DATA.with_name('ce-dev'), m.DATA
+        records = roles.RoleRecords(store.Store(old / 'admin'))
+        folders = {}
+        for project in projects:
+            folder = self.root / 'worktrees' / project / 'lead'
+            if project not in retired:
+                folder.mkdir(parents=True)
+            folders[project] = str(folder)
+            records.change_locked('lead', project, lambda row: None, create={
+                'role': 'lead', 'project': project, 'state': 'retired' if project in retired else 'parked',
+                'worktree': str(folder), 'branch': 'orca/ce-lead', 'cwd': str(old / 'logs')})
+        state.update(moves=[[str(old), str(new), old.stat().st_dev, old.stat().st_ino]])
+        self.enterContext(patch.object(m, 'git', side_effect=lambda *a: '' if '--list' in a else 'orca/ce-lead'))
+        m.role_plan(state)
+        self.assertEqual(set(state['edits']), {str(records._path('lead', p)) for p in projects})
+        old.rename(new)
+        state['attempted'].append('move:' + str(old))
+        return state, records, folders
+
+    def test_a13_retired_role_uses_the_original_basename(self):
+        import json
+        m = self.move
+        project = 'ce-theme'
+        state, records, folders = self._a13_roles([project], retired=[project])
+        self.assertEqual(state['records_without_folder'], [project])
+        self.assertEqual(state['branches'], [])
+        source = records._path('lead', project)
+        current = m.DATA / 'admin/roles' / source.name
+        m.once(state, 'edit:' + str(source), lambda: m.edit(state, str(source)))
+        row = json.loads(current.read_bytes())
+        self.assertEqual((row['project'], row['worktree'], row['branch']), (project, folders[project], 'orca/ce-lead'))
+        self.assertEqual(row['cwd'], str(m.DATA / 'logs'))
+        self.assertFalse(current.with_name('lead-om-theme.json').exists())
+
+    def test_a13_role_names_collisions_and_return(self):
+        import json
+        import om_admin_store as store
+        m = self.move
+        projects = ['os', 'demo.ce-browser', 'demo.om-browser', 'ce-dev.team', 'om.team', 'ce-om-one', 'om-one']
+        projects += [prefix + name for name in m.OWN_MANAGED for prefix in ('ce-', 'om-')]
+        state, records, folders = self._a13_roles(projects)
+        for source in state['edits']:
+            m.once(state, 'edit:' + source, lambda: m.edit(state, source))
+        state['reversing'] = state['attempted'].copy()
+        for project in projects:
+            path = m.DATA / 'admin/roles' / records._path('lead', project).name
+            row = json.loads(path.read_bytes())
+            with self.subTest(project=project, phase='forward'):
+                self.assertEqual(row['project'], project)
+                self.assertEqual(row['worktree'], folders[project])
+                self.assertEqual(row['branch'], 'os/lead' if project == 'os' else f'os/{project}-lead')
+                self.assertEqual(row['cwd'], str(m.DATA / 'logs'))
+            store.write_atomic(path, store.canonical(dict(row, history=['new'])))
+        m.reverse_edits(state)
+        for project in projects:
+            path = m.DATA / 'admin/roles' / records._path('lead', project).name
+            row = json.loads(path.read_bytes())
+            with self.subTest(project=project, phase='return'):
+                self.assertEqual(row['branch'], 'orca/ce-lead')
+                self.assertEqual(row['cwd'], str(m.DATA.with_name('ce-dev') / 'logs'))
+                self.assertEqual(row['history'], ['new'])
+
+    def test_a13_role_watch_and_reverse_use_only_root_relocation(self):
+        import json
+        import om_admin_store as store
+        m = self.move
+        state, records, folders = self._a13_roles(['ce-theme', 'om-theme'])
+        source = records._path('lead', 'ce-theme')
+        current = m.DATA / 'admin/roles' / source.name
+        other = current.with_name('lead-om-theme.json')
+        untouched = other.read_bytes()
+        key = str(source)
+        row = json.loads(current.read_bytes())
+        row['branch'] = 'os/ce-theme-lead'
+        store.write_atomic(current, store.canonical(row))
+        state.update(fields={key: {'project': ['ce-theme'] * 2, 'branch': ['orca/ce-lead', row['branch']]}},
+                     reversing=[*state['attempted'], 'edit:' + key])
+        watched, _, _ = m.return_plan(state, set(state['reversing']))
+        with self.subTest(phase='watch'):
+            self.assertIn(current, watched)
+        m.reverse_edits(state)
+        self.assertEqual(json.loads(current.read_bytes())['branch'], 'orca/ce-lead')
+        self.assertEqual(other.read_bytes(), untouched)
+
+    def test_a13_door_entry_keeps_its_filename(self):
+        import json
+        m, state = self.move, self._a8_state()
+        door = self.root / 'door.d'
+        door.mkdir()
+        path, other = door / 'demo.ce-theme.json', door / 'demo.om-theme.json'
+        path.write_text(json.dumps({'socket': '/run/ce-browser-api/ui-tls.sock'}))
+        other.write_bytes(path.read_bytes())
+        original = other.read_bytes()
+        m.edit(state, str(path))
+        self.assertEqual(json.loads(path.read_bytes())['socket'], '/run/om-browser-api/ui-tls.sock')
+        self.assertEqual(other.read_bytes(), original)
+
+    def _a13_profile(self):
+        import os
+        import om_browser as browser
+        m, state = self.move, self._a8_state()
+        home = self.root
+        data = home / '.local/share/ce-browser'
+        profile = data / 'profiles' / browser.launch.OWNER
+        profile.mkdir(parents=True)
+        self.download = str(home / 'Downloads/ce-browser')
+        self.destination = str(home / 'Downloads/om-browser')
+        self.browser_paths = self.enterContext(patch.object(browser.launch, 'paths')).return_value
+        self.browser_paths.DOWNLOADS = pathlib.Path(self.download)
+        with patch.object(browser, 'uidgid', return_value=(os.getuid(), os.getgid())):
+            browser.seed_profile(profile)
+        old = profile / 'Default/Preferences'
+        new = data.with_name('om-browser') / old.relative_to(data)
+        state.update(boot=m.boot_id(), owner=browser.launch.OWNER, uid=os.getuid(), gid=os.getgid(),
+                     moves=[[str(data), str(data.with_name('om-browser'))]])
+        self.enterContext(patch.object(m, 'backup'))
+        self.enterContext(patch.object(m, 'om_settings'))
+        self.enterContext(patch.object(m, 'prepare_files'))
+        self.enterContext(patch.object(m, 'install'))
+        self.enterContext(patch.object(m, 'restore'))
+        return state, old, new
+
+    def test_a13_seeded_download_and_save_as_round_trip(self):
+        import om_browser as browser
+        m = self.move
+        state, old, new = self._a13_profile()
+        before = old.read_bytes()
+        m.forward(state, {})
+        self.browser_paths.DOWNLOADS = pathlib.Path(self.destination)
+        readback = browser.seeded_prefs(new.parent.parent)
+        for field in ('download folder', 'save-as folder'):
+            with self.subTest(field=field):
+                self.assertEqual(readback[field], 'kept')
+        self.assertTrue(new.read_bytes() == before.replace(self.download.encode(), self.destination.encode()))
+        self.assertNotIn(str(old), state['edits'])
+        m.back(state)
+        self.browser_paths.DOWNLOADS = pathlib.Path(self.download)
+        self.assertTrue(old.read_bytes() == before)
+        self.assertEqual(browser.seeded_prefs(old.parent.parent)['save-as folder'], 'kept')
+
+    def test_a13_preferences_only_two_members_keep_other_bytes(self):
+        import json
+        m = self.move
+        state, old, new = self._a13_profile()
+        sub = '/Résumé "file" /nested'
+        def text(folder):
+            return ('{\r\n "other": [{"download":{"default_directory":' + json.dumps(self.download) + '}}],'
+                    '"do\\u0077nload" : { "default_\\u0064irectory" : ' + json.dumps(folder + sub) + ', "n":1.20e+2 },'
+                    '"savefile":{"default_directory":' + json.dumps(self.download + '-other') + '},'
+                    '"literal":"do not put this field in the journal" }\n').encode()
+        old.write_bytes(text(self.download))
+        m.forward(state, {})
+        self.assertTrue(new.read_bytes() == text(self.destination))
+        self.assertEqual(new.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b'do not put this field', m.JOURNAL.read_bytes())
+        m.back(state)
+        self.assertTrue(old.read_bytes() == text(self.download))
+
+    def test_a13_browser_rewrites_one_folder_and_adds_fields_before_return(self):
+        import json
+        m = self.move
+        state, old, new = self._a13_profile()
+        doc = json.loads(old.read_bytes())
+        doc['savefile']['default_directory'] += '/one'
+        old.write_text(json.dumps(doc))
+        m.forward(state, {})
+        doc = json.loads(new.read_bytes())
+        self.assertTrue(doc['savefile']['default_directory'] == self.destination + '/one')
+        doc['savefile']['default_directory'] = self.destination + '/two'
+        doc['download']['prompt_for_download'] = True
+        doc['fresh'] = {'key': [1, 2, 3]}
+        new.write_text(json.dumps(doc, indent=3))
+        m.back(state)
+        doc['download']['default_directory'] = self.download
+        self.assertTrue(old.read_bytes() == json.dumps(doc, indent=3).encode())
+
+    def test_a13_only_save_as_below_old_folder_and_no_unplanned_reverse(self):
+        import json
+        m = self.move
+        state, old, new = self._a13_profile()
+        doc = {'download': {'default_directory': self.destination},
+               'savefile': {'default_directory': self.download + '/reports'}}
+        before = json.dumps(doc)
+        old.write_text(before)
+        m.forward(state, {})
+        doc['savefile']['default_directory'] = self.destination + '/reports'
+        self.assertTrue(json.loads(new.read_bytes()) == doc)
+        m.back(state)
+        self.assertTrue(old.read_text() == before)
+
+    def test_a13_preferences_custom_missing_and_other_types_are_untouched(self):
+        m = self.move
+        state, old, new = self._a13_profile()
+        raw = b'{"download":{"default_directory":false}, "savefile":{"other":7}}\n'
+        old.write_bytes(raw)
+        ino = old.stat().st_ino
+        m.forward(state, {})
+        self.assertTrue(new.read_bytes() == raw)
+        self.assertEqual(new.stat().st_ino, ino)
+        m.back(state)
+        self.assertTrue(old.read_bytes() == raw)
+
+    def test_a13_unsafe_preferences_do_not_touch_target_or_leak_contents(self):
+        import io
+        m = self.move
+        state, old, new = self._a13_profile()
+        outside = self.root / 'outside'
+        old.rename(outside)
+        before = outside.read_bytes()
+        old.symlink_to(outside)
+        with patch('sys.stderr', new_callable=io.StringIO) as log, self.assertRaises(ValueError) as exc:
+            m.forward(state, {})
+        self.assertIn('Preferences', str(exc.exception))
+        self.assertTrue(outside.read_bytes() == before)
+        self.assertNotIn('default_directory', log.getvalue() + str(exc.exception))
+        self.assertFalse(new.exists())
+
+    def test_a13_malformed_preferences_refuse_without_echo(self):
+        import io
+        m = self.move
+        state, old, new = self._a13_profile()
+        raw = b'{"download":{},"download":{"default_directory":"private-test-value"}}'
+        old.write_bytes(raw)
+        with patch('sys.stderr', new_callable=io.StringIO) as log, self.assertRaises(ValueError) as exc:
+            m.forward(state, {})
+        self.assertIn('Preferences', str(exc.exception))
+        self.assertNotIn('private-test-value', str(exc.exception) + log.getvalue())
+        self.assertTrue(old.read_bytes() == raw)
+        self.assertFalse(new.exists())
+
+    def test_a13_undo_after_preferences_effect_before_completion(self):
+        import json
+        import os
+        m = self.move
+        state, old, new = self._a13_profile()
+        before = old.read_bytes()
+        replace = os.replace
+        def cut(src, dst, **kw):
+            replace(src, dst, **kw)
+            if pathlib.Path(dst).name == 'Preferences':
+                raise InterruptedError
+        with patch.object(os, 'replace', new=cut), self.assertRaises(InterruptedError):
+            m.forward(state, {})
+        self.assertTrue(old.read_bytes() == before.replace(self.download.encode(), self.destination.encode()))
+        m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertTrue(old.read_bytes() == before)
+
+    def test_a13_retry_interrupted_reverse_preserves_later_edit(self):
+        import json
+        import os
+        m = self.move
+        state, old, new = self._a13_profile()
+        m.forward(state, {})
+        replace = os.replace
+        def cut(src, dst, **kw):
+            replace(src, dst, **kw)
+            if pathlib.Path(dst).name == 'Preferences':
+                raise InterruptedError
+        with patch.object(os, 'replace', new=cut), self.assertRaises(InterruptedError):
+            m.back(state)
+        doc = json.loads(old.read_bytes())
+        self.assertTrue(doc['download']['default_directory'] == self.download)
+        doc['download']['default_directory'] = '/another/folder'
+        old.write_text(json.dumps(doc))
+        m.back(json.loads(m.JOURNAL.read_bytes()))
+        self.assertTrue(old.read_text() == json.dumps(doc))
+
+    def test_a13_later_concurrent_profile_changes_do_not_trigger_whole_file_restore(self):
+        import json
+        m = self.move
+        state, old, new = self._a13_profile()
+        m.forward(state, {})
+        doc = json.loads(new.read_bytes())
+        del doc['savefile']
+        doc['download']['default_directory'] = self.destination + '/fresh'
+        latest = json.dumps(doc, separators=(',', ':')).encode()
+        new.write_bytes(latest)
+        m.back(state)
+        self.assertTrue(old.read_bytes() == latest)
+
+    def test_a13_profile_absence_is_preserved(self):
+        m = self.move
+        state, old, new = self._a13_profile()
+        old.unlink()
+        m.forward(state, {})
+        self.assertFalse(new.exists())
+        m.back(state)
+        self.assertFalse(old.exists())
+
+    def test_a13_role_clashing_basename_does_not_require_a_peer(self):
+        import json
+        m = self.move
+        state, records, folders = self._a13_roles(['ce-dev-analysts'])
+        source = records._path('lead', 'ce-dev-analysts')
+        m.edit(state, str(source))
+        current = m.DATA / 'admin/roles' / source.name
+        self.assertEqual(json.loads(current.read_bytes())['branch'], 'os/ce-dev-analysts-lead')
+
+    def test_a13_serve_refusal_in_planning_even_on_a_different_port(self):
+        import json
+        import om_browser_viewer as viewer
+        errors = self._a10_preflight_errors()
+        # Same command target and Web handler shape as the old unnamed viewer.
+        with patch.object(viewer, 'TARGET', 'unix:/run/ce-browser-api/ui.sock'):
+            target = viewer.serve_command(8443)[-1]
+        handlers = {'/': {'Proxy': target}}
+        config = {'Web': {'guest.example:8443': {'Handlers': handlers}}, 'TCP': {'8443': {'HTTPS': True}}}
+        self.serve_capture.return_value = (0, json.dumps(config))
+        result = errors()
+        self.assertIn('Tailscale Serve', result)
+        self.assertIn('/run/ce-browser-api/ui.sock', result)
+        self.assertTrue(self.serve_capture.called)
+        for call in self.serve_capture.call_args_list:
+            self.assertEqual(call.args[0], ['tailscale', 'serve', 'status', '--json'])
+
+    def test_a13_serve_changed_on_retry_blocks_access(self):
+        import json
+        m, state = self.move, self._a8_state()
+        state.update(done=[], attempted=[])
+        mapping = {'Proxy': 'unix:/run/ce-browser-api/ui.sock'}
+        self.serve_capture.return_value = (0, json.dumps({'Web': {'guest:443': {'Handlers': {'/': mapping}}}}))
+        with patch.object(m, 'check_stored_formats', return_value=[]), patch.object(m, 'check_settings_paths', return_value=[]), \
+                patch.object(m, 'access') as access:
+            with self.assertRaisesRegex(ValueError, 'Tailscale Serve'):
+                m.forward(state, {})
+            access.assert_not_called()
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a13_unknown_serve_state_is_not_an_empty_config(self):
+        errors = self._a10_preflight_errors()
+        for result in ((1, 'private-test-value'), (0, 'unreadable'), (0, '[]')):
+            with self.subTest(rc=result[0]):
+                self.serve_capture.return_value = result
+                message = errors()
+                self.assertIn('Tailscale Serve', message)
+                self.assertNotIn('private-test-value', message)
+
+    def test_a13_serve_keeps_tcp_and_foreign_handlers(self):
+        import json
+        import om_browser_viewer as viewer
+        errors = self._a10_preflight_errors()
+        for config in ({}, {'TCP': {'443': viewer.forward_handler()}},
+                       {'Web': {'guest:443': {'Handlers': {'/': {'Proxy': viewer.target()},
+                                                           '/app': {'Proxy': 'unix:/run/other/ui.sock'}}}}}):
+            with self.subTest(config=config):
+                self.serve_capture.return_value = (0, json.dumps(config))
+                self.assertNotIn('Tailscale Serve', errors())
+
+    def test_a13_serve_does_not_block_undo(self):
+        m, state = self.move, self._a8_state()
+        self.serve_capture.side_effect = AssertionError('Serve queried on return')
+        m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
 
 
 if __name__ == '__main__':
