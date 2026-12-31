@@ -761,21 +761,24 @@ class Logins:
         identity = (page.origin, page.loader)
         reads = 1
         if all(identity):
+            def check_control():
+                if self.ctl.control.epoch != epoch:
+                    raise Ended('cancelled', 'flow_revoked', 'Browser control changed while OS was '
+                                'waiting for the login field: nothing was filled.')
+
             try:
                 async with asyncio.timeout(SETTLE_TIMEOUT):
                     while page.awaiting_login_fields():
                         await asyncio.sleep(POLL)
                         fresh = await self._fields(login)
-                        if self.ctl.control.epoch != epoch:
-                            raise Ended('cancelled', 'flow_revoked', 'Browser control changed while OS was '
-                                        'waiting for the login field: nothing was filled.')
+                        check_control()
                         if (fresh.origin, fresh.loader) != identity:
                             raise Ended('invalidated', 'navigated', 'The tab navigated while OS was waiting '
                                         'for the login field: nothing was filled.')
                         page = fresh
                         reads += 1
             except TimeoutError:
-                pass
+                check_control()
         self.ctl.journal(op='login.observe', request_id=login.id, session=login.session.id,
                          principal=login.session.principal.kind, origin=login.origin,
                          detail=f'reads={reads} fields={len(page.fields)} codes={len(page.usable("code"))} '
