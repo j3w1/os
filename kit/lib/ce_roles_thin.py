@@ -1742,18 +1742,20 @@ class Native:
                     raise ValueError(f'The saved Orca parent could not be proved absent (disk check failed: {disk_err}).')
                 if not disk_absent:
                     raise ValueError('The saved Orca parent could not be proved absent (its folder still exists).')
-                allowed = True
                 dead_parent_path = candidate_path
+        # Orca has no conditional set, so another writer can still act between this last read and the set.
+        fresh_child, fresh_runtime = shown('id:' + child['id'], child_path)
+        if fresh_child['id'] != child['id'] or fresh_child['instanceId'] != child['instanceId']:
+            raise ValueError('Orca lists a different worktree at the recorded path.')
+        if fresh_runtime != child_runtime:
+            raise ValueError('Orca runtime changed before the parent update.')
+        if parent_state(fresh_child) != parent_state(child):
+            raise ValueError('The worktree parent changed before update.')
         if dead_parent_path is not None:
-            fresh_child, fresh_runtime = shown('id:' + child['id'], child_path)
-            if fresh_child['id'] != child['id'] or fresh_child['instanceId'] != child['instanceId']:
-                raise ValueError('Orca lists a different worktree at the recorded path.')
-            if lineage(fresh_child) == expected:
-                return 'kept'
-            still_absent, _ = path_proved_absent(dead_parent_path)
-            if (parent_state(fresh_child) != parent_state(child)
-                    or fresh_runtime != child_runtime or not still_absent):
-                raise ValueError('The worktree parent changed before update.')
+            still_absent, disk_err = path_proved_absent(dead_parent_path)
+            if not still_absent:
+                reason = f'disk check failed: {disk_err}' if disk_err else 'its folder exists again'
+                raise ValueError(f'The saved Orca parent could not be proved absent ({reason}).')
         reply = self.orca('worktree', 'set', '--worktree', 'id:' + child['id'],
                           '--parent-worktree', 'id:' + parent['id'], write=True)
         if not isinstance(reply, dict) or reply.get('ok') is not True:
@@ -5016,9 +5018,18 @@ def _standing_path_reference(entry, session, *, budget):
         return False
     if (executable.st_dev, executable.st_ino) != entry['exe_id']:
         raise RecordError('A session helper changed executables during verification.')
+    basename = session + '.jsonl'
     session = session.lower()
     path_component = re.compile(r'(?<=/)(?i:' + re.escape(session) + r')(?=/|\.jsonl\Z)', re.ASCII)
-    return all(session not in path_component.sub('', word).lower() for word in words)
+    # The helper may have changed its arguments since the census found this session.
+    found = False
+    for word in words:
+        if session not in word.lower():
+            continue
+        if word != basename and session in path_component.sub('', word).lower():
+            return False
+        found = True
+    return found
 
 
 def _standing_pty_sessions(record, *, budget):
@@ -7317,6 +7328,9 @@ def lifecycle(action: str, role: str, project: str | None = None, *, store=None,
             if not result['ok'] or 'unproved' in result:
                 reason = (result.get('unproved') or result)['code']
                 raise _rebind_hold('process_unverified', f'The live provider process could not be proved ({reason}).')
+            if role == 'lead':
+                result.setdefault('warnings', []).append(
+                    f'The Orca parent of lead {project} was not checked during process repair. Run reconcile again.')
             return result
         matched = False
 

@@ -4758,7 +4758,11 @@ class LeadParentTests(unittest.TestCase):
             ('worktree', 'set', '--worktree', 'id:' + self.lead_row['id'], '--parent-worktree', 'id:' + self.dir_row['id'])])
         self.assertEqual([w[-1] for w, _ in native.calls if w[:2] == ('worktree', 'show')],
                          ['path:' + os.path.join(os.path.dirname(self.lead), 'director'),
-                          rt.lead_parent(), 'path:' + self.lead, 'id:' + self.lead_row['id']])   # readback last
+                          rt.lead_parent(), 'path:' + self.lead, 'id:' + self.lead_row['id'], 'id:' + self.lead_row['id']])
+        parent_set, = self.parent_sets(native)
+        child_read = ('worktree', 'show', '--worktree', 'id:' + self.lead_row['id'])
+        index = native.calls.index((parent_set, True))
+        self.assertEqual(native.calls[index - 1:index + 2], [(child_read, False), (parent_set, True), (child_read, False)])
         self.assertIn(('worktree', 'set', '--worktree', self.lead, '--display-name', '◆ Lead · pod', '--comment', '',
                        '--workspace-status', 'in-progress'), [w for w, _ in native.calls])   # item 4: name re-applied
 
