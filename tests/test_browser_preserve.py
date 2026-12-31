@@ -10,6 +10,7 @@ changing anything, keeps the previous profile in a rollback folder and destroys 
 use. Nothing of this machine is read.
 """
 import contextlib
+import fcntl
 import functools
 import hashlib
 import io
@@ -17,6 +18,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -42,6 +44,7 @@ AGE = all(shutil.which(t) for t in ('age', 'age-keygen', 'zstd'))
 #: The real checks and systemd-creds calls, kept before any test patches the seams.
 WORKER_WRITABLE = P.worker_writable
 READ_SECRET, ENCRYPT_CREDENTIAL = P.read_secret, P.encrypt_credential
+UNIT_RUNNING = P.unit_running
 #: The environment age and zstd run in, pinned here, never read from the code under test (DELTAB-15): an inherited
 #: environment (the owner's or root's) must fail the tests that compare against it.
 TOOL_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
@@ -171,7 +174,7 @@ class Machine:
         self.home = r / 'home'
         self.bin = r / 'bin'
         self.bin.mkdir()
-        self.paths = {L: dict(HOME=self.home, DATA=self.home / '.local/share/om-browser',
+        self.paths = {L: dict(HOME=self.home, RUNTIME=r / 'run', DATA=self.home / '.local/share/om-browser',
                               PROFILE=self.home / '.local/share/om-browser/profiles/j3w1',
                               SESSION=self.home / '.local/share/om-browser/session',
                               STATE=self.home / '.local/state/om-browser', DOWNLOADS=self.home / 'Downloads/om-browser',
@@ -184,6 +187,7 @@ class Machine:
         self.spawned = []
         self.recipient = None
         self.settings = {}
+        (r / 'run').mkdir()
         (r / 'proc').mkdir()
         (r / 'proc/self').symlink_to('/proc/self')   # the observer's own procfs: a complete view
 
@@ -197,6 +201,7 @@ class Machine:
         e(patch.object(P, 'uidgid', return_value=ids))
         e(patch.object(B, 'uidgid', return_value=ids))
         e(patch.object(P, 'require_host'))
+        e(patch.object(P.os, 'sync'))
         e(patch.object(P, 'worker_writable', return_value=False))
         # The fixture's SingletonLock names this host and a pid: never ask the machine whether that pid lives.
         e(patch.object(L, '_pid_alive', return_value=False))
@@ -393,6 +398,23 @@ class BackupTests(unittest.TestCase):
                                     'retiring Orca confinement must not widen backup admission')
         with patch.object(om_core, 'config', side_effect=OSError):
             self.assertTrue(WORKER_WRITABLE(self.m.home / 'worktrees/x.age'), 'the host convention without a registry')
+
+    def test_a14_backup_holds_shared_lock_through_restart(self):
+        def systemctl(*args, **kw):
+            if args[0] == 'start':
+                fd = os.open(L.RUNTIME, os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+            self.m.systemctl(*args, **kw)
+
+        with patch.object(P, 'systemctl', side_effect=systemctl):
+            self.assertEqual(self.backup('apply')[0], 0)
+        self.assertIn(('systemctl', 'start', B.BROWSER_UNIT), self.m.events)
+        self.assertTrue(self.m.units[B.BROWSER_UNIT])
 
     def test_the_browser_is_stopped_for_the_copy_and_started_again(self):
         real = P.stream_backup
@@ -728,6 +750,242 @@ class RestoreTests(unittest.TestCase):
         run_main('restore', '--import', str(path), '--target', 'scratch', 'apply')
         self.assertEqual(len(self.scratch()), 1)
         self.assertNotEqual(self.scratch(), [kept])
+
+    def test_a14_live_import_needs_its_own_upgrade_copy(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        cookie = L.PROFILE / 'Default/Cookies'
+        cookie.write_text('later session')
+        versions = (154, 0, 8037, 97), (155, 0, 1, 1)
+        with patch.object(L.os, 'sync'), patch.object(L, 'notify'), patch.object(L, 'log'):
+            previous = pathlib.Path(L.upgrade_rollback(*versions)['path'])
+            self.assertEqual((previous / 'profile/Default/Cookies').read_text(), 'later session')
+            self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
+            self.assertEqual(cookie.read_text(), COOKIE)
+            with self.subTest(phase='failed copy'), patch.object(L, '_take_rollback', side_effect=OSError('full')):
+                with self.assertRaises(L.Refusal):
+                    L.upgrade_rollback(*versions)
+            self.assertEqual((previous / 'profile/Default/Cookies').read_text(), 'later session')
+            made = L.upgrade_rollback(*versions)
+            self.assertTrue(made['taken'])
+            self.assertEqual((pathlib.Path(made['path']) / 'profile/Default/Cookies').read_text(), COOKIE)
+            self.assertFalse(previous.exists())
+            self.assertFalse(L.upgrade_rollback(*versions)['taken'])
+
+    def test_a14_import_replaces_even_a_generation_in_the_backup(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        self.assertEqual(run_main('restore', '--import', str(self.imported()), '--target', 'live', 'apply')[0], 0)
+        self.backup = self.backup.with_name('again.age')
+        self.assertEqual(run_main('backup', str(self.backup), 'apply')[0], 0)
+        path = self.imported()
+        versions = (154, 0, 8037, 97), (155, 0, 1, 1)
+        with patch.object(L, 'notify'), patch.object(L, 'log'):
+            with patch.object(L.time, 'time', return_value=time.time() + 3600):
+                L.upgrade_rollback(*versions)
+            self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
+            self.assertTrue(L.upgrade_rollback(*versions)['taken'])
+
+    def test_a14_missing_runtime_preserves_key_and_profile(self):
+        path = self.imported()
+        L.RUNTIME.rmdir()
+        with self.assertRaises(P.Refused):
+            run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+        self.assertFalse(L.RUNTIME.exists())
+        self.assertTrue((P.transport_dir() / 'transport.key').exists())
+        self.assertFalse((L.DATA / 'restore-rollback').exists())
+
+    def test_a14_killed_import_releases_lock_for_start(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+
+        def abrupt_exit(*args):
+            fd = os.open(L.RUNTIME, os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                signal.raise_signal(signal.SIGKILL)
+            os._exit(2)
+
+        pid = os.fork()
+        if not pid:
+            try:
+                with patch.object(om_manage, 'confirm', side_effect=abrupt_exit):
+                    run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+            finally:
+                os._exit(3)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL)
+        with patch.object(B, 'unit_names', return_value=[B.BROWSER_UNIT]), \
+                patch.object(B, 'run') as start, patch.object(B, '_report_active', return_value=0):
+            self.assertEqual(B.start(True), 0)
+            start.assert_called_once()
+
+    def test_a14_session_and_browser_units_retry_during_import(self):
+        fd = os.open(L.RUNTIME, os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with patch.object(L, 'close_inherited'), patch.object(L, 'require_private_process_view'), \
+                patch.object(L, '_main', new=lambda role: None), patch.object(L.asyncio, 'run', return_value=0) as run:
+            for role in ('session', 'browser'):
+                with self.subTest(role=role):
+                    self.assertEqual(L.main([role]), L.EXIT_PROFILE_UNKNOWN)
+            run.assert_not_called()
+
+    def test_a14_import_excludes_another_import_and_backup(self):
+        path = self.imported()
+        fd = os.open(L.RUNTIME, os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for args in (('backup', str(self.backup.with_name('parallel.age')), 'apply'),
+                     ('restore', '--import', str(path), '--target', 'live', 'apply')):
+            with self.subTest(action=args[0]), self.assertRaises(P.Refused):
+                run_main(*args)
+        self.assertTrue((P.transport_dir() / 'transport.key').exists())
+
+    def test_a14_start_during_credential_preparation_cannot_start_old_session(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        attempted = []
+
+        def encrypt(secret, dest):
+            self.m.encrypt_credential(secret, dest)
+            attempted.append(True)
+            with self.assertRaises(B.Refused):
+                B.start(True)
+
+        with patch.object(P, 'encrypt_credential', side_effect=encrypt), \
+                patch.object(B, 'unit_names', return_value=[B.BROWSER_UNIT]), \
+                patch.object(B, 'profile_state', return_value='ce'), \
+                patch.object(B, 'run') as start, patch.object(B, '_report_active', return_value=0):
+            self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
+            self.assertEqual(attempted, [True])
+            start.assert_not_called()
+            self.assertEqual(B.start(True), 0)
+            start.assert_called_once()
+
+    def _unanswered_session(self, fail_at):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        queries = []
+
+        def capture(argv, **kwargs):
+            if argv[-1] == B.SESSION_UNIT:
+                queries.append(argv[-1])
+                if len(queries) == fail_at:
+                    return 127, 'TimeoutExpired'
+            return 3, 'inactive'
+
+        with patch.object(P, 'unit_running', UNIT_RUNNING), patch.object(P, 'capture', side_effect=capture), \
+                self.assertRaisesRegex(P.Refused, B.SESSION_UNIT):
+            run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+        self.assertEqual(len(queries), fail_at)
+        self.assertEqual((P.transport_dir() / 'transport.key').exists(), fail_at == 1)
+        self.assertEqual(B.CREDENTIAL_FILE.read_text(), 'OLD-CRED\n')
+        self.assertFalse((L.DATA / 'restore-rollback').exists())
+        self.assertFalse(list(L.DATA.glob('.restore-*')))
+
+    def test_a14_unanswered_session_before_decryption(self):
+        self._unanswered_session(1)
+
+    def test_a14_unanswered_session_before_placement(self):
+        self._unanswered_session(2)
+
+    def test_a14_cancel_keeps_a_replacement_at_the_stage_name(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        original = L.DATA / 'moved-stage'
+        sentinel = []
+
+        def cancel(*args):
+            stage, = L.DATA.glob('.restore-*')
+            stage.rename(original)
+            stage.mkdir()
+            sentinel.append(stage / 'keep')
+            sentinel[0].write_bytes(b'unrelated')
+            raise ValueError('Cancelled')
+
+        with patch.object(om_manage, 'confirm', side_effect=cancel), self.assertRaisesRegex(ValueError, 'Cancelled'):
+            run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+        self.assertTrue(sentinel[0].is_file())
+        self.assertEqual(sentinel[0].read_bytes(), b'unrelated')
+        self.assertEqual(list(original.iterdir()), [])
+        self.assertEqual(B.CREDENTIAL_FILE.read_text(), 'OLD-CRED\n')
+
+    def test_a14_stop_during_move_and_again_during_undo(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        moved = []
+        real = os.rename
+
+        def interrupt(src, dst, **kwargs):
+            real(src, dst, **kwargs)
+            if kwargs.get('src_dir_fd') is not None:
+                moved.append((src, dst))
+                if len(moved) < 3:
+                    signal.raise_signal(signal.SIGHUP if len(moved) == 1 else signal.SIGTERM)
+
+        signals = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+        for sig in signals:
+            self.addCleanup(signal.signal, sig, signal.signal(sig, signal.SIG_IGN))
+        with patch.object(P.os, 'rename', interrupt), self.assertRaises(P.Refused):
+            run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+        self.assertEqual(moved, [(L.PROFILE.name, 'profile'), ('profile', L.PROFILE.name)])
+        for sig in signals:
+            self.assertEqual(signal.getsignal(sig), signal.SIG_IGN)
+        self.assertEqual((L.PROFILE / 'Default/Cookies').read_text(), COOKIE)
+        self.assertEqual(B.CREDENTIAL_FILE.read_text(), 'OLD-CRED\n')
+
+    def test_a14_cache_failure_precedes_swap(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        real = os.mkdir
+        cookie = L.PROFILE / 'Default/Cookies'
+        cookie.write_text('before')
+
+        def mkdir(name, *args, **kwargs):
+            if pathlib.Path(name).name == 'cache':
+                raise OSError('cache unavailable')
+            return real(name, *args, **kwargs)
+
+        with patch.object(P.os, 'mkdir', mkdir), self.assertRaises((OSError, P.Refused)):
+            run_main('restore', '--import', str(path), '--target', 'live', 'apply')
+        self.assertEqual(cookie.read_text(), 'before')
+        self.assertEqual(B.CREDENTIAL_FILE.read_text(), 'OLD-CRED\n')
+        self.assertFalse((L.DATA / 'restore-rollback').exists())
+
+    def test_a14_sync_after_credential_before_success_record(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        path = self.imported()
+        events = []
+        record = P.record
+
+        def saved(row):
+            if row.get('result') == 'restored':
+                events.append('record')
+            record(row)
+
+        def sync():
+            events.append('sync' if B.CREDENTIAL_FILE.read_text().startswith('FAKE-CRED') else 'early')
+
+        with patch.object(P.os, 'sync', sync), patch.object(P, 'record', saved):
+            self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
+        self.assertEqual(events, ['sync', 'record'])
+
+    def test_a14_two_live_imports_in_one_second_keep_both_credentials(self):
+        (L.PROFILE / 'SingletonLock').unlink()
+        fixed = time.gmtime()
+        cred = B.CREDENTIAL_FILE
+        before = []
+        for _ in range(2):
+            path = self.imported()
+            before.append(cred.read_bytes())
+            with patch.object(P.time, 'gmtime', return_value=fixed):
+                self.assertEqual(run_main('restore', '--import', str(path), '--target', 'live', 'apply')[0], 0)
+        self.assertNotEqual(*before)
+        saved = sorted((L.DATA / 'restore-rollback').iterdir())
+        self.assertEqual(len(saved), 2)
+        credentials = {p.name: p.read_bytes() for p in cred.parent.glob('keyring.cred.before-restore-*')}
+        self.assertEqual(credentials, {cred.name + '.before-restore-' + p.name: value
+                                       for p, value in zip(saved, before)})
 
     def test_a_live_restore_moves_the_current_state_aside_and_makes_a_new_credential(self):
         self.m.fakes()

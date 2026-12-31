@@ -868,6 +868,44 @@ class RollbackCopyTests(unittest.TestCase):
         self.assertEqual(e.exception.code, L.EXIT_ROLLBACK)
         self.assertIn('no room', str(e.exception))
 
+    def _foreign_partial(self):
+        browser_state(self.lay)
+        root = L.rollback_root()
+        sentinel = root / '.partial-notes' / 'keep'
+        sentinel.parent.mkdir(parents=True)
+        sentinel.write_bytes(b'unrelated')
+        return sentinel
+
+    def test_a14_upgrade_keeps_foreign_partial_folder(self):
+        sentinel = self._foreign_partial()
+        self.assertTrue(self.preflight()['rollback']['taken'])
+        self.assertTrue(sentinel.is_file())
+        self.assertEqual(sentinel.read_bytes(), b'unrelated')
+
+    def test_a14_no_room_keeps_foreign_partial_folder(self):
+        sentinel = self._foreign_partial()
+        with patch.object(L.shutil, 'disk_usage', return_value=shutil_usage(free=10)), \
+                self.assertRaisesRegex(L.Refusal, 'no room'):
+            self.preflight()
+        self.assertTrue(sentinel.is_file())
+        self.assertEqual(sentinel.read_bytes(), b'unrelated')
+
+    def test_a14_partial_name_does_not_prove_a_file_link_or_unknown_contents(self):
+        browser_state(self.lay)
+        root = L.rollback_root()
+        root.mkdir(parents=True)
+        first = root / '.partial-153.0.9999.1-20261014T000000Z'
+        (first / 'profile').mkdir(parents=True)
+        (first / 'keep').write_bytes(b'unrelated')
+        second = first.with_name(first.name + '-2')
+        second.write_bytes(b'file')
+        third = first.with_name(first.name + '-3')
+        third.symlink_to(first)
+        self.assertTrue(self.preflight()['rollback']['taken'])
+        self.assertEqual((first / 'keep').read_bytes(), b'unrelated')
+        self.assertEqual(second.read_bytes(), b'file')
+        self.assertTrue(third.is_symlink())
+
     def test_an_interrupted_copy_is_removed_by_the_next(self):
         browser_state(self.lay)
         leftover = L.rollback_root() / '.partial-153.0.9999.1-20261014T000000Z'

@@ -10124,6 +10124,13 @@ class MoveTests(unittest.TestCase):
         current = m.DATA / 'admin/roles' / source.name
         self.assertEqual(json.loads(current.read_bytes())['branch'], 'os/ce-dev-analysts-lead')
 
+    def test_a14_guide_keeps_unnamed_viewer_off_until_acceptance(self):
+        section = (ROOT / 'docs/run/MAINTAIN.md').read_text().split('### Move the installed layout', 1)[1]
+        section = ' '.join(section.split('### Install a verified release', 1)[0].split())
+        self.assertIn('Keep the unnamed viewer disabled until the move is accepted', section)
+        self.assertIn('before a planned return', section)
+        self.assertIn('Never delay an emergency return', section)
+
     def test_a13_serve_refusal_in_planning_even_on_a_different_port(self):
         import json
         import om_browser_viewer as viewer
