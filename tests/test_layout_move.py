@@ -223,6 +223,9 @@ class MoveTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
             return open_parent(path, state)
         self.enterContext(patch.object(self.move, 'open_parent', new=fixture_parent))
+        # The hosted test user cannot traverse the runner's sudoers directory.
+        self.enterContext(self._a11_stage(pathlib.Path('/etc/sudoers.d/.om-sudoers-check'),
+                                         self.root / '.om-sudoers-check'))
         self.enterContext(patch.object(self.move, 'BASE', self.root))
         self.enterContext(patch.object(self.move, 'JOURNAL', self.root / 'move.json'))
         commands = self.root / 'fixture-commands'
@@ -1540,9 +1543,13 @@ class MoveTests(unittest.TestCase):
             agent_fields={a.CLAUDE: {'temp': True}},
             backup=hashlib.sha256(b'bak').hexdigest(),
         )
+        def retry_run(*args, **kwargs):
+            if args[0] == 'systemd-escape':
+                return state2['units'][0][state2['download_mount'].index(args[-1])]
+            return ''
         with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m, 'control', side_effect=ctl_retry), patch.object(m, 'restore'), \
-                patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', side_effect=retry_run), \
                 patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__), \
                 patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()), \
                 patch('sys.stderr', new_callable=io.StringIO):
@@ -1555,7 +1562,7 @@ class MoveTests(unittest.TestCase):
         saved = json.loads(m.JOURNAL.read_bytes())
         with patch.object(m, 'UNITS', units_dir), patch.object(m.om_kit, '_owned', return_value=True), \
                 patch.object(m, 'control', side_effect=ctl_retry), patch.object(m, 'restore'), \
-                patch.object(m, 'check_access'), patch.object(m, 'run'), \
+                patch.object(m, 'check_access'), patch.object(m, 'run', side_effect=retry_run), \
                 patch.object(m.os.path, 'ismount', side_effect=mounts.__contains__), \
                 patch.object(m, 'exists', side_effect=lambda p: p.is_relative_to(self.root) and p.exists()):
             m.back(saved)
@@ -8815,7 +8822,7 @@ class MoveTests(unittest.TestCase):
         import os
         lstat = os.lstat
         def inspect(name, **kwargs):
-            if pathlib.Path(name) == path and kwargs.get('dir_fd') is None:
+            if name in (path, str(path)) and kwargs.get('dir_fd') is None:
                 return lstat(entry)
             return lstat(name, **kwargs)
         return patch.object(os, 'lstat', new=inspect)
