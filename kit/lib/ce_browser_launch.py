@@ -1303,7 +1303,7 @@ def _valid_copy(root_fd: int, name: str) -> tuple[dict, bool] | None:
                              or st.st_dev != folder_st.st_dev or st.st_ino != ino):
                 verified = False
         return record, verified
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     finally:
         if folder_fd is not None:
@@ -1338,6 +1338,7 @@ def rollback_status(root=None) -> dict | None:
 def _sync_copy(root: Path, name: str):
     root_fd = folder_fd = None
     try:
+        notify('EXTEND_TIMEOUT_USEC=' + str(SYNC_EXTENSION * 1_000_000) + '\nSTATUS=Upgrade rollback copy: syncing copy to disk')
         os.sync()
         root_fd = os.open(root, _DIR)
         folder_fd = os.open(name, _DIR, dir_fd=root_fd)

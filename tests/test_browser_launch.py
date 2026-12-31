@@ -1231,6 +1231,15 @@ class RollbackCopyTests(unittest.TestCase):
                 self.assertTrue(fresh['taken'], 'next start must take a new copy instead of reusing a torn record')
                 self.assertNotEqual(fresh['path'], str(folder))
                 self.assertEqual((folder / L.ROLLBACK_RECORD).read_bytes(), expected['bytes'])
+        # A deeply nested JSON record under 64 KiB (RecursionError in json.loads) counts as unfinished, never crashes.
+        shutil.rmtree(L.rollback_root())
+        deep = L.rollback_root() / '153.0.9999.1-20261014T000000Z'
+        (deep / 'profile').mkdir(parents=True, mode=0o700)
+        (deep / L.ROLLBACK_RECORD).write_text('[' * 2000 + ']' * 2000)
+        self.assertEqual(L.rollback_copies(), [])
+        self.assertIsNone(L.rollback_status())
+        self.assertEqual(L.rollback_leftovers(), [deep])
+        self.assertTrue(self.preflight()['rollback']['taken'])
 
     def test_existing_rollback_record_is_not_overwritten_and_refuses(self):
         """#397 row 5 / a2.2 / a2.6: an existing rollback.json (unrelated or another copy's valid record) is kept untouched and rejected."""
@@ -1315,11 +1324,15 @@ class RollbackCopyTests(unittest.TestCase):
             events.append(('fsync', (st.st_dev, st.st_ino)))
             return real_fsync(fd)
 
-        with patch.object(L.os, 'sync', trace_sync), patch.object(L.os, 'fsync', trace_fsync):
+        with patch.object(L, 'notify', lambda text: events.append(('notify', text))), \
+                patch.object(L.os, 'sync', trace_sync), patch.object(L.os, 'fsync', trace_fsync):
             reused = self.preflight()['rollback']
         self.assertEqual(reused, {'path': str(folder), 'taken': False})
         self.assertIn(('sync', None), events)
         sync_idx = events.index(('sync', None))
+        self.assertGreater(sync_idx, 0, 'reuse sync must send a timeout extension before os.sync()')
+        self.assertEqual(events[sync_idx - 1][0], 'notify')
+        self.assertTrue(events[sync_idx - 1][1].startswith('EXTEND_TIMEOUT_USEC='))
         fsynced_after = [ident for kind, ident in events[sync_idx + 1:] if kind == 'fsync']
         for target in (folder / L.ROLLBACK_RECORD, folder, L.rollback_root()):
             st = os.lstat(target)
