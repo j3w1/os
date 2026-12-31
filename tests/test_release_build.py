@@ -1356,7 +1356,7 @@ class PublishAndPromoteTests(unittest.TestCase):
                         if pre_latest_status == 404:
                             return 404, {'message': 'Not Found'}
                         return pre_latest_status, {'id': 100, 'tag_name': pre_latest_tag}
-                    return 200, {'id': latest_id, 'tag_name': latest_tag}
+                    return 200, {'id': latest_id, 'tag_name': latest_tag, 'body': 'notes'}
                 if (method, endpoint) == ('GET', 'repos/j3w1/os/releases?per_page=100&page=1'):
                     rows = []
                     if pre_latest_status != 404:
@@ -1366,7 +1366,7 @@ class PublishAndPromoteTests(unittest.TestCase):
                         })
                     rows.append({
                         'id': 101, 'tag_name': 'v0.6.631', 'draft': False,
-                        'prerelease': not state['done'],
+                        'prerelease': not state['done'], 'body': '',
                         'assets': [{'id': asset_id, 'name': 'os-0.6.631.tar.gz', 'digest': asset_digest}],
                     })
                     return 200, rows
@@ -1504,7 +1504,7 @@ class PublishAndPromoteTests(unittest.TestCase):
                         if pre_latest_status == 404:
                             return 404, {'message': 'Not Found'}
                         return pre_latest_status, {'id': 100, 'tag_name': pre_latest_tag}
-                    return 200, {'id': 102, 'tag_name': 'v0.6.632'}
+                    return 200, {'id': 102, 'tag_name': 'v0.6.632', 'body': 'notes'}
                 if method == 'GET' and endpoint.startswith('repos/j3w1/os/releases?per_page=100&page='):
                     page_num = int(endpoint.rsplit('page=', 1)[1])
                     if page_num in status_map:
@@ -3368,7 +3368,9 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                                  'prerelease': not bool(patch_body), 'body': patch_body.get('body', urgent_notes),
                                  'assets': [{'id': 201, 'name': 'os-0.6.631.tar.gz', 'digest': f'sha256:{digest}'}]}
                 if (method, ep) == ('GET', 'repos/j3w1/os/releases/latest'):
-                    return (200, {'id': 101, 'tag_name': 'v0.6.631'}) if patch_body else (200, {'id': 100, 'tag_name': 'v0.6.630'})
+                    if patch_body:
+                        return 200, {'id': 101, 'tag_name': 'v0.6.631', 'body': patch_body['body']}
+                    return 200, {'id': 100, 'tag_name': 'v0.6.630'}
                 if (method, ep) == ('GET', 'repos/j3w1/os/releases?per_page=100&page=1'):
                     return 200, [
                         {'id': 101, 'tag_name': 'v0.6.631', 'draft': False, 'prerelease': True, 'body': urgent_notes,
@@ -3387,6 +3389,39 @@ class ShipUrgentPreservationTests(unittest.TestCase):
                 asset_sha256=digest, commit=tag_sha, notes=ship_notes, prev_tag='v0.6.630', api_request=ok_ship_api)
             self.assertTrue(res['latest_confirmed'])
             self.assertEqual(build_release.extract_urgent_reason(patch_body['body'], strict=True), 'Fix lock')
+
+            # The by-ID read still agrees with the PATCH, but Latest has since changed.
+            for latest_body, err_re in (
+                (other_urgent, 'Latest urgent header'),
+                (routine_notes, 'Latest urgent header'),
+                (None, 'missing or unreadable'),
+            ):
+                patch_body.clear()
+                def changed_latest(ep, *, method='GET', **kwargs):
+                    status, data = ok_ship_api(ep, method=method, **kwargs)
+                    if ep.endswith('/releases/latest') and patch_body:
+                        data['body'] = latest_body
+                    return status, data
+
+                with self.subTest(latest_body=latest_body), self.assertRaisesRegex(build_release.ReleaseError, err_re):
+                    build_release.promote_ship_release(
+                        repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631', asset_name='os-0.6.631.tar.gz',
+                        asset_sha256=digest, commit=tag_sha, notes=ship_notes, prev_tag='v0.6.630',
+                        api_request=changed_latest)
+
+            patch_body.clear()
+            def missing_list_body(ep, **kwargs):
+                status, data = ok_ship_api(ep, **kwargs)
+                if '/releases?' in ep:
+                    del data[0]['body']
+                return status, data
+
+            with self.assertRaisesRegex(build_release.ReleaseError, 'missing or unreadable'):
+                build_release.promote_ship_release(
+                    repo='j3w1/os', release_id=101, asset_id=201, tag='v0.6.631', asset_name='os-0.6.631.tar.gz',
+                    asset_sha256=digest, commit=tag_sha, notes=ship_notes, prev_tag='v0.6.630',
+                    api_request=missing_list_body)
+            self.assertEqual(patch_body, {})
 
             for live_body, new_notes, err_re in (
                 (urgent_notes, routine_notes, 'urgent header.*prepare again'),
