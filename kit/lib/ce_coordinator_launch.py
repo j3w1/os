@@ -142,19 +142,21 @@ _OWNER_AFFIRMATIVE_RE = re.compile(
     r'put|move|launch|run|escalate|set|change)\b',
     re.I,
 )
-_COORDINATOR_ROLE_RE = re.compile(r'\bcoordinators?\b', re.I)
+from ce_orca_names import COORDINATOR_TAB_PREFIXES as _COORDINATOR_TAB_PREFIXES
+_COORDINATOR_WORD_PAT = '(?:' + '|'.join(re.escape(p.lower()) for p in _COORDINATOR_TAB_PREFIXES) + ')'
+_COORDINATOR_ROLE_RE = re.compile(rf'\b{_COORDINATOR_WORD_PAT}s?\b', re.I)
 _COORDINATOR_SPEAKER_RE = re.compile(
-    r'\bcoordinators?\b\s*(?:asks?|asking|says?|said|requests?|requesting|notes?|reports?|:)',
+    rf'\b{_COORDINATOR_WORD_PAT}s?\b\s*(?:asks?|asking|says?|said|requests?|requesting|notes?|reports?|:)',
     re.I,
 )
 _COORDINATOR_TARGET_CLAUSE_RE = re.compile(
     r'(?:\b(?:switch(?:ing)?|chang(?:e|ing)|mov(?:e|ing)|replac(?:e|ing)|re-?route|routing|override|'
     r'pin(?:ning)?|put(?:ting)?|launch(?:ing)?|run(?:ning)?|escalat(?:e|ing)|set(?:ting)?|'
     r'approv(?:e|ed|ing)|confirm(?:ed|ing)?|authoriz(?:e|ed|ing))\s+'
-    r'(?:(?:#[0-9]+|[a-z0-9._/-]+)\s+){0,3}coordinators?\b|'
-    r'\bcoordinator(?:\'s|\u2019s)?\s+(?:route|model|seat|pane|switch|tier|session|job)\b|'
-    r'\bcoordinators?\b\s+(?:to|on|onto|from|using|with|->|=>)\b|'
-    r'\b(?:for|on)\s+(?:(?:#[0-9]+|[a-z0-9._/-]+)\s+){0,3}coordinators?\b)',
+    rf'(?:(?:#[0-9]+|[a-z0-9._/-]+)\s+){{0,3}}{_COORDINATOR_WORD_PAT}s?\b|'
+    rf'\b{_COORDINATOR_WORD_PAT}(?:\'s|\u2019s)?\s+(?:route|model|seat|pane|switch|tier|session|job)\b|'
+    rf'\b{_COORDINATOR_WORD_PAT}s?\b\s+(?:to|on|onto|from|using|with|->|=>)\b|'
+    rf'\b(?:for|on)\s+(?:(?:#[0-9]+|[a-z0-9._/-]+)\s+){{0,3}}{_COORDINATOR_WORD_PAT}s?\b)',
     re.I,
 )
 _OTHER_ROLE_RE = re.compile(
@@ -191,7 +193,7 @@ _POD_ASSIGNMENT_DISPLAY_UNACCEPTED_RE = re.compile(
     r'(?:not read|finished, not accepted):',
 )
 _ROUTE_SWITCH_CUE_RE = re.compile(
-    r'\b(?:route|switch|coordinator|model|neon|sol|astra|opus|sonnet|fable|terra|helium|hydrogen|codex|antigravity|claude)\b',
+    rf'\b(?:route|switch|{_COORDINATOR_WORD_PAT}|model|neon|sol|astra|opus|sonnet|fable|terra|helium|hydrogen|codex|antigravity|claude)\b',
     re.I,
 )
 _CLOSED_RUN_STATES = frozenset({
@@ -11752,7 +11754,7 @@ def _has_coordinator_switch_target(text):
 _CARD_WIRE_TAG_RE = re.compile(r'<[^>]*>')
 _CARD_ALLOWED_EXACT_TAG_RE = re.compile(r'^</?(?:b|i|code)>$')
 _NEUTRAL_SWITCH_LABEL_PAT = (
-    r'(?:route\s+switch|coordinator\s+route\s+switch|coordinator\s+switch|model\s+switch|switch)'
+    rf'(?:route\s+switch|{_COORDINATOR_WORD_PAT}\s+route\s+switch|{_COORDINATOR_WORD_PAT}\s+switch|model\s+switch|switch)'
 )
 _ROUTE_PHRASE_PAT = (
     r'(?:(?:codex|claude|antigravity|agy)/[a-z0-9._-]+/(?:low|med|medium|high|xhigh|max)|'
@@ -11802,16 +11804,16 @@ def _valid_card_subject_for_worktree(subject, worktree, *, objective=None):
     """Verify a card heading binds strictly to THIS worktree's project/task/objective/issue with bounded neutral labels only."""
     if not subject:
         return True
-    if subject.lower() in ('coordinator route switch', 'route switch'):
+    if re.fullmatch(rf'(?:{_COORDINATOR_WORD_PAT}\s+)?route\s+switch', subject, re.I):
         return True
     try:
         scope_pat = _scope_clause_pattern(worktree, objective=objective)
     except (ValueError, KeyError, TypeError):
         return False
     pat = (
-        r'^(?:(?:coordinator\s+)?(?:route\s+switch|switch)\s*[:—–-]\s*)?'
+        rf'^(?:(?:{_COORDINATOR_WORD_PAT}\s+)?(?:route\s+switch|switch)\s*[:—–-]\s*)?'
         rf'{scope_pat}'
-        r'(?:\s+coordinator(?:\s+route\s+switch)?)?$'
+        rf'(?:\s+{_COORDINATOR_WORD_PAT}(?:\s+route\s+switch)?)?$'
     )
     return re.fullmatch(pat, subject, re.I) is not None
 
@@ -11936,8 +11938,8 @@ def _is_valid_switch_clause(text, route, *, worktree, objective=None,
         else rf'(?P<dest1>{_ROUTE_PHRASE_PAT})'
     )
     scoped_coordinator = (
-        rf'(?:{scope_pat}\s+)?coordinator' if allow_question_opener
-        else rf'(?:(?:{scope_pat}|{re.escape(project)})\s+)?coordinators?'
+        rf'(?:{scope_pat}\s+)?{_COORDINATOR_WORD_PAT}' if allow_question_opener
+        else rf'(?:(?:{scope_pat}|{re.escape(project)})\s+)?{_COORDINATOR_WORD_PAT}s?'
     )
     order1 = (
         r'(?:switch(?:ing)?|chang(?:e|ing)|mov(?:e|ing)|put(?:ting)?|set(?:ting)?|'
@@ -12009,7 +12011,7 @@ def _is_valid_switch_answer(answer, route, *, worktree, objective=None, options=
         return False
     aff_route_re = re.compile(
         r'^(?:(?:yes|yep|yeah|ok|okay|approve|approved|confirm|confirmed|authorize|authorized|go\s+ahead|proceed|do\s+it)[,:\s]+)?'
-        r'(?:(?:switch(?:ing)?|move|put|set|use|run)\s+(?:(?:the\s+)?coordinator\s+)?(?:to|on|onto)?\s*)?'
+        rf'(?:(?:switch(?:ing)?|move|put|set|use|run)\s+(?:(?:the\s+)?{_COORDINATOR_WORD_PAT}\s+)?(?:to|on|onto)?\s*)?'
         rf'{_ROUTE_PHRASE_PAT}'
         rf'(?:\s+(?:for|on)\s+{scope_pat})?'
         r'(?:\s+now)?$',
