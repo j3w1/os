@@ -9999,9 +9999,10 @@ class MoveTests(unittest.TestCase):
         new.write_text(json.dumps(doc, indent=3))
         m.back(state)
         doc['download']['default_directory'] = self.download
+        doc['savefile']['default_directory'] = self.download + '/two'
         self.assertTrue(old.read_bytes() == json.dumps(doc, indent=3).encode())
 
-    def test_a13_only_save_as_below_old_folder_and_no_unplanned_reverse(self):
+    def test_a13_both_layout_owned_folders_return(self):
         import json
         m = self.move
         state, old, new = self._a13_profile()
@@ -10013,7 +10014,7 @@ class MoveTests(unittest.TestCase):
         doc['savefile']['default_directory'] = self.destination + '/reports'
         self.assertTrue(json.loads(new.read_bytes()) == doc)
         m.back(state)
-        self.assertTrue(old.read_text() == before)
+        self.assertTrue(old.read_text() == before.replace(self.destination, self.download))
 
     def test_a13_preferences_custom_missing_and_other_types_are_untouched(self):
         m = self.move
@@ -10103,7 +10104,7 @@ class MoveTests(unittest.TestCase):
         latest = json.dumps(doc, separators=(',', ':')).encode()
         new.write_bytes(latest)
         m.back(state)
-        self.assertTrue(old.read_bytes() == latest)
+        self.assertTrue(old.read_bytes() == latest.replace(self.destination.encode(), self.download.encode()))
 
     def test_a13_profile_absence_is_preserved(self):
         m = self.move
@@ -10209,6 +10210,175 @@ class MoveTests(unittest.TestCase):
             with self.subTest(phase='write'):
                 self.assertEqual(json.loads((made / 'rollback.json').read_bytes())['kind'], old['kind'])
             self.assertEqual(browser.rollback_status()['path'], str(made))
+
+    def test_a13_preferences_refused_in_plan_without_a_journal(self):
+        import json
+        import os
+        import pwd
+        import om_browser_launch as browser
+        m = self.move
+        errors = self._a10_preflight_errors()
+        user = pwd.getpwuid(os.getuid()).pw_name
+        data = self.root / '.local/share/ce-browser'
+        m.paths.return_value = [(data, data.with_name('om-browser'))]
+        profile = data / 'profiles' / user
+        pref = profile / 'Default/Preferences'
+        pref.parent.mkdir(parents=True)
+        marker = profile / browser.MARKER
+        marker.write_text(json.dumps(dict(schema=1, kind='ce-browser-profile', profile=user)))
+        self.assertNotIn(str(pref), errors())
+        pref.write_bytes(b'{"private-test-value":')
+        message = errors()
+        self.assertIn(str(pref), message)
+        self.assertNotIn('private-test-value', message)
+        pref.write_bytes(b'{}')
+        self.assertNotIn(str(pref), errors())
+        marker.unlink()
+        self.assertIn(str(pref), errors())
+        self.assertTrue(pref.read_bytes() == b'{}')
+
+    def test_a13_profile_changed_before_access_or_stop(self):
+        import om_browser_launch as browser
+        m = self.move
+        state, old, new = self._a13_profile()
+        marker = old.parent.parent / browser.MARKER
+        with patch.object(m, 'access', side_effect=AssertionError('reached access')) as access, \
+                patch.object(m, 'quiesce', side_effect=AssertionError('reached shutdown')) as stop, \
+                patch.object(m, 'check_stored_formats', return_value=[]), \
+                patch.object(m, 'check_settings_paths', return_value=[]):
+            saved = marker.read_bytes()
+            for done in ([], ['access', 'login']):
+                for fault in ('marker', 'json'):
+                    marker.write_bytes(b'{}' if fault == 'marker' else saved)
+                    old.write_bytes(b'{}' if fault == 'marker' else b'not JSON')
+                    with self.subTest(done=done, fault=fault):
+                        attempt = dict(state, done=done.copy(), attempted=done.copy())
+                        with self.assertRaisesRegex(ValueError, 'Preferences'):
+                            m.forward(attempt, {})
+                        access.assert_not_called()
+                        stop.assert_not_called()
+                        self.assertFalse(m.JOURNAL.exists())
+                        self.assertFalse(new.exists())
+
+    def _a13_bad_return(self, fault):
+        import io
+        import os
+        import om_browser_launch as browser
+        m = self.move
+        state, old, new = self._a13_profile()
+        m.forward(state, {})
+        marker = new.parent.parent / browser.MARKER
+        outside = self.root / 'not-preferences'
+        outside.write_bytes(b'outside')
+        if fault == 'link':
+            new.unlink()
+            new.symlink_to(outside)
+        elif fault == 'large':
+            new.write_bytes(b' ' * (m.om_manage.MAX_MANAGED_BYTES + 1))
+        elif fault == 'marker':
+            marker.unlink()
+        elif fault == 'wrong marker':
+            marker.write_bytes(b'{}')
+        else:
+            new.write_bytes(b'{"private-test-value":')
+        before = os.readlink(new) if new.is_symlink() else new.read_bytes()
+        identity = new.lstat().st_ino
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        m.restore.assert_called_once()
+        self.assertFalse(m.JOURNAL.exists())
+        self.assertEqual(old.lstat().st_ino, identity)
+        self.assertTrue((os.readlink(old) if old.is_symlink() else old.read_bytes()) == before)
+        self.assertEqual(outside.read_bytes(), b'outside')
+        lines = [line for line in log.getvalue().splitlines() if str(old) in line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn('download', lines[0].lower())
+        self.assertIn('save as', lines[0].lower())
+        self.assertNotIn('private-test-value', log.getvalue())
+
+    def test_a13_return_with_broken_preferences(self):
+        self._a13_bad_return('json')
+
+    def test_a13_return_with_oversized_preferences(self):
+        self._a13_bad_return('large')
+
+    def test_a13_return_with_link_in_place_of_preferences(self):
+        self._a13_bad_return('link')
+
+    def test_a13_return_with_missing_profile_marker(self):
+        self._a13_bad_return('marker')
+
+    def test_a13_return_with_changed_profile_marker(self):
+        self._a13_bad_return('wrong marker')
+
+    def test_a13_preferences_first_created_after_forward(self):
+        import json
+        m = self.move
+        state, old, new = self._a13_profile()
+        old.unlink()
+        m.forward(state, {})
+        doc = {'savefile': {'default_directory': self.destination + '/x', 'type': 1},
+               'download': {'default_directory': '/elsewhere'}, 'fresh': 1}
+        new.write_text(json.dumps(doc, indent=1))
+        m.back(state)
+        doc['savefile']['default_directory'] = self.download + '/x'
+        self.assertTrue(old.read_text() == json.dumps(doc, indent=1))
+
+    def _a13_browser_temp_cut(self, undo):
+        import json
+        import os
+        m = self.move
+        state, old, new = self._a13_profile()
+        before = old.read_bytes()
+        if undo:
+            m.forward(state, {})
+        replace = os.replace
+        pid = os.fork()
+        if pid == 0:
+            try:
+                def cut(src, dst, **kwargs):
+                    if pathlib.Path(dst).name == 'Preferences':
+                        os._exit(73)
+                    return replace(src, dst, **kwargs)
+                with patch.object(os, 'replace', new=cut):
+                    if undo:
+                        m.back(state)
+                    else:
+                        m.forward(state, {})
+            finally:
+                os._exit(2)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 73)
+        pending = json.loads(m.JOURNAL.read_bytes())
+        temp = pathlib.Path(pending['profile_temp'][0])
+        self.assertTrue(temp.is_file())
+        self.assertEqual(temp.parent, old.parent)
+        m.back(pending)
+        self.assertFalse(os.path.lexists(temp))
+        self.assertTrue(old.read_bytes() == before)
+        self.assertFalse(m.JOURNAL.exists())
+
+    def test_a13_profile_cut_before_exchange_forward(self):
+        self._a13_browser_temp_cut(False)
+
+    def test_a13_profile_cut_before_exchange_reverse(self):
+        self._a13_browser_temp_cut(True)
+
+    def test_a13_bad_preferences_do_not_hide_a_writer_on_return(self):
+        m = self.move
+        state, old, new = self._a13_profile()
+        m.forward(state, {})
+        new.write_bytes(b'{')
+        check = m.check_writers
+        def writer(paths, **kwargs):
+            if old.parent.parent in paths:
+                raise ValueError('occupied profile')
+            return check(paths, **kwargs)
+        with patch.object(m, 'check_writers', new=writer), self.assertRaisesRegex(ValueError, 'occupied profile'):
+            m.back(state)
+        self.assertTrue(m.JOURNAL.exists())
+        self.assertTrue(old.read_bytes() == b'{')
+        m.restore.assert_not_called()
 
 
 if __name__ == '__main__':
