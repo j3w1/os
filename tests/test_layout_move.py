@@ -188,7 +188,7 @@ class LegacyNames(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
-class LiveParentWalk(unittest.TestCase):
+class SystemParentWalk(unittest.TestCase):
     def test_a11_real_system_parent_and_open_tmp(self):
         m = support.tool('move-layout')
         m.checked_dir(pathlib.Path('/etc'))
