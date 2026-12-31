@@ -4843,7 +4843,8 @@ class MoveTests(unittest.TestCase):
         today_str = m.today()
 
         # First run (before --prove-access): prints journalctl + --prove-access hint.
-        state1 = {'commit': commit, 'owner': 'demo', 'approved': today_str, 'done': [], 'attempted': []}
+        state1 = {'commit': commit, 'owner': 'demo', 'home': str(self.root), 'moves': [],
+                  'approved': today_str, 'done': [], 'attempted': []}
         m.JOURNAL.write_text(json.dumps(state1))
         out1 = io.StringIO()
         with patch.object(sys, 'argv', ['move-layout.py']), \
@@ -4856,8 +4857,7 @@ class MoveTests(unittest.TestCase):
         self.assertIn('--prove-access', out1.getvalue())
 
         # Second run (--prove-access): prints journalctl without asking for --prove-access again.
-        state2 = {'commit': commit, 'owner': 'demo', 'approved': today_str,
-                  'done': ['access'], 'attempted': ['access'], 'original_login': [1, '10']}
+        state2 = {**state1, 'done': ['access'], 'attempted': ['access'], 'original_login': [1, '10']}
         m.JOURNAL.write_text(json.dumps(state2))
         out2 = io.StringIO()
         with patch.object(sys, 'argv', ['move-layout.py', '--prove-access']), \
