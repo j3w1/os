@@ -1306,16 +1306,18 @@ def rollback_copies(root=None) -> list:
 
 
 def rollback_status(root=None) -> dict | None:
-    """The newest upgrade rollback copy, copy count and total recorded size for `omctl host browser status`."""
+    """The newest upgrade rollback copy, copy count, total recorded size and oldest age for `status`."""
     copies = rollback_copies(root)
     if not copies:
         return None
     folder, record = copies[-1]
     total = sum(r['bytes'] for _, r in copies if isinstance(r.get('bytes'), int) and not isinstance(r.get('bytes'), bool))
+    oldest = copies[0][1].get('created')
+    age_s = max(0, int(time.time() - oldest)) if isinstance(oldest, (int, float)) and not isinstance(oldest, bool) else None
     return {'path': str(folder), 'from_version': record.get('from_version'), 'to_version': record.get('to_version'),
             'created_at': record.get('created_at'), 'files': record.get('files'), 'bytes': record.get('bytes'),
-            'count': len(copies), 'total_bytes': total,
-            'note': 'a local copy on the same disk, kept until removed by hand: not a backup'}
+            'count': len(copies), 'total_bytes': total, 'oldest_age_seconds': age_s,
+            'note': 'a local copy on the same disk, kept until leads remove older ones: not a backup'}
 
 
 def upgrade_rollback(last: tuple, installed: tuple) -> dict:
@@ -1438,6 +1440,10 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
         if (not _same_dir(None, str(root), root_st) or not _same_dir(root_fd, name, partial_st)
                 or not _same_dir(None, str(root / name), partial_st)
                 or not all(_same_dir(partial_fd, top, top_st) for top, top_st in copied_roots.items())):
+            try:
+                os.rename(ROLLBACK_RECORD, ROLLBACK_RECORD + '.failed', src_dir_fd=partial_fd, dst_dir_fd=partial_fd)
+            except OSError:
+                pass
             raise Refusal(EXIT_ROLLBACK, 'the new upgrade rollback copy folder ' + str(root / name)
                           + ' was swapped during its final rename; Chromium was not started and nothing was deleted.')
     except (OSError, ValueError) as error:

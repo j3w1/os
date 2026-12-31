@@ -864,7 +864,9 @@ def render_status(m) -> str:
               '  Rollback copy        ' + (str(copy.get('from_version')) + ' → ' + str(copy.get('to_version')) + ', taken '
                                          + str(copy.get('created_at')) + ', ' + _size(copy.get('bytes'))
                                          + (', ' + str(copy['count']) + (' copy' if copy['count'] == 1 else ' copies')
-                                            + ' (' + _size(copy.get('total_bytes')) + ' total)' if copy.get('count') is not None else '')
+                                            + ' (' + _size(copy.get('total_bytes')) + ' total, oldest '
+                                            + _age(copy.get('oldest_age_seconds')) + ')'
+                                            if copy.get('count') is not None else '')
                                          + ' (local, not a backup)' if copy else 'none'),
               '  Last backup          ' + (pres['error'] if pres.get('error') else
                                          'run with sudo to see it' if last == 'not-inspectable' else
@@ -900,6 +902,15 @@ def _controller_restart_lines(m, *, pending_only=False):
 
 def _int(text):
     return int(text) if isinstance(text, str) and text.isdigit() else None
+
+
+def _age(seconds) -> str:
+    if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds < 0:
+        return 'unknown'
+    for unit, step in (('d', 86400), ('h', 3600), ('m', 60)):
+        if seconds >= step:
+            return str(seconds // step) + unit
+    return str(seconds) + 's'
 
 
 def _size(n) -> str:

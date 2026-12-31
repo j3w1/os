@@ -270,20 +270,22 @@ class PreservationStatusTests(unittest.TestCase):
 
     def test_interrupted_rollback_leftovers_are_named_in_status(self):
         """#397 c2: a leftover of an interrupted upgrade rollback copy is named in `omctl host browser status`."""
+        import time
         with Home():
             leftover = L.rollback_root() / '.partial-153.0.9999.1-20261014T000000Z'
             (leftover / 'profile').mkdir(parents=True)
             (L.rollback_root() / '.partial-unrelated').mkdir()
             (L.rollback_root() / 'notes').mkdir()
-            for name, fv, tv, size in (
-                ('152.0.1.1-20261013T000000Z', '152.0.1.1', '153.0.9999.1', 2 << 20),
-                ('153.0.9999.1-20261014T000000Z', '153.0.9999.1', '154.0.8037.97', 3 << 20),
+            now = time.time()
+            for name, fv, tv, size, created in (
+                ('152.0.1.1-20261013T000000Z', '152.0.1.1', '153.0.9999.1', 2 << 20, now - 3 * 86400 - 60),
+                ('153.0.9999.1-20261014T000000Z', '153.0.9999.1', '154.0.8037.97', 3 << 20, now - 3600),
             ):
                 folder = L.rollback_root() / name
                 (folder / 'profile').mkdir(parents=True)
                 (folder / L.ROLLBACK_RECORD).write_text(json.dumps({
                     'schema': 1, 'kind': 'ce-browser-rollback', 'from_version': fv, 'to_version': tv,
-                    'created_at': '2026-10-14T00:00:00Z', 'created': 1.0, 'files': 5, 'bytes': size,
+                    'created_at': '2026-10-14T00:00:00Z', 'created': created, 'files': 5, 'bytes': size,
                     'roots': ['profile'],
                 }))
             m = self.model()
@@ -291,7 +293,8 @@ class PreservationStatusTests(unittest.TestCase):
             self.assertEqual(m['preservation'].get('rollback_leftovers'), [str(leftover)])
             self.assertEqual(m['preservation']['upgrade_rollback']['count'], 2)
             self.assertEqual(m['preservation']['upgrade_rollback']['total_bytes'], 5 << 20)
-            self.assertIn('2 copies (5.0 MiB total)', text)
+            self.assertGreaterEqual(m['preservation']['upgrade_rollback']['oldest_age_seconds'], 3 * 86400)
+            self.assertIn('2 copies (5.0 MiB total, oldest 3d)', text)
             self.assertIn(str(leftover), text)
             self.assertNotIn('.partial-unrelated', text)
             self.assertTrue(leftover.is_dir(), 'status must never delete a leftover')

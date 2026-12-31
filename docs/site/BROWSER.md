@@ -270,7 +270,7 @@ open tabs; wait for ongoing browser work to finish before restarting.
 | `~/Downloads/ce-browser/.ce-uploads` | checked copies of uploaded files, removed when their session ends | j3w1, 0700 |
 | `/etc/ce-dev/browser.json` | the launcher settings (`extension`, `native_host`); setup writes the OS Password Manager extension and its native-messaging host | root, 0644 |
 | `/etc/ce-dev/browser-ui.json` | the private UI's settings (owner login, origin, port, frame ancestors) | root, 0644 |
-| `~/.local/share/ce-browser/rollback/<last version>-<UTC time>` | the upgrade rollback copy ([below](#upgrade-rollback-copy)); never deleted by the launcher (remove older ones by hand once the new Chromium works) | j3w1, 0700 |
+| `~/.local/share/ce-browser/rollback/<last version>-<UTC time>` | the upgrade rollback copy ([below](#upgrade-rollback-copy)); never deleted by the launcher (removing old copies is a job of the leads after the new Chromium works, never of j3w1) | j3w1, 0700 |
 | `~/.local/share/ce-browser/restore-rollback/<UTC time>` | the profile and session a live restore moved aside; never deleted | j3w1, 0700 |
 | `/var/lib/ce-dev/browser` | backup records, the one-use transport key (`import/`) and verified scratch imports (`scratch/`) | root, 0700 |
 | `/home/ce-hermes-preserve/browser-repo` | the checkout of the state repository's `ce-browser` branch, beside OM Hermes's | root, 0700 |
@@ -1674,17 +1674,18 @@ the import file. Backups and `--target scratch` (preview and `apply`) work as be
 When the installed Chromium is newer than the profile's `Last Version` (the first start after an Arch upgrade,
 before Chromium migrates the profile), the launcher copies the profile and session to
 `~/.local/share/ce-browser/rollback/<last version>-<UTC time>/` first, without caches. The launcher never
-deletes anything in `~/.local/share/ce-browser/rollback/`: older complete copies may be removed by hand once
-the new Chromium works. The folder of a new copy is held open from its creation to its final name; if it is
-swapped meanwhile, Chromium does not start and nothing is deleted. A copy counts only when every folder named
-in its `rollback.json` record is really there as a real folder, and a matching copy is reused even when another
-copy has a later date. A leftover of an interrupted or failed copy (`.partial-<last version>-<UTC time>`) is
-never deleted automatically by a later start; it is named in the journal and in `omctl host browser status`,
-and three leftovers refuse the next upgrade copy (exit 18) in plain words so the disk cannot fill up. If the
-copy cannot be completed, or if an existing `Last Version` cannot be read (exit 14), the browser does not
-start: a migration never starts without its rollback. `omctl host browser status` shows the newest copy's
-versions, time and size, how many complete copies there are with their total size, and any leftovers. To roll
-back an upgrade that damaged the profile:
+deletes anything in `~/.local/share/ce-browser/rollback/`: removing old copies is a job of the leads after
+the new Chromium works, never of j3w1. The folder of a new copy is held open from its creation to its final
+name; if it is swapped meanwhile, Chromium does not start and nothing is deleted. A copy counts only when
+every folder named in its `rollback.json` record is really there as a real folder, and a matching copy is
+reused even when another copy has a later date. A leftover of an interrupted or failed copy
+(`.partial-<last version>-<UTC time>`) is never deleted automatically by a later start; it is named in the
+journal and in `omctl host browser status`, and three leftovers refuse the next upgrade copy (exit 18) in
+plain words so the disk cannot fill up. If the copy cannot be completed, or if an existing `Last Version`
+cannot be read (exit 14), the browser does not start: a migration never starts without its rollback.
+`omctl host browser status` shows the newest copy's versions, time and size, how many complete copies there
+are with their total size and the age of the oldest, and any leftovers. To roll back an upgrade that damaged
+the profile:
 
 ```bash
 sudo systemctl stop ce-browser.slice ce-browser-controller.socket ce-browser-ui.socket ce-browser-ui-tls.socket ce-browser-tls.socket ce-browser-tls.service ce-browser-tls-renew.service ce-browser-tls-renew.timer

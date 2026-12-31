@@ -819,6 +819,10 @@ class RollbackCopyTests(unittest.TestCase):
                          ('153.0.9999.1', '154.0.8037.97', second['path']))
         self.assertEqual(status['count'], 2)
         self.assertEqual(status['total_bytes'], first['bytes'] + second['bytes'])
+        self.assertIsInstance(status['oldest_age_seconds'], int)
+        self.assertGreaterEqual(status['oldest_age_seconds'], 0)
+        self.assertEqual(stat.S_IMODE(L.rollback_root().stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(pathlib.Path(second['path']).stat().st_mode), 0o700)
         self.assertIsInstance(status['bytes'], int)
         self.assertIn('not a backup', status['note'])
 
@@ -1110,6 +1114,51 @@ class RollbackCopyTests(unittest.TestCase):
         os.mkfifo(folder / L.ROLLBACK_RECORD)
         self.assertEqual(L.rollback_copies(), [])
         self.assertIsNone(L.rollback_status())
+
+    def test_four_complete_copies_do_not_trigger_the_three_leftover_limit(self):
+        """#397: the limit of three counts only .partial- leftovers, never complete older copies."""
+        browser_state(self.lay)
+        L.rollback_root().mkdir(mode=0o700)
+        for idx in (1, 2, 3, 4):
+            folder = L.rollback_root() / f'150.0.0.{idx}-2026101{idx}T000000Z'
+            (folder / 'profile').mkdir(parents=True, mode=0o700)
+            (folder / L.ROLLBACK_RECORD).write_text(json.dumps({
+                'schema': 1, 'kind': 'ce-browser-rollback', 'from_version': f'150.0.0.{idx}',
+                'to_version': f'151.0.0.{idx}', 'created_at': f'2026-10-1{idx}T00:00:00Z',
+                'created': 1.0 + idx, 'files': 1, 'bytes': 10, 'roots': ['profile'],
+            }))
+        made = self.preflight()['rollback']
+        self.assertTrue(made['taken'])
+        self.assertEqual(len(L.rollback_copies()), 5)
+        self.assertEqual(stat.S_IMODE(L.rollback_root().stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(pathlib.Path(made['path']).stat().st_mode), 0o700)
+
+    def test_post_rename_refusal_marks_record_failed_and_next_start_takes_new_copy(self):
+        """#397: if a check after rename fails, rollback.json is renamed to rollback.json.failed and next start takes a new copy."""
+        import ce_manage
+        browser_state(self.lay)
+        real_rename = ce_manage._renameat2
+        published = {}
+
+        def swap_profile_after_rename(dir_fd, src_name, dst_name, flag):
+            real_rename(dir_fd, src_name, dst_name, flag)
+            dest = L.rollback_root() / dst_name
+            moved = L.rollback_root() / 'moved-profile-after-rename'
+            os.rename(dest / 'profile', moved)
+            (dest / 'profile').mkdir(mode=0o700)
+            published['dest'], published['moved'] = dest, moved
+
+        with patch.object(ce_manage, '_renameat2', swap_profile_after_rename), self.assertRaises(L.Refusal) as caught:
+            self.preflight()
+        self.assertEqual(caught.exception.code, L.EXIT_ROLLBACK)
+        self.assertFalse((published['dest'] / L.ROLLBACK_RECORD).exists(), 'failed copy must not keep rollback.json')
+        self.assertTrue((published['dest'] / (L.ROLLBACK_RECORD + '.failed')).is_file(),
+                        'failed copy record must be renamed to rollback.json.failed')
+        self.assertTrue(published['moved'].is_dir(), 'nothing must be deleted')
+        self.assertEqual(L.rollback_copies(), [], 'refused copy must never count as good')
+        fresh = self.preflight()['rollback']
+        self.assertTrue(fresh['taken'], 'next start must take a brand-new copy')
+        self.assertNotEqual(fresh['path'], str(published['dest']))
 
 
 def shutil_usage(free):
