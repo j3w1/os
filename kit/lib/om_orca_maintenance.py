@@ -5512,13 +5512,14 @@ def format_seat_recovery_report(summary: dict, *, max_chars: int = 2200) -> str:
     back, fresh, held, counts = _seat_recovery_outcomes(summary)
     from om_seat_report import old_worker_lines
 
-    lines = ['Orca seat recovery: ' + counts, *([note] if note else ())]
+    header = 'Orca seat recovery: ' + (counts if (all_items or errors) else '0 managed seats; manual tabs listed below.')
+    lines = [header, *([note] if note else ())]
     # Held seats and errors come first, so a shortened report never drops them.
     for item in held:
         reason = item.get('code') or 'held'
         msg = item.get('message') or ''
-        if reason == 'rebind_session_unavailable' and 'waits for an answer in its tab' not in msg:
-            msg = (msg + ' ' if msg else '') + 'waits for an answer in its tab.'
+        if reason == 'rebind_session_unavailable' and 'waits for an answer in its tab' not in msg.lower():
+            msg = (msg + ' ' if msg else '') + 'Waits for an answer in its tab.'
         fb = item.get('fallback') or ''
         tail = f' — {msg}' if msg else ''
         cmd = f' Fix: {fb}' if fb else ''

@@ -153,21 +153,21 @@ def management(*, timeout=None):
             with management_lock():
                 yield
             return
-    try:
-        acquire = lock(LOCK) if timeout is None else lock(LOCK, timeout=timeout)
-        with acquire:
-            _MANAGEMENT_DEPTH += 1
-            try:
-                yield
-            finally:
-                _MANAGEMENT_DEPTH -= 1
-    except LockBusy:
-        detail = _recovery_running_detail()
-        if detail:
-            raise LockBusy(
-                f'Seat recovery is still running ({detail}); wait for it to finish before running an update.'
-            ) from None
-        raise
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(lock(LOCK) if timeout is None else lock(LOCK, timeout=timeout))
+        except LockBusy:
+            detail = _recovery_running_detail()
+            if detail:
+                raise LockBusy(
+                    f'Seat recovery is still running ({detail}); wait for it to finish before running an update.'
+                ) from None
+            raise
+        _MANAGEMENT_DEPTH += 1
+        try:
+            yield
+        finally:
+            _MANAGEMENT_DEPTH -= 1
 
 
 @contextlib.contextmanager

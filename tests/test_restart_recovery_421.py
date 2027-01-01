@@ -122,12 +122,14 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
 
     def test_refused_try_closes_created_empty_tab_and_leaves_no_orphan(self):
         self.desk.panes.clear()
+        seen_cmd = []
 
         def failing_create(words):
+            seen_cmd.append(words[words.index('--command') + 1])
+            # Real same-runtime exited tab: connected=False with non-null incarnationId and ptyId (not asleep()).
             pane = self.desk.pane('term_empty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
                                   tabId='tab-empty', leafId='leaf-empty', incarnationId='inc-empty',
-                                  ptyId='pty-empty', agentIdentity=None)
-            asleep(pane)
+                                  ptyId='pty-empty', agentIdentity=None, connected=False)
             return self.desk.reply(terminal=pane)
 
         self.desk.before[('terminal', 'create')] = failing_create
@@ -137,6 +139,7 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
                 native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
                 effect_check=lambda: None,
             )
+        self.assertTrue(seen_cmd and seen_cmd[0].startswith('exec '), seen_cmd)
         self.assertEqual(len(res['items']), 1)
         self.assertEqual(res['items'][0]['code'], 'analyst_attempt_pending')
         self.assertNotIn('term_empty', self.desk.panes)
@@ -272,6 +275,17 @@ class UpdateVisibilityAndStoppedRecoveryTests(unittest.TestCase):
         self.assertIn('Seat recovery is still running', str(ctx.exception))
         self.assertIn('om-orca-restart-report.service', str(ctx.exception))
 
+    def test_management_does_not_rewrite_inner_lock_busy(self):
+        import contextlib
+
+        with (patch.object(orca_update, 'lock', return_value=contextlib.nullcontext()),
+              patch.object(orca_update, '_recovery_running_detail',
+                           return_value='om-orca-restart-report.service: recovery running (try 1/10)')):
+            with self.assertRaises(om_core.LockBusy) as ctx:
+                with orca_update.management():
+                    raise om_core.LockBusy('Another operation holds /run/other.lock')
+        self.assertEqual(str(ctx.exception), 'Another operation holds /run/other.lock')
+
 
 class ManualTabsAndClaudePromptReportTests(unittest.TestCase):
     """Unrecovered manual_resume tab naming and Claude summary prompt wording in recovery report."""
@@ -315,8 +329,10 @@ class ManualTabsAndClaudePromptReportTests(unittest.TestCase):
             }],
         }
         text = maint.format_seat_recovery_report(summary)
-        self.assertIn('waits for an answer in its tab.', text)
+        self.assertIn('Waits for an answer in its tab.', text)
         self.assertIn('MANUAL Other Director │ opus/med (/home/example/worktrees/other-repo/director, term_other_dir)', text)
+        manual_only = maint.format_seat_recovery_report({'manual_tabs': summary['manual_tabs']})
+        self.assertIn('0 managed seats; manual tabs listed below.', manual_only)
 
 
 if __name__ == '__main__':

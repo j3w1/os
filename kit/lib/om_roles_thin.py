@@ -4073,7 +4073,7 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
 
     def is_pinned_host_process(path, row):
         nonlocal user_manager, ssh_sessions, lazy_pins_loaded
-        if pid == recorded_pid:
+        if row['pid'] == recorded_pid:
             return False
         if (user_manager is None and ssh_sessions is None
                 and not lazy_pins_loaded and proc == pathlib.Path('/proc')):
@@ -4176,8 +4176,9 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
             if not still_owned(pid, row['start_ticks'], defer_exiting=not pid_slept):
                 continue
             if (isinstance(error, PermissionError)
-                    and _provably_foreign_process(path, pid, row['start_ticks'], owner_uid,
-                                                  recorded_pid=recorded_pid, proc=proc, budget=budget)):
+                    and (is_pinned_host_process(path, row)
+                         or _provably_foreign_process(path, pid, row['start_ticks'], owner_uid,
+                                                      recorded_pid=recorded_pid, proc=proc, budget=budget))):
                 continue
             cause = 'permission_denied' if isinstance(error, PermissionError) else 'unreadable'
             raise failure('A live owner process could not be inspected.', pid, cause, row['start_ticks']) from None
