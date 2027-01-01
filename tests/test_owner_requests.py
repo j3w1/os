@@ -4515,7 +4515,7 @@ class CoordinatorCardSuccessorTests(RoleAnswerCase):
         self.old.update(connected=False, writable=False, orphaned=True, exitCause={'kind': 'operator_close'})
         self.native.terminals['term_original'] = self.old
         original = self.native.orca
-        for fault in ('incarnation', 'runtime', 'truncated', 'failed', 'live'):
+        for fault in ('incarnation', 'runtime', 'truncated', 'failed', 'live', 'disconnected_not_closed', 'non_close_exit'):
             def orca(*words, **kw):
                 reply = original(*words, **kw)
                 if words[:2] == ('terminal', 'list'):
@@ -4530,6 +4530,10 @@ class CoordinatorCardSuccessorTests(RoleAnswerCase):
                         reply['result']['terminal']['incarnationId'] = 'other'
                     if fault == 'live':
                         reply['result']['terminal'].update(connected=True, orphaned=False, writable=True)
+                    if fault == 'disconnected_not_closed':
+                        reply['result']['terminal'].pop('exitCause', None)
+                    if fault == 'non_close_exit':
+                        reply['result']['terminal']['exitCause'] = {'kind': 'disconnect'}
                 return reply
             with self.subTest(fault), patch.object(self.native, 'orca', side_effect=orca):
                 self.assertNotEqual(self.deliver()['state'], 'delivered')
