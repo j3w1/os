@@ -626,6 +626,15 @@ _OPID = F('regex', pattern=OP)
 _OBSERVE = ('hermes', 'monitor', 'owner')
 _GH_DEPS = ('https://api.github.com (TLS, no proxy, no redirects)', 'GET /user readback == j3w1')
 _EDGE_DEPS = ('Restricted gateway SSH credential with pinned host key', 'ce-edge/v1')
+_EDGE_RELEASE_DEPS = (
+    'Owner gateway SSH credential (gateway-owner-key) with pinned host key and non-interactive sudo',
+    'Restricted gateway SSH credential (gateway-key) for edge.health readback',
+    'j3w1/ce-edge signed GitHub release (cut-release.yml on refs/heads/main)',
+)
+_EDGE_RELEASE_TAG = re.compile(r'v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z')
+_EDGE_RELEASE_VER = re.compile(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z')
+_EDGE_SHA256 = re.compile(r'[0-9a-f]{64}\Z')
+_EDGE_TEST_TARGET = re.compile(r'(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[1-9][0-9]{0,4}\Z')
 
 
 def _observe(cid, summary, argv_note, inputs=None, *, positive=({},), negative=(({'extra': 1}, 'unknown_key'),),
@@ -964,6 +973,39 @@ CAPABILITIES = (
                {'id': F('preview_hostname', help='Full preview hostname including the domain.')}, 'one gateway preview', 'govx', 'route.preview.close', 'absence verified by route.list',
                audience=('gateway-key',), dependencies=_EDGE_DEPS, locks=('edge:nginx',), idempotency='record',
                positive=({'id': 'ce-preview-smoke.' + _DEPLOY['preview']['address']},), negative=(({'id': 'ce-preview-smoke'}, 'format'),), implemented='M2'),
+    Capability('edge.release.install', 'E', 'Verify a j3w1/ce-edge GitHub release locally and install it on the gateway with automatic rollback on failure.', 'M', 'required',
+               {'tag': F('regex', pattern=_EDGE_RELEASE_TAG, help='Full j3w1/ce-edge release tag (e.g. v0.1.4; >= 0.1.2).'),
+                'commit': _SHA,
+                'archive_sha256': F('regex', pattern=_EDGE_SHA256, help='Expected SHA-256 hex digest of the release archive.'),
+                'test_hostname': F('preview_hostname', help='Reserved unused preview hostname for switch-on.py.'),
+                'test_target': F('regex', pattern=_EDGE_TEST_TARGET, help='Reachable IPv4:port HTTP target on this machine for switch-on.py.')},
+               EDGE_HOST, 'govx',
+               'step 1 uncredentialed verify unit (SHA-256 + gh attestation verify + archive check); step 2 gateway-only om-govx copy and detached install.py -> check.py -> switch-on.py with undo.py on failure',
+               'edge.health version readback matching the installed release (or confirmed rollback to the prior version)',
+               audience=('gateway-owner-key', 'gateway-key'), dependencies=_EDGE_RELEASE_DEPS,
+               locks=('edge:nginx',), idempotency='record', cancel='none',
+               positive=({'tag': 'v0.1.4', 'commit': 'a' * 40, 'archive_sha256': 'b' * 64,
+                          'test_hostname': 'ce-preview-smoke.' + _DEPLOY['preview']['address'],
+                          'test_target': '192.0.2.2:20001'},),
+               negative=(({'tag': '0.1.4', 'commit': 'a' * 40, 'archive_sha256': 'b' * 64,
+                           'test_hostname': 'ce-preview-smoke.' + _DEPLOY['preview']['address'],
+                           'test_target': '192.0.2.2:20001'}, 'format'),),
+               implemented='M2',
+               note='Requires owner confirmation per update, optional edge_release policy user and gateway-owner-key placement. '
+                    'Step 2 closes all network destinations except the pinned gateway IP (IPAddressDeny=any + IPAddressAllow=<edge.address>).'),
+    Capability('edge.release.undo', 'E', 'Undo a j3w1/ce-edge release on the gateway back to the directly preceding version.', 'M', 'required',
+               {'tag': F('regex', pattern=_EDGE_RELEASE_TAG, help='Release tag to undo from (e.g. v0.1.4).'),
+                'commit': _SHA,
+                'expected_previous': F('regex', pattern=_EDGE_RELEASE_VER, help='Expected gateway version directly before this release (e.g. 0.1.3).')},
+               EDGE_HOST, 'govx',
+               'gateway-only om-govx scripts/undo.py from the verified release package directory',
+               'edge.health version readback matching expected_previous',
+               audience=('gateway-owner-key', 'gateway-key'), dependencies=_EDGE_RELEASE_DEPS,
+               locks=('edge:nginx',), idempotency='record', cancel='none',
+               positive=({'tag': 'v0.1.4', 'commit': 'a' * 40, 'expected_previous': '0.1.3'},),
+               negative=(({'tag': 'v0.1.4', 'commit': 'bad', 'expected_previous': '0.1.3'}, 'format'),),
+               implemented='M2',
+               note='Requires owner confirmation per undo. Runs only when the verified release package and gateway state are present and the gateway reports the expected version.'),
 
     # ---- A: the administrator's own controls ----
     Capability('admin.op.cancel', 'A', 'Stop one operation: a run ends at its next safe boundary, an owner.exec unit '

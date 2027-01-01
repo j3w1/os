@@ -252,7 +252,16 @@ destination before proceeding.
 
 The gateway enforces a forced command, disables forwarding and restricts sudo to the gateway RPC.
 The connection carries a single JSON request and response. A general interactive login is not a
-fallback. The operator handles account enrollment, route grants and server maintenance.
+fallback for route operations. The operator handles account enrollment, route grants and server
+maintenance.
+
+**Narrow exception for governed gateway releases (`edge.release.install` and `edge.release.undo`).**
+By explicit owner approval, those two fixed administrator operations alone may use the owner's
+existing gateway SSH identity (`gateway-owner-key` in the secrets catalog) and `sudo -n` against
+the same pinned gateway address and pinned `ssh-ed25519` host key, with per-operation owner
+confirmation. No new account, SSH key, or sudo rule is created; `gateway-key` remains strictly
+forced-command for `edge.health` and `edge.preview.*`, and neither release operation accepts free
+commands, paths, or hosts.
 ## Create dev → workstation access
 
 Keep each existing workstation-to-dev and dev-to-workstation identity. Give each additional workstation

@@ -274,6 +274,8 @@ POLICY_DEFAULT = {
     'owner': None,
     # ce-edge as the owner accepted it: {address, host_key ("ssh-ed25519 …"), user}. Unset: no E family.
     'edge': None,
+    # Optional owner SSH login for governed gateway release install/undo: {user}. Reuses edge.address and edge.host_key.
+    'edge_release': None,
 }
 #: Retired policy keys. The release migration drops them (om_admin_setup.migrate_policy); a
 #: release refuses to install while one remains (om_admin_setup.retired_keys).
@@ -319,6 +321,12 @@ def validate_policy(data, registered) -> dict:
             ok = False
         if not ok:
             raise Refusal('policy', str(POLICY) + ': edge holds exactly address (an IP), host_key ("ssh-ed25519 …") and user.')
+    if d['edge_release'] is not None:
+        er = d['edge_release']
+        ok = (d['edge'] is not None and isinstance(er, dict) and set(er) == {'user'}
+              and bool(re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', str(er['user']))))
+        if not ok:
+            raise Refusal('policy', str(POLICY) + ': edge_release holds exactly user and requires edge.')
     return d
 
 
@@ -5551,8 +5559,11 @@ def govx_props(op_id, n, cap, extra=(), args=None) -> list[str]:
              'InaccessiblePaths=-/run/dbus -/run/systemd/private -/run/user -/root -/var/lib/om',
              'TemporaryFileSystem=/etc/om:ro',
              'BindReadOnlyPaths=-/etc/om/settings.toml',
-             'IPAddressAllow=' + ' '.join(('127.0.0.53',) + families.network_allow(cap.id)),
-             'IPAddressDeny=' + ' '.join(LOCAL_NETWORKS),
+             *(('IPAddressDeny=any',
+                'IPAddressAllow=' + ' '.join(families.network_allow(cap.id)))
+               if cap.id in ('edge.release.install', 'edge.release.undo') else
+               ('IPAddressAllow=' + ' '.join(('127.0.0.53',) + families.network_allow(cap.id)),
+                'IPAddressDeny=' + ' '.join(LOCAL_NETWORKS))),
              'LoadCredential=step:' + str(CREDENTIAL_SOCKET)]
     for cred in list(cap.audience) + list(extra):
         props.append('LoadCredential=' + cred + ':' + str(CREDENTIAL_SOCKET))

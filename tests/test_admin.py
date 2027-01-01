@@ -592,11 +592,19 @@ class CapabilityTableTests(unittest.TestCase):
                 caps.get(retired)
 
     def test_credentialed_rows_name_their_credentials_and_run_in_their_own_identity(self):
+        owner_gateway_rows = {'edge.release.install', 'edge.release.undo'}
         for cap in caps.CAPABILITIES:
             if cap.audience:
                 with self.subTest(cap.id):
                     self.assertIn(cap.profile, ('govx', 'root'))
-                    self.assertTrue(set(cap.audience) <= {'github-native', 'gateway-key'})
+                    allowed = {'github-native', 'gateway-key'}
+                    if cap.id in owner_gateway_rows:
+                        allowed = allowed | {'gateway-owner-key'}
+                    self.assertTrue(set(cap.audience) <= allowed)
+        self.assertEqual(
+            {cap.id for cap in caps.CAPABILITIES if 'gateway-owner-key' in cap.audience},
+            owner_gateway_rows,
+        )
 
     def test_disruptive_rows_carry_their_notice_and_the_monitor_only_observes_and_repairs(self):
         for cap in caps.CAPABILITIES:

@@ -309,14 +309,25 @@ class PlannerTests(unittest.TestCase):
 
     def test_every_row_has_its_step_planner_network_and_credential(self):
         rows = {cap.id for cap in caps.CAPABILITIES if cap.family == 'E' and cap.status != 'deferred'}
-        self.assertEqual(rows, {HEALTH, 'edge.preview.list', 'edge.preview.remove'})
+        self.assertEqual(rows, {HEALTH, 'edge.preview.list', 'edge.preview.remove',
+                                'edge.release.install', 'edge.release.undo'})
         self.assertEqual(set(edge.ROWS), rows)
-        for cap_id in edge.ROWS:
+        for cap_id in edge.RESTRICTED_ROWS:
             cap = caps.get(cap_id)
             self.assertEqual((cap.profile, cap.audience), ('govx', ('gateway-key',)))
             self.assertEqual(families.steps()[cap_id], (edge.edge_step, 'gateway-key'))
             self.assertIs(families.planner(cap_id), edge.PLANNERS[cap_id])
             self.assertIsNone(families.launcher(cap_id))
+            self.assertIs(edge.NETWORK[cap_id], edge.allowed_address)
+        for cap_id, fn, expected_launcher in (
+            ('edge.release.install', edge.edge_release_step, edge.launch_edge_release),
+            ('edge.release.undo', edge.edge_release_undo_step, None),
+        ):
+            cap = caps.get(cap_id)
+            self.assertEqual((cap.profile, cap.audience), ('govx', ('gateway-owner-key', 'gateway-key')))
+            self.assertEqual(families.steps()[cap_id], (fn, 'gateway-owner-key'))
+            self.assertIs(families.planner(cap_id), edge.PLANNERS[cap_id])
+            self.assertIs(families.launcher(cap_id), expected_launcher)
             self.assertIs(edge.NETWORK[cap_id], edge.allowed_address)
 
     def test_an_unsettled_removal_stays_unknown_until_the_edge_is_read(self):
@@ -859,13 +870,19 @@ class EdgeReleaseCoreTests(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.tmp = pathlib.Path(t.name)
+        self.default_archive = _make_edge_archive('0.1.4', RELEASE_COMMIT)
+        self.default_digest = hashlib.sha256(self.default_archive).hexdigest()
         self.args = {'tag': 'v0.1.4', 'commit': RELEASE_COMMIT,
+                     'archive_sha256': self.default_digest,
                      'test_hostname': SMOKE, 'test_target': TEST_TARGET}
 
-    def _run(self, transport, *, args=None, fetch=None, verify=None, allowed=LOCAL_ADDRS):
+    def _run(self, transport, *, args=None, fetch=None, verify=None, allowed=LOCAL_ADDRS, digest=None):
         dispatched = []
+        run_args = dict(args if args is not None else self.args)
+        if digest is not None:
+            run_args['archive_sha256'] = digest
         result = edge.run_edge_release_install(
-            args if args is not None else self.args,
+            run_args,
             transport,
             allowed_addresses=allowed,
             fetch_bytes=fetch,
@@ -878,17 +895,20 @@ class EdgeReleaseCoreTests(unittest.TestCase):
     def test_args_and_version_validation(self):
         parsed = edge.check_release_args(self.args, allowed_addresses=LOCAL_ADDRS)
         self.assertEqual(parsed['version'], '0.1.4')
+        self.assertEqual(parsed['archive_sha256'], self.default_digest)
         self.assertEqual(parsed['test_target'], TEST_TARGET)
 
         for bad in (
             dict(self.args, tag='v0.1.1'),
             dict(self.args, tag='0.1.4'),
             dict(self.args, commit='abc'),
+            dict(self.args, archive_sha256='not-a-sha256'),
             dict(self.args, test_hostname='not-a-domain'),
             dict(self.args, test_target='198.51.100.9:20001'),  # not in LOCAL_ADDRS
             dict(self.args, test_target='192.0.2.2:0'),
             dict(self.args, test_target='192.0.2.2:020001'),
             {k: v for k, v in self.args.items() if k != 'commit'},
+            {k: v for k, v in self.args.items() if k != 'archive_sha256'},
         ):
             with self.assertRaises(edge.Refused):
                 edge.check_release_args(bad, allowed_addresses=LOCAL_ADDRS)
@@ -898,14 +918,25 @@ class EdgeReleaseCoreTests(unittest.TestCase):
             with self.assertRaises(edge.Refused):
                 edge.check_edge_upgrade(cur, nxt)
 
+        undo_parsed = edge.check_undo_args({'tag': 'v0.1.4', 'commit': RELEASE_COMMIT, 'expected_previous': '0.1.3'})
+        self.assertEqual(undo_parsed['expected_previous'], '0.1.3')
+        for bad_undo in (
+            {'tag': 'v0.1.4', 'commit': RELEASE_COMMIT, 'expected_previous': '0.1.4'},
+            {'tag': 'v0.1.4', 'commit': RELEASE_COMMIT, 'expected_previous': '0.1.5'},
+            {'tag': 'v0.1.4', 'commit': RELEASE_COMMIT, 'expected_previous': '0.1.1'},
+            {'tag': 'v0.1.1', 'commit': RELEASE_COMMIT, 'expected_previous': '0.1.0'},
+        ):
+            with self.assertRaises(edge.Refused):
+                edge.check_undo_args(bad_undo)
+
     def test_tampered_checksum_refused_before_any_copy(self):
-        data = _make_edge_archive('0.1.4', RELEASE_COMMIT)
-        fetch, _, _ = _fake_github_fetcher(archive_bytes=data, asset_sha256='0' * 64)
+        # Case 1: downloaded bytes do not match GitHub/confirmed digest.
+        fetch, _, _ = _fake_github_fetcher(archive_bytes=self.default_archive, asset_sha256='0' * 64)
         transport = FakeReleaseTransport()
         dispatched = []
         with self.assertRaises(ex.StepError) as err:
             edge.run_edge_release_install(
-                self.args, transport, allowed_addresses=LOCAL_ADDRS,
+                dict(self.args, archive_sha256='0' * 64), transport, allowed_addresses=LOCAL_ADDRS,
                 fetch_bytes=fetch, verify_attestation=_attestation_ok('0' * 64),
                 tmp_dir=str(self.tmp), dispatch=dispatched.append,
             )
@@ -915,8 +946,20 @@ class EdgeReleaseCoreTests(unittest.TestCase):
         self.assertEqual(dispatched, [])
         self.assertEqual(list(self.tmp.iterdir()), [])
 
+        # Case 2: confirmed archive_sha256 argument does not match GitHub asset digest.
+        fetch2, _, digest2 = _fake_github_fetcher(archive_bytes=self.default_archive)
+        with self.assertRaises(ex.StepError) as err2:
+            edge.run_edge_release_install(
+                dict(self.args, archive_sha256='e' * 64), transport, allowed_addresses=LOCAL_ADDRS,
+                fetch_bytes=fetch2, verify_attestation=_attestation_ok(digest2),
+                tmp_dir=str(self.tmp), dispatch=dispatched.append,
+            )
+        self.assertEqual(err2.exception.code, 'checksum')
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(dispatched, [])
+
     def test_invalid_provenance_refused_before_any_copy(self):
-        fetch, _, _ = _fake_github_fetcher()
+        fetch, _, _ = _fake_github_fetcher(archive_bytes=self.default_archive)
         transport = FakeReleaseTransport()
         dispatched = []
         with self.assertRaises(ex.StepError) as err:
@@ -945,7 +988,7 @@ class EdgeReleaseCoreTests(unittest.TestCase):
             dispatched = []
             with self.assertRaises(ex.StepError) as err:
                 edge.run_edge_release_install(
-                    self.args, transport, allowed_addresses=LOCAL_ADDRS,
+                    dict(self.args, archive_sha256=digest), transport, allowed_addresses=LOCAL_ADDRS,
                     fetch_bytes=fetch, verify_attestation=_attestation_ok(digest),
                     tmp_dir=str(self.tmp), dispatch=dispatched.append,
                 )
@@ -955,28 +998,31 @@ class EdgeReleaseCoreTests(unittest.TestCase):
 
     def test_draft_and_commit_mismatch_refused(self):
         for extra in ({'draft': True}, {'ref_commit': OTHER_COMMIT}):
-            fetch, _, digest = _fake_github_fetcher(**extra)
+            fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive, **extra)
             transport = FakeReleaseTransport()
             with self.assertRaises(ex.StepError) as err:
-                self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+                self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
             self.assertEqual(err.exception.code, 'release')
             self.assertEqual(transport.calls, [])
 
     def test_happy_path_install_and_version_readback(self):
-        fetch, _, digest = _fake_github_fetcher(prerelease=True)
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive, prerelease=True)
         transport = FakeReleaseTransport(version='0.1.3')
-        result, dispatched = self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+        result, dispatched = self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(dispatched, ['edge.release.install'])
         self.assertEqual(result['native']['before_version'], '0.1.3')
         self.assertEqual(result['native']['version'], '0.1.4')
         self.assertEqual(result['native']['archive_sha256'], digest)
         self.assertEqual([c[0] for c in transport.calls],
                          ['probe_health', 'preflight', 'install_release', 'probe_health'])
+        # Public verdict carries versions and result only — never addresses, hostnames, or key names.
+        for forbidden in (EDGE['address'], SMOKE, TEST_TARGET, 'gateway-owner-key', 'gateway-key'):
+            self.assertNotIn(forbidden, result['verdict'])
         self.assertEqual(list(self.tmp.iterdir()), [])
 
-    def test_preflight_busy_and_exists_refuse_without_copy_or_undo(self):
-        fetch, _, digest = _fake_github_fetcher()
-        for state in ('busy', 'exists', 'sudo_denied'):
+    def test_preflight_busy_exists_and_interrupted_refuse_without_copy_or_undo(self):
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
+        for state in ('busy', 'exists', 'sudo_denied', 'interrupted'):
             transport = FakeReleaseTransport(version='0.1.3', preflight_result={'state': state, 'message': state})
             dispatched = []
             with self.assertRaises(ex.StepError) as err:
@@ -987,66 +1033,86 @@ class EdgeReleaseCoreTests(unittest.TestCase):
                 )
             self.assertEqual(err.exception.code, state)
             self.assertTrue(err.exception.definite)
+            if state == 'interrupted':
+                self.assertIn('edge.release.undo', str(err.exception))
             self.assertEqual(dispatched, [])
             self.assertEqual([c[0] for c in transport.calls], ['probe_health', 'preflight'])
 
     def test_non_upgrade_refused_before_preflight(self):
-        fetch, _, digest = _fake_github_fetcher()
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
         transport = FakeReleaseTransport(version='0.1.4')
         with self.assertRaises(ex.StepError) as err:
-            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(err.exception.code, 'version')
         self.assertEqual([c[0] for c in transport.calls], ['probe_health'])
 
     def test_busy_before_install_changes_does_not_trigger_undo(self):
-        fetch, _, digest = _fake_github_fetcher()
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
         transport = FakeReleaseTransport(
             version='0.1.3',
-            install_result={'state': 'busy', 'changed': False, 'message': 'route lock held'},
+            install_result={'state': 'busy', 'changed': False, 'stage': 'install'},
         )
         with self.assertRaises(ex.StepError) as err:
-            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(err.exception.code, 'busy')
         self.assertTrue(err.exception.definite)
         self.assertEqual([c[0] for c in transport.calls], ['probe_health', 'preflight', 'install_release'])
 
     def test_failure_after_install_triggers_undo_and_verifies_previous_version(self):
-        fetch, _, digest = _fake_github_fetcher()
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
         transport = FakeReleaseTransport(
             version='0.1.3',
-            install_result={'state': 'failed', 'changed': True, 'stage': 'switch-on', 'message': 'probe failed'},
+            install_result={'state': 'failed', 'changed': True, 'stage': 'switch-on'},
         )
         with self.assertRaises(ex.StepError) as err:
-            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(err.exception.code, 'rolled_back')
         self.assertTrue(err.exception.definite)
         self.assertEqual([c[0] for c in transport.calls],
                          ['probe_health', 'preflight', 'install_release', 'undo_release', 'probe_health'])
 
+    def test_test_server_vanishing_triggers_remote_self_undo(self):
+        # When the local test server vanishes with the connection, switch-on fails and the detached
+        # gateway unit undoes by itself; read_status + edge.health confirm the previous version.
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
+        transport = FakeReleaseTransport(
+            version='0.1.3',
+            install_result=OSError('connection dropped alongside test server'),
+            status_result={'schema': 1, 'state': 'rolled_back', 'stage': 'switch_on_failed',
+                           'changed': True, 'before_version': '0.1.3', 'target_version': '0.1.4',
+                           'after_version': '0.1.3', 'error_code': 'switch_on_failed'},
+        )
+        with self.assertRaises(ex.StepError) as err:
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
+        self.assertEqual(err.exception.code, 'rolled_back')
+        self.assertTrue(err.exception.definite)
+        self.assertEqual([c[0] for c in transport.calls],
+                         ['probe_health', 'preflight', 'install_release', 'read_status', 'probe_health'])
+
     def test_version_readback_mismatch_triggers_undo(self):
-        fetch, _, digest = _fake_github_fetcher()
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
         transport = FakeReleaseTransport(version='0.1.3', after_version='0.1.3')
         with self.assertRaises(ex.StepError) as err:
-            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(err.exception.code, 'rolled_back')
         self.assertTrue(err.exception.definite)
         self.assertEqual([c[0] for c in transport.calls],
                          ['probe_health', 'preflight', 'install_release', 'probe_health', 'undo_release', 'probe_health'])
 
     def test_failed_undo_leaves_outcome_unknown(self):
-        fetch, _, digest = _fake_github_fetcher()
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
         transport = FakeReleaseTransport(
             version='0.1.3',
             install_result={'state': 'failed', 'changed': True, 'stage': 'switch-on'},
             undo_result={'ok': True, 'version': '0.1.4'},
         )
         with self.assertRaises(ex.StepError) as err:
-            self._run(transport, fetch=fetch, verify=_attestation_ok(digest))
+            self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(err.exception.code, 'rollback_incomplete')
         self.assertFalse(err.exception.definite)
 
-    def test_mid_flight_disconnect_recovers_via_read_status_or_stays_unknown(self):
-        fetch, _, digest = _fake_github_fetcher()
+    def test_mid_flight_disconnect_recovers_interrupted_or_unknown(self):
+        fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
 
         # Remote runner self-completed after SSH dropped -> verified via read_status + edge.health.
         t_ok = FakeReleaseTransport(
@@ -1054,21 +1120,22 @@ class EdgeReleaseCoreTests(unittest.TestCase):
             install_result=OSError('connection reset'),
             status_result={'state': 'succeeded'},
         )
-        result, _ = self._run(t_ok, fetch=fetch, verify=_attestation_ok(digest))
+        result, _ = self._run(t_ok, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(result['native']['version'], '0.1.4')
         self.assertEqual([c[0] for c in t_ok.calls],
                          ['probe_health', 'preflight', 'install_release', 'read_status', 'probe_health'])
 
-        # Remote runner self-undid after SSH dropped -> confirmed rolled_back.
-        t_rb = FakeReleaseTransport(
+        # Gateway restarted mid-install: status.json says running while unit is gone -> interrupted.
+        t_int = FakeReleaseTransport(
             version='0.1.3',
             install_result=OSError('connection reset'),
-            status_result={'state': 'rolled_back', 'message': 'switch-on failed'},
+            status_result={'state': 'interrupted', 'stage': 'switch-on', 'changed': True},
         )
-        with self.assertRaises(ex.StepError) as err_rb:
-            self._run(t_rb, fetch=fetch, verify=_attestation_ok(digest))
-        self.assertEqual(err_rb.exception.code, 'rolled_back')
-        self.assertTrue(err_rb.exception.definite)
+        with self.assertRaises(ex.StepError) as err_int:
+            self._run(t_int, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
+        self.assertEqual(err_int.exception.code, 'interrupted')
+        self.assertFalse(err_int.exception.definite)
+        self.assertIn('edge.release.undo', str(err_int.exception))
 
         # Remote status unreachable after SSH dropped -> unknown (definite=False).
         t_unk = FakeReleaseTransport(
@@ -1077,9 +1144,96 @@ class EdgeReleaseCoreTests(unittest.TestCase):
             status_result=OSError('still unreachable'),
         )
         with self.assertRaises(ex.StepError) as err_unk:
-            self._run(t_unk, fetch=fetch, verify=_attestation_ok(digest))
+            self._run(t_unk, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(err_unk.exception.code, 'gateway')
         self.assertFalse(err_unk.exception.definite)
+
+    def test_fixed_undo_action_happy_path_and_refusals(self):
+        undo_args = {'tag': 'v0.1.4', 'commit': RELEASE_COMMIT, 'expected_previous': '0.1.3'}
+        dispatched = []
+        transport = FakeReleaseTransport(version='0.1.4')
+        out = edge.run_edge_release_undo(undo_args, transport, dispatch=dispatched.append)
+        self.assertEqual(dispatched, ['edge.release.undo'])
+        self.assertEqual(out['native']['before_version'], '0.1.4')
+        self.assertEqual(out['native']['version'], '0.1.3')
+        self.assertEqual([c[0] for c in transport.calls], ['probe_health', 'undo_release', 'probe_health'])
+
+        # Refuses when gateway reports any version other than args['tag'].
+        t_wrong = FakeReleaseTransport(version='0.1.3')
+        dispatched2 = []
+        with self.assertRaises(ex.StepError) as err_w:
+            edge.run_edge_release_undo(undo_args, t_wrong, dispatch=dispatched2.append)
+        self.assertEqual(err_w.exception.code, 'version')
+        self.assertEqual(dispatched2, [])
+        self.assertEqual([c[0] for c in t_wrong.calls], ['probe_health'])
+
+        # Refuses when release package or gateway state is missing.
+        t_miss = FakeReleaseTransport(version='0.1.4', undo_result={'ok': False, 'code': 'missing_package'})
+        with self.assertRaises(ex.StepError) as err_m:
+            edge.run_edge_release_undo(undo_args, t_miss, dispatch=[].append)
+        self.assertEqual(err_m.exception.code, 'missing_package')
+        self.assertTrue(err_m.exception.definite)
+
+    def test_step1_and_step2_isolation_policy_and_credential_guards(self):
+        # Older admin.json without edge_release keeps working.
+        older = adm.validate_policy({'schema_version': 1, 'owner': OWNER, 'edge': EDGE}, REGISTERED)
+        self.assertIsNone(older['edge_release'])
+        with_rel = adm.validate_policy(
+            {'schema_version': 1, 'owner': OWNER, 'edge': EDGE, 'edge_release': {'user': 'owner_login'}},
+            REGISTERED,
+        )
+        self.assertEqual(with_rel['edge_release'], {'user': 'owner_login'})
+        # edge_release without edge is refused.
+        with self.assertRaises(adm.Refusal):
+            adm.validate_policy({'schema_version': 1, 'owner': OWNER, 'edge': None,
+                                 'edge_release': {'user': 'owner_login'}}, REGISTERED)
+
+        # Missing edge_release refuses cleanly at plan time.
+        with self.assertRaises(families.PlanError) as pe:
+            edge.PLANNERS['edge.release.install'](self.args, {'policy': {'edge': EDGE}, 'local_addresses': LOCAL_ADDRS})
+        self.assertEqual(pe.exception.code, 'edge_release_not_configured')
+
+        # Step 1 verify unit has NO credentials and denies LOCAL_NETWORKS (cannot reach gateway).
+        argv1 = edge.verify_release_argv('v0.1.4', RELEASE_COMMIT, self.default_digest)
+        self.assertFalse(any('LoadCredential=' in a for a in argv1), argv1)
+        self.assertIn('--property=DynamicUser=yes', argv1)
+        self.assertIn('--property=ProtectHome=yes', argv1)
+        self.assertIn('--property=IPAddressAllow=127.0.0.53', argv1)
+        self.assertIn('--property=IPAddressDeny=' + ' '.join(adm.LOCAL_NETWORKS), argv1)
+
+        # Step 2 and undo close all public/local addresses except the pinned gateway IP;
+        # the 3 restricted edge rows keep their existing network and credential properties unchanged.
+        with patch.object(edge, 'allowed_address', return_value=(EDGE['address'],)), \
+                patch.object(families, 'network_allow', return_value=(EDGE['address'],)):
+            for cap_id in ('edge.release.install', 'edge.release.undo'):
+                props = adm.govx_props('op-0123456789ab', 1, caps.get(cap_id))
+                self.assertIn('IPAddressDeny=any', props)
+                self.assertIn('IPAddressAllow=' + EDGE['address'], props)
+                self.assertFalse(any('127.0.0.53' in p for p in props), props)
+                self.assertIn('LoadCredential=gateway-owner-key:/run/om-admin/credential.sock', props)
+            for cap_id in edge.RESTRICTED_ROWS:
+                props = adm.govx_props('op-0123456789ab', 1, caps.get(cap_id))
+                self.assertIn('IPAddressAllow=127.0.0.53 ' + EDGE['address'], props)
+                self.assertIn('IPAddressDeny=' + ' '.join(adm.LOCAL_NETWORKS), props)
+                self.assertNotIn('IPAddressDeny=any', props)
+                self.assertFalse(any('gateway-owner-key' in p for p in props), props)
+                # Restricted rows can never obtain gateway-owner-key from om_admin_credential.
+                with self.assertRaises(cred.Refused):
+                    cred.native_payload(cap_id, 'gateway-owner-key')
+
+        # Step 2 re-verifies staged edge_archive against confirmed archive_sha256 before any SSH call.
+        step2 = {
+            'capability': 'edge.release.install',
+            'args': self.args,
+            'facts': edge.facts_for('edge.release.install', self.args, EDGE, {'user': 'owner_login'},
+                                    allowed_addresses=LOCAL_ADDRS),
+        }
+        transport = FakeReleaseTransport(version='0.1.3')
+        creds = {'gateway-key': KEY, 'edge_archive': b'tampered-bytes'}
+        with self.assertRaises(ex.StepError) as err_s2:
+            edge.edge_release_step(step2, KEY, read_credential=creds.__getitem__, transport=transport)
+        self.assertEqual(err_s2.exception.code, 'checksum')
+        self.assertEqual(transport.calls, [])
 
 
 if __name__ == '__main__':

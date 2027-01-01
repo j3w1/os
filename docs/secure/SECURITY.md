@@ -527,6 +527,23 @@ remain admission boundaries. A role label, a board display or copied sender dict
   alone holds the bot token. Hermes's `.env` is OS's protected environment
   ([above](#om-hermes)). Password Manager values are not step credentials: by the owner's decision
   admitted requesting agents may read them ([vault retrieval](#canonical-vault-retrieval)).
+- **Gateway release isolation (`edge.release.install` and `edge.release.undo`).**
+  - `edge.health`, `edge.preview.list`, and `edge.preview.remove` receive only the forced-command
+    `gateway-key` and keep their existing `om-govx` network rules unchanged; they can never obtain
+    `gateway-owner-key`.
+  - `edge.release.install` splits verification from gateway access into two separate transient
+    systemd units: Step 1 runs with `DynamicUser=yes`, `ProtectHome=yes`, zero credentials, and
+    `IPAddressAllow=127.0.0.53` + `IPAddressDeny=<LOCAL_NETWORKS>` (GitHub HTTPS only, no gateway
+    IP and no SSH key) to download the `j3w1/ce-edge` archive and prove that the confirmed
+    `archive_sha256`, GitHub's asset digest, downloaded bytes, GitHub build attestation
+    (`refs/heads/main`, `cut-release.yml`, no self-hosted runners), and inner `SHA256SUMS`/
+    `VERSION`/`COMMIT` all match before staging `edge_archive` root-owned.
+  - Step 2 (`edge.release.install`) and `edge.release.undo` run in `om-govx` (`DynamicUser=yes`,
+    `ProtectHome=yes`, `NoNewPrivileges=yes`) with `IPAddressDeny=any` and
+    `IPAddressAllow=<edge.address>` — closing all public and local addresses except the single
+    pinned gateway IP. Step 2 re-checks the staged archive's SHA-256, tag, and commit against the
+    confirmed arguments before opening SSH, uses only the pinned `edge.host_key` and `sudo -n`,
+    and runs only the two fixed actions (install or undo) with per-update owner confirmation.
 - **Stop.** The model-free entry and epoch contract live in [ROLES.md](../agents/ROLES.md#stop-pause-and-resume).
 
 **What remains.**

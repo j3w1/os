@@ -14,16 +14,21 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
+import uuid
 
 import om_core as c
 from om_admin_exec import StepError
 from om_admin_families import PlanError
 
-ROWS = ('edge.health', 'edge.preview.list', 'edge.preview.remove')
+RESTRICTED_ROWS = ('edge.health', 'edge.preview.list', 'edge.preview.remove')
+RELEASE_ROWS = ('edge.release.install', 'edge.release.undo')
+ROWS = RESTRICTED_ROWS + RELEASE_ROWS
 CREDENTIAL = 'gateway-key'
+OWNER_CREDENTIAL = 'gateway-owner-key'
 
 SSH = '/usr/bin/ssh'
 HOST_ALIAS = 'ce-edge'
@@ -92,23 +97,75 @@ def known_hosts(target) -> bytes:
     return (HOST_ALIAS + ' ' + target['host_key'] + '\n').encode()
 
 
-def facts_for(cap_id, args, edge):
+def check_release_target(edge, edge_release) -> dict:
+    """Owner SSH target for gateway release install/undo: reuses edge.address and edge.host_key."""
+    target = check_target(edge)
+    if edge_release is None:
+        raise Refused('edge_release_not_configured',
+                      'Gateway release updates are not configured: add edge_release {user} to /etc/om/admin.json '
+                      'and configure gateway-owner-key in the secrets catalog.')
+    if (not isinstance(edge_release, dict) or set(edge_release) != {'user'}
+            or not isinstance(edge_release['user'], str) or not USER.fullmatch(edge_release['user'])):
+        raise Refused('edge_policy', 'The policy\'s edge_release holds exactly a plain login user name.')
+    return {'address': target['address'], 'host_key': target['host_key'], 'user': edge_release['user']}
+
+
+def local_ipv4_addresses() -> set[str]:
+    """Non-loopback IPv4 addresses configured on this machine, or empty set on error (fail closed)."""
+    try:
+        done = subprocess.run(['/usr/bin/ip', '-4', '-o', 'addr', 'show', 'scope', 'global'],
+                              input=b'', capture_output=True, text=True, timeout=5, env=dict(ENV))
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if done.returncode != 0:
+        return set()
+    addrs = set()
+    for line in done.stdout.splitlines():
+        parts = line.split()
+        if 'inet' in parts:
+            idx = parts.index('inet')
+            if idx + 1 < len(parts):
+                raw = parts[idx + 1].split('/', 1)[0]
+                try:
+                    addrs.add(str(ipaddress.IPv4Address(raw)))
+                except ValueError:
+                    continue
+    return addrs
+
+
+def facts_for(cap_id, args, edge, edge_release=None, *, allowed_addresses=None):
     target = check_target(edge)
     if cap_id == 'edge.preview.remove':
         if not isinstance(args, dict) or set(args) != {'id'}:
             raise Refused('format', 'An exact preview hostname is required.')
         host = c.preview_hostname(args['id'])
-    elif cap_id in ROWS and args == {}:
-        host = None
-    else:
-        raise Refused('format', 'Invalid gateway request.')
-    return dict(edge=target, api_version=c.EDGE_API, capability=cap_id, hostname=host)
+        return dict(edge=target, api_version=c.EDGE_API, capability=cap_id, hostname=host)
+    if cap_id in ('edge.health', 'edge.preview.list') and args == {}:
+        return dict(edge=target, api_version=c.EDGE_API, capability=cap_id, hostname=None)
+    if cap_id == 'edge.release.install':
+        rel_target = check_release_target(edge, edge_release)
+        parsed = check_release_args(args, allowed_addresses=allowed_addresses)
+        return dict(edge=target, edge_release=rel_target, capability=cap_id, **parsed)
+    if cap_id == 'edge.release.undo':
+        rel_target = check_release_target(edge, edge_release)
+        parsed = check_undo_args(args)
+        return dict(edge=target, edge_release=rel_target, capability=cap_id, **parsed)
+    raise Refused('format', 'Invalid gateway request.')
 
 
 def _planner(cap_id):
     def plan(args, ctx):
+        policy = ctx.get('policy') or {}
         try:
-            return facts_for(cap_id, args, (ctx.get('policy') or {}).get('edge'))
+            if cap_id == 'edge.release.install':
+                allowed = ctx.get('local_addresses')
+                if allowed is None:
+                    allowed = local_ipv4_addresses()
+                return facts_for(cap_id, args, policy.get('edge'), policy.get('edge_release'),
+                                 allowed_addresses=allowed)
+            if cap_id == 'edge.release.undo':
+                return facts_for(cap_id, args, policy.get('edge'), policy.get('edge_release'))
+            return facts_for(cap_id, args, policy.get('edge'))
         except (Refused, ValueError) as error:
             raise PlanError(getattr(error, 'code', 'format'), str(error)) from None
     return plan
@@ -254,15 +311,7 @@ def edge_step(step, key, *, open_=None):
         raise StepError('gateway', 'Could not confirm gateway response. Check route state before retrying.') from None
 
 
-STEPS = {cap_id: (edge_step, CREDENTIAL) for cap_id in ROWS}
-PLANNERS = {cap_id: _planner(cap_id) for cap_id in ROWS}
-NETWORK = {cap_id: allowed_address for cap_id in ROWS}
-LAUNCH = {}
-FRONT = {}
-READBACK = {'edge.preview.remove': unknown_until_observed}
-
-
-# ---------- ce-edge release verification and orchestration (access-free core) ----------
+# ---------- ce-edge release verification and orchestration ----------
 
 EDGE_RELEASE_REPO = 'j3w1/ce-edge'
 EDGE_RELEASE_WORKFLOW = 'j3w1/ce-edge/.github/workflows/cut-release.yml'
@@ -338,8 +387,10 @@ def check_test_target(target, *, allowed_addresses=None) -> str:
 
 def check_release_args(args, *, allowed_addresses=None) -> dict:
     """Validate the exact arguments for a gateway release install."""
-    if not isinstance(args, dict) or set(args) != {'tag', 'commit', 'test_hostname', 'test_target'}:
-        raise Refused('format', 'Gateway release install requires exactly tag, commit, test_hostname and test_target.')
+    expected_keys = {'tag', 'commit', 'archive_sha256', 'test_hostname', 'test_target'}
+    if not isinstance(args, dict) or set(args) != expected_keys:
+        raise Refused('format', 'Gateway release install requires exactly tag, commit, archive_sha256, '
+                                'test_hostname and test_target.')
     tag = args['tag']
     if not isinstance(tag, str) or not EDGE_RELEASE_TAG.fullmatch(tag):
         raise Refused('format', 'tag must be a full release tag like v0.1.4.')
@@ -349,12 +400,39 @@ def check_release_args(args, *, allowed_addresses=None) -> dict:
     commit = args['commit']
     if not isinstance(commit, str) or not SHA1_HEX.fullmatch(commit):
         raise Refused('format', 'commit must be a full 40-character lowercase hex SHA.')
+    archive_sha256 = args['archive_sha256']
+    if not isinstance(archive_sha256, str) or not SHA256_HEX.fullmatch(archive_sha256):
+        raise Refused('format', 'archive_sha256 must be a 64-character lowercase hex SHA-256 digest.')
     try:
         test_hostname = c.preview_hostname(args['test_hostname'])
     except (TypeError, ValueError):
         raise Refused('format', 'test_hostname must be a valid preview hostname.') from None
     test_target = check_test_target(args['test_target'], allowed_addresses=allowed_addresses)
-    return dict(tag=tag, version=version, commit=commit, test_hostname=test_hostname, test_target=test_target)
+    return dict(tag=tag, version=version, commit=commit, archive_sha256=archive_sha256,
+                test_hostname=test_hostname, test_target=test_target)
+
+
+def check_undo_args(args) -> dict:
+    """Validate the exact arguments for a fixed gateway release undo."""
+    if not isinstance(args, dict) or set(args) != {'tag', 'commit', 'expected_previous'}:
+        raise Refused('format', 'Gateway release undo requires exactly tag, commit and expected_previous.')
+    tag = args['tag']
+    if not isinstance(tag, str) or not EDGE_RELEASE_TAG.fullmatch(tag):
+        raise Refused('format', 'tag must be a full release tag like v0.1.4.')
+    version = tag[1:]
+    target_ver = parse_edge_version(version)
+    if target_ver < MIN_EDGE_VERSION:
+        raise Refused('version', 'Gateway release target must be 0.1.2 or newer.')
+    commit = args['commit']
+    if not isinstance(commit, str) or not SHA1_HEX.fullmatch(commit):
+        raise Refused('format', 'commit must be a full 40-character lowercase hex SHA.')
+    prev = args['expected_previous']
+    prev_ver = parse_edge_version(prev)
+    if prev_ver < MIN_EDGE_VERSION:
+        raise Refused('version', 'expected_previous must be 0.1.2 or newer.')
+    if prev_ver >= target_ver:
+        raise Refused('version', f'expected_previous ({prev}) must be older than {version}.')
+    return dict(tag=tag, version=version, commit=commit, expected_previous=prev)
 
 
 def _curl_public(url: str, *, max_bytes: int, timeout: int) -> bytes:
@@ -480,8 +558,8 @@ def verify_edge_archive(data: bytes, version: str, commit: str) -> dict:
     return {'files': len(actual_files)}
 
 
-def fetch_and_verify_edge_release(tag: str, commit: str, *, fetch_bytes=None,
-                                  verify_attestation=None, tmp_dir=None) -> dict:
+def fetch_and_verify_edge_release(tag: str, commit: str, *, expected_sha256: str | None = None,
+                                  fetch_bytes=None, verify_attestation=None, tmp_dir=None) -> dict:
     """Download one j3w1/ce-edge release and verify its SHA-256, GitHub provenance and archive contents."""
     if not isinstance(tag, str) or not EDGE_RELEASE_TAG.fullmatch(tag):
         raise Refused('format', 'tag must be a full release tag like v0.1.4.')
@@ -490,6 +568,8 @@ def fetch_and_verify_edge_release(tag: str, commit: str, *, fetch_bytes=None,
         raise Refused('version', 'Gateway release target must be 0.1.2 or newer.')
     if not isinstance(commit, str) or not SHA1_HEX.fullmatch(commit):
         raise Refused('format', 'commit must be a full 40-character lowercase hex SHA.')
+    if expected_sha256 is not None and (not isinstance(expected_sha256, str) or not SHA256_HEX.fullmatch(expected_sha256)):
+        raise Refused('format', 'archive_sha256 must be a 64-character lowercase hex SHA-256 digest.')
 
     reader = fetch_bytes or (lambda url, *, max_bytes, timeout: _curl_public(url, max_bytes=max_bytes, timeout=timeout))
     verifier = verify_attestation or _gh_verify_attestation
@@ -515,11 +595,13 @@ def fetch_and_verify_edge_release(tag: str, commit: str, *, fetch_bytes=None,
     digest_match = ASSET_DIGEST.fullmatch(str(assets[0].get('digest') or ''))
     if not digest_match:
         raise Refused('checksum', f'Missing or invalid release SHA-256 for {archive_name}.')
-    expected_sha256 = digest_match.group(1)
+    github_sha256 = digest_match.group(1)
+    if expected_sha256 is not None and github_sha256 != expected_sha256:
+        raise Refused('checksum', 'Confirmed archive_sha256 does not match the GitHub release asset digest.')
     body = release.get('body')
     if isinstance(body, str):
         body_match = BODY_DIGEST.search(body)
-        if body_match and body_match.group(1) != expected_sha256:
+        if body_match and body_match.group(1) != github_sha256:
             raise Refused('checksum', 'Release notes SHA-256 does not match the release asset digest.')
 
     ref = read_json_url(f'https://api.github.com/repos/{EDGE_RELEASE_REPO}/git/ref/tags/{tag}')
@@ -532,7 +614,7 @@ def fetch_and_verify_edge_release(tag: str, commit: str, *, fetch_bytes=None,
     data = reader(archive_url, max_bytes=MAX_EDGE_ARCHIVE, timeout=180)
     if not isinstance(data, bytes) or not data:
         raise Refused('download', 'Release archive download returned no bytes.')
-    if hashlib.sha256(data).hexdigest() != expected_sha256:
+    if hashlib.sha256(data).hexdigest() != github_sha256:
         raise Refused('checksum', 'Release archive SHA-256 mismatch. Nothing copied to the gateway.')
 
     folder = tempfile.mkdtemp(prefix='ce-edge-release-', dir=tmp_dir or TMP)
@@ -540,7 +622,7 @@ def fetch_and_verify_edge_release(tag: str, commit: str, *, fetch_bytes=None,
     try:
         _write_private(archive_path, data)
         proofs = verifier(archive_path, commit, tmp_dir=folder)
-        if not _attestation_covers(proofs, expected_sha256):
+        if not _attestation_covers(proofs, github_sha256):
             raise Refused('provenance', 'GitHub build attestation does not cover this archive.')
         with open(archive_path, 'rb') as f:
             if f.read() != data:
@@ -550,7 +632,7 @@ def fetch_and_verify_edge_release(tag: str, commit: str, *, fetch_bytes=None,
 
     archive_info = verify_edge_archive(data, version, commit)
     return dict(tag=tag, version=version, commit=commit, archive_name=archive_name,
-                archive_sha256=expected_sha256, archive_bytes=data, files=archive_info['files'])
+                archive_sha256=github_sha256, archive_bytes=data, files=archive_info['files'])
 
 
 def _probe_version(transport) -> tuple[str, dict]:
@@ -595,16 +677,37 @@ def _undo_and_verify(transport, release: dict, before_version: str, *, cause: st
                               tag=release['tag'], commit=release['commit']))
 
 
+def _sanitize_status(raw) -> dict:
+    """Keep only version/state/stage/error_code fields; never pass through addresses, hostnames or keys."""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key in ('schema', 'state', 'stage', 'changed', 'before_version', 'target_version',
+                'after_version', 'error_code'):
+        if key in raw:
+            out[key] = raw[key]
+    return out
+
+
 def run_edge_release_install(args: dict, transport, *, allowed_addresses=None,
                              fetch_bytes=None, verify_attestation=None,
-                             tmp_dir=None, dispatch=None) -> dict:
+                             tmp_dir=None, dispatch=None, verified_release=None) -> dict:
     """Verify a j3w1/ce-edge release locally, install it through transport, undo on failure, and verify version."""
     try:
         parsed = check_release_args(args, allowed_addresses=allowed_addresses)
-        release = fetch_and_verify_edge_release(
-            parsed['tag'], parsed['commit'],
-            fetch_bytes=fetch_bytes, verify_attestation=verify_attestation, tmp_dir=tmp_dir,
-        )
+        if verified_release is not None:
+            data = verified_release.get('archive_bytes') if isinstance(verified_release, dict) else None
+            if not isinstance(data, bytes) or hashlib.sha256(data).hexdigest() != parsed['archive_sha256']:
+                raise Refused('checksum', 'Staged archive SHA-256 does not match the confirmed archive_sha256.')
+            info = verify_edge_archive(data, parsed['version'], parsed['commit'])
+            release = dict(tag=parsed['tag'], version=parsed['version'], commit=parsed['commit'],
+                           archive_name=f'ce-edge-{parsed["version"]}.tar.gz',
+                           archive_sha256=parsed['archive_sha256'], archive_bytes=data, files=info['files'])
+        else:
+            release = fetch_and_verify_edge_release(
+                parsed['tag'], parsed['commit'], expected_sha256=parsed['archive_sha256'],
+                fetch_bytes=fetch_bytes, verify_attestation=verify_attestation, tmp_dir=tmp_dir,
+            )
     except Refused as error:
         raise StepError(error.code, str(error), definite=True) from None
 
@@ -616,15 +719,21 @@ def run_edge_release_install(args: dict, transport, *, allowed_addresses=None,
 
     try:
         pre = transport.preflight(release['version'], release['commit'])
-    except (OSError, TimeoutError, ValueError) as exc:
-        raise StepError('gateway', f'Gateway preflight failed before copy: {exc}', definite=True) from None
+    except (OSError, TimeoutError, ValueError):
+        raise StepError('gateway', 'Gateway preflight failed before copy.', definite=True) from None
     except Refused as error:
         raise StepError(error.code, str(error), definite=True) from None
 
     if not isinstance(pre, dict) or pre.get('state') != 'ready':
         state = pre.get('state') if isinstance(pre, dict) else 'preflight'
+        if state == 'interrupted':
+            raise StepError('interrupted',
+                            'A previous gateway release install was interrupted. '
+                            'Run edge.release.undo; do not start a new install on top.',
+                            definite=True, data=_sanitize_status(pre.get('status') if isinstance(pre, dict) else None))
         msg = (pre.get('message') if isinstance(pre, dict) else None) or f'Gateway preflight refused ({state}).'
-        raise StepError(state or 'preflight', msg, definite=True, data=pre if isinstance(pre, dict) else None)
+        raise StepError(state or 'preflight', msg, definite=True,
+                        data=_sanitize_status(pre.get('status') if isinstance(pre, dict) else None) or None)
 
     if dispatch is None:
         from om_admin_exec import dispatch as _dispatch
@@ -639,7 +748,17 @@ def run_edge_release_install(args: dict, transport, *, allowed_addresses=None,
             outcome = transport.read_status(release['version'], release['commit'])
         except (OSError, TimeoutError, ValueError):
             outcome = None
-        if not isinstance(outcome, dict) or outcome.get('state') not in ('succeeded', 'rolled_back', 'busy', 'failed', 'undo_failed'):
+        if not isinstance(outcome, dict):
+            raise StepError('gateway',
+                            'Connection lost during gateway release install; remote state is unknown. '
+                            'Inspect remote status and edge.health before retrying.',
+                            definite=False) from None
+        if outcome.get('state') == 'interrupted':
+            raise StepError('interrupted',
+                            'Gateway release install was interrupted (remote unit is no longer active). '
+                            'Run edge.release.undo to restore the previous version.',
+                            definite=False, data=_sanitize_status(outcome))
+        if outcome.get('state') not in ('succeeded', 'rolled_back', 'busy', 'failed', 'undo_failed'):
             raise StepError('gateway',
                             'Connection lost during gateway release install; remote state is unknown. '
                             'Inspect remote status and edge.health before retrying.',
@@ -650,10 +769,16 @@ def run_edge_release_install(args: dict, transport, *, allowed_addresses=None,
 
     state = outcome.get('state')
     changed = outcome.get('changed', True)
-    cause = outcome.get('message') or f'Gateway install failed at {outcome.get("stage") or "unknown"}.'
+    stage = outcome.get('stage') or 'unknown'
+    cause = f'Gateway install failed at {stage}'
+
+    if state == 'interrupted':
+        raise StepError('interrupted',
+                        'Gateway release install was interrupted. Run edge.release.undo to restore the previous version.',
+                        definite=False, data=_sanitize_status(outcome))
 
     if state == 'busy' and changed is False:
-        raise StepError('busy', outcome.get('message') or 'Gateway is busy; nothing changed.', definite=True)
+        raise StepError('busy', 'Gateway is busy; nothing changed.', definite=True)
 
     if state == 'succeeded':
         after_version, after_health = _probe_version(transport)
@@ -683,3 +808,518 @@ def run_edge_release_install(args: dict, transport, *, allowed_addresses=None,
         _undo_and_verify(transport, release, before_version, cause=cause)
 
     _undo_and_verify(transport, release, before_version, cause=cause)
+
+
+def run_edge_release_undo(args: dict, transport, *, dispatch=None) -> dict:
+    """Fixed undo action: go back from args['tag'] to args['expected_previous'] when gateway matches."""
+    try:
+        parsed = check_undo_args(args)
+    except Refused as error:
+        raise StepError(error.code, str(error), definite=True) from None
+
+    current_version, _ = _probe_version(transport)
+    if current_version != parsed['version']:
+        raise StepError('version',
+                        f'Gateway currently reports {current_version}, not {parsed["version"]}; refusing undo.',
+                        definite=True)
+
+    if dispatch is None:
+        from om_admin_exec import dispatch as _dispatch
+        dispatch = _dispatch
+    dispatch('edge.release.undo')
+
+    last_reported = None
+    for _ in range(2):
+        try:
+            undo_res = transport.undo_release(parsed['version'], parsed['commit'], parsed['expected_previous'])
+        except Refused as error:
+            raise StepError(error.code, str(error), definite=True) from None
+        except (OSError, TimeoutError, ValueError):
+            raise StepError('rollback_incomplete',
+                            'Gateway undo failed; inspect gateway state before retrying.',
+                            definite=False) from None
+        if isinstance(undo_res, dict) and undo_res.get('ok') is True:
+            last_reported = undo_res.get('version')
+            if last_reported == parsed['expected_previous']:
+                break
+        elif isinstance(undo_res, dict) and undo_res.get('code') == 'missing_package':
+            raise StepError('missing_package',
+                            'Verified release package or gateway release state is missing; refusing undo.',
+                            definite=True)
+    else:
+        raise StepError('rollback_incomplete',
+                        f'Gateway undo reported {last_reported!r} instead of {parsed["expected_previous"]}.',
+                        definite=False)
+
+    after_version, after_health = _probe_version(transport)
+    if after_version != parsed['expected_previous']:
+        raise StepError('rollback_incomplete',
+                        f'Gateway undo finished but edge.health reported {after_version} instead of '
+                        f'{parsed["expected_previous"]}.',
+                        definite=False)
+    native = dict(before_version=parsed['version'], version=after_version,
+                  tag=parsed['tag'], commit=parsed['commit'])
+    return dict(verdict=f'Gateway rolled back from {parsed["version"]} to {after_version}.',
+                native=native, data=dict(native, health=after_health))
+
+
+# ---------- Step 1 uncredentialed verify unit + launcher ----------
+
+VERIFY_UNIT_TIMEOUT = 240
+REMOTE_RELEASES_DIR = '/var/lib/ce-edge/releases'
+REMOTE_STATE_DIR = '/var/lib/ce-edge/release-state'
+
+
+def verify_release_argv(tag: str, commit: str, archive_sha256: str, *, as_root=True, unit=None) -> list[str]:
+    """Uncredentialed transient unit (DynamicUser, no SSH keys, no gateway IP) that downloads and verifies a release."""
+    import om_admin as adm
+    unit = unit or 'om-edge-verify-' + uuid.uuid4().hex[:12] + '.service'
+    props = [
+        'DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=yes',
+        'PrivateTmp=yes', 'PrivateDevices=yes', 'PrivateIPC=yes', 'ProtectProc=invisible',
+        'ProcSubset=pid', 'ProtectKernelTunables=yes', 'ProtectKernelModules=yes',
+        'ProtectKernelLogs=yes', 'ProtectControlGroups=yes', 'ProtectClock=yes',
+        'ProtectHostname=yes', 'RestrictNamespaces=yes', 'RestrictRealtime=yes',
+        'RestrictSUIDSGID=yes', 'LockPersonality=yes', 'MemoryDenyWriteExecute=yes',
+        'CapabilityBoundingSet=', 'AmbientCapabilities=', 'SystemCallFilter=@system-service',
+        'SystemCallArchitectures=native', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
+        'LimitCORE=0', 'UMask=0077', 'MemoryMax=256M', 'TasksMax=32',
+        f'RuntimeMaxSec={VERIFY_UNIT_TIMEOUT}',
+        'Environment=PATH=/usr/bin', 'Environment=LANG=C.UTF-8',
+        'IPAddressAllow=127.0.0.53',
+        'IPAddressDeny=' + ' '.join(adm.LOCAL_NETWORKS),
+    ]
+    cmd = ['/usr/bin/python3', '-I', '-B', os.path.abspath(__file__),
+           '--verify-release', tag, commit, archive_sha256]
+    if not as_root:
+        return cmd
+    argv = ['/usr/bin/systemd-run', '--pipe', '--wait', '--collect', '--quiet', '--unit=' + unit]
+    for prop in props:
+        argv.append('--property=' + prop)
+    return argv + ['--'] + cmd
+
+
+def _stop_launch(admin, op_id, code, message):
+    def mark(o):
+        o['state'] = 'failed'
+        o['verdict'] = code + ': ' + message
+        o['settled_at'] = c.iso_now().isoformat()
+    op = admin.store.update(op_id, mark)
+    return {'op': admin.view(op), 'run': 'stopped', 'error': message}
+
+
+def launch_edge_release(admin, op, cap):
+    """LAUNCH for edge.release.install: verify archive in uncredentialed Step 1, stage it, then start Step 2."""
+    import om_admin as adm
+    import om_admin_credential as cred
+    import om_admin_store as st
+    args = op['args']
+    try:
+        parsed = check_release_args(args)
+    except Refused as error:
+        return _stop_launch(admin, op['id'], error.code, str(error))
+    argv = verify_release_argv(parsed['tag'], parsed['commit'], parsed['archive_sha256'])
+    try:
+        rc, out, err = admin.runner(argv, timeout=VERIFY_UNIT_TIMEOUT + 60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _stop_launch(admin, op['id'], 'verify_failed', f'Verification unit failed ({type(exc).__name__}).')
+    if rc != 0:
+        detail = (err.decode('utf-8', 'replace').strip().splitlines() or ['verification failed'])[-1][:200]
+        return _stop_launch(admin, op['id'], 'verify_failed', detail)
+    if not out or len(out) > cred.MAX_STAGED:
+        return _stop_launch(admin, op['id'], 'archive_too_large',
+                            f'Verified archive size ({len(out)} bytes) exceeds staging limit.')
+    if hashlib.sha256(out).hexdigest() != parsed['archive_sha256']:
+        return _stop_launch(admin, op['id'], 'checksum', 'Verified archive SHA-256 mismatch before staging.')
+    try:
+        verify_edge_archive(out, parsed['version'], parsed['commit'])
+    except Refused as error:
+        return _stop_launch(admin, op['id'], error.code, str(error))
+    current = admin.store.read(op['id'])
+    if current.get('state') == 'cancel-requested':
+        return _stop_launch(admin, op['id'], 'cancelled', 'Cancelled before gateway step started.')
+    try:
+        admin.stage(op['id'], 'edge_archive', out)
+    except adm.Refusal as error:
+        if error.code in adm.CONTROL_REFUSAL_CODES:
+            raise
+        return _stop_launch(admin, op['id'], 'stage_refused', str(error))
+    try:
+        return admin.launch_step(op, cap, extra=('edge_archive',))
+    except (adm.Refusal, st.StoreError) as error:
+        if (isinstance(error, adm.Refusal) and error.code in adm.CONTROL_REFUSAL_CODES) or isinstance(error, st.ControlStateError):
+            raise
+        try:
+            latest = admin.store.read(op['id'])
+        except (OSError, ValueError, st.StoreError):
+            latest = None
+        if isinstance(latest, dict) and not latest.get('steps'):
+            (admin.store.root / 'src' / (op['id'] + '.edge_archive')).unlink(missing_ok=True)
+            return _stop_launch(admin, op['id'], getattr(error, 'code', 'cancelled'), str(error))
+        raise
+
+
+# ---------- Step 2 gateway-only SSH transport (fixed install & undo actions only) ----------
+
+def _remote_release_id(version: str, commit: str) -> str:
+    return f'{version}-{commit[:12]}'
+
+
+def _remote_unit_name(version: str, commit: str) -> str:
+    return f'ce-edge-release-{version}-{commit[:12]}.service'
+
+
+_REMOTE_PREFLIGHT_SCRIPT = r"""
+import fcntl, json, os, pathlib, subprocess, sys
+rel_id = sys.argv[1]
+unit = sys.argv[2]
+base = pathlib.Path('/var/lib/ce-edge/releases') / rel_id
+state_dir = pathlib.Path('/var/lib/ce-edge/release-state')
+status_file = base / 'status.json'
+if base.exists():
+    status = {}
+    if status_file.is_file():
+        try:
+            status = json.loads(status_file.read_text('utf-8'))
+        except (OSError, ValueError):
+            status = {}
+    active = subprocess.run(['systemctl', 'is-active', '--quiet', unit], capture_output=True).returncode == 0
+    if status.get('state') == 'running' and not active:
+        status['state'] = 'interrupted'
+        print(json.dumps({'state': 'interrupted', 'status': status}))
+        sys.exit(0)
+    print(json.dumps({'state': 'exists', 'status': status}))
+    sys.exit(0)
+if (state_dir / 'pending.json').exists():
+    print(json.dumps({'state': 'busy', 'message': 'Another gateway release is pending.'}))
+    sys.exit(0)
+lock_path = pathlib.Path('/run/ce-edge.lock')
+if lock_path.exists():
+    fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except BlockingIOError:
+            print(json.dumps({'state': 'busy', 'message': 'Gateway route lock is held.'}))
+            sys.exit(0)
+    finally:
+        os.close(fd)
+print(json.dumps({'state': 'ready'}))
+"""
+
+_REMOTE_STATUS_SCRIPT = r"""
+import json, pathlib, subprocess, sys
+rel_id, unit = sys.argv[1], sys.argv[2]
+status_file = pathlib.Path('/var/lib/ce-edge/releases') / rel_id / 'status.json'
+if not status_file.is_file():
+    print(json.dumps({'state': 'missing'}))
+    sys.exit(0)
+try:
+    status = json.loads(status_file.read_text('utf-8'))
+except (OSError, ValueError):
+    print(json.dumps({'state': 'unreadable'}))
+    sys.exit(0)
+active = subprocess.run(['systemctl', 'is-active', '--quiet', unit], capture_output=True).returncode == 0
+if status.get('state') == 'running' and not active:
+    status['state'] = 'interrupted'
+print(json.dumps(status))
+"""
+
+_REMOTE_DETACHED_RUNNER = r"""
+import json, os, pathlib, subprocess, sys
+base = pathlib.Path(sys.argv[1])
+pkg = pathlib.Path(sys.argv[2])
+before_ver, target_ver, test_host, test_target = sys.argv[3:7]
+status_file = base / 'status.json'
+pending_file = pathlib.Path('/var/lib/ce-edge/release-state/pending.json')
+
+def write_status(state, stage, changed, after_ver=None, error_code=None):
+    tmp = base / '.status.json.tmp'
+    doc = {'schema': 1, 'state': state, 'stage': stage, 'changed': changed,
+           'before_version': before_ver, 'target_version': target_ver,
+           'after_version': after_ver, 'error_code': error_code}
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(doc, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, status_file)
+
+def run_script(script, *args):
+    return subprocess.run(['/usr/bin/python3', '-I', str(pkg / script), *args],
+                          cwd=str(pkg), input=b'', capture_output=True, text=True, timeout=300,
+                          env={'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8'})
+
+def do_undo(stage_code):
+    last_ver = None
+    for _ in range(2):
+        res = run_script('scripts/undo.py')
+        for line in res.stdout.splitlines():
+            if line.startswith('After undo:'):
+                last_ver = line.split(':', 1)[1].strip()
+        if res.returncode == 0 and last_ver == before_ver:
+            write_status('rolled_back', stage_code, True, after_ver=before_ver, error_code=stage_code)
+            return
+    write_status('undo_failed', stage_code, True, after_ver=last_ver, error_code='undo_failed')
+
+write_status('running', 'install', False)
+r_inst = run_script('scripts/install.py')
+if r_inst.returncode != 0:
+    combined = (r_inst.stdout + '\n' + r_inst.stderr).lower()
+    if not pending_file.exists() and ('busy' in combined or 'lock' in combined or 'pending' in combined):
+        write_status('busy', 'install', False, after_ver=before_ver, error_code='busy')
+        sys.exit(0)
+    if pending_file.exists():
+        do_undo('install_failed')
+    else:
+        write_status('failed', 'install', False, after_ver=before_ver, error_code='install_failed')
+    sys.exit(0)
+
+write_status('running', 'check', True)
+if run_script('scripts/check.py').returncode != 0:
+    do_undo('check_failed')
+    sys.exit(0)
+
+write_status('running', 'switch-on', True)
+if run_script('scripts/switch-on.py', test_host, test_target).returncode != 0:
+    do_undo('switch_on_failed')
+    sys.exit(0)
+
+write_status('succeeded', 'done', True, after_ver=target_ver)
+"""
+
+_REMOTE_INSTALL_BOOTSTRAP = r"""
+import hashlib, json, os, pathlib, subprocess, sys, tarfile, time
+rel_id, unit, version, commit, expected_sha, before_ver, test_host, test_target = sys.argv[1:9]
+releases_root = pathlib.Path('/var/lib/ce-edge/releases')
+releases_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+base = releases_root / rel_id
+try:
+    os.mkdir(base, 0o700)
+except FileExistsError:
+    print(json.dumps({'state': 'exists'}))
+    sys.exit(0)
+data = sys.stdin.buffer.read()
+if hashlib.sha256(data).hexdigest() != expected_sha:
+    print(json.dumps({'state': 'failed', 'stage': 'copy', 'changed': False, 'error_code': 'checksum_mismatch'}))
+    sys.exit(0)
+archive = base / f'ce-edge-{version}.tar.gz'
+fd = os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, 'wb') as f:
+    f.write(data)
+    f.flush()
+    os.fsync(f.fileno())
+with tarfile.open(archive, 'r:gz') as tar:
+    tar.extractall(base, filter='data')
+pkg = base / f'ce-edge-{version}'
+if (not (pkg / 'VERSION').is_file() or (pkg / 'VERSION').read_text('utf-8').strip() != version
+        or not (pkg / 'COMMIT').is_file() or (pkg / 'COMMIT').read_text('utf-8').strip() != commit):
+    print(json.dumps({'state': 'failed', 'stage': 'verify', 'changed': False, 'error_code': 'identity_mismatch'}))
+    sys.exit(0)
+if subprocess.run(['sha256sum', '--check', '--strict', 'SHA256SUMS'], cwd=str(pkg),
+                  capture_output=True).returncode != 0:
+    print(json.dumps({'state': 'failed', 'stage': 'verify', 'changed': False, 'error_code': 'checksum_mismatch'}))
+    sys.exit(0)
+runner_path = base / 'runner.py'
+rfd = os.open(runner_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(rfd, 'w', encoding='utf-8') as f:
+    f.write(os.environ['OM_EDGE_RUNNER'])
+    f.flush()
+    os.fsync(f.fileno())
+start = subprocess.run(['systemd-run', '--unit=' + unit, '--collect', '--no-block', '--',
+                        '/usr/bin/python3', '-I', str(runner_path), str(base), str(pkg),
+                        before_ver, version, test_host, test_target],
+                       capture_output=True, text=True)
+if start.returncode != 0:
+    print(json.dumps({'state': 'failed', 'stage': 'launch', 'changed': False, 'error_code': 'unit_launch_failed'}))
+    sys.exit(0)
+status_file = base / 'status.json'
+deadline = time.monotonic() + 600
+while time.monotonic() < deadline:
+    active = subprocess.run(['systemctl', 'is-active', '--quiet', unit], capture_output=True).returncode == 0
+    if status_file.is_file():
+        try:
+            doc = json.loads(status_file.read_text('utf-8'))
+        except (OSError, ValueError):
+            doc = {}
+        if doc.get('state') in ('succeeded', 'rolled_back', 'busy', 'failed', 'undo_failed'):
+            print(json.dumps(doc))
+            sys.exit(0)
+        if not active:
+            doc['state'] = 'interrupted'
+            print(json.dumps(doc))
+            sys.exit(0)
+    elif not active:
+        print(json.dumps({'state': 'interrupted'}))
+        sys.exit(0)
+    time.sleep(0.5)
+print(json.dumps({'state': 'running'}))
+"""
+
+_REMOTE_UNDO_SCRIPT = r"""
+import json, os, pathlib, subprocess, sys
+rel_id, version, expected_prev = sys.argv[1:4]
+base = pathlib.Path('/var/lib/ce-edge/releases') / rel_id
+pkg = base / f'ce-edge-{version}'
+state_dir = pathlib.Path('/var/lib/ce-edge/release-state')
+if not (pkg / 'scripts/undo.py').is_file() or not ((state_dir / 'pending.json').is_file() or (state_dir / 'verified.json').is_file()):
+    print(json.dumps({'ok': False, 'code': 'missing_package'}))
+    sys.exit(0)
+res = subprocess.run(['/usr/bin/python3', '-I', str(pkg / 'scripts/undo.py')],
+                     cwd=str(pkg), input=b'', capture_output=True, text=True, timeout=300,
+                     env={'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8'})
+restored = None
+for line in res.stdout.splitlines():
+    if line.startswith('After undo:'):
+        restored = line.split(':', 1)[1].strip()
+ok = res.returncode == 0 and restored is not None
+if ok and base.is_dir():
+    tmp = base / '.status.json.tmp'
+    doc = {'schema': 1, 'state': 'rolled_back', 'stage': 'undo', 'changed': True,
+           'before_version': expected_prev, 'target_version': version, 'after_version': restored, 'error_code': None}
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(doc, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, base / 'status.json')
+print(json.dumps({'ok': ok, 'version': restored}))
+"""
+
+
+class SshReleaseTransport:
+    """Fixed install/undo transport over pinned Session SSH (sudo -n only) + gateway-key edge.health."""
+
+    def __init__(self, edge_target: dict, release_target: dict, gateway_key: bytes, owner_key: bytes, *, run=None):
+        self.edge_target = edge_target
+        self.release_target = release_target
+        self.gateway_key = gateway_key
+        self.owner_key = owner_key
+        self._run = run
+
+    def _ssh_sudo_python(self, script: str, script_args: list[str], *, stdin_bytes: bytes = b'',
+                         extra_env: dict[str, str] | None = None, timeout: int = 120) -> dict:
+        import shlex
+        with Session(self.release_target, self.owner_key) as ssh:
+            env_prefix = ''
+            if extra_env:
+                env_prefix = ' '.join(f'{k}={shlex.quote(v)}' for k, v in extra_env.items()) + ' '
+            remote_cmd = (f'sudo -n -- /usr/bin/env {env_prefix}/usr/bin/python3 -I -c '
+                          f'{shlex.quote(script)} ' + ' '.join(shlex.quote(a) for a in script_args))
+            argv = ssh.argv() + [remote_cmd]
+            runner = self._run or (lambda a, inp, env, to: subprocess.run(
+                a, input=inp, capture_output=True, timeout=to, env=env))
+            done = runner(argv, stdin_bytes, dict(ENV), timeout)
+        if done.returncode != 0:
+            stderr_low = (done.stderr or b'').decode('utf-8', 'replace').lower()
+            if 'password is required' in stderr_low or 'a password is required' in stderr_low:
+                raise Refused('sudo_denied', 'Non-interactive sudo is not permitted on the gateway.')
+            raise OSError(f'Gateway SSH command exited {done.returncode}.')
+        try:
+            obj = json.loads((done.stdout or b'').decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            raise ValueError('Gateway returned unreadable JSON.') from None
+        if not isinstance(obj, dict):
+            raise ValueError('Gateway returned unexpected JSON shape.')
+        return obj
+
+    def probe_health(self) -> dict:
+        with Session(self.edge_target, self.gateway_key) as ssh:
+            return c.edge_summary(ssh)
+
+    def preflight(self, version: str, commit: str) -> dict:
+        rel_id = _remote_release_id(version, commit)
+        unit = _remote_unit_name(version, commit)
+        return self._ssh_sudo_python(_REMOTE_PREFLIGHT_SCRIPT, [rel_id, unit], timeout=30)
+
+    def install_release(self, release: dict, test_hostname: str, test_target: str, before_version: str) -> dict:
+        rel_id = _remote_release_id(release['version'], release['commit'])
+        unit = _remote_unit_name(release['version'], release['commit'])
+        return self._ssh_sudo_python(
+            _REMOTE_INSTALL_BOOTSTRAP,
+            [rel_id, unit, release['version'], release['commit'],
+             release['archive_sha256'], before_version, test_hostname, test_target],
+            stdin_bytes=release['archive_bytes'],
+            extra_env={'OM_EDGE_RUNNER': _REMOTE_DETACHED_RUNNER},
+            timeout=660,
+        )
+
+    def read_status(self, version: str, commit: str) -> dict:
+        rel_id = _remote_release_id(version, commit)
+        unit = _remote_unit_name(version, commit)
+        return self._ssh_sudo_python(_REMOTE_STATUS_SCRIPT, [rel_id, unit], timeout=30)
+
+    def undo_release(self, version: str, commit: str, before_version: str) -> dict:
+        rel_id = _remote_release_id(version, commit)
+        return self._ssh_sudo_python(_REMOTE_UNDO_SCRIPT, [rel_id, version, before_version], timeout=360)
+
+
+def edge_release_step(step, owner_key, *, open_=None, read_credential=None, transport=None):
+    """Step 2 executor for edge.release.install (gateway-only om-govx unit)."""
+    from om_admin_exec import credential as _read_cred
+    reader = read_credential or _read_cred
+    facts = step.get('facts')
+    try:
+        expected = facts_for('edge.release.install', step.get('args'),
+                             facts.get('edge') if isinstance(facts, dict) else None,
+                             {'user': facts['edge_release']['user']} if isinstance(facts, dict) and isinstance(facts.get('edge_release'), dict) and 'user' in facts['edge_release'] else None)
+        if not isinstance(facts, dict) or facts != expected:
+            raise Refused('plan', 'Unbound gateway release step.')
+    except (Refused, ValueError) as error:
+        raise StepError('plan', str(error), definite=True) from None
+    gateway_key = reader(CREDENTIAL)
+    staged_bytes = reader('edge_archive')
+    tx = transport or SshReleaseTransport(facts['edge'], facts['edge_release'], gateway_key, owner_key)
+    return run_edge_release_install(
+        step['args'], tx,
+        verified_release={'archive_bytes': staged_bytes},
+    )
+
+
+def edge_release_undo_step(step, owner_key, *, open_=None, read_credential=None, transport=None):
+    """Executor for edge.release.undo (gateway-only om-govx unit)."""
+    from om_admin_exec import credential as _read_cred
+    reader = read_credential or _read_cred
+    facts = step.get('facts')
+    try:
+        expected = facts_for('edge.release.undo', step.get('args'),
+                             facts.get('edge') if isinstance(facts, dict) else None,
+                             {'user': facts['edge_release']['user']} if isinstance(facts, dict) and isinstance(facts.get('edge_release'), dict) and 'user' in facts['edge_release'] else None)
+        if not isinstance(facts, dict) or facts != expected:
+            raise Refused('plan', 'Unbound gateway undo step.')
+    except (Refused, ValueError) as error:
+        raise StepError('plan', str(error), definite=True) from None
+    gateway_key = reader(CREDENTIAL)
+    tx = transport or SshReleaseTransport(facts['edge'], facts['edge_release'], gateway_key, owner_key)
+    return run_edge_release_undo(step['args'], tx)
+
+
+STEPS = {
+    **{cap_id: (edge_step, CREDENTIAL) for cap_id in RESTRICTED_ROWS},
+    'edge.release.install': (edge_release_step, OWNER_CREDENTIAL),
+    'edge.release.undo': (edge_release_undo_step, OWNER_CREDENTIAL),
+}
+PLANNERS = {cap_id: _planner(cap_id) for cap_id in ROWS}
+NETWORK = {cap_id: allowed_address for cap_id in ROWS}
+LAUNCH = {'edge.release.install': launch_edge_release}
+FRONT = {}
+READBACK = {
+    'edge.preview.remove': unknown_until_observed,
+    'edge.release.install': unknown_until_observed,
+    'edge.release.undo': unknown_until_observed,
+}
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 5 and sys.argv[1] == '--verify-release':
+        try:
+            verified = fetch_and_verify_edge_release(sys.argv[2], sys.argv[3], expected_sha256=sys.argv[4])
+        except Refused as error:
+            print(f'{error.code}: {error}', file=sys.stderr)
+            sys.exit(2)
+        sys.stdout.buffer.write(verified['archive_bytes'])
+        sys.stdout.buffer.flush()
+        sys.exit(0)
+    print('usage: om_admin_fam_edge.py --verify-release TAG COMMIT SHA256', file=sys.stderr)
+    sys.exit(2)
