@@ -425,13 +425,33 @@ def _finish(record, status, reason):
     return _result(record, reason)
 
 
-def _result(record=None, code='', recovery=None):
+def _recovery_command(runner_kit, transaction_id):
+    return ('sudo python3 -I ' + str(pathlib.Path(runner_kit) / 'lib/om_release_lane.py')
+            + ' recover --transaction ' + transaction_id)
+
+
+def _expected_runner_path(record, step=None):
+    restore_info = record.get('restore') or {}
+    if step == 'restored_unaccepted':
+        return restore_info.get('installed_path') or str(INSTALLED)
+    return restore_info.get('runner_path')
+
+
+def _retarget_sys_path(old_lib, new_lib):
+    old_str, new_str = str(old_lib), str(new_lib)
+    sys.path[:] = [new_str if entry == old_str else entry for entry in sys.path]
+
+
+def _result(record=None, code='', recovery=None, recovery_command=None):
     restore = record.get('restore') if record else None
+    cmd = recovery_command if recovery_command is not None else (
+        restore.get('recovery_command') if isinstance(restore, dict) else None
+    )
     return {'schema': 1, 'transaction_id': record.get('transaction_id') if record else None,
             'status': record.get('status') if record else 'HOLD', 'code': code,
             'reason': record.get('reason', '') if record else code,
             'recovery': recovery, 'record': record,
-            'recovery_command': restore.get('recovery_command') if isinstance(restore, dict) else None}
+            'recovery_command': cmd}
 
 
 def settle_hold(record, reason):
@@ -1069,7 +1089,10 @@ def restore(record):
                 return _finish(record, 'HOLD', 'atomic_exchange_unavailable')
             _fsync_dir(INSTALLED.parent)
             _fsync_dir(snapshot.parent)
+            _retarget_sys_path(snapshot / 'lib', INSTALLED / 'lib')
         record['restore']['state'] = 'restored_unaccepted'
+        record['restore']['runner_path'] = str(INSTALLED)
+        record['restore']['recovery_command'] = _recovery_command(INSTALLED, record['transaction_id'])
         _checkpoint(record, 'handoff')
         return _result(record, recovery='restored_unaccepted')
     except Exception:
@@ -1093,9 +1116,12 @@ def run_pending_recover(result):
     record = result.get('record') or load()
     if not isinstance(record, dict) or record.get('status') != 'RESTORE':
         return _result(record, 'recovery_state_invalid')
-    snapshot = _snapshot(record)
     try:
-        done = _invoke_prior_recover(snapshot, record['transaction_id'])
+        runner_kit = INSTALLED if recovery_step(record) == 'restored_unaccepted' else _snapshot(record)
+    except Exception:
+        runner_kit = _snapshot(record)
+    try:
+        done = _invoke_prior_recover(runner_kit, record['transaction_id'])
     except (OSError, subprocess.SubprocessError):
         done = None
     updated = load() or record
@@ -1141,8 +1167,7 @@ def evaluate_and_settle(record, *, tx=None, child_exit=None, check_command=None,
         'snapshot_path': str(snapshot), 'failed_path': str(snapshot), 'runner_path': str(snapshot),
         'runner_sha256': record['prior_runner_sha256'],
         'runner_manifest_sha256': record['prior']['manifest_sha256'],
-        'recovery_command': 'sudo python3 -I ' + str(snapshot / 'lib/om_release_lane.py')
-                            + ' recover --transaction ' + record['transaction_id'],
+        'recovery_command': _recovery_command(snapshot, record['transaction_id']),
         'prior_inode': _inode(snapshot), 'candidate_inode': _inode(INSTALLED),
         'prior_manifest_sha256': record['prior']['manifest_sha256'],
         'failed_manifest_sha256': record['candidate']['manifest_sha256'], 'checks': {},
@@ -1154,15 +1179,23 @@ def evaluate_and_settle(record, *, tx=None, child_exit=None, check_command=None,
 def _runner_record(transaction, kit):
     record = load()
     if record is None:
-        return None, 'recovery_record_unreadable'
+        return None, 'recovery_record_unreadable', None
     if record['transaction_id'] != transaction:
-        return record, 'recovery_transaction_mismatch'
+        return record, 'recovery_transaction_mismatch', None
     restore_info = record.get('restore') or {}
     if not isinstance(restore_info, dict):
-        return record, 'recovery_state_unreadable'
-    if str(kit) != restore_info.get('runner_path'):
-        return record, 'recovery_runner_path_mismatch'
-    return record, ''
+        return record, 'recovery_state_unreadable', None
+    step = None
+    if record.get('status') == 'RESTORE':
+        try:
+            step = recovery_step(record)
+        except Exception:
+            return record, 'recovery_state_unreadable', None
+    expected = _expected_runner_path(record, step)
+    if str(kit) != expected:
+        cmd = _recovery_command(expected, transaction) if expected else None
+        return record, 'recovery_runner_path_mismatch', cmd
+    return record, '', None
 
 
 def recover(transaction, kit=None):
@@ -1170,9 +1203,9 @@ def recover(transaction, kit=None):
     if os.geteuid() != 0:
         return _result(code='recovery_root_required')
     kit = pathlib.Path(__file__).resolve().parents[1] if kit is None else pathlib.Path(kit)
-    record, code = _runner_record(transaction, kit)
+    record, code, cmd = _runner_record(transaction, kit)
     if code:
-        return _result(record, code)
+        return _result(record, code, recovery_command=cmd)
     if record['status'] in SETTLED:
         return _result(record, 'already_settled')
     if record['status'] != 'RESTORE':
@@ -1189,7 +1222,7 @@ def recover(transaction, kit=None):
             if not HEX.fullmatch(expected_sha):
                 return _result(record, 'recovery_runner_unreadable')
             mismatch = digest((kit / 'lib/om_release_lane.py').read_bytes()) != expected_sha
-            if not mismatch and step == 'restore_intent_recorded':
+            if not mismatch and step in ('restore_intent_recorded', 'restored_unaccepted'):
                 mismatch = identity(kit) != record['prior']
         else:
             if not HEX.fullmatch(expected_manifest or ''):
@@ -1199,14 +1232,20 @@ def recover(transaction, kit=None):
         mismatch = True
     except Exception:
         return _result(record, 'recovery_runner_unreadable')
+    import om_install  # noqa: F401
+    import om_kit  # noqa: F401
+    try:
+        import omctl.cli  # noqa: F401
+    except ImportError:
+        pass
     import om_release
     from om_core import HOSTS, require_host
     require_host(HOSTS['dev'])
     try:
         with om_release.transaction_lock('dev'):
-            current, code = _runner_record(transaction, kit)
+            current, code, cmd = _runner_record(transaction, kit)
             if code:
-                return _result(current, code)
+                return _result(current, code, recovery_command=cmd)
             if current['status'] in SETTLED:
                 return _result(current, 'already_settled')
             if current != record:

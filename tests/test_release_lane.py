@@ -2144,6 +2144,219 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                             lane.check_previous()
                         self.assertEqual(lane.load()['status'], 'FORWARD')
 
+    def test_recover_subprocess_broken_candidate_never_imported_after_exchange(self):
+        """Review a1.1 (1): post-exchange recover() never imports om_kit/omctl from swapped-out candidate."""
+        import hashlib
+        import shutil
+        import subprocess as sp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            installed = base / 'installed'
+            rollback = base / 'rollback'
+            snapshot = rollback / 'kit-1'
+            bindir = base / 'bin'
+            var = base / 'var'
+            for d in (installed / 'lib/omctl', installed / 'bin', snapshot / 'lib/omctl', snapshot / 'bin', bindir, var):
+                d.mkdir(parents=True, exist_ok=True)
+
+            # Kept prior copy at snapshot: real om_release_lane.py + minimal prior kit modules
+            shutil.copyfile(pathlib.Path(lane.__file__), snapshot / 'lib/om_release_lane.py')
+            (snapshot / 'VERSION').write_text('5.0.1\n')
+            (snapshot / 'bin/omctl').write_text('#!/bin/sh\necho prior\n')
+            (snapshot / 'bin/omctl').chmod(0o755)
+            (snapshot / 'release.json').write_text(json.dumps({
+                'schema_version': 1, 'version': '5.0.1', 'source_commit': 'a' * 40,
+            }))
+            (snapshot / 'lib/om_core.py').write_text(
+                'import contextlib, datetime, os, pathlib\n'
+                f'BINDIR = pathlib.Path({str(bindir)!r})\n'
+                f'INSTALLED = pathlib.Path({str(installed)!r})\n'
+                'MANIFEST_FILE = "SHA256SUMS"\n'
+                'RELEASE_FILE = "release.json"\n'
+                f'ROLLBACK = pathlib.Path({str(rollback)!r})\n'
+                f'VAR = pathlib.Path({str(var)!r})\n'
+                'HOSTS = {"dev": "dev"}\n'
+                'def require_host(*a, **k): return None\n'
+                'def fsync_directory(p): return None\n'
+                'def iso_now(): return datetime.datetime(2027, 1, 2, tzinfo=datetime.timezone.utc)\n'
+                'def os_version_key(v): return tuple(int(x) for x in str(v).split("."))\n'
+                'def atomic(path, data, mode=0o600):\n'
+                '    p = pathlib.Path(path)\n'
+                '    p.parent.mkdir(parents=True, exist_ok=True)\n'
+                '    t = p.with_name(p.name + ".tmp")\n'
+                '    t.write_bytes(data if isinstance(data, bytes) else data.encode())\n'
+                '    os.chmod(t, mode)\n'
+                '    os.replace(t, p)\n'
+            )
+            (snapshot / 'lib/om_install.py').write_text(
+                'import os, pathlib\n'
+                'ALIASES = ("omctl",)\n'
+                'def require_docker_free_kit(*a, **k): return None\n'
+                'def exchange_dirs(a, b):\n'
+                '    a, b = pathlib.Path(a), pathlib.Path(b)\n'
+                '    tmp = a.parent / (a.name + ".swap-tmp")\n'
+                '    os.rename(a, tmp)\n'
+                '    os.rename(b, a)\n'
+                '    os.rename(tmp, b)\n'
+            )
+            (snapshot / 'lib/om_release.py').write_text(
+                'import contextlib\n'
+                'RELAY_RESTART_TIMEOUT = 10\n'
+                '@contextlib.contextmanager\n'
+                'def transaction_lock(*a, **k): yield\n'
+            )
+            (snapshot / 'lib/omctl/__init__.py').write_text('')
+            (snapshot / 'lib/omctl/cli.py').write_text('def detect_role():\n    return "dev"\n')
+            (snapshot / 'lib/om_kit.py').write_text(
+                'def integrity(root):\n'
+                '    from omctl.cli import detect_role\n'
+                '    assert detect_role() == "dev"\n'
+                '    return [], False\n'
+            )
+            snap_manifest = {
+                str(p.relative_to(snapshot)): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(snapshot.rglob('*')) if p.is_file()
+            }
+            (snapshot / 'SHA256SUMS').write_text(json.dumps(snap_manifest, sort_keys=True))
+
+            # Failed candidate at installed: broken om_kit.py and omctl/cli.py that blow up if imported
+            (installed / 'VERSION').write_text('5.0.2\n')
+            (installed / 'bin/omctl').write_text('#!/bin/sh\necho broken\n')
+            (installed / 'bin/omctl').chmod(0o755)
+            (installed / 'release.json').write_text(json.dumps({
+                'schema_version': 1, 'version': '5.0.2', 'source_commit': 'b' * 40,
+            }))
+            (installed / 'lib/om_release_lane.py').write_text('# broken candidate lane\n')
+            (installed / 'lib/om_kit.py').write_text('raise RuntimeError("broken candidate om_kit imported")\n')
+            (installed / 'lib/omctl/__init__.py').write_text('raise RuntimeError("broken candidate omctl imported")\n')
+            (installed / 'lib/omctl/cli.py').write_text('raise RuntimeError("broken candidate omctl.cli imported")\n')
+            cand_manifest = {
+                str(p.relative_to(installed)): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(installed.rglob('*')) if p.is_file()
+            }
+            (installed / 'SHA256SUMS').write_text(json.dumps(cand_manifest, sort_keys=True))
+            for tree in (snapshot, installed):
+                tree.chmod(0o755)
+                for p in tree.rglob('*'):
+                    if p.is_dir():
+                        p.chmod(0o755)
+                    elif p.name != 'omctl':
+                        p.chmod(0o644)
+
+            tx_id = 'd' * 32
+            prior_id = lane.claimed_identity(snapshot)
+            cand_id = lane.claimed_identity(installed)
+            runner_sha = lane.digest((snapshot / 'lib/om_release_lane.py').read_bytes())
+            rec_path = var / 'release-lane.json'
+            record = {
+                'schema': 1, 'transaction_id': tx_id, 'status': 'RESTORE', 'phase': 'RESTORE',
+                'prior': prior_id, 'candidate': cand_id,
+                'highest_attempted_version': '5.0.2', 'interrupted': False,
+                'snapshot': str(snapshot), 'restorable': True,
+                'snapshot_manifest_sha256': prior_id['manifest_sha256'],
+                'prior_runner_sha256': runner_sha, 'prior_recover_capable': True,
+                'reason': '',
+                'restore': {
+                    'state': 'restore_intent_recorded', 'step': 'exchange',
+                    'installed_path': str(installed), 'snapshot_path': str(snapshot),
+                    'failed_path': str(snapshot), 'runner_path': str(snapshot),
+                    'runner_sha256': runner_sha,
+                    'runner_manifest_sha256': prior_id['manifest_sha256'],
+                    'recovery_command': f'sudo python3 -I {snapshot}/lib/om_release_lane.py recover --transaction {tx_id}',
+                    'prior_inode': lane._inode(snapshot), 'candidate_inode': lane._inode(installed),
+                    'prior_manifest_sha256': prior_id['manifest_sha256'],
+                    'failed_manifest_sha256': cand_id['manifest_sha256'],
+                    'checks': {}, 'units': [], 'left_as_before': [], 'unit_progress': {},
+                },
+            }
+            rec_path.write_text(json.dumps(record, sort_keys=True))
+            rec_path.chmod(0o600)
+            rollback.chmod(0o755)
+            bindir.chmod(0o755)
+
+            # Run in an isolated python3 -I subprocess with snapshot/lib at sys.path[0]
+            script = (
+                'import json, os, pathlib, sys\n'
+                f'sys.path.insert(0, {str(snapshot / "lib")!r})\n'
+                'import om_release_lane as lane\n'
+                'lane.ROOT_UID = os.getuid()\n'
+                'os.geteuid = lambda: 0\n'
+                f'res = lane.recover({tx_id!r}, kit=pathlib.Path({str(snapshot)!r}))\n'
+                'print(json.dumps({"status": res["status"], "code": res["code"], '
+                '"runner_path": (res["record"] or {}).get("restore", {}).get("runner_path"), '
+                '"recovery_command": res.get("recovery_command"), "sys_path0": sys.path[0]}))\n'
+            )
+            proc = sp.run([sys.executable, '-I', '-c', script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+            out = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual((out['status'], out['code']), ('FAILED_RESTORED', ''))
+            self.assertEqual(out['runner_path'], str(installed))
+            self.assertEqual(out['sys_path0'], str(installed / 'lib'))
+            self.assertIn(str(installed / 'lib/om_release_lane.py'), out['recovery_command'] or '')
+            self.assertEqual((installed / 'VERSION').read_text().strip(), '5.0.1')
+            self.assertEqual((snapshot / 'VERSION').read_text().strip(), '5.0.2')
+
+    def test_recover_post_exchange_resume_uses_installed_and_rejects_snapshot(self):
+        """Review a1.1 (2): after exchange (restored_unaccepted), snapshot is rejected and INSTALLED resumes cleanly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            # Simulate post-exchange on-disk state: prior is now at installed, failed candidate is at snapshot
+            installed = self._make_kit(base / 'installed', '5.0.1', 'a' * 40, prior_protocol=True)
+            snapshot = self._make_kit(base / 'rollback/kit-1', '5.0.2', 'b' * 40, prior_protocol=False)
+            bindir = base / 'bin'
+            bindir.mkdir()
+            rec_path = base / 'release-lane.json'
+            tx_id = 'e' * 32
+            prior_id = lane.claimed_identity(installed)
+            cand_id = lane.claimed_identity(snapshot)
+            prior_sha = lane.digest((installed / 'lib/om_release_lane.py').read_bytes())
+            # Journal still has pre-handoff state/runner_path=snapshot (crash right after _exchange)
+            record = {
+                'schema': 1, 'transaction_id': tx_id, 'status': 'RESTORE', 'phase': 'RESTORE',
+                'prior': prior_id, 'candidate': cand_id,
+                'highest_attempted_version': '5.0.2', 'interrupted': False,
+                'snapshot': str(snapshot), 'restorable': True,
+                'snapshot_manifest_sha256': prior_id['manifest_sha256'],
+                'prior_runner_sha256': prior_sha, 'prior_recover_capable': True,
+                'reason': '',
+                'restore': {
+                    'state': 'restore_intent_recorded', 'step': 'exchange',
+                    'installed_path': str(installed), 'snapshot_path': str(snapshot),
+                    'failed_path': str(snapshot), 'runner_path': str(snapshot),
+                    'runner_sha256': prior_sha,
+                    'runner_manifest_sha256': prior_id['manifest_sha256'],
+                    'recovery_command': f'sudo python3 -I {snapshot}/lib/om_release_lane.py recover --transaction {tx_id}',
+                    'prior_inode': lane._inode(installed), 'candidate_inode': lane._inode(snapshot),
+                    'prior_manifest_sha256': prior_id['manifest_sha256'],
+                    'failed_manifest_sha256': cand_id['manifest_sha256'],
+                    'checks': {}, 'units': [], 'left_as_before': [], 'unit_progress': {},
+                },
+            }
+            with (patch.object(lane, 'INSTALLED', installed), patch.object(lane, 'ROLLBACK', base / 'rollback'),
+                  patch.object(lane, 'RECORD', rec_path), patch.object(lane, 'BINDIR', bindir),
+                  patch.object(lane, 'ROOT_UID', os.getuid()), patch('os.geteuid', return_value=0),
+                  patch('om_core.require_host'), patch('om_release.transaction_lock'),
+                  patch('om_kit.integrity', return_value=([], False))):
+                lane.save(record)
+                # 1. Re-running from snapshot (now the failed candidate) is refused without settling FAILED
+                bad = lane.recover(tx_id, kit=snapshot)
+                self.assertEqual((bad['status'], bad['code']), ('RESTORE', 'recovery_runner_path_mismatch'))
+                self.assertIn(str(installed / 'lib/om_release_lane.py'), bad['recovery_command'] or '')
+                self.assertEqual(lane.load()['status'], 'RESTORE')
+
+                # 2. run_pending_recover invokes INSTALLED (not snapshot) when step is restored_unaccepted
+                called_with = []
+                def _capture_invoke(runner_kit, tid):
+                    called_with.append((runner_kit, tid))
+                    lane.recover(tid, kit=runner_kit)
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                with patch.object(lane, '_invoke_prior_recover', side_effect=_capture_invoke):
+                    done = lane.run_pending_recover({'recovery': 'restore_intent_recorded', 'record': lane.load()})
+                self.assertEqual(called_with, [(installed, tx_id)])
+                self.assertEqual(done['status'], 'FAILED_RESTORED')
+                self.assertEqual(lane.load()['status'], 'FAILED_RESTORED')
+
 
 if __name__ == '__main__':
     unittest.main()
