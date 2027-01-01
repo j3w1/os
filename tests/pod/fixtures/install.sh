@@ -1,0 +1,61 @@
+{
+# Pod one-shot bootstrap. The complete function must parse before any action runs.
+main() {
+    pod_fail() {
+        pod_failure=$1
+        pod_exit=$2
+        printf 'pod-install: %s\n' "$pod_failure" >&2
+        printf 'pod-install: State: No Pod skill or launcher was promoted; existing agent sessions and workers are unchanged.\n' >&2
+        printf 'pod-install: Next: Resolve the cause, then rerun: curl -fsSL https://raw.githubusercontent.com/j3w1/pod/main/install.sh | sh\n' >&2
+        printf 'pod-install: Exit code: %s\n' "$pod_exit" >&2
+        return "$pod_exit"
+    }
+    if [ "$(uname -s)" != Linux ]; then pod_fail 'Linux is required' 1; return $?; fi
+    if [ "$(id -u)" -eq 0 ]; then pod_fail 'refuse root; run as your user' 1; return $?; fi
+    pod_python=
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; assert sys.version_info.releaselevel == "final"' </dev/null >/dev/null 2>&1; then
+        pod_python=$(command -v python3)
+    fi
+    if [ -z "$pod_python" ]; then pod_fail 'A stable python3 (the latest CPython, not a prerelease) is required' 1; return $?; fi
+    if ! command -v npx >/dev/null 2>&1; then pod_fail 'Node and npx are required' 1; return $?; fi
+    pod_source=${POD_INSTALL_SOURCE:-https://codeload.github.com/j3w1/pod/tar.gz/refs/heads/main}
+    case "$pod_source" in https://*|file://*|http://127.0.0.1:*|http://localhost:*) ;; *) pod_fail 'POD_INSTALL_SOURCE must be HTTPS, file, or local loopback HTTP' 2; return $?;; esac
+    pod_stage=$(mktemp -d "${TMPDIR:-/tmp}/pod-install.XXXXXXXX") || { pod_fail 'could not create a temporary stage' 1; return $?; }
+    trap 'rm -rf "$pod_stage"' EXIT HUP TERM
+    trap 'pod_fail "interrupted before completion" 130; exit 130' INT
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --max-time 120 "$pod_source" -o "$pod_stage/source.tar.gz" </dev/null || { pod_fail 'download failed' 1; return $?; }
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 120 -O "$pod_stage/source.tar.gz" "$pod_source" </dev/null || { pod_fail 'download failed' 1; return $?; }
+    else
+        pod_fail 'curl or wget is required' 1; return $?
+    fi
+    mkdir "$pod_stage/tree" || { pod_fail 'could not prepare the temporary stage' 1; return $?; }
+    pod_tree=$("$pod_python" - "$pod_stage/source.tar.gz" "$pod_stage/tree" <<'PY'
+import pathlib, sys, tarfile
+archive, target = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+try:
+    if archive.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError('oversized source archive')
+    with tarfile.open(archive, 'r:gz') as source:
+        members = source.getmembers()
+        if len(members) > 1024 or sum(member.size for member in members) > 64 * 1024 * 1024:
+            raise ValueError('oversized source archive')
+        for member in members:
+            path = pathlib.PurePosixPath(member.name)
+            if path.is_absolute() or '..' in path.parts or member.islnk() or member.isdev():
+                raise ValueError('unsafe source archive')
+        source.extractall(target, filter='data')
+    roots = [path for path in target.iterdir() if path.is_dir() and (path/'skills/pod/installer.py').is_file()]
+    if len(roots) != 1:
+        raise ValueError('source archive has no single Pod bundle')
+    print(roots[0])
+except (OSError, ValueError, tarfile.TarError):
+    sys.exit(1)
+PY
+) || { pod_fail 'source archive is invalid' 1; return $?; }
+    "$pod_python" "$pod_tree/skills/pod/scripts/pod.py" __install "$pod_tree" </dev/null
+    return $?
+}
+main "$@"
+}

@@ -230,12 +230,15 @@ def integrity(root: pathlib.Path | None = None):
     else:
         fail.append('Installed source manifest missing.')
     if INSTALL_FILES.exists():
-        from om_install import RETIRED_DOCKER_DAEMON
-        from omctl.cli import detect_role
+        import socket
+        from om_core import HOSTS
+        retired_docker = getattr(sys.modules.get('om_install'), 'RETIRED_DOCKER_DAEMON', '/etc/docker/daemon.json')
+        host = socket.gethostname().split('.')[0]
+        is_dev = next((r for r, name in HOSTS.items() if name == host), 'dev') == 'dev'
         try:
             for fn, sha in json.loads(INSTALL_FILES.read_text()).items():
                 p = pathlib.Path(fn)
-                if ((fn == RETIRED_DOCKER_DAEMON and detect_role() == 'dev') or not p.is_file()
+                if ((fn == retired_docker and is_dev) or not p.is_file()
                         or hashlib.sha256(p.read_bytes()).hexdigest() != sha):
                     fail.append('Managed configuration changed: ' + fn)
         except PermissionError:
@@ -1049,33 +1052,6 @@ def _install_noted(source: pathlib.Path, install) -> int:
 
 
 # ---------- update ----------
-
-def host_update_accept(spec, rest, inv) -> int:
-    """Installed dev acceptance: no checkout handover or installer execution."""
-    ap = argparse.ArgumentParser(prog='omctl ' + spec.name)
-    ap.add_argument('action', nargs='?', choices=('plan', 'apply'), default='plan')
-    ap.add_argument('--json', action='store_true')
-    args = ap.parse_args(rest)
-    from omctl.model import Refused
-    if spec.path[-1] == 'plan' and args.action != 'plan':
-        raise Refused('accept plan is read-only; use host update accept apply.')
-    if args.action == 'apply' and os.geteuid() != 0:
-        raise Refused('Run host update accept apply with sudo.')
-    if args.action == 'apply':
-        import om_hold
-        om_hold.assert_no_hold('host.update.accept')
-    import om_release_lane
-    result = om_release_lane.accept(args.action, json_output=args.json)
-    if args.json:
-        print(json.dumps(result, sort_keys=True))
-    else:
-        print(result['status'] + (' ' + result['code'] if result['code'] else ''))
-        if result['recovery']:
-            print('Next recovery step: ' + result['recovery'])
-        if result.get('recovery_command'):
-            print('Recovery command: ' + result['recovery_command'])
-    return 0 if result['status'] == 'COMPLETE' or (args.action == 'plan' and not result['code']) else 1
-
 
 def update_parser() -> argparse.ArgumentParser:
     """The options `update plan|apply` accepts.

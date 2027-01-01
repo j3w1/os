@@ -20,7 +20,7 @@ if __name__ == '__main__':
     if lib.name == 'lib':
         sys.path.insert(0, str(lib))
     else:
-        # Python puts the job archive first, including its frozen completion dependencies.
+        # Python puts the job archive first, including its frozen verdict, hold and mail dependencies.
         sys.path.append('/usr/local/lib/om/lib')
 
 import om_core as core
@@ -31,6 +31,13 @@ COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 JOB = re.compile(r'[0-9a-f]{40}-[0-9a-f]{32}\Z')
 INSTALL = '/usr/local/bin/omctl'
 PROJECT = 'os'
+FROZEN_MODULES = (
+    'om_admin_fam_pod', 'om_admin_store', 'om_agents', 'om_browser_instances',
+    'om_core', 'om_installed_release', 'om_kit', 'om_owner_pts',
+    'om_owner_requests', 'om_phone_cards', 'om_pod_reads', 'om_policy',
+    'om_process_tree', 'om_project_contract', 'om_redact', 'om_release_lane',
+    'om_roles_thin', 'om_settings', 'om_telegram_relay',
+)
 
 
 class TransactionChanged(ValueError):
@@ -303,7 +310,7 @@ def _unit_args(kind, ident, run, action):
             '--service-type=exec', '--unit=' + _unit(kind), '--slice=om-workloads.slice',
             '--description=OS release job ' + ident,
             '--working-directory=/', '--property=StandardInput=null', '--property=UMask=0022',
-            '--property=ExecStopPost=' + stop,
+            '--property=RuntimeMaxSec=7200', '--property=ExecStopPost=' + stop,
             '--', *entry, action, kind, ident, run]
 
 
@@ -326,7 +333,8 @@ def _snapshot(script):
         try:
             with zipfile.ZipFile(f, 'w', compression=zipfile.ZIP_DEFLATED) as worker:
                 worker.write(__file__, '__main__.py')
-                for name in ('om_core', 'om_settings', 'om_browser_instances', 'om_agents', 'om_admin_fam_pod', 'om_redact'):
+                worker.write(__file__, 'om_release_jobs.py')
+                for name in FROZEN_MODULES:
                     worker.write(source / (name + '.py'), name + '.py')
             f.flush()
             os.fsync(f.fileno())
@@ -440,12 +448,48 @@ def _installed_transaction(commit):
     return receipt
 
 
+def _completed_transaction(commit):
+    """Read the completed dev transaction before release-sweep-ready.json is written."""
+    receipt = _installed_transaction(commit)
+    if receipt is not None:
+        return receipt
+    import om_release_lane as lane
+    lstate, ldata = lane.read_record()
+    if lstate != 'good' or ldata.get('status') not in ('FORWARD', 'ACCEPT'):
+        if not (lane.INSTALL_LANE_ENABLED and lstate == 'missing'):
+            return None
+    from om_kit import installed_release
+    from om_installed_release import SweepEnv, _completed_dev_tx
+
+    release = installed_release()
+    if release.get('state') != 'ok' or release.get('source_commit') != commit:
+        return None
+    receipt = _completed_dev_tx(SweepEnv(), release)
+    if receipt and str(release.get('version')).startswith('0.'):
+        digest = release.get('manifest_digest')
+        if (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                or receipt.get('manifest_sha256') != digest):
+            return None
+    return receipt
+
+
+def _job_owns_lane(job, ldata) -> bool:
+    """True when this job owns the lane record (by proven transaction id, else owner_job_id)."""
+    if job.get('transaction'):
+        return ldata.get('transaction_id') == job['transaction']
+    return bool(job.get('id')) and ldata.get('owner_job_id') == job['id']
+
+
 def _install(job):
     from om_release import CONTROLLER_UNITS
+    # Pre-import om_orca_update before swap so post-swap management_lock never mixes new code with frozen modules.
+    import om_orca_update  # noqa: F401
     from om_hold import StageDHoldError
 
+    job.pop('lane_awaiting_resume', None)
+    job.pop('child_exit', None)
     commit = job['commit']
-    receipt = _installed_transaction(commit)
+    receipt = _completed_transaction(commit)
     if job.get('expected_base') and receipt is not None:
         raise TransactionChanged('The requested release was installed before the detached retry started.')
     if not job.get('resumes') and receipt is None:
@@ -457,18 +501,19 @@ def _install(job):
         rc = _execute(job, 'install', [INSTALL, 'host', 'update', 'apply', '--no-pull', '--commit', commit, '--yes'],
                       env=env)
         if rc:
+            job['child_exit'] = rc
             _install_failure(job, rc)
             return rc
     _save(job, step='release.json readback')
     if job.get('resumes'):
         _require_transaction(receipt, job['transaction'])
     elif receipt is None:
-        receipt = _installed_transaction(commit)
+        receipt = _completed_transaction(commit)
         for _ in range(5):
             if receipt is not None:
                 break
             time.sleep(1)
-            receipt = _installed_transaction(commit)
+            receipt = _completed_transaction(commit)
     if receipt is None:
         raise ValueError('The installed release or its D24 completion marker did not match the requested commit.')
     pinned = job.get('transaction') or receipt['id']
@@ -479,6 +524,7 @@ def _install(job):
     retry_units = sorted(set(job.get('controller_units', [])).intersection(owed)) if job.get('resumes') else owed
     _save(job, transaction=pinned, controller_units=retry_units, retry=_retry_command(job))
     if _hermes_pending(job, receipt):
+        job['lane_awaiting_resume'] = True
         if owed:
             print('Also awaiting controller activation: ' + ', '.join(owed), flush=True)
         return 1
@@ -487,14 +533,16 @@ def _install(job):
         try:
             _retry_controllers(job)
         except StageDHoldError as error:
+            job['lane_awaiting_resume'] = True
             _save(job, state='held')
             print(str(error), flush=True)
             return 1
-        receipt = _installed_transaction(commit)
+        receipt = _completed_transaction(commit)
         _require_transaction(receipt, pinned)
         owed = _controller_debt(receipt, controllers)
         _save(job, controller_units=owed)
     if owed:
+        job['lane_awaiting_resume'] = True
         step = owed[0] + ' restart'
         services = receipt['services']
         state = 'failed' if any(services[unit]['state'] == 'failed' for unit in owed) else 'held'
@@ -571,7 +619,7 @@ def _retry_controllers(job):
 
     with management_lock():
         assert_no_hold('release.controller.retry')
-        receipt = _installed_transaction(job['commit'])
+        receipt = _completed_transaction(job['commit'])
         tx = Transaction.load()
         _require_transaction(receipt, job['transaction'])
         if tx is None or tx.id != job['transaction']:
@@ -601,6 +649,52 @@ def _retry_controllers(job):
         tx.browser_controllers = browser_controller_restarts()
         _record_controller_activation(tx, only=eligible)
         tx.save()
+
+
+def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
+    """Settle any unsettled lane record owned by this job after a non-owed exit or exception."""
+    import om_release_lane as lane
+    lstate, ldata = lane.read_record()
+    if lstate != 'good' or not _job_owns_lane(job, ldata) or ldata.get('status') in lane.SETTLED | {'RESTORE'}:
+        return
+    pending_recover = None
+    try:
+        with management_lock():
+            lstate, ldata = lane.read_record()
+            if lstate != 'good' or not _job_owns_lane(job, ldata) or ldata.get('status') in lane.SETTLED | {'RESTORE'}:
+                return
+            if child_exit is not None:
+                from om_release import Transaction
+                tx = Transaction.load()
+                matching_tx = tx if (tx is not None and tx.id == ldata.get('transaction_id')) else None
+                if matching_tx is not None and matching_tx.status == 'complete':
+                    hold_reason = ('pending_activation_unknown' if matching_tx.pending_activation_unknown
+                                   else 'config_drift' if not matching_tx.config_reconciled else 'apply_nonzero')
+                    lane.settle_hold(ldata, hold_reason)
+                    _save(job, retry=None,
+                          lane_note=f"Lane settled HOLD ({hold_reason}). Fix the cause and re-run sudo omctl host update apply.")
+                else:
+                    settled = lane.evaluate_and_settle(ldata, tx=matching_tx, child_exit=child_exit)
+                    if settled.get('recovery') == 'restore_intent_recorded':
+                        pending_recover = settled
+                    elif settled.get('status') == 'HOLD':
+                        hold_reason = settled.get('reason') or 'verdict_held'
+                        _save(job, retry=None,
+                              lane_note=f"Lane settled HOLD ({hold_reason}). Fix the cause and re-run sudo omctl host update apply.")
+            else:
+                hold_reason = reason or 'worker_failed'
+                lane.settle_hold(ldata, hold_reason)
+                _save(job, retry=None,
+                      lane_note=f"Lane settled HOLD ({hold_reason}). Fix the cause and re-run sudo omctl host update apply.")
+    except Exception as error:
+        _save(job, lane_note=f'Lane settlement error: {type(error).__name__}: {error}'[:160])
+        return
+    if pending_recover is not None:
+        res = lane.run_pending_recover(pending_recover)
+        cmd = res.get('recovery_command') or ''
+        if res.get('status') == 'RESTORE':
+            msg = f"Recovery left in RESTORE ({res.get('code') or 'incomplete'}). Run: {cmd}" if cmd else f"Recovery left in RESTORE ({res.get('code') or 'incomplete'})."
+            _save(job, state='held', first_failure=msg[:300])
 
 
 def _install_failure(job, code):
@@ -648,31 +742,102 @@ def _check_projects(job):
 
 
 def _check_capabilities(job):
+    import om_release_lane as lane
     from om_owner_requests import SOCKET
-    from om_release import RECORD, RECORD_LIMIT, _seat_admission_peer, read_release_receipt
+    from om_release import (RECORD, RECORD_LIMIT, Transaction, _seat_admission_peer,
+                            read_release_receipt, record_rollback_retention, write_sweep_ready)
     from om_telegram_relay import exchange
 
     _save(job, step='tasks operation capabilities')
+    pending_recover = None
     with management_lock():
-        _require_transaction(_installed_transaction(job['commit']), job['transaction'])
-        # The worker may have imported om_release before the install replaced it.
-        # Preserve every field written by the installed transaction writer.
-        tx = read_release_receipt(RECORD, expected_uid=0, limit=RECORD_LIMIT)
-        _require_transaction(tx, job['transaction'])
-        tx['seat_admission_peer'] = {**_seat_admission_peer(os.getpid()), 'lead_run': job['run']}
-        core.atomic(RECORD, json.dumps(tx, indent=2) + '\n', 0o644)
+        _require_transaction(_completed_transaction(job['commit']), job['transaction'])
+        tx_raw = read_release_receipt(RECORD, expected_uid=0, limit=RECORD_LIMIT)
+        _require_transaction(tx_raw, job['transaction'])
+        tx_raw['seat_admission_peer'] = {**_seat_admission_peer(os.getpid()), 'lead_run': job['run']}
+        core.atomic(RECORD, json.dumps(tx_raw, indent=2) + '\n', 0o644)
+        cap_result = {}
+
+        def check_admission():
+            nonlocal cap_result
+            try:
+                cap_result = exchange(SOCKET, {'v': 1, 'op': 'operation.capabilities'}, timeout=60)
+            except ValueError:
+                cap_result = {'ok': False, 'message': 'The installed OS admission socket returned a malformed reply.'}
+                return 'unknown', 'capabilities_admission_unreadable'
+            except OSError:
+                cap_result = {'ok': False, 'message': 'The installed OS admission socket did not answer.'}
+                return 'fail', 'capabilities_admission_failed'
+            if cap_result.get('ok') is True and isinstance(cap_result.get('capabilities'), list):
+                return 'pass', 'capabilities_admission_ok'
+            return 'fail', 'capabilities_admission_failed'
+
+        lane_completed = False
+        lane_held = False
         try:
-            result = exchange(SOCKET, {'v': 1, 'op': 'operation.capabilities'}, timeout=60)
-        except (OSError, ValueError):
-            result = {'ok': False, 'message': 'The installed OS admission socket did not answer.'}
+            tx = Transaction.load()
+            rec = lane.load()
+            if rec is not None and rec.get('transaction_id') == job['transaction'] and rec.get('status') not in lane.SETTLED:
+                settled = lane.evaluate_and_settle(rec, tx=tx, check_admission=check_admission)
+                if settled.get('recovery') == 'restore_intent_recorded':
+                    pending_recover = settled
+                passed = settled.get('status') == 'COMPLETE'
+                lane_completed = passed
+                reason = settled.get('reason') or ''
+                unrelated = (settled.get('record') or {}).get('unrelated_failed_units') or []
+                held = settled.get('status') == 'HOLD'
+                lane_held = held
+            elif tx is not None and lane.INSTALL_LANE_ENABLED:
+                res = lane.verify_installed(tx, check_admission=check_admission)
+                passed = res.get('outcome') == 'pass'
+                reason = res.get('reason') or ''
+                unrelated = res.get('unrelated_failed_units') or []
+                held = res.get('outcome') == 'unknown'
+            else:
+                st, reason = check_admission()
+                passed, unrelated, held = st == 'pass', [], False
         finally:
-            tx['seat_admission_peer'] = None
-            core.atomic(RECORD, json.dumps(tx, indent=2) + '\n', 0o644)
-    if result.get('ok') is not True or not isinstance(result.get('capabilities'), list):
-        print(result.get('message') or 'The installed socket refused lead capabilities.', file=sys.stderr, flush=True)
+            tx_raw['seat_admission_peer'] = None
+            core.atomic(RECORD, json.dumps(tx_raw, indent=2) + '\n', 0o644)
+        if unrelated:
+            _save(job, unrelated_failed_units=unrelated)
+        if not passed and pending_recover is None:
+            detail = cap_result.get('message') if reason in ('capabilities_admission_failed', 'capabilities_admission_unreadable') else reason
+            print(detail or 'Unified release verdict failed.', file=sys.stderr, flush=True)
+            if lane_held:
+                _save(job, state='held', retry=None,
+                      first_failure=(detail or reason or 'verdict_held')[:300],
+                      lane_note=f"Lane settled HOLD ({reason or 'verdict_held'}). Fix the cause and re-run sudo omctl host update apply.")
+            elif held:
+                _save(job, state='held', first_failure=(detail or reason or 'verdict_held')[:300])
+            return 1
+        if passed and tx is not None:
+            tx.seat_admission_peer = None
+            updated_raw = False
+            if lane_completed:
+                record_rollback_retention(tx, core.INSTALLED, core.ROLLBACK, save_tx=False)
+                if tx.rollback_retention is not None:
+                    tx_raw['rollback_retention'] = tx.rollback_retention
+                    updated_raw = True
+            if tx.installed_release_changed and tx_raw.get('install_receipt_at') is None:
+                tx_raw['install_receipt_at'] = tx_raw.get('completed_at') or tx.completed_at
+                tx.install_receipt_at = tx_raw['install_receipt_at']
+                updated_raw = True
+            if updated_raw:
+                core.atomic(RECORD, json.dumps(tx_raw, indent=2) + '\n', 0o644)
+            write_sweep_ready(tx, save_tx=False)
+    if pending_recover is not None:
+        res = lane.run_pending_recover(pending_recover)
+        cmd = res.get('recovery_command') or ''
+        if res.get('status') == 'RESTORE':
+            msg = f"Recovery left in RESTORE ({res.get('code') or 'incomplete'}). Run: {cmd}" if cmd else f"Recovery left in RESTORE ({res.get('code') or 'incomplete'})."
+            _save(job, state='held', first_failure=msg[:300])
+        else:
+            _save(job, state='failed', first_failure=(f"Automatic return settled {res.get('status')}: {res.get('reason') or ''}").strip()[:300])
         return 1
-    print(json.dumps(result, indent=2), flush=True)
-    print(f"Lead capability readback passed ({len(result['capabilities'])} capabilities).", flush=True)
+    if cap_result:
+        print(json.dumps(cap_result, indent=2), flush=True)
+        print(f"Unified verdict passed ({len(cap_result.get('capabilities', []))} capabilities).", flush=True)
     return 0
 
 
@@ -698,6 +863,10 @@ def _mail_summary(job, state):
             lines.append('First FAIL: ' + detail)
     if job.get('project_advisory'):
         lines.append('Project check: ' + job['project_advisory'])
+    if job.get('unrelated_failed_units'):
+        lines.append('Unrelated failed units after install: ' + ', '.join(job['unrelated_failed_units']))
+    if job.get('lane_note'):
+        lines.append(job['lane_note'])
     return '\n'.join(lines)
 
 
@@ -730,9 +899,17 @@ def _run(job):
         print(str(error), file=sys.stderr, flush=True)
         _save(job, retry=None)
         code = 1
+    except (ImportError, SyntaxError) as error:
+        print(str(error), file=sys.stderr, flush=True)
+        _save(job, state='held', first_failure=f'Installed module unreadable ({error})'[:300])
+        code = 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr, flush=True)
+        if isinstance(error, InstallLockBusy):
+            job['child_exit'] = InstallLockBusy.exit_code
         code = 1
+    if code != 0 and not job.get('lane_awaiting_resume') and job.get('child_exit') != InstallLockBusy.exit_code:
+        _settle_job_lane_on_failure(job, child_exit=job.get('child_exit'), reason=job.get('step'))
     if job['state'] == 'running':
         job['state'] = 'passed' if code == 0 else 'failed'
     _save(job, exit=code)
@@ -756,6 +933,36 @@ def reconcile_mail(kind):
             _finish(job, timeout=5)
 
 
+def _director_fallback_run():
+    try:
+        from om_admin_store import Store
+        from om_roles_thin import RoleRecords
+        row = RoleRecords(Store()).get('director', PROJECT, strict=True)
+        if isinstance(row, dict) and row.get('state') == 'running' and isinstance(row.get('run'), str):
+            return row['run']
+    except Exception:
+        pass
+    return None
+
+
+def _reconcile_interrupted_lane(job):
+    """Under a single nonblocking lock (frozen om_core only), reconcile only this job's lane record."""
+    try:
+        import om_release_lane as lane
+        with core.lock(core.LOCKS['orca'], timeout=0):
+            lstate, ldata = lane.read_record()
+            if lstate == 'missing':
+                return ''
+            if lstate == 'good' and not _job_owns_lane(job, ldata):
+                return ''
+            report = lane.reconcile_interrupted()
+            return ('Recovery command: ' + report['recovery_command']) if isinstance(report, dict) and report.get('recovery_command') else ''
+    except Exception as error:
+        if isinstance(error, (BlockingIOError, core.LockBusy)) or 'Another operation' in str(error) or 'management lock' in str(error):
+            return 'Lane record left untouched: transaction lock is held by another operation.'
+        return f'Lane reconciliation error: {type(error).__name__}: {error}'[:160]
+
+
 def _finish(job, *, timeout=30):
     # ExecStopPost runs even when the worker is killed. Mark the send before dispatch,
     # and use the job UUID as Orca's request id so a replay describes the same mail.
@@ -763,8 +970,25 @@ def _finish(job, *, timeout=30):
     if mail and mail not in ('sending', 'unconfirmed'):
         return 0
     state = 'interrupted' if job['state'] in PENDING else job['state']
+    if state == 'interrupted':
+        note = _reconcile_interrupted_lane(job)
+        if note:
+            job['lane_note'] = note
     notice = job.get('notice')
     if notice is None:
+        try:
+            import om_release_lane as lane
+            lstate, ldata = lane.read_record()
+            st = ldata.get('status') if lstate == 'good' else None
+            if st and _job_owns_lane(job, ldata) and st not in ('PREPARE', 'FORWARD', 'ACCEPT', 'COMPLETE'):
+                job['retry'] = None
+                cmd = lane._effective_recovery_command(ldata) or ''
+                job['lane_note'] = (f"Lane settled HOLD ({ldata.get('reason') or 'unknown'}). Fix the cause and re-run sudo omctl host update apply." if st == 'HOLD'
+                                    else (f'Recovery left in RESTORE. Run: {cmd}' if cmd else 'Recovery left in RESTORE.') if st == 'RESTORE'
+                                    else 'The earlier version is back.' if st == 'FAILED_RESTORED'
+                                    else f"Lane settled {st} ({ldata.get('reason') or 'unknown'}). See docs/run/MAINTAIN.md.")
+        except Exception:
+            pass
         retry = '\nRetry when clear: ' + job['retry'] if job.get('retry') else ''
         notice = {'subject': f"OS {job['kind']} {state}",
                   'body': (f"{_mail_summary(job, state)}\n"
@@ -773,12 +997,22 @@ def _finish(job, *, timeout=30):
     now = time.time()
     _save(job, state=state, mail='sending', mail_attempt=now, finished=job.get('finished') or now, notice=notice)
     from om_admin_fam_pod import send_to_run
+    orca = LocalOrca(timeout=timeout)
     try:
-        result = send_to_run(LocalOrca(timeout=timeout), job['run'], notice['subject'], notice['body'],
+        result = send_to_run(orca, job['run'], notice['subject'], notice['body'],
                              retry_request=str(uuid.UUID(supplied)),
                              require_message_receipt=True, wake=True)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         result = {'code': type(error).__name__}
+    if not result.get('message'):
+        fallback = _director_fallback_run()
+        if fallback and fallback != job['run']:
+            try:
+                result = send_to_run(orca, fallback, notice['subject'], notice['body'],
+                                     retry_request=str(uuid.UUID(supplied)),
+                                     require_message_receipt=True, wake=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                result = {'code': type(error).__name__}
     if not result.get('message'):
         print('Completion mail unconfirmed: ' + (result.get('code') or 'missing receipt'),
               file=sys.stderr, flush=True)

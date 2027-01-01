@@ -223,15 +223,20 @@ if ($ReadBack) {
             }
         }
         finally {
-            try {if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}}
-            catch {[Console]::WriteLine("Left on this PC, encrypted: $Local. You can delete it.")}
-            # After Ctrl+C nothing below runs, and PowerShell itself ends with code 0: print the result here.
-            if (-not $Ended -or $Files -le 0) {
-                [Console]::WriteLine("FAILED at: $Step")
+            # Pure .NET here: PowerShell cmdlets throw PipelineStoppedException after Ctrl+C, aborting finally.
+            try {
+                try {if ([IO.Directory]::Exists($Local)) {[IO.Directory]::Delete($Local,$true)}}
+                catch {[Console]::WriteLine("Left on this PC, encrypted: $Local. You can delete it.")}
             }
-            else {
-                [Console]::WriteLine('Nothing was restored. The one-time key on the server ends by itself within 24 hours.')
-                [Console]::WriteLine('PASSED: '+$Files.ToString('N0',[Globalization.CultureInfo]::InvariantCulture)+' files read back and compared')
+            finally {
+                # After Ctrl+C nothing below runs, and PowerShell itself ends with code 0: print the result here.
+                if (-not $Ended -or $Files -le 0) {
+                    [Console]::WriteLine("FAILED at: $Step")
+                }
+                else {
+                    [Console]::WriteLine('Nothing was restored. The one-time key on the server ends by itself within 24 hours.')
+                    [Console]::WriteLine('PASSED: '+$Files.ToString('N0',[Globalization.CultureInfo]::InvariantCulture)+' files read back and compared')
+                }
             }
         }
     }

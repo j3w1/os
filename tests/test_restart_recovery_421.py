@@ -1,7 +1,6 @@
-"""#421: Hosted unit tests for post-restart seat recovery, empty-tab cleanup, closed plans, Codex proof, and update visibility."""
+"""#421 Part 1: Hosted unit tests for post-restart seat recovery, closed Analyst plans, manual tabs, and update visibility."""
 import support  # noqa: F401
 
-import json
 import os
 import pathlib
 import sys
@@ -14,19 +13,16 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'kit/lib'), str(ROOT / 'tests')]
 
-import om_admin_store as st  # noqa: E402
 import om_coordinator_launch as coord  # noqa: E402
 import om_core  # noqa: E402
 import om_hermes_broker as broker  # noqa: E402
 import om_orca_maintenance as maint  # noqa: E402
 import om_orca_restart as restart  # noqa: E402
 import om_orca_resume as resume  # noqa: E402
-import om_orca_status_prune as saved_panes  # noqa: E402
 import om_orca_update as orca_update  # noqa: E402
 import om_roles_thin as roles  # noqa: E402
 from test_analysts_return_1304 import AnalystDesk  # noqa: E402
-from test_seat_report import ANALYST_ROOT, RT1  # noqa: E402
-from test_seats_return_1304 import asleep  # noqa: E402
+from test_seat_report import ANALYST_ROOT  # noqa: E402
 
 
 def _make_proc_entry(proc_root: pathlib.Path, pid: int, *, uid: int, ppid: int, start_ticks: str,
@@ -117,125 +113,10 @@ class ProveTabUnusedPinsTests(unittest.TestCase):
                     self.assertEqual(ctx2.exception.code, 'tab_process_unverified')
 
 
-class AnalystEmptyTabCleanupTests(AnalystDesk):
-    """c1: refused Analyst try closes its own created empty tab; OS-created leftover does not hold as role_tab_unproved."""
+class AnalystUnownedEmptyTabHoldTests(AnalystDesk):
+    """Part 1 safety: without Part 2 empty-tab cleanup, an unowned empty tab holds as role_tab_unproved and closes nothing."""
 
-    def test_refused_try_closes_created_empty_tab_and_leaves_no_orphan(self):
-        self.desk.panes.clear()
-        seen_cmd = []
-
-        def failing_create(words):
-            seen_cmd.append(words[words.index('--command') + 1])
-            # Real same-runtime exited tab: connected=False with non-null incarnationId and ptyId (not asleep()).
-            pane = self.desk.pane('term_empty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
-                                  tabId='tab-empty', leafId='leaf-empty', incarnationId='inc-empty',
-                                  ptyId='pty-empty', agentIdentity=None, connected=False)
-            return self.desk.reply(terminal=pane)
-
-        self.desk.before[('terminal', 'create')] = failing_create
-        with (patch.object(roles, 'prove_tab_unused') as prove_unused,
-              patch.object(roles, '_wait_seat_ready')):
-            res = coord.relink_restored_analysts(
-                native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
-                effect_check=lambda: None,
-            )
-        self.assertTrue(seen_cmd and seen_cmd[0].startswith('exec '), seen_cmd)
-        self.assertEqual(len(res['items']), 1)
-        self.assertEqual(res['items'][0]['code'], 'analyst_attempt_pending')
-        self.assertNotIn('term_empty', self.desk.panes)
-        self.assertIn('term_empty', res['items'][0].get('closed_restored_tabs', []))
-        self.assertFalse(self.attempt.exists())
-        prove_unused.assert_called()
-
-    def test_failed_terminal_close_keeps_attempt_and_does_not_record_close(self):
-        self.desk.panes.clear()
-
-        def failing_create(words):
-            pane = self.desk.pane('term_empty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
-                                  tabId='tab-empty', leafId='leaf-empty', incarnationId='inc-empty',
-                                  ptyId='pty-empty', agentIdentity=None, connected=False)
-            return self.desk.reply(terminal=pane)
-
-        self.desk.before[('terminal', 'create')] = failing_create
-        self.desk.before[('terminal', 'close')] = lambda _words: self.desk.refuse('orca_timeout')
-        with (patch.object(roles, 'prove_tab_unused'),
-              patch.object(roles, '_wait_seat_ready')):
-            res = coord.relink_restored_analysts(
-                native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
-                effect_check=lambda: None,
-            )
-        self.assertEqual(res['items'][0]['code'], 'analyst_attempt_pending')
-        self.assertIn('term_empty', self.desk.panes)
-        self.assertNotIn('term_empty', res['items'][0].get('closed_restored_tabs', []))
-        self.assertTrue(self.attempt.exists())
-
-    def test_operator_close_row_after_terminal_close_counts_as_closed(self):
-        self.desk.panes.clear()
-
-        def failing_create(words):
-            pane = self.desk.pane('term_empty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
-                                  tabId='tab-empty', leafId='leaf-empty', incarnationId='inc-empty',
-                                  ptyId='pty-empty', agentIdentity=None, connected=False)
-            return self.desk.reply(terminal=pane)
-
-        closed_handles = set()
-
-        def close_to_operator_row(words):
-            h = words[words.index('--terminal') + 1]
-            self.desk.panes.pop(h, None)
-            closed_handles.add(h)
-            return self.desk.reply(close={})
-
-        def show_with_operator_row(words):
-            h = words[words.index('--terminal') + 1]
-            if h in closed_handles:
-                return self.desk.reply(terminal={
-                    'handle': h, 'incarnationId': 'inc-empty', 'orphaned': True,
-                    'connected': False, 'writable': False, 'executionHostId': 'local',
-                    'exitCause': {'kind': 'operator_close'},
-                })
-            pane = self.desk.panes.get(h)
-            return self.desk.reply(terminal=pane) if pane is not None else self.desk.refuse('terminal_handle_stale')
-
-        self.desk.before[('terminal', 'create')] = failing_create
-        self.desk.before[('terminal', 'close')] = close_to_operator_row
-        self.desk.before[('terminal', 'show')] = show_with_operator_row
-        with (patch.object(roles, 'prove_tab_unused'),
-              patch.object(roles, '_wait_seat_ready')):
-            res = coord.relink_restored_analysts(
-                native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
-                effect_check=lambda: None,
-            )
-        self.assertEqual(res['items'][0]['code'], 'analyst_attempt_pending')
-        self.assertIn('term_empty', res['items'][0].get('closed_restored_tabs', []))
-        self.assertFalse(self.attempt.exists())
-
-    def test_recorded_os_created_empty_tab_closed_on_next_pass_while_unknown_tab_still_holds(self):
-        self.desk.panes.clear()
-        pane = self.desk.pane('term_prevempty', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
-                              tabId='tab-prev', leafId='leaf-prev', incarnationId='inc-prev',
-                              ptyId='pty-prev', agentIdentity=None, title='Analyst │ opus/high')
-        asleep(pane)
-        attempt_doc = {
-            'kind': 'fence_in_place', 'stage': 'launching', 'ticket': 'a' * 32,
-            'prior': st.digest(self.rec), 'terminal': None,
-            'created_terminal': {'handle': 'term_prevempty', 'tabId': 'tab-prev', 'leafId': 'leaf-prev'},
-            'runtime': self.desk.runtime, 'boot_id': RT1, 'former': [],
-        }
-        self.attempt.write_text(json.dumps(attempt_doc))
-        self.attempt.chmod(0o600)
-        with (patch.object(coord, '_launcher_alive', return_value=False),
-              patch.object(roles, 'prove_tab_unused'),
-              patch.object(roles, '_wait_seat_ready')):
-            res = coord.relink_restored_analysts(
-                native=self.desk, status_root=self.base.path.parent.parent, proc=self.base.proc,
-                effect_check=lambda: None,
-            )
-        self.assertEqual(res['items'][0]['status'], 'back', res['items'][0])
-        self.assertIn('term_prevempty', res['items'][0].get('closed_restored_tabs', []))
-        self.assertNotIn('term_prevempty', self.desk.panes)
-
-    def test_unknown_empty_tab_with_analyst_title_still_holds_as_role_tab_unproved(self):
+    def test_unknown_empty_tab_with_analyst_title_holds_as_role_tab_unproved_without_closing(self):
         self.desk.panes.clear()
         self.desk.pane('term_stranger', ANALYST_ROOT, worktreeId=self.rec['workspace_id'],
                        tabId='tab-stranger', leafId='leaf-stranger', incarnationId='inc-stranger',
@@ -249,6 +130,7 @@ class AnalystEmptyTabCleanupTests(AnalystDesk):
         self.assertEqual(res['items'][0]['status'], 'held')
         self.assertEqual(res['items'][0]['code'], 'role_tab_unproved')
         self.assertIn('term_stranger', self.desk.panes)
+        self.assertFalse(self.words('terminal', 'close'))
 
 
 class FinishedAnalystPlanDeadlineTests(AnalystDesk):
@@ -277,36 +159,6 @@ class FinishedAnalystPlanDeadlineTests(AnalystDesk):
         self.assertFalse(res2['ok'])
         self.assertEqual(res2['items'][0]['status'], 'held')
         self.assertEqual(res2['items'][0]['code'], 'recovery_time_limit')
-
-
-class CodexCoordinatorSavedSessionTests(unittest.TestCase):
-    """c3: Codex coordinator session lookup uses Orca saved panes + retained session file, and holds on ambiguity."""
-
-    def test_saved_codex_sessions_requires_retained_file_and_detects_multiple(self):
-        s1 = '11111111-1111-7111-8111-111111111111'
-        s2 = '22222222-2222-7222-8222-222222222222'
-        route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
-        tab1 = {'tabId': 't1', 'leafId': 'l1'}
-        tab2 = {'tabId': 't2', 'leafId': 'l2'}
-        convs = {'t1:l1': s1, 't2:l2': s2}
-
-        with (patch.object(saved_panes, 'owner_saved_panes', return_value={'conversations': convs}),
-              patch.object(roles, '_retained_session_file', side_effect=lambda s, *_: f'/rollout/{s}.jsonl' if s == s1 else None)):
-            # Only s1 has a retained session file for this worktree.
-            found = coord._saved_codex_coordinator_sessions('/wt/os/issue-421', route, [tab1, tab2])
-            self.assertEqual(found, {s1})
-
-        with (patch.object(saved_panes, 'owner_saved_panes', return_value={'conversations': convs}),
-              patch.object(roles, '_retained_session_file', return_value='/rollout/ok.jsonl')):
-            # Two valid candidates are both returned so the caller holds as ambiguous.
-            found = coord._saved_codex_coordinator_sessions('/wt/os/issue-421', route, [tab1, tab2])
-            self.assertEqual(found, {s1, s2})
-
-        # Non-codex routes return empty set.
-        self.assertEqual(
-            coord._saved_codex_coordinator_sessions('/wt/os/issue-421', {'agent': 'claude'}, [tab1]),
-            set(),
-        )
 
 
 class UpdateVisibilityAndStoppedRecoveryTests(unittest.TestCase):

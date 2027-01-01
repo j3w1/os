@@ -17,6 +17,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import datetime
 import gzip
 import hashlib
 import io
@@ -54,6 +55,12 @@ PENDING_RUN_STATUSES = frozenset({'queued', 'in_progress', 'waiting', 'pending',
 DEFAULT_WAIT_SECONDS = 480
 DEFAULT_POLL_INTERVAL = 15
 PLANNED_CUT_SCHEDULE = '19:05 China time (11:05 UTC daily)'
+CHINA_TZ = datetime.timezone(datetime.timedelta(hours=8))
+ISO8601_TIMESTAMP_RE = re.compile(
+    r'\A[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])'
+    r'T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?'
+    r'(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z'
+)
 URGENT_LINE_PREFIX = 'Urgent: '
 PREV_RELEASE_LINE_PREFIX = 'Previous release: '
 FIRST_RELEASE_LINE_PREFIX = 'First public release of OS '
@@ -241,7 +248,13 @@ def _gh_api_json(endpoint: str, *, paginate: bool = False) -> Any:
         raise ReleaseError(f'GitHub API returned invalid JSON for {endpoint}: {exc}') from None
 
 
-def _gh_paginated_list(endpoint: str, *, key: str | None = None, max_pages: int | None = None) -> list[dict]:
+def _gh_paginated_list(
+    endpoint: str,
+    *,
+    key: str | None = None,
+    max_pages: int | None = None,
+    strict_items: bool = False,
+) -> list[dict]:
     if max_pages is not None:
         items: list[dict] = []
         sep = '&' if '?' in endpoint else '?'
@@ -250,8 +263,9 @@ def _gh_paginated_list(endpoint: str, *, key: str | None = None, max_pages: int 
             rows = page if key is None else (page.get(key) if isinstance(page, dict) else None)
             if not isinstance(rows, list):
                 raise ReleaseError(f'Unexpected GitHub API payload for {endpoint} page {page_num}.')
-            dict_rows = [row for row in rows if isinstance(row, dict)]
-            items.extend(dict_rows)
+            if strict_items and any(not isinstance(row, dict) for row in rows):
+                raise ReleaseError(f'GitHub returned an unreadable entry for {endpoint} page {page_num}; nothing published.')
+            items.extend(row for row in rows if isinstance(row, dict))
             if len(rows) < 100:
                 break
         return items
@@ -263,10 +277,14 @@ def _gh_paginated_list(endpoint: str, *, key: str | None = None, max_pages: int 
         if key is None:
             if not isinstance(page, list):
                 raise ReleaseError(f'Expected list page for {endpoint}.')
+            if strict_items and any(not isinstance(row, dict) for row in page):
+                raise ReleaseError(f'GitHub returned an unreadable entry for {endpoint}; nothing published.')
             items.extend(row for row in page if isinstance(row, dict))
         else:
             if not isinstance(page, dict) or not isinstance(page.get(key), list):
                 raise ReleaseError(f'Expected object with {key!r} list for {endpoint}.')
+            if strict_items and any(not isinstance(row, dict) for row in page[key]):
+                raise ReleaseError(f'GitHub returned an unreadable entry for {endpoint}; nothing published.')
             items.extend(row for row in page[key] if isinstance(row, dict))
     return items
 
@@ -292,10 +310,10 @@ def parse_tag_number(tag: str) -> int | None:
 
 
 def is_full_green_run(jobs: list[dict]) -> bool:
-    """Cut requires exactly one successful job per subject, static checks and the inventory."""
+    """Cut requires exactly one successful job per subject, static checks, Pod checks and the inventory."""
     groups = runpy.run_path(str(pathlib.Path(__file__).with_name('ci-groups.py')))['GROUPS']
-    expected = {'static', 'Check the full test inventory', *groups}
-    if not jobs or len(jobs) != 10 or len(expected) != 10:
+    expected = {'static', 'Check the full test inventory', 'Pod checks', *groups}
+    if not jobs or len(jobs) != 11 or len(expected) != 11:
         return False
     for job in jobs:
         if (not isinstance(job, dict) or job.get('status') != 'completed'
@@ -304,6 +322,144 @@ def is_full_green_run(jobs: list[dict]) -> bool:
             return False
         expected.remove(job['name'])
     return not expected
+
+
+POD_RUNNER_CMD_RE = re.compile(r'^python3\s+-B\s+tests/pod/run_pod_checks\.py(?:\s+--jobs\s+[1-9]\d*)?$')
+POD_CI_GATE_CMD_RE = re.compile(r'^python3\s+tools/build-release\.py\s+check-pod-ci$')
+
+
+def check_pod_ci_workflow(
+    repo_root: pathlib.Path | None = None,
+    *,
+    main_wf: dict[str, Any] | None = None,
+    pr_wf: dict[str, Any] | None = None,
+) -> list[str]:
+    """Independently verify that Main and PR workflows require unconditional full Pod checks."""
+    import yaml
+
+    root = pathlib.Path(__file__).resolve().parents[1] if repo_root is None else pathlib.Path(repo_root)
+    findings: list[str] = []
+    if main_wf is None:
+        main_path = root / '.github/workflows/main.yml'
+        if not main_path.is_file():
+            return ['missing .github/workflows/main.yml']
+        main_wf = yaml.safe_load(main_path.read_text(encoding='utf-8'))
+    if pr_wf is None:
+        pr_path = root / '.github/workflows/pr.yml'
+        if not pr_path.is_file():
+            return ['missing .github/workflows/pr.yml']
+        pr_wf = yaml.safe_load(pr_path.read_text(encoding='utf-8'))
+
+    if not isinstance(main_wf, dict) or not isinstance(main_wf.get('jobs'), dict):
+        findings.append('main.yml has no jobs mapping')
+    else:
+        pod_job = main_wf['jobs'].get('pod')
+        if not isinstance(pod_job, dict):
+            findings.append('main.yml is missing required `pod` job')
+        else:
+            if pod_job.get('name') != 'Pod checks':
+                findings.append(f"main.yml pod job name must be 'Pod checks' (got {pod_job.get('name')!r})")
+            if 'if' in pod_job:
+                findings.append('main.yml pod job must not have a conditional `if:`')
+            if pod_job.get('continue-on-error'):
+                findings.append('main.yml pod job must not set continue-on-error')
+            steps = pod_job.get('steps')
+            if not isinstance(steps, list) or not steps:
+                findings.append('main.yml pod job has no steps')
+            else:
+                runner_steps = []
+                for idx, step in enumerate(steps):
+                    if not isinstance(step, dict):
+                        findings.append(f'main.yml pod step {idx} is malformed')
+                        continue
+                    if 'if' in step:
+                        findings.append(f'main.yml pod step {idx} must not have a conditional `if:`')
+                    if step.get('continue-on-error'):
+                        findings.append(f'main.yml pod step {idx} must not set continue-on-error')
+                    run_cmd = step.get('run')
+                    if isinstance(run_cmd, str) and 'run_pod_checks.py' in run_cmd:
+                        runner_steps.append(run_cmd)
+                if len(runner_steps) != 1:
+                    findings.append(f'main.yml pod job must invoke run_pod_checks.py exactly once (found {len(runner_steps)})')
+                else:
+                    cmd = runner_steps[0].strip()
+                    if '\n' in cmd or not POD_RUNNER_CMD_RE.fullmatch(cmd):
+                        findings.append(f'main.yml pod runner invocation must be full and unconditional (got {cmd!r})')
+
+        static_job = main_wf['jobs'].get('static')
+        if not isinstance(static_job, dict):
+            findings.append('main.yml is missing required `static` job')
+        else:
+            if 'if' in static_job:
+                findings.append('main.yml static job must not have a conditional `if:`')
+            if static_job.get('continue-on-error'):
+                findings.append('main.yml static job must not set continue-on-error')
+            static_steps = static_job.get('steps') or []
+            if not any(
+                isinstance(s, dict)
+                and 'if' not in s
+                and not s.get('continue-on-error')
+                and isinstance(s.get('run'), str)
+                and '\n' not in s['run'].strip()
+                and POD_CI_GATE_CMD_RE.fullmatch(s['run'].strip())
+                for s in static_steps
+            ):
+                findings.append('main.yml static job must unconditionally run `python3 tools/build-release.py check-pod-ci`')
+
+    if not isinstance(pr_wf, dict) or not isinstance(pr_wf.get('jobs'), dict):
+        findings.append('pr.yml has no jobs mapping')
+    else:
+        checks_job = pr_wf['jobs'].get('checks')
+        if not isinstance(checks_job, dict):
+            findings.append('pr.yml is missing required `checks` job')
+        else:
+            if checks_job.get('uses') != './.github/workflows/main.yml':
+                findings.append('pr.yml checks job must call ./.github/workflows/main.yml')
+            if 'if' in checks_job:
+                findings.append('pr.yml checks job must not have a conditional `if:`')
+            if checks_job.get('continue-on-error'):
+                findings.append('pr.yml checks job must not set continue-on-error')
+        verify_job = pr_wf['jobs'].get('verify')
+        if not isinstance(verify_job, dict) or verify_job.get('name') != 'PR checks passed':
+            findings.append('pr.yml is missing required `PR checks passed` aggregate job')
+        else:
+            if verify_job.get('continue-on-error'):
+                findings.append('pr.yml verify job must not set continue-on-error')
+            needs = verify_job.get('needs')
+            needs_list = [needs] if isinstance(needs, str) else list(needs or ())
+            if 'checks' not in needs_list:
+                findings.append('pr.yml verify job must depend on `checks`')
+            verify_steps = verify_job.get('steps') or []
+            if not any(
+                isinstance(s, dict)
+                and not s.get('continue-on-error')
+                and 'if' not in s
+                and isinstance(s.get('env'), dict)
+                and s['env'].get('CHECKS') == '${{ needs.checks.result }}'
+                and isinstance(s.get('run'), str)
+                and 'test "$CHECKS" = success' in s['run']
+                for s in verify_steps
+            ):
+                findings.append('pr.yml verify job must enforce `test "$CHECKS" = success` without continue-on-error')
+
+    if repo_root is not None or (main_wf is not None and pr_wf is not None):
+        if repo_root is not None:
+            for rel in ('kit/lib/pod/__init__.py', 'tests/pod/run_pod_checks.py'):
+                if not (root / rel).is_file():
+                    findings.append(f'missing required Pod CI path: {rel}')
+    return findings
+
+
+def _cmd_check_pod_ci(args: argparse.Namespace) -> int:
+    root = pathlib.Path(args.repo).resolve() if args.repo else pathlib.Path(__file__).resolve().parents[1]
+    findings = check_pod_ci_workflow(root)
+    if findings:
+        print('FAIL pod-ci: ' + str(len(findings)) + ' issue(s) found.')
+        for line in findings:
+            print('  ' + line)
+        return 1
+    print('PASS pod-ci: unconditional full Pod checks job wired into Main, PR aggregate and Cut.')
+    return 0
 
 
 def select_green_commit(
@@ -535,14 +691,17 @@ def _incomplete_release_fault(
         return (
             f'Version {tag} ({sha[:12]}) is half-finished: tag exists with a draft release. '
             f'Verify the original attested archive {expected_asset} and tag {tag} at {sha[:12]} '
-            f'(finishing the upload if needed) and complete publication on GitHub Releases, or — only if '
+            f'(finishing the upload if needed) and complete publication on GitHub Releases '
+            f'(only if no routine release has published today (China time) and no Cut is running), or — only if '
             f'the OS lead independently confirms {tag} was never published or downloadable — remove the '
             f'draft and tag {tag} by hand and re-run Cut release.'
         )
     return (
         f'Version {tag} ({sha[:12]}) is half-finished: tag exists without a GitHub release. '
         f'Verify the original attested archive {expected_asset} and finish creating the {tag} release '
-        f'at {sha[:12]} on GitHub Releases, or — only if the OS lead independently confirms {tag} '
+        f'at {sha[:12]} on GitHub Releases '
+        f'(only if no routine release has published today (China time) and no Cut is running), or — only if '
+        f'the OS lead independently confirms {tag} '
         f'was never published or downloadable — remove the tag {tag} by hand and re-run Cut release.'
     )
 
@@ -643,6 +802,51 @@ def extract_urgent_reason(body: Any, *, strict: bool = False) -> str:
     return cleaned
 
 
+def _parse_china_time(raw: Any, label: str) -> datetime.datetime:
+    """Strictly parse an RFC 3339 / ISO-8601 timestamp with explicit offset into China time (UTC+8)."""
+    if not isinstance(raw, str) or not raw:
+        raise ReleaseError(f'{label} has an unreadable timestamp ({raw!r}); nothing published.')
+    if not ISO8601_TIMESTAMP_RE.fullmatch(raw):
+        raise ReleaseError(f'{label} has a malformed timestamp ({raw!r}); nothing published.')
+    try:
+        parsed = datetime.datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ReleaseError(f'{label} has an unreadable timestamp ({raw!r}); nothing published.') from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ReleaseError(f'{label} has a timestamp without valid timezone ({raw!r}); nothing published.')
+    return parsed.astimezone(CHINA_TZ)
+
+
+def _routine_release_today(
+    *,
+    existing_releases: list[dict],
+    today_china: datetime.date,
+) -> tuple[str, datetime.datetime] | None:
+    """Return (tag, published_china) if any published v0.6.N on today_china has no fixed Urgent: header."""
+    validated = _validate_live_release_rows(existing_releases, context='release list')
+    matched: list[tuple[int, str, datetime.datetime]] = []
+    for rel in validated:
+        if rel['draft']:
+            continue
+        tag = rel['tag_name']
+        num = parse_tag_number(tag)
+        if num is None:
+            continue
+        published = _parse_china_time(rel.get('published_at'), f'Release {tag}')
+        if published.date() != today_china:
+            continue
+        body = rel.get('body')
+        if not isinstance(body, str) or not body.strip():
+            raise ReleaseError(f'Release {tag} has an unreadable release page; nothing published.')
+        if extract_urgent_reason(body, strict=False):
+            continue
+        matched.append((num, tag, published))
+    if not matched:
+        return None
+    _, tag, published = max(matched, key=lambda item: item[0])
+    return tag, published
+
+
 def resolve_cut_commit(
     *,
     target_sha: str,
@@ -663,15 +867,23 @@ def resolve_cut_commit(
     poll_interval: int = DEFAULT_POLL_INTERVAL,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    event_name: str = '',
+    urgent_reason: str = '',
+    now: Callable[[], datetime.datetime] | None = None,
 ) -> dict[str, Any]:
-    """Resolve the Cut target commit with quiet no-op, up-to-8m wait, and superseded handling.
+    """Resolve the Cut target commit with quiet no-op, China-day ordinary guard, up-to-8m wait, and superseded handling.
 
     Real Cuts publish only `target_sha` (the exact commit GitHub attests), even if `main` moved
     forward while waiting for `target_sha`'s Main run to finish green.
     """
     if not SHA40_RE.fullmatch(target_sha or ''):
         raise ReleaseError(f'Invalid target commit SHA: {target_sha!r}')
+    cleaned_urgent = clean_urgent_reason(urgent_reason)
+    if event_name == 'schedule' and cleaned_urgent:
+        raise ReleaseError('Scheduled Cut cannot set urgent_reason.')
     highest_tag, highest_sha = _highest_versioned_tag(existing_tags)
+    if not isinstance(existing_releases, list):
+        raise ReleaseError('Could not read GitHub release list; nothing published.')
     if highest_tag and (
         target_sha == highest_sha
         or (SHA40_RE.fullmatch(highest_sha) and is_ancestor(target_sha, highest_sha))
@@ -700,6 +912,34 @@ def resolve_cut_commit(
         raise ReleaseError(
             f'Commit {target_sha} is already released as or older than {highest_tag}; nothing new to cut.'
         )
+    if event_name in ('schedule', 'workflow_dispatch') and not dry_run and not cleaned_urgent:
+        current_utc = now() if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        if current_utc.tzinfo is None or current_utc.utcoffset() is None:
+            raise ReleaseError('Current clock time must be timezone-aware.')
+        today_china = current_utc.astimezone(CHINA_TZ).date()
+        prior = _routine_release_today(existing_releases=existing_releases, today_china=today_china)
+        if prior is not None:
+            prior_tag, prior_at = prior
+            if event_name == 'schedule':
+                return {
+                    'outcome': 'already_released_today',
+                    'nothing_new': 'true',
+                    'sha': '', 'tree': '', 'version': '', 'tag': '',
+                    'prev_tag': highest_tag,
+                    'prev_version': highest_tag.removeprefix('v') if highest_tag else '',
+                    'prev_sha': highest_sha,
+                    'notes_prev_tag': '', 'notes_prev_version': '', 'notes_prev_sha': '',
+                    'run_id': '', 'run_url': '',
+                    'reason': (
+                        f'Routine release {prior_tag} already came out at '
+                        f'{prior_at.strftime("%H:%M")} China time on {today_china.isoformat()}; ending quietly.'
+                    ),
+                }
+            raise ReleaseError(
+                f'Routine release {prior_tag} already came out at '
+                f'{prior_at.strftime("%H:%M")} China time on {today_china.isoformat()}; '
+                'set urgent_reason for an urgent release, or dry_run=true to test.'
+            )
 
     def _require_live_main_sha() -> str | None:
         if live_main_sha is None:
@@ -2721,6 +2961,9 @@ def publish_prerelease(
     expected_sha256: str,
     notes: str,
     layout_transition: bool = False,
+    enforce_daily_limit: bool = False,
+    list_releases: Callable[[], list[dict]] | None = None,
+    now: Callable[[], datetime.datetime] | None = None,
     api_request: Callable[..., tuple[int, Any]] = _gh_api_request,
 ) -> dict[str, Any]:
     """Confirm absence (HTTP 404), atomically reserve the tag, upload to a draft, verify, then publish.
@@ -2730,6 +2973,7 @@ def publish_prerelease(
     """
     if layout_transition and LAYOUT_TRANSITION_NOTICE not in notes:
         notes = f'> **{LAYOUT_TRANSITION_NOTICE}**\n\n{notes}' if notes else f'> **{LAYOUT_TRANSITION_NOTICE}**'
+    expected_body = notes.replace('\r\n', '\n')
     if parse_tag_number(tag) is None or tag != f'v{version}':
         raise ReleaseError(f'Tag {tag!r} does not match version {version!r}.')
     if not SHA40_RE.fullmatch(sha):
@@ -2741,6 +2985,22 @@ def publish_prerelease(
     actual_sha256 = _sha256_file(tarball_path)
     if actual_sha256 != expected_sha256:
         raise ReleaseError(f'Archive digest mismatch: expected {expected_sha256}, got {actual_sha256}.')
+
+    def _require_no_routine_today(stage_note: str) -> None:
+        if not enforce_daily_limit:
+            return
+        live_releases = list_releases() if list_releases is not None else _gh_paginated_releases_strict(repo)
+        current_utc = now() if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        if current_utc.tzinfo is None or current_utc.utcoffset() is None:
+            raise ReleaseError('Current clock time must be timezone-aware.')
+        today_china = current_utc.astimezone(CHINA_TZ).date()
+        prior = _routine_release_today(existing_releases=live_releases, today_china=today_china)
+        if prior is not None:
+            prior_tag, prior_at = prior
+            raise ReleaseError(
+                f'Routine release {prior_tag} already came out at '
+                f'{prior_at.strftime("%H:%M")} China time on {today_china.isoformat()}; {stage_note}'
+            )
 
     # 1. Require confirmed HTTP 404 for both tag ref and release.
     tag_status, _ = api_request(f'repos/{repo}/git/ref/tags/{tag}', method='GET')
@@ -2754,6 +3014,9 @@ def publish_prerelease(
         raise ReleaseError(f'Release {tag} already exists; refusing to overwrite.')
     if rel_status != 404:
         raise ReleaseError(f'Could not confirm release {tag} is absent (HTTP {rel_status}); refusing to publish.')
+
+    # 1b. Refresh the live daily routine guard immediately before reserving a new tag.
+    _require_no_routine_today('refusing to publish a second routine release today.')
 
     # 2. Atomically create the tag ref on the exact tested commit (create-only; 422 if raced).
     ref_status, ref_data = api_request(
@@ -2803,11 +3066,14 @@ def publish_prerelease(
         raise ReleaseError(f'Could not inspect draft release {release_id} (HTTP {chk_status}); release remains a draft.')
     raw_chk_assets = chk_data.get('assets')
     chk_assets = [a for a in raw_chk_assets if isinstance(a, dict)] if isinstance(raw_chk_assets, list) else []
+    chk_body = chk_data.get('body')
     if (
         chk_data.get('id') != release_id
         or chk_data.get('draft') is not True
         or chk_data.get('prerelease') is not True
         or chk_data.get('tag_name') != tag
+        or not isinstance(chk_body, str)
+        or chk_body.replace('\r\n', '\n') != expected_body
         or len(chk_assets) != 1
         or chk_assets[0].get('id') != asset_id
         or chk_assets[0].get('name') != asset_name
@@ -2824,6 +3090,9 @@ def publish_prerelease(
     if live_sha != sha:
         raise ReleaseError(f'Tag {tag} points to {live_sha}, expected {sha}; release {release_id} remains a draft.')
 
+    # 5b. Re-verify daily routine limit directly before PATCH so a release finished during upload leaves this one in draft.
+    _require_no_routine_today(f'release {release_id} remains a draft.')
+
     # 6. Publish the verified draft as a pre-release (never Latest).
     pub_status, pub_data = api_request(
         f'repos/{repo}/releases/{release_id}',
@@ -2839,11 +3108,14 @@ def publish_prerelease(
         raise ReleaseError(f'Post-publish readback failed for release {release_id} (HTTP {post_status}).')
     raw_post_assets = post_rel.get('assets')
     post_assets = [a for a in raw_post_assets if isinstance(a, dict)] if isinstance(raw_post_assets, list) else []
+    post_body = post_rel.get('body')
     if (
         post_rel.get('id') != release_id
         or post_rel.get('tag_name') != tag
         or post_rel.get('draft') is not False
         or post_rel.get('prerelease') is not True
+        or not isinstance(post_body, str)
+        or post_body.replace('\r\n', '\n') != expected_body
         or len(post_assets) != 1
         or post_assets[0].get('id') != asset_id
         or post_assets[0].get('name') != asset_name
@@ -3455,7 +3727,7 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
         raise ReleaseError(f'git rev-list failed: {rev_list.stderr.strip()}')
     main_commits = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()]
     existing_tags = _read_existing_tags(git_dir)
-    releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100')
+    releases = _gh_paginated_list(f'repos/{args.repo}/releases?per_page=100', strict_items=True)
 
     def fetch_runs() -> list[dict]:
         return _gh_paginated_list(
@@ -3515,6 +3787,8 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
 
     if args.target_sha:
         try:
+            event_name = os.environ.get('GITHUB_EVENT_NAME', '')
+            urgent_reason = args.urgent_reason if args.urgent_reason is not None else os.environ.get('OS_URGENT_REASON', '')
             result = resolve_cut_commit(
                 target_sha=args.target_sha,
                 main_commits=main_commits,
@@ -3532,6 +3806,8 @@ def _cmd_select_commit(args: argparse.Namespace) -> int:
                 allow_noop=args.allow_noop,
                 wait_seconds=args.wait_seconds,
                 poll_interval=args.poll_interval,
+                event_name=event_name,
+                urgent_reason=urgent_reason,
             )
         except ReleaseError as exc:
             _append_summary(args.summary_out, f'### Cut stopped\n\n{exc}')
@@ -3798,6 +4074,14 @@ def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
         notes_text = args.notes
     else:
         raise ReleaseError('Either --notes or --notes-file is required.')
+    event_name = os.environ.get('GITHUB_EVENT_NAME', '')
+    urgent_reason = clean_urgent_reason(os.environ.get('OS_URGENT_REASON', ''))
+    notes_urgent = extract_urgent_reason(notes_text, strict=True)
+    if event_name == 'schedule' and (urgent_reason or notes_urgent):
+        raise ReleaseError('Scheduled Cut cannot publish an urgent release.')
+    if event_name == 'workflow_dispatch' and urgent_reason != notes_urgent:
+        raise ReleaseError('Urgent reason does not match the rendered release notes.')
+    enforce_daily_limit = event_name in ('schedule', 'workflow_dispatch') and not urgent_reason and not notes_urgent
     result = publish_prerelease(
         repo=args.repo,
         tag=args.tag,
@@ -3807,6 +4091,7 @@ def _cmd_publish_prerelease(args: argparse.Namespace) -> int:
         expected_sha256=args.expected_sha256,
         notes=notes_text,
         layout_transition=is_transition,
+        enforce_daily_limit=enforce_daily_limit,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
@@ -3984,6 +4269,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sel.add_argument('--allow-noop', action='store_true')
     p_sel.add_argument('--wait-seconds', type=int, default=DEFAULT_WAIT_SECONDS)
     p_sel.add_argument('--poll-interval', type=int, default=DEFAULT_POLL_INTERVAL)
+    p_sel.add_argument('--urgent-reason', default=None)
     p_sel.add_argument('--summary-out', default='')
     p_sel.add_argument('--github-output', default='')
     p_sel.add_argument('--json', action='store_true')
@@ -4094,6 +4380,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_notes.add_argument('--site-url', default='')
     p_notes.add_argument('--layout-transition', action='store_true')
     p_notes.set_defaults(func=_cmd_render_notes)
+
+    p_pod_ci = sub.add_parser('check-pod-ci', help='Verify unconditional full Pod checks wiring in Main and PR workflows')
+    p_pod_ci.add_argument('--repo', default='')
+    p_pod_ci.set_defaults(func=_cmd_check_pod_ci)
 
     return ap
 

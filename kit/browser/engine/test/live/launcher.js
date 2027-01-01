@@ -90,7 +90,6 @@ function resetPipeState() {
   sessions.clear();
   sendToChrome({ id: reservedId++, method: 'Target.setAutoAttach', params: { autoAttach: false, waitForDebuggerOnStart: false, flatten: true } });
   sendToChrome({ id: reservedId++, method: 'Target.setDiscoverTargets', params: { discover: false } });
-  sendToChrome({ id: reservedId++, method: 'Browser.setDownloadBehavior', params: { behavior: 'default' } });
 }
 
 const server = http.createServer((req, res) => { res.writeHead(404); res.end(); });
