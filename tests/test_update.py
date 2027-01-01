@@ -2457,6 +2457,22 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 lock_mock.assert_not_called()
                 self.assertEqual(lane.load()['status'], 'FORWARD')
 
+                # Review a3.1/a2.2: _finish() uses lane._effective_recovery_command(ldata) in
+                # pre-handoff RESTORE crash window instead of raw stale snapshot recovery_command
+                installed_cmd = f'sudo python3 -I /usr/local/lib/om/lib/om_release_lane.py recover --transaction {tx_id}'
+                lane.save({'schema': 1, 'transaction_id': tx_id, 'owner_job_id': ident,
+                           'status': 'RESTORE', 'phase': 'RESTORE', 'reason': '',
+                           'highest_attempted_version': '5.0.2', 'interrupted': False,
+                           'restore': {'installed_path': '/usr/local/lib/om',
+                                       'runner_path': '/var/lib/om/rollback/kit-1',
+                                       'recovery_command': f'sudo python3 -I /var/lib/om/rollback/kit-1/lib/om_release_lane.py recover --transaction {tx_id}'}})
+                j8 = make_job(state='held', step='restore lock busy')
+                with (patch.object(lane, 'recovery_step', return_value='restored_unaccepted'),
+                      patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm8'}) as send):
+                    jobs._finish(j8)
+                self.assertIn(installed_cmd, send.call_args.args[3])
+                self.assertNotIn('/var/lib/om/rollback/kit-1/lib/om_release_lane.py', send.call_args.args[3])
+
 
 if __name__ == '__main__':
     unittest.main()

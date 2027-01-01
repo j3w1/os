@@ -2376,8 +2376,13 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 self.assertEqual(settled['restore']['runner_path'], str(installed))
                 self.assertIn(str(installed / 'lib/om_release_lane.py'), settled['restore']['recovery_command'])
 
-                # 2. Review a2.1: rollback_dependencies() accepts runner_path == INSTALLED on both live
+                # 2. Review a2.1/a3.2: rollback_dependencies() accepts runner_path == INSTALLED on both live
                 # settled record and archived release-lane-<tx_id>.json, while rejecting foreign runner_path
+                archive_path = base / 'rollback' / f'release-lane-{tx_id}.json'
+                self.assertTrue(archive_path.is_file())
+                self.assertEqual(lane.rollback_dependencies(base=base / 'rollback'), {str(snapshot)})
+                # Archive-only (live RECORD absent) also passes with runner_path == INSTALLED
+                rec_path.unlink()
                 self.assertEqual(lane.rollback_dependencies(base=base / 'rollback'), {str(snapshot)})
                 # Also verify recovery_step accepts runner_path == INSTALLED on post-handoff RESTORE
                 post_handoff = dict(settled, status='RESTORE', phase='RESTORE')

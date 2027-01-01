@@ -952,7 +952,7 @@ def _finish(job, *, timeout=30):
             st = ldata.get('status') if lstate == 'good' else None
             if st and _job_owns_lane(job, ldata) and st not in ('PREPARE', 'FORWARD', 'ACCEPT', 'COMPLETE'):
                 job['retry'] = None
-                cmd = (ldata.get('restore') or {}).get('recovery_command') or ''
+                cmd = lane._effective_recovery_command(ldata) or ''
                 job['lane_note'] = (f"Lane settled HOLD ({ldata.get('reason') or 'unknown'}). Fix the cause and re-run sudo omctl host update apply." if st == 'HOLD'
                                     else (f'Recovery left in RESTORE. Run: {cmd}' if cmd else 'Recovery left in RESTORE.') if st == 'RESTORE'
                                     else 'The earlier version is back.' if st == 'FAILED_RESTORED'
