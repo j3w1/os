@@ -2674,6 +2674,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
                   patch.object(jobs, 'management_lock', side_effect=tracked_lock),
                   patch.object(jobs.core, 'atomic', side_effect=obs_atomic),
+                  patch.object(om_release, 'atomic', side_effect=obs_atomic),
                   patch.object(jobs, '_completed_transaction', return_value={'id': tx_id, 'status': 'complete', 'source_commit': commit}),
                   patch.object(om_release, 'RECORD', tx_path),
                   patch.object(om_release, '_seat_admission_peer', return_value={'pid': 1}),
