@@ -3,7 +3,7 @@
 Replace `YOUR_MACHINE_NAME` in commands with the `machine_name` from your deployment settings.
 
 This guide takes an empty ESXi virtual machine to a working development host. Each command says
-which machine and shell it runs in. A capitalised word such as `COMMIT` or `PROJECT` is yours to
+which machine and shell it runs in. A capitalised word such as `VERSION`, `COMMIT` or `PROJECT` is yours to
 fill in; runnable commands never use angle brackets.
 
 - **Already have a working machine?** Do not reinstall it; use [MAINTAIN.md](../run/MAINTAIN.md).
@@ -35,21 +35,23 @@ is a `omctl` command.
 1. Make sure you can reach the ESXi console independently of the VM you are building.
 2. Keep each workstation's SSH key for dev separate from its key for edge. Never copy private keys or
    Tailscale state between machines. Keep the existing router and VPN policy.
-3. Download the release on your workstation. Take the full id of the newest merge commit on `main` from GitHub
-   (the pull request page shows it) and open this address in a browser signed in to GitHub:
+3. Download a published release archive on your workstation. Open `https://github.com/j3w1/os/releases`,
+   choose the published release (version `0.6.N`, tag `v0.6.N`), note its full commit id, and download its
+   release archive (not GitHub's raw source archive of a commit on `main`, which does not carry the
+   release's fresh `SHA256SUMS`):
 
    ```text
-   https://github.com/j3w1/os/archive/COMMIT.tar.gz
+   https://github.com/j3w1/os/releases/download/vVERSION/os-VERSION.tar.gz
    ```
 
-   It saves as `os-COMMIT.tar.gz` in your workstation's `Downloads`. Keep the commit id: steps 4
-   and 9 use it. Unpack the archive to use the Windows scripts from your workstation.
+   It saves as `os-VERSION.tar.gz` in your workstation's `Downloads`. Keep the version for step 4 and the
+   full commit id for step 9. Unpack the archive to use the Windows scripts from your workstation.
 
    ```powershell
-   $Commit = 'COMMIT'
+   $Version = 'VERSION'
    $Downloads = Join-Path $env:USERPROFILE 'Downloads'
-   tar -xzf (Join-Path $Downloads "os-$Commit.tar.gz") -C $Downloads
-   Set-Location (Join-Path $Downloads "os-$Commit")
+   tar -xzf (Join-Path $Downloads "os-$Version.tar.gz") -C $Downloads
+   Set-Location (Join-Path $Downloads "os-$Version")
    ```
 
 4. Create the VM as [ESXI-ARCH.md](ESXI-ARCH.md#create-the-vms) describes: 24 vCPU, 64 GiB of
@@ -129,8 +131,8 @@ Use the archive from step 1 to bootstrap a fresh VM without signing into GitHub.
 1. In **workstation PowerShell**:
 
    ```powershell
-   $Commit = 'COMMIT'
-   $Archive = Join-Path $env:USERPROFILE "Downloads\os-$Commit.tar.gz"
+   $Version = 'VERSION'
+   $Archive = Join-Path $env:USERPROFILE "Downloads\os-$Version.tar.gz"
    Get-FileHash -LiteralPath $Archive -Algorithm SHA256
    scp $Archive YOUR_MACHINE_NAME:/tmp/os-source.tar.gz
    ```
@@ -298,21 +300,20 @@ a sandbox, and no API key replaces a subscription login.
 
 ## 9. Repositories, a worker test and Orca
 
-1. Clone every registered repository, this kit included, install the release from its checkout,
+1. Clone every registered repository, reconcile with the published release on GitHub,
    and prove the worker sandbox:
 
    ```bash
    omctl projects clone --all                   # plan: every project whose folder is empty
    omctl projects clone --all apply
-   python3 ~/dev/os/tools/verify-release.py
-   sudo omctl host update apply --commit COMMIT # main's full id: step 1's, unless main moved
+   sudo omctl host update apply --commit COMMIT # newest published release's full commit id (or add --tag vVERSION for step 1's)
    sudo omctl host update integrity
-   sudo rm -rf /root/om-bootstrap                   # only now: ~/dev/os replaces it
+   sudo rm -rf /root/om-bootstrap               # only now: published releases replace it
    omctl agents test example.com apply
    omctl agents run apply example.com bash
    ```
 
-   From now on releases come from `~/dev/os` ([MAINTAIN.md](../run/MAINTAIN.md)). In the
+   From now on releases come from published GitHub releases ([MAINTAIN.md](../run/MAINTAIN.md#install-a-verified-release-on-os)). In the
    nested shell, `omctl agents status` shows the worker and `exit` returns to the owner shell.
    The test checks concrete boundaries; it does not prove protection against a hostile user.
 

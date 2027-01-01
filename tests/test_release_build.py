@@ -542,6 +542,78 @@ class BuildArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(build_release.ReleaseError, r'\.git'):
                 build_release.verify_archive(copy_with_extra('nestedgit', nested_git))
 
+    def test_rebuild_guide_steps_verify_published_archive_and_reject_changed_file(self):
+        guide = (ROOT / 'docs/build/REBUILD.md').read_text(encoding='utf-8')
+        self.assertIn('https://github.com/j3w1/os/releases/download/vVERSION/os-VERSION.tar.gz', guide)
+        self.assertNotIn('https://github.com/j3w1/os/archive/', guide)
+        self.assertNotIn('~/dev/os/tools/verify-release.py', guide)
+        self.assertIn('Ordinary pull requests leave `SHA256SUMS` alone',
+                      (ROOT / 'AGENTS.md').read_text(encoding='utf-8'))
+
+        block = guide.split('## 4. Copy the kit', 1)[1].split('```bash\n', 1)[1].split('```', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            repo, _ = self._make_repo(base, claude_symlink=True)
+            shutil.copyfile(ROOT / 'tools/verify-release.py', repo / 'tools/verify-release.py')
+            (repo / 'SHA256SUMS').write_text('0' * 64 + '  kit/run.sh\n', encoding='utf-8')
+            _git(repo, 'add', 'tools/verify-release.py', 'SHA256SUMS')
+            _git(repo, 'commit', '-q', '-m', 'Add real verifier and stale manifest')
+            (repo / 'kit/run.sh').write_text('#!/usr/bin/env bash\necho updated\n', encoding='utf-8')
+            _git(repo, 'add', 'kit/run.sh')
+            _git(repo, 'commit', '-q', '-m', 'Ordinary PR leaves SHA256SUMS alone')
+            commit = _git(repo, 'rev-parse', 'HEAD')
+
+            archive = base / 'os-0.6.641.tar.gz'
+            build_release.build_archive(repo, commit, '0.6.641', archive)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+            fake_bin = base / 'bin'
+            fake_bin.mkdir()
+            (fake_bin / 'python3').symlink_to(sys.executable)
+            env = {**os.environ, 'PATH': f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+            def render_steps(target: pathlib.Path, expected_sha: str) -> str:
+                rendered = (
+                    block
+                    .replace('sudo ', '')
+                    .replace('/tmp/os-source.tar.gz', str(archive))
+                    .replace('/root/om-bootstrap', str(target))
+                    .replace('WORKSTATION_SHA256', expected_sha)
+                )
+                for forbidden in ('sudo', '/root/om-bootstrap', '/tmp/os-source.tar.gz', 'WORKSTATION_SHA256'):
+                    self.assertNotIn(forbidden, rendered)
+                return rendered
+
+            bootstrap = base / 'om-bootstrap'
+            ok = subprocess.run(['bash', '-euo', 'pipefail', '-c', render_steps(bootstrap, digest)],
+                                capture_output=True, text=True, env=env)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn(f'{bootstrap}/source.tar.gz: OK', ok.stdout)
+            self.assertIn('PASS release manifest', ok.stdout)
+
+            verify_cmd = [step.strip() for step in render_steps(bootstrap, digest).split('&&')][-1]
+            original = (bootstrap / 'os/kit/run.sh').read_bytes()
+            (bootstrap / 'os/kit/run.sh').write_text('#!/usr/bin/env bash\necho tampered\n', encoding='utf-8')
+            changed = subprocess.run(['bash', '-euo', 'pipefail', '-c', verify_cmd],
+                                     capture_output=True, text=True, env=env)
+            self.assertEqual(changed.returncode, 1, changed.stdout + changed.stderr)
+            self.assertIn('FAIL release manifest', changed.stdout)
+            self.assertIn('kit/run.sh', changed.stdout)
+
+            (bootstrap / 'os/kit/run.sh').write_bytes(original)
+            (bootstrap / 'os/unexpected.txt').write_text('extra\n', encoding='utf-8')
+            extra = subprocess.run(['bash', '-euo', 'pipefail', '-c', verify_cmd],
+                                   capture_output=True, text=True, env=env)
+            self.assertEqual(extra.returncode, 1, extra.stdout + extra.stderr)
+            self.assertIn('FAIL release manifest', extra.stdout)
+            self.assertIn('unexpected.txt', extra.stdout)
+
+            bad_bootstrap = base / 'om-bootstrap-bad'
+            bad_sum = subprocess.run(['bash', '-euo', 'pipefail', '-c', render_steps(bad_bootstrap, '0' * 64)],
+                                     capture_output=True, text=True, env=env)
+            self.assertNotEqual(bad_sum.returncode, 0)
+            self.assertFalse((bad_bootstrap / 'os').exists())
+
 
 class ShipAndNotesTests(unittest.TestCase):
     def test_select_ship_release_rules(self):
@@ -1130,6 +1202,85 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                      'tools/build-release.py', '.github/workflows/pr.yml', '.github/workflows/cut-release.yml'):
             with self.subTest(path=path):
                 self.assertTrue(build_release.pr_recovery_required({'README.md', path}))
+
+    def test_pr_focus_allows_sha256sums_and_durations_without_weakening_other_paths(self):
+        plan = self._load_workflow('pr.yml')['jobs']['plan']
+        script = next(s['run'] for s in plan['steps'] if s.get('id') == 'select')
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            fake_bin = base / 'bin'
+            fake_bin.mkdir()
+            (fake_bin / 'python3').symlink_to(sys.executable)
+            fake_git = fake_bin / 'git'
+            fake_git.write_text(
+                '#!/bin/sh\n'
+                'if [ "${FAKE_GIT_FAIL:-}" = "1" ]; then\n'
+                '  exit 1\n'
+                'fi\n'
+                'if [ "$1" = "diff" ] && [ "$2" = "--no-renames" ] && [ "$3" = "--name-only" ] '
+                '&& [ "$4" = "-z" ] && [ "$5" = "$BASE" ] && [ "$6" = "HEAD" ] && [ "$#" -eq 6 ]; then\n'
+                '  exec "$FAKE_PYTHON" -c \'import os, sys; '
+                'p = os.environ.get("FAKE_DIFF_PATHS", ""); '
+                'sys.stdout.buffer.write(b"".join(x.encode() + b"\\0" for x in p.splitlines() if x))\'\n'
+                'fi\n'
+                'echo "unexpected git args: $*" >&2\n'
+                'exit 2\n',
+                encoding='utf-8',
+            )
+            os.chmod(fake_git, 0o755)
+
+            count = 0
+
+            def run_select(paths: list[str], *, fail: bool = False) -> dict[str, str]:
+                nonlocal count
+                count += 1
+                out = base / f'github-output-{count}'
+                env = {
+                    **os.environ,
+                    'PATH': f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    'BASE': SHA_A,
+                    'GITHUB_OUTPUT': str(out),
+                    'FAKE_PYTHON': sys.executable,
+                    'FAKE_DIFF_PATHS': '\n'.join(paths),
+                    'FAKE_GIT_FAIL': '1' if fail else '0',
+                }
+                proc = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
+                                      cwd=ROOT, env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                return dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
+
+            base_change = ['kit/lib/om_rebuild.py', 'tests/test_rebuild.py']
+            short = run_select(base_change)
+            short_modules = short['modules'].split(',') if short['modules'] else []
+            self.assertIn('test_rebuild', short_modules)
+            self.assertIn('test_tools', short_modules)
+            self.assertEqual(short['recovery'], 'true')
+
+            for extra in (['SHA256SUMS'], ['tests/durations.json'], ['SHA256SUMS', 'tests/durations.json']):
+                with self.subTest(short_extra=extra):
+                    selected = run_select([*base_change, *extra])
+                    self.assertEqual(selected['modules'], short['modules'])
+                    self.assertEqual(selected['recovery'], short['recovery'])
+
+            for extra in ('README.md', 'docs/run/MAINTAIN.md', 'tests/support.py',
+                          'kit/bin/omctl', '.github/workflows/pr.yml', 'SHA256SUMS.extra'):
+                with self.subTest(full_extra=extra):
+                    selected = run_select([*base_change, 'SHA256SUMS', extra])
+                    self.assertEqual(selected['modules'], '')
+
+            for only in (['SHA256SUMS'], ['tests/durations.json'], ['SHA256SUMS', 'tests/durations.json'], []):
+                with self.subTest(only=only):
+                    selected = run_select(only)
+                    self.assertEqual(selected['modules'], '')
+
+            unreadable = run_select([], fail=True)
+            self.assertEqual(unreadable, {
+                'modules': '',
+                'recovery': 'true',
+                'orca_stop': 'true',
+                'browser_file_dialog': 'true',
+                'hermes_windows': 'true',
+            })
 
     def test_pr_runs_and_requires_the_orca_stop_trial_only_for_files_that_stop_orca_212(self):
         import runpy
