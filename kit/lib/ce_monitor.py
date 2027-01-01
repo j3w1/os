@@ -5561,6 +5561,11 @@ class Monitor:
                 for name in mark_names:
                     if name != key or not key.startswith('unread-action:'):
                         w['seen'][name] = now       # Batch keys group delivery. Only individual IDs suppress new mail.
+                # Keep a MiB free below the store's 4 MiB read limit for receipts and other Watch work.
+                if (w is not watch and stored is not None and previous is None and key.startswith('unread-action:')
+                        and len(st.canonical(w)) > 3 * 1024 * 1024):
+                    note_problem('unread request capacity reached')
+                    raise st.StoreError('Unread notice would exceed Watch capacity.')
                 if stale_marks and previous and previous.get('epoch') == epoch:
                     report = w.get('stale_waits')
                     if not isinstance(report, dict) or report.get('epoch') != epoch:
@@ -7292,8 +7297,8 @@ class Monitor:
         from ce_roles_thin import RoleRecords, _exact_role_pane
 
         runtime, trees, tabs = self._watch_pane_inventory_with_runtime(native) or (None, (), ())
-        paths = {t['handle']: t['worktreePath'] for t in tabs if t['executionHostId'] == 'local'}
-        if not runtime or len(paths) != len(tabs):
+        local = {t['handle']: t for t in tabs if t['executionHostId'] == 'local'}
+        if not runtime or len(local) != len(tabs):
             return None
         jobs = self._release_wait_rows(native)
         roles = RoleRecords(self.store).inspect_rows()
@@ -7319,13 +7324,23 @@ class Monitor:
             if not unread:
                 return {}
             holders = dict(db.execute('SELECT id, coordinator_handle FROM runs WHERE legacy=0'))
-            active = {h: _holder_runs_elsewhere(h, tabs) for h in paths}
-            seats = [(run, paths[h]) for run, h in holders.items() if active.get(h)]
-            bound = bound_run_panes(seats, trees, tabs, db)
-            readers = {run: (runtime, tab['handle'], tab['incarnationId']) for (run, _), (tab, _) in bound.items()
-                       if run not in standing or (self._mail_role_available(standing[run])
-                                                  and _exact_role_pane(tab, standing[run]))}
-            watched = {q['id'] for q in asks.project(db, lead, director, live_terminals=set(paths))
+            active = {h: _holder_runs_elsewhere(h, tabs) for h in local}
+            # Lab Analysts share a path. Resolve the exact workspace before checking the pane.
+            workspaces, readers = {}, {}
+            for tree in trees:
+                if tree.get('hostId') == 'local':
+                    workspaces.setdefault((tree.get('worktreeId'), tree.get('path')), []).append(tree)
+            for run, handle in holders.items():
+                if not active.get(handle):
+                    continue
+                tab = local[handle]
+                path = tab['worktreePath']
+                matches = workspaces.get((tab.get('worktreeId'), path), ())
+                if len(matches) != 1 or not bound_run_panes([(run, path)], matches, [tab], db):
+                    continue
+                if run not in standing or (self._mail_role_available(standing[run]) and _exact_role_pane(tab, standing[run])):
+                    readers[run] = (runtime, handle, tab['incarnationId'])
+            watched = {q['id'] for q in asks.project(db, lead, director, live_terminals=set(local))
                        if not q['director'] or q['state'] != 'open'} if lead else set()
             groups, leads, batches = {}, {}, {}
             pending = {m: k for k, row in watch['rows'].items() if k.startswith('unread-action:')
@@ -10143,7 +10158,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
         if not isinstance(result, dict) or result.get('requestId') != rid:
             return None
         if result.get('state') == 'absent':
-            return False
+            # A timed-out unread notice can still land, or its receipt may have been pruned.
+            return None if str(row.get('mark')).startswith('unread-action:') else False
         if (result.get('state') == 'failed' and result.get('method') == 'orchestration.send'
                 and result.get('message') is None):
             receipt = result.get('receipt')
@@ -10462,7 +10478,8 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 return _handle_gone(charged=True)
         elif deadline is not None and key.startswith(('standstill:', 'unread-action:', 'wake:')):
             remaining = deadline - time.monotonic()
-            if remaining <= 2:
+            reserve = 50.0 if key.startswith('unread-action:') else 2.0
+            if remaining <= reserve:
                 if not existing:
                     row.pop('send', None)
                     if key.startswith('standstill:'):
@@ -10470,10 +10487,10 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     save('rows', key, row)
                 return None
             cap_s = float(WATCH_READ_S) if key.startswith('wake:') else 90.0
-            budget = min(cap_s, remaining - 2.0)
+            budget = min(cap_s, remaining - reserve)
             send_timeout = max(1, int(budget))
             send_deadline_ns = min(
-                int((deadline - 2.0) * 1_000_000_000),
+                int((deadline - reserve) * 1_000_000_000),
                 time.monotonic_ns() + int(budget * 1_000_000_000),
             )
         wake_handoff = (

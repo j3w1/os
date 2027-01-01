@@ -3337,7 +3337,8 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   from creation, an unread question, handoff, dispatch, decision gate, worker result or escalation
   gets one notice to its sender. If the sender has gone, the project lead or Director gets it.
   The lead reminder keeps its own schedule for the questions it covers. Watch sends no extra wake
-  to the reader. A partial read leaves delivery unknown.
+  to the reader. Service mail from `service:ce-dev`, including CI handoffs, is excluded.
+  A partial read leaves delivery unknown.
   For an open job without a reader, even a status message counts. Watch groups these by Run and
   sender within each sweep. New messages from the same sender can trigger a new notice. Watch
   forgets individual message marks after a complete read shows the message was read or the job closed.
@@ -3347,7 +3348,10 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   Even after a refused release, Watch discovers panes first, then reads open jobs, standing seats
   and unread mail again just before each send. The final read and send are separate operations.
   Mail can still be read in the milliseconds between them.
+  Watch reserves the last 50 seconds of the sweep. If new unread records would take Watch state
+  above 3 MiB, it reports a capacity problem and defers them. Existing records remain usable.
   A queued warning cannot cross an administration Stop. Only a verified receipt counts as delivery.
+  An absent receipt alone cannot move an attempted notice to a new recipient or a changed batch.
 - **Unread mail in a former mailbox.** When a Director, lead or Analyst got a new terminal or Run, or a coordinator
   a new terminal, Watch looks at the old one, reading only, and mails the running agent once how many messages wait
   there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
