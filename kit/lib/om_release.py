@@ -1106,12 +1106,18 @@ def _service_inputs(role, paths):
     return {unit: sorted(inputs) for unit, inputs in affected.items()}
 
 
+def _service_inventory(role):
+    """Installed kit services for `role`, including those with their own activation procedure."""
+    inventory = {name for name in inst.managed_units(role, templates=KIT / 'templates') if name.endswith('.service')}
+    if role == 'dev':
+        inventory.update((ORCA_UNIT, 'om-phone.service', 'om-orca-restart-report.service'))
+    return inventory
+
+
 def _service_facts(role):
     """Observe installed kit services, including the ones with their own activation procedure."""
     import om_browser
-    inventory = {name for name in inst.managed_units(role) if name.endswith('.service')}
-    if role == 'dev':
-        inventory.update((ORCA_UNIT, 'om-phone.service', 'om-orca-restart-report.service'))
+    inventory = _service_inventory(role)
     try:
         names = lane._observed_units(inventory)
     except lane.Unreadable:
@@ -1165,12 +1171,15 @@ def _process_start(facts):
 
 
 def _carried_service_restarts(previous, role, resumed, *, tx_id=None, fresh_inputs=None):
-    if previous is None or previous.role != role:
+    if previous is None or previous.role != role or not previous.services:
         return {}
+    inventory = _service_inventory(role)
     carried = {}
     resumed_id = getattr(resumed, 'id', None) if resumed and not isinstance(resumed, bool) else None
     fresh_set = set(fresh_inputs) if fresh_inputs else set()
     for unit, result in previous.services.items():
+        if not isinstance(unit, str) or not isinstance(result, dict) or not lane._in_inventory(unit, inventory):
+            continue
         state = result.get('state')
         if resumed and state == 'restarted':
             state = 'current'
@@ -1830,33 +1839,6 @@ def _format_rollback_holds(blocked, *, limit: int = 3) -> str:
 def _incomplete_rollback_holds(retention) -> list:
     blocked = retention.get('blocked') if isinstance(retention, dict) else None
     return [dict(i) for i in blocked if isinstance(i, dict) and i.get('incomplete') and i.get('path')] if isinstance(blocked, list) else []
-
-
-_LAYOUT_MOVE_BASE = pathlib.Path('/var/lib/os-move')
-
-
-def _in_layout_move(base: pathlib.Path | None = None, *, owner_uid: int = 0, owner_gid: int | None = None) -> bool:
-    """True only while move-layout.py's root-private journal is inside its install step."""
-    root = _LAYOUT_MOVE_BASE if base is None else base
-    journal = root / 'move.json'
-    gid = owner_gid if owner_gid is not None else (0 if owner_uid == 0 else os.getgid())
-    try:
-        if owner_uid == 0:
-            for folder in root.parents:
-                fi = folder.lstat()
-                if not (stat.S_ISDIR(fi.st_mode) and fi.st_uid == 0 and not fi.st_mode & 0o022):
-                    return False
-        bi = root.lstat()
-        if not (stat.S_ISDIR(bi.st_mode) and bi.st_uid == owner_uid and bi.st_gid == gid
-                and stat.S_IMODE(bi.st_mode) == 0o700):
-            return False
-        ji = journal.lstat()
-        if not (stat.S_ISREG(ji.st_mode) and ji.st_uid == owner_uid and ji.st_gid == gid
-                and stat.S_IMODE(ji.st_mode) == 0o600):
-            return False
-        return json.loads(journal.read_bytes()).get('last') == ['install', 'pending']
-    except (OSError, ValueError, AttributeError):
-        return False
 
 
 def record_rollback_retention(tx, installed, rollback):
@@ -3353,7 +3335,7 @@ def apply(role, *, scope=frozenset(), activate=False, missing=False) -> int:
             tx.save()
         if maintenance:
             echo(maintenance_done_line(tx))
-        if code == 0 and not tx.pending_activation_unknown and lane_prepared is None and not _in_layout_move():
+        if code == 0 and not tx.pending_activation_unknown and lane_prepared is None:
             record_rollback_retention(tx, inst.DEST, inst.ROLLBACK)
         if (code == 0 and role == 'dev' and tx.status == 'complete' and not tx.pending_activation_unknown
                 and tx.source_commit):
