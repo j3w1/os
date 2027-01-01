@@ -111,9 +111,14 @@ Notes:
   `cdp.send` resets (`Browser.setDownloadBehavior` and `Page.setDownloadBehavior` with
   `behavior:"default"`) are restricted to the default profile, keeping the caller CDP allowlist
   unchanged while stopping attachment navigations in isolated contexts before they reach GTK's
-  download UI — which would otherwise invoke glycin's `bwrap --unshare-all` loader and abort
-  Chromium under the unit's empty `CapabilityBoundingSet=` sandbox (which intentionally blocks
-  unprivileged `uid_map` writes and is never loosened). At connect, each `*.crdownload` in
+  download UI (which previously aborted Chromium via glycin's `bwrap --unshare-all` loader because
+  `om-browser.service` sets `RestrictSUIDSGID=yes`: systemd 263 answers `openat2(2)` with `ENOSYS`
+  under `RestrictSUIDSGID=yes`, which Arch's `bubblewrap` 0.13.1 built with `-D assume_kernel=6.18.0`
+  requires; the empty `CapabilityBoundingSet=` made no difference in measurement, #420; Save As /
+  Open File dialogs work under `RestrictSUIDSGID=yes` because `om-browser-launch` stages four
+  original 16×16 ICNS icons under `.png` names — GTK 3 looks up `.png` names while `gdk-pixbuf2`
+  sniffs the ICNS header and decodes in-process via `io-icns.c`).
+  At connect, each `*.crdownload` in
   `downloads_dir` is listed as `in_progress_or_interrupted` (`source:"reconciled"`). A listing refreshes
   the scan and reports `ended_unknown` on `ENOENT`. Other stat failures leave the last state intact.
 - **Dialogs.** The engine listens for dialogs, so Playwright neither dismisses nor accepts one by

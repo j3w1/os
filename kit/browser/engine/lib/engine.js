@@ -718,10 +718,12 @@ class Engine {
       if (method === 'Target.createBrowserContext' && result && result.browserContextId) {
         const browserContextId = result.browserContextId;
         try {
-          // Created (incognito) contexts otherwise prompt through GTK's download UI; under the unit's
-          // empty CapabilityBoundingSet= sandbox, glycin's bwrap cannot write uid_map and GTK aborts
-          // Chromium (SIGABRT, #1210). Share one deadline across session setup + create + deny, keep
-          // eventsEnabled:true so default-profile download tracking stays active, and require
+          // Created (incognito) contexts still deny downloads here so disposable contexts do not prompt
+          // through GTK's download UI; the earlier SIGABRT crash (#1210, measured in #420) was caused by
+          // systemd's RestrictSUIDSGID=yes returning ENOSYS for openat2(2), which Arch's bubblewrap 0.13.1
+          // (built with -D assume_kernel=6.18.0) requires when glycin decodes PNG/SVG icons — not by
+          // CapabilityBoundingSet= / uid_map. Share one deadline across session setup + create + deny,
+          // keep eventsEnabled:true so default-profile download tracking stays active, and require
           // confirmed denial before admitting Target.createTarget on any non-default context.
           await this.control.send('Browser.setDownloadBehavior', {
             behavior: 'deny', browserContextId, eventsEnabled: true,

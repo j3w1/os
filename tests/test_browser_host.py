@@ -278,6 +278,50 @@ class TemplateTests(unittest.TestCase):
                       u.get('ExecStartPre', []))
         self.assertIn('-/home/j3w1/dev -/home/j3w1/worktrees', u['BindReadOnlyPaths'])
         self.assertIn('-/home/j3w1/.local/share/om-browser /home/j3w1/Downloads/om-browser', u['BindPaths'])
+        self.assertEqual(one(u, 'RestrictSUIDSGID'), 'yes', 'browser unit keeps RestrictSUIDSGID=yes (#420)')
+
+    def test_chromium_env_prepends_icns_gtk_theme_without_replacing_xdg_dirs(self):
+        env = L.chromium_env()
+        base = L.gtk_theme_root()
+        overlay = base / 'data/icons/om-minimal/16x16/status'
+        self.assertEqual(env['XDG_CONFIG_DIRS'], f'{base / "config"}:/etc/xdg')
+        self.assertEqual(env['XDG_DATA_DIRS'], f'{base / "data"}:/usr/local/share:/usr/share')
+        for size in ('16x16', '24x24', '32x32', '48x48'):
+            self.assertIn(f'/org/gtk/libgtk/icons/{size}/status={overlay}', env['G_RESOURCE_OVERLAYS'])
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = L.ensure_gtk_icns_theme(pathlib.Path(tmp) / 'gtk')
+            for rel in ('config/gtk-3.0/settings.ini', 'data/icons/om-minimal/index.theme',
+                        'data/icons/om-minimal/16x16/status/image-missing.png',
+                        'data/icons/om-minimal/16x16/places/folder.png',
+                        'data/icons/om-minimal/16x16/places/user-home.png',
+                        'data/icons/om-minimal/16x16/mimetypes/text-x-generic.png'):
+                path = staged / rel
+                self.assertTrue(path.is_file(), rel)
+                if rel.endswith('.png'):
+                    self.assertEqual(path.read_bytes()[:4], b'icns', rel + ' must be ICNS format')
+
+    def test_doctor_warns_if_glycin_claims_icns_or_icns_fallback_breaks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf_dir = pathlib.Path(tmp) / 'conf.d'
+            conf_dir.mkdir()
+            (conf_dir / 'glycin-image-rs.conf').write_text('[loader:image/png]\n[loader:image/x-icns]\n')
+            claimed = B.file_dialog_icon_loader_status(glycin_conf_dir=conf_dir)
+            self.assertEqual((claimed['ok'], claimed['state']), (False, 'glycin-claims-icns'))
+            self.assertIn('do not use Save as / Open file', claimed['detail'])
+
+            empty_conf = pathlib.Path(tmp) / 'empty-conf'
+            empty_conf.mkdir()
+            missing = B.file_dialog_icon_loader_status(icon_path=pathlib.Path(tmp) / 'absent.png', glycin_conf_dir=empty_conf)
+            self.assertEqual((missing['ok'], missing['state']), (False, 'missing-icon'))
+            self.assertIn('do not use Save as / Open file', missing['detail'])
+
+        with Home() as h:
+            self.ready(h)
+            m = self.model(h)
+            m['file_dialog_icons'] = claimed
+            rows = {r['check']: r for r in B.doctor_rows(m)}
+            self.assertEqual(rows['browser-file-dialog-icons']['level'], 'WARN')
+            self.assertIn('do not use Save as / Open file', rows['browser-file-dialog-icons']['detail'])
 
     def test_the_display_and_session_have_no_network_and_the_session_gets_the_credential(self):
         for name in ('om-browser-display.service', 'om-browser-session.service'):

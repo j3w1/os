@@ -134,6 +134,7 @@ BROWSER_LOADED = (
     ('templates/om-browser-display.service', (_DISPLAY,)), ('templates/om-browser-openbox.xml', (_DISPLAY,)),
     ('templates/om-browser-session.service', (_SESSION,)), ('templates/om-browser-bus.conf', (_SESSION,)),
     ('templates/om-browser.service', (_BROWSER,)), ('browser/extension/*', (_BROWSER,)),
+    ('browser/gtk/*', (_BROWSER,)),
     ('bin/om-browser-native', (_BROWSER,)), ('lib/om_browser_native.py', (_BROWSER, _CONTROLLER)),
     ('templates/om-browser-controller.socket', (_API_SOCKET, _CONTROLLER)),
     ('templates/om-browser-ui.socket', (_UI_SOCKET, _CONTROLLER)),

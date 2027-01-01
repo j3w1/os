@@ -25,6 +25,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import types
 
@@ -651,6 +652,55 @@ def slice_facts() -> dict:
     return {k: values.get(k) for k in props.split(',')}
 
 
+GLYCIN_CONF_DIR = Path('/usr/share/glycin-loaders/2+/conf.d')
+
+
+def file_dialog_icon_loader_status(*, icon_path: Path | None = None, glycin_conf_dir: Path | None = None) -> dict:
+    """Verify GTK file-dialog ICNS fallback still decodes without glycin after Arch updates (#420)."""
+    conf_dir = glycin_conf_dir if glycin_conf_dir is not None else GLYCIN_CONF_DIR
+    if conf_dir.is_dir():
+        try:
+            for conf in sorted(conf_dir.glob('*.conf')):
+                for line in conf.read_text(encoding='utf-8', errors='replace').splitlines():
+                    if line.strip().lower() == '[loader:image/x-icns]':
+                        return {'ok': False, 'state': 'glycin-claims-icns',
+                                'detail': f'glycin ({conf.name}) claims image/x-icns; do not use Save as / Open file'}
+        except OSError as exc:
+            return {'ok': None, 'state': 'not-inspectable', 'detail': f'cannot inspect glycin config: {exc}'}
+    if icon_path is not None and not icon_path.is_file():
+        return {'ok': False, 'state': 'missing-icon',
+                'detail': 'shipped ICNS fallback icon missing; do not use Save as / Open file'}
+    import ctypes
+    try:
+        lib = ctypes.CDLL('libgdk_pixbuf-2.0.so.0')
+    except OSError:
+        return {'ok': None, 'state': 'not-inspectable', 'detail': 'libgdk_pixbuf-2.0.so.0 not available'}
+    lib.gdk_pixbuf_new_from_file.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    lib.gdk_pixbuf_new_from_file.restype = ctypes.c_void_p
+    err = ctypes.c_void_p()
+    with tempfile.TemporaryDirectory() as tmp:
+        probe_path = icon_path
+        if probe_path is None:
+            probe_path = Path(tmp) / 'image-missing.png'
+            probe_path.write_bytes(launch.build_icns('status/image-missing.png'))
+        pb = lib.gdk_pixbuf_new_from_file(os.fsencode(probe_path), ctypes.byref(err))
+    if pb:
+        unref = getattr(lib, 'g_object_unref', None)
+        if unref is not None:
+            unref.argtypes = [ctypes.c_void_p]
+            unref.restype = None
+            unref(pb)
+        return {'ok': True, 'state': 'ok', 'detail': 'ICNS fallback icon decodes without glycin'}
+    if err.value:
+        gfree = getattr(lib, 'g_error_free', None)
+        if gfree is not None:
+            gfree.argtypes = [ctypes.c_void_p]
+            gfree.restype = None
+            gfree(err)
+    return {'ok': False, 'state': 'icns-failed',
+            'detail': 'gdk-pixbuf cannot decode ICNS fallback icon; do not use Save as / Open file'}
+
+
 def status_model() -> dict:
     import om_release
     names = unit_names()
@@ -707,6 +757,7 @@ def status_model() -> dict:
         'controller': controller,
         'controller_restarts': om_release.browser_controller_restarts(),
         'x_binds': x_bind_facts(units),
+        'file_dialog_icons': file_dialog_icon_loader_status(),
         'agents': agents_status(),
         'preservation': preservation(),
     }
@@ -930,6 +981,11 @@ def doctor_rows(m=None) -> list:
         {'present': 'the encrypted key store credential exists', 'absent': 'not created yet (' + paths().SETUP + ')'}
         .get(s['credential'], 'root-only; run with sudo'))
     add('FAIL' if s['settings'].startswith('invalid') else 'PASS', 'settings', s['settings'])
+    icons = m.get('file_dialog_icons')
+    if isinstance(icons, dict):
+        st = icons.get('state')
+        add('PASS' if st == 'ok' else 'NOT_TESTED' if st == 'not-inspectable' else 'WARN',
+            'file-dialog-icons', str(icons.get('detail', '')))
     dc = m.get('download_cap')
     if isinstance(dc, dict):
         dc_state = dc.get('state')
