@@ -30,7 +30,6 @@ OBJECTIVE_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
 RESTART_RECORD_FILE_RE = re.compile(r'restart-([A-Za-z0-9][A-Za-z0-9._-]{0,127})\.json\Z')
 WATCH_RESTART_RECORD_SCHEMA = 1
 WATCH_RESTART_COOLDOWN_SECONDS = 120
-STALLED_MAIL_MINUTES = 15
 
 
 class ResumeStoppedRefused(sr.StartReadyRefused):
@@ -56,7 +55,7 @@ class ResumeStoppedEnv:
     issue_reader: Callable[[int], dict[str, Any] | None] | None = None
     seat_observer: Callable[[pod_reads.Row, list[dict[str, Any]]], dict[str, Any]] | None = None
     prune_dead_sidebar_row: Callable[[dict[str, Any]], bool] | None = None
-    stalled_mail_minutes: int = STALLED_MAIL_MINUTES
+    stalled_mail_minutes: int = c.STALLED_MAIL_MINUTES
     now: float | None = None
     admission_env: sr.StartReadyEnv | None = None
 
@@ -2142,9 +2141,6 @@ def main(argv: list[str] | None = None, *, env: ResumeStoppedEnv | None = None) 
     return code
 
 
-_parse_mail_timestamp = c.parse_mail_timestamp
-
-
 def _peek_unread_run_mail(run_id: str | None, env: ResumeStoppedEnv) -> dict[str, Any]:
     """Non-consuming peek of unread Run mail (`--peek --full`); never marks messages read.
 
@@ -2166,17 +2162,7 @@ def _peek_unread_run_mail(run_id: str | None, env: ResumeStoppedEnv) -> dict[str
     if not msgs:
         return empty
     now_ts = time.time() if env.now is None else float(env.now)
-    oldest_age: float | None = None
-    for msg in msgs:
-        if not isinstance(msg, dict):
-            continue
-        ts = _parse_mail_timestamp(msg.get('created_at') or msg.get('createdAt') or msg.get('at'))
-        if ts is not None:
-            age = max(0.0, now_ts - ts)
-            if oldest_age is None or age > oldest_age:
-                oldest_age = age
-    oldest_min = int(oldest_age // 60) if oldest_age is not None else None
-    stalled = bool(oldest_age is not None and oldest_age >= env.stalled_mail_minutes * 60)
+    oldest_min, stalled = c.unread_mail_age(msgs, now_ts, env.stalled_mail_minutes)
     return {
         'unread_count': len(msgs),
         'oldest_unread_minutes': oldest_min,
