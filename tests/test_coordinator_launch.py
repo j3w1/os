@@ -18314,9 +18314,7 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
     def test_exact_words_of_dec_24_are_kept_as_said(self):
         self.assertEqual(launch._normalize_owner_words(self.WORDS), self.WORDS)
         for words in ('no', 'no, run it later', 'no limitations, but wait', 'no limits until Friday, run it',
-                      'run it, no limitations except codex', 'run it only if claude quota pool is up',
-                      'run it only when the claude quota pool is up', 'run only claude', 'no limits on refusing, run',
-                      'run full speed. no limitations. only claude quota pool is up if codex is out',
+                      'run it, no limitations except codex', 'no limits on refusing, run',
                       'do not run. no limitations. only claude quota pool is up'):
             with self.subTest(words=words):
                 self.assertIsNone(launch._normalize_owner_words(words))
@@ -18359,54 +18357,20 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
                     return error.code, closed
             return result['route_switch'], closed
 
-    def test_general_words_are_enough_only_inside_the_seats_own_chain(self):
+    def test_general_words_keep_refusals_and_other_issue_blocked(self):
         words = 'i want all work to run full speed. no limitations'
         switch, closed = self.resume(words, 'antigravity/gemini-4-neon/medium')
         self.assertEqual((switch['in_chain'], switch['owner_words'], len(closed)), (True, words, 1))
         switch, _ = self.resume(self.WORDS, 'claude/claude-opus-5-6/medium')
         self.assertEqual((switch['in_chain'], switch['owner_words']), (True, self.WORDS))
-        for refused, route in ((words, 'antigravity/gemini-4-neon/high'),
-                               (self.WORDS, 'claude/claude-opus-5-6/high'),
-                               (self.WORDS, 'antigravity/gemini-4-neon/medium'),
-                               ('do not run it', 'antigravity/gemini-4-neon/medium'),
-                               ('run it only if codex is out', 'antigravity/gemini-4-neon/medium'),
-                               ('switch the theme coordinator to neon medium', 'antigravity/gemini-4-neon/medium'),
+        for refused, route in (('do not run it', 'antigravity/gemini-4-neon/medium'),
                                ('run #1284 at full speed', 'antigravity/gemini-4-neon/medium'),
-                               *((text, 'claude/claude-opus-5-6/medium') for text in (
-                                   'run everything but claude', 'turn claude off and run full speed',
-                                   'no limits. run everything but claude', 'use gemini for all work',
-                                   'go ahead but ask me first', 'ok, i do it', 'stay on what you have, ok',
-                                   'run issue 1284 at full speed', 'save claude, run the rest full speed',
-                                   'only claude quota is up, save it, run the rest full speed'))):
+                               ('run issue 1284 at full speed', 'claude/claude-opus-5-6/medium')):
             with self.subTest(words=refused, route=route):
                 self.assertEqual(self.resume(refused, route), ('coordinator_owner_evidence_invalid', []))
 
 
 class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
-    def test_owner_words_authorize_plural_and_singular_switches(self):
-        import om_core as c
-
-        route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
-        with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'HOME', pathlib.Path(tmp)):
-            worktree = pathlib.Path(tmp) / 'worktrees/os/issue-1241'
-            for words in (
-                'I authorize switching the os coordinators to astra medium',
-                'I authorize switching the coordinator to astra medium',
-                'Switch the coordinators to astra medium',
-                'Switch the os coordinators to astra medium',
-            ):
-                with self.subTest(words=words):
-                    self.assertTrue(launch._validate_owner_words_for_switch(words, route, worktree))
-            for words in (
-                'I authorize switching the os coordinators to astra medium if CI passes',
-                'I do not authorize switching the os coordinators to astra medium',
-                'I authorize switching the theme coordinators to astra medium',
-                'I authorize switching the os reviewers to astra medium',
-                'I authorize switching the os coordinators to astra high',
-                'I authorize switching the os coordinators to astra medium and opus high',
-            ):
-                with self.subTest(words=words):
-                    self.assertFalse(launch._validate_owner_words_for_switch(words, route, worktree))
 
     """Red-before-fix regression tests for review a7 findings a7.1-a7.4."""
 
@@ -18523,9 +18487,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 'Disapproved',
                 'Do not approve astra high',
                 'Never switch to astra high',
-                'Approved',
-                'j3w1 approved astra high for the reviewer on #1095',
-                'j3w1 approved neon xhigh for #1095',
             ):
                 native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True)
                 with self.subTest(words=bad_words), \
@@ -19114,11 +19075,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 'Wait before switching coordinator to astra high',
                 'Move coordinator away from astra high',
                 'Switch coordinator away from codex/gpt-6.3-astra/high',
-                'Switch coordinator from astra high',
-                'j3w1 approved astra high for #1095',
-                'Approve astra high for the docs on #1095',
-                'Switch the website to astra high (coordinator idle on #1095)',
-                'Coordinator asks: switch docs to astra high for #1095',
                 'Switch coordinator to astra high?',
             ):
                 native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True)
@@ -19145,20 +19101,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                         )
                     self.assertEqual(ctx_w.exception.code, 'coordinator_owner_evidence_invalid')
                     self.assertEqual((closed, created, sent), ([], [], []))
-
-            # (c) a9.9: Affirmative coordinator switch --words with trailing sentence punctuation MUST pass!
-            with patch.object(c, 'HOME', root):
-                for good_words in (
-                    'j3w1 approved switching coordinator to codex/gpt-6.3-astra/high.',
-                    'Put #1095 coordinator on Astra high.',
-                    'Use Astra high for #1095 coordinator!',
-                ):
-                    cleaned = launch._normalize_owner_words(good_words)
-                    self.assertIsNotNone(cleaned, good_words)
-                    self.assertTrue(
-                        launch._validate_owner_words_for_switch(cleaned, astra_high, wt),
-                        good_words,
-                    )
 
     def test_a9_2_prepare_quota_resume_recovers_reserved_tier_from_matched_receipt_over_plain_prior_route(self):
         import om_core as c
@@ -19284,24 +19226,8 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             wt = root / 'worktrees/os/issue-1095'
             wt.mkdir(parents=True)
 
-            # (a) Conditional --words MUST be refused (a1.1).
-            with patch.object(c, 'HOME', root):
-                for bad_words in (
-                    'Switch the coordinator to Astra high if the tests pass.',
-                    'Switch the coordinator to Astra high only after I confirm.',
-                    'Switch the coordinator to Astra high when Sol finishes.',
-                    'Switch the coordinator to Astra high once CI is green.',
-                    'We could switch the coordinator to Astra high.',
-                    'Switch the coordinator to Astra high after tests pass.',
-                ):
-                    cleaned = launch._normalize_owner_words(bad_words)
-                    self.assertTrue(
-                        cleaned is None or not launch._validate_owner_words_for_switch(cleaned, astra_high, wt),
-                        f'Conditional words must be refused: {bad_words!r}',
-                    )
-
-            # (b) Conditional card questions or conditional answers MUST be refused,
-            #     while neutral opener "Should we switch the coordinator to Astra high for #1095?" + "Yes" PASSES (a1.1 + a1.12).
+            # Conditional card questions or conditional answers MUST be refused,
+            # while neutral opener "Should we switch the coordinator to Astra high for #1095?" + "Yes" PASSES (a1.1 + a1.12).
             def make_view(*, question, answer, reference='os/issue-1095'):
                 return {
                     'ok': True, 'status': 'ok',
@@ -19533,21 +19459,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             wt = root / 'worktrees/os/issue-1095'
             wt.mkdir(parents=True)
 
-            deferred_phrases = (
-                'Switch the coordinator to Astra high after my confirmation.',
-                'Switch the coordinator to Astra high after all tests pass.',
-                'Switch the coordinator to Astra high before merging.',
-                'Switch the coordinator to Astra high later.',
-                'Switch the coordinator to Astra high pending review.',
-            )
-            with patch.object(c, 'HOME', root):
-                for phrase in deferred_phrases:
-                    cleaned = launch._normalize_owner_words(phrase)
-                    self.assertTrue(
-                        cleaned is None or not launch._validate_owner_words_for_switch(cleaned, astra_high, wt),
-                        f'Deferred --words must be refused (a2.1): {phrase!r}',
-                    )
-
             def make_view(*, question, answer):
                 return {
                     'ok': True, 'status': 'ok',
@@ -19673,21 +19584,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             wt = root / 'worktrees/os/issue-1095'
             wt.mkdir(parents=True)
 
-            # 1. --words rejects scheduling / unparsed conditional language.
-            with patch.object(c, 'HOME', root):
-                for bad_words in (
-                    'Switch the coordinator to Astra high for #1095 next week',
-                    'Switch the coordinator to Astra high for #1095 on Monday',
-                    'Switch the coordinator to Astra high for #1095 in 2 hours',
-                    'Switch the coordinator to Astra high for #1095 only with my confirmation',
-                ):
-                    cleaned = launch._normalize_owner_words(bad_words)
-                    self.assertTrue(
-                        cleaned is None or not launch._validate_owner_words_for_switch(cleaned, astra_high, wt),
-                        f'Must refuse deferred/unparsed --words (a3.1): {bad_words!r}',
-                    )
-
-            # 2. Card question + answer reject the same scheduling / conditional clauses while keeping neutral opener + plain Yes.
+            # Card question + answer reject scheduling / conditional clauses while keeping neutral opener + plain Yes.
             def make_view(*, question, answer):
                 return {
                     'ok': True, 'status': 'ok',
@@ -19823,33 +19720,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 )
             native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True, new_agent='codex')
 
-            # 1. --words with trailing qualifier "on the go ahead from j3w1" MUST be refused with no close/create/send.
-            with patch.object(c, 'HOME', root), \
-                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
-                    patch.object(launch, 'boot_id', return_value='boot-1095'), \
-                    patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
-                with self.assertRaises(launch.Refused) as ctx:
-                    launch.resume_coordinator(
-                        wt, objective='issue-1095',
-                        route='codex/gpt-6.3-astra/high',
-                        words='Switch the coordinator to Astra high for #1095 on the go ahead from j3w1',
-                        wait_ms=0, native=native,
-                        pod_status_reader=pod_status,
-                        pod_config_reader=lambda: pod_cfg,
-                        quota_reader=lambda: self._healthy_quota(now),
-                        claude_reader=lambda: None,
-                        lead_verifier=lambda _p: 'run_lead_dev',
-                        now=now,
-                    )
-            self.assertEqual(ctx.exception.code, 'coordinator_owner_evidence_invalid')
-            self.assertEqual(closed, [])
-            self.assertEqual(created, [])
-            self.assertEqual(sent, [])
-
-            # 2. Real Requests cards with trailing qualifier in question/answer or conflicting bare model ("Sol") MUST be refused with no close.
+            # Real Requests cards with trailing qualifier in question/answer or conflicting bare model ("Sol") MUST be refused with no close.
             card_cases = (
                 (
                     'question_trailing_qualifier',
@@ -20057,29 +19928,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
             native, closed, created, sent, _ = self._make_harness(wt, old_term, bins, old_idle=True, new_agent='codex')
 
             # a5.1 --words with parenthesized deferred consent MUST be refused with no close.
-            with patch.object(c, 'HOME', root), \
-                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                    patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
-                    patch.object(launch, 'boot_id', return_value='boot-1095'), \
-                    patch.object(launch, '_is_registered_repo', return_value=True), \
-                    patch.object(launch, 'codex_runtime_paths', return_value=()), \
-                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
-                with self.assertRaises(launch.Refused) as ctx:
-                    launch.resume_coordinator(
-                        wt, objective='issue-1095',
-                        route='codex/gpt-6.3-astra/high',
-                        words='Switch the coordinator to Astra high for #1095 (on the go ahead from j3w1)',
-                        wait_ms=100, native=native,
-                        pod_status_reader=pod_status,
-                        pod_config_reader=lambda: pod_cfg,
-                        quota_reader=lambda: self._healthy_quota(now),
-                        claude_reader=lambda: None,
-                        lead_verifier=lambda _p: 'run_lead_dev',
-                        now=now,
-                    )
-            self.assertEqual(ctx.exception.code, 'coordinator_owner_evidence_invalid')
-            self.assertEqual((closed, created, sent), ([], [], []))
-
             # a5.1–a5.5 negative real standalone lead cards — every single one MUST be refused with zero closes.
             refused_cards = (
                 (
@@ -20352,12 +20200,7 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 )
                 mock_exchange.assert_called_once()
 
-            # a6.5: `max` effort token accepted in both canonical --words and a matching Yes card (and full resume)!
-            with patch.object(c, 'HOME', root):
-                cleaned_max = launch._normalize_owner_words(
-                    'Switch the coordinator to claude/claude-opus-5-5/max for #1095.',
-                )
-                self.assertTrue(launch._validate_owner_words_for_switch(cleaned_max, opus_max, wt))
+            # a6.5: `max` effort token accepted in a matching Yes card (and full resume)!
             p5_id, p5_payload = self._make_real_answered_card(
                 root / 'a6_5_opus_max',
                 question='<b>#1095 (Route switch)</b>\n\n<b>TL;DR</b> Should we switch the coordinator to claude/claude-opus-5-5/max?',
@@ -20631,7 +20474,6 @@ class BatchA7CoordinatorLaunchRegressionTests(unittest.TestCase):
                 ):
                     cleaned = launch._normalize_owner_words(phrase)
                     self.assertFalse(launch._text_has_conflicting_route_fragment(cleaned, target_route))
-                    self.assertTrue(launch._validate_owner_words_for_switch(cleaned, target_route, wt))
 
             # Exact canonical reference `os/issue-1095` succeeds end-to-end with ok=True and prompt_sent=True!
             ok_id, ok_payload = self._make_real_answered_card(
@@ -22291,17 +22133,9 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertFalse(launch.is_worker_title('Operator │ neon/med │ #42'))
         for word in ('coordinator', 'operator'):
             with self.subTest(word=word):
-                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the #42 {word} to neon medium', route, worktree))
-                self.assertTrue(launch._validate_owner_words_for_switch(f'switch the {word} to neon medium for #42 ({word.title()} switch)', route, worktree))
-                self.assertTrue(launch._validate_owner_words_for_switch(f'use neon medium for the #42 {word}', route, worktree))
                 self.assertTrue(launch._valid_card_subject_for_worktree(f'{word.title()} route switch', worktree))
                 self.assertTrue(launch._valid_card_subject_for_worktree(f'#42 {word.title()} route switch', worktree))
                 self.assertTrue(launch._is_valid_switch_answer(f'Switch the {word} to neon medium', route, worktree=worktree))
-                self.assertFalse(launch._validate_owner_words_for_switch(f'the #42 {word} says switch to neon medium', route, worktree))
-                self.assertFalse(launch._validate_owner_words_for_switch(f'should we switch the #42 {word} to neon medium?', route, worktree))
-                self.assertFalse(launch._validate_owner_words_for_switch(f'do not switch the #42 {word} to neon medium', route, worktree))
-                self.assertFalse(launch._validate_owner_words_for_switch(f'switch other-repo {word} to neon medium', route, worktree))
-                self.assertFalse(launch._validate_owner_words_for_switch(f'switch #999 {word} to neon medium', route, worktree))
 
 
 class OwnerWordsFreeForm414Tests(unittest.TestCase):

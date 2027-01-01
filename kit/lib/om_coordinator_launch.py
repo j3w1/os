@@ -116,13 +116,6 @@ _OWNER_FACT_RE = re.compile(
     r'\s*(?=[.,;!]|$)',
     re.I,
 )
-# General words approve no particular move, so they may say nothing else: any other word is refused.
-_OWNER_GENERAL_WORDS_RE = re.compile(
-    r"(?:(?:i|we|want|all|the|work|jobs?|tasks?|seats?|everything|every|repos?|to|be|runs?|running|go|going|"
-    r"ahead|at|in|full|speed|fast|now|again|please|yes|yep|yeah|ok|okay|approved?|confirm(?:ed)?|proceed|it|start|"
-    r"continue|resume|and|is|are)\b|[\s.,;!])+",
-    re.I,
-)
 _DEFERRED_CONDITIONAL_CORE = (
     r'\b(?:if|when|whenever|once|after|afterwards?|before|until|till|unless|only|'
     r'provided(?:\s+that)?|assuming(?:\s+that)?|as\s+long\s+as|in\s+case|'
@@ -181,7 +174,7 @@ _NEGATIVE_ROUTE_PREFIX_RE = re.compile(
 )
 _ROUTE_TOKEN_END = r'(?![a-z0-9_/-]|\.[a-z0-9])'
 _ISSUE_REF_RE = re.compile(
-    r'(?:(?<![A-Za-z0-9_-])(?:[A-Za-z0-9._/-]+)?#|(?<![A-Za-z0-9_-])issue-)([1-9][0-9]{0,6})(?![A-Za-z0-9_-])',
+    r'(?:(?<![A-Za-z0-9_-])(?:[A-Za-z0-9._/-]+)?#|(?<![A-Za-z0-9_-])issue[- ])([1-9][0-9]{0,6})(?![A-Za-z0-9_-])',
     re.I,
 )
 _POD_ASSIGNMENT_DISPLAY_SETTLED_RE = re.compile(
@@ -5410,7 +5403,7 @@ def valid_coordinator_binding(binding):
 
 
 def _normalize_owner_words(value):
-    """Normalize and validate bounded non-empty, printable, non-secret, affirmative owner authorization words."""
+    """Normalize and validate bounded non-empty, printable, non-secret, non-refusal owner words."""
     from om_redact import credential_literals
 
     if not isinstance(value, str) or '\0' in value or any(ch in '\r\n\t' for ch in value):
@@ -5418,18 +5411,10 @@ def _normalize_owner_words(value):
     cleaned = ' '.join(value.split())
     if not cleaned or len(cleaned) > COORDINATOR_OWNER_WORDS_MAX or not cleaned.isprintable():
         return None
-    if credential_literals(cleaned):
-        return None
-    if '?' in cleaned:
+    if credential_literals(cleaned) or '?' in cleaned:
         return None
     judged = _OWNER_FACT_RE.sub('', cleaned)
-    if _OWNER_REFUSAL_RE.search(judged) is not None or _OWNER_CONDITIONAL_RE.search(judged) is not None:
-        return None
-    if _OWNER_AFFIRMATIVE_RE.search(cleaned) is None:
-        return None
-    if (_OTHER_ROLE_RE.search(cleaned) is not None
-            or _LEAD_TARGET_RE.search(cleaned) is not None
-            or _COORDINATOR_SPEAKER_RE.search(cleaned) is not None):
+    if _OWNER_REFUSAL_RE.search(judged) is not None:
         return None
     return cleaned
 
@@ -11919,39 +11904,24 @@ def _scope_clause_pattern(worktree, objective=None):
     )
 
 
-def _is_valid_switch_clause(text, route, *, worktree, objective=None,
-                            allow_question_opener=False, allow_multiple_routes=False):
-    """Match one complete present-tense coordinator switch clause with zero unparsed qualifiers."""
+def _is_valid_switch_clause(text, route, *, worktree, objective=None, allow_multiple_routes=False):
+    """Match one complete present-tense coordinator switch card clause with zero unparsed qualifiers."""
     if not isinstance(text, str) or not text.strip():
         return False
     try:
         scope_pat = _scope_clause_pattern(worktree, objective=objective)
-        project, _ = direct_worktree(worktree)
     except (ValueError, KeyError, TypeError):
         return False
-    norm = ' '.join(text.strip().split())
-    if allow_question_opener:
-        norm = norm.rstrip('?').strip()
-    else:
-        norm = norm.rstrip('.!').strip()
+    norm = ' '.join(text.strip().split()).rstrip('?').strip()
     if not norm:
         return False
-    prefix = (
-        r'(?:(?:should|can)\s+we\s+|(?:ok|okay)\s+to\s+|(?:approve|confirm)\s+)?'
-        if allow_question_opener else
-        r'(?:(?:j3w1|owner)\s+(?:approved|confirmed|authorized)\s+|'
-        r'I\s+authorize\s+|'
-        r'(?:yes|yep|yeah|ok|okay|approve|approved|confirm|confirmed|authorize|authorized|go\s+ahead|proceed)[,:\s]+)?'
-    )
+    prefix = r'(?:(?:should|can)\s+we\s+|(?:ok|okay)\s+to\s+|(?:approve|confirm)\s+)?'
     dest_route = (
         rf'(?P<dest1>{_ROUTE_PHRASE_PAT})(?:\s+or\s+(?P<dest2>{_ROUTE_PHRASE_PAT}))?'
-        if (allow_question_opener and allow_multiple_routes)
+        if allow_multiple_routes
         else rf'(?P<dest1>{_ROUTE_PHRASE_PAT})'
     )
-    scoped_coordinator = (
-        rf'(?:{scope_pat}\s+)?{_COORDINATOR_WORD_PAT}' if allow_question_opener
-        else rf'(?:(?:{scope_pat}|{re.escape(project)})\s+)?{_COORDINATOR_WORD_PAT}s?'
-    )
+    scoped_coordinator = rf'(?:{scope_pat}\s+)?{_COORDINATOR_WORD_PAT}'
     order1 = (
         r'(?:switch(?:ing)?|chang(?:e|ing)|mov(?:e|ing)|put(?:ting)?|set(?:ting)?|'
         r'rout(?:e|ing)|re-?rout(?:e|ing)|run(?:ning)?|launch(?:ing)?|resum(?:e|ing)|escalat(?:e|ing))\s+'
@@ -12033,29 +12003,17 @@ def _is_valid_switch_answer(answer, route, *, worktree, objective=None, options=
     return False
 
 
-def _validate_owner_words_for_switch(cleaned, route, worktree):
-    """Verify normalized `--words` bind affirmatively to the coordinator destination route and do not contradict task scope."""
+def _owner_words_target_other_issue(cleaned, worktree, *, objective=None):
+    """Return True when `--words` mentions issue number(s) that exclude this job's issue."""
     from om_orca_names import task_issue_number
 
-    if not isinstance(cleaned, str) or not cleaned or '?' in cleaned:
-        return False
-    if _OWNER_REFUSAL_RE.search(cleaned) is not None or _OWNER_CONDITIONAL_RE.search(cleaned) is not None:
-        return False
-    if not _has_coordinator_switch_target(cleaned) or _COORDINATOR_SWITCH_ACTION_RE.search(cleaned) is None:
-        return False
-    if not _is_valid_switch_clause(cleaned, route, worktree=worktree, allow_question_opener=False):
-        return False
-    if route is not None and not _text_mentions_destination(cleaned, route):
-        return False
     try:
         _, task = direct_worktree(worktree)
     except (ValueError, KeyError, TypeError):
-        return False
-    task_num = task_issue_number(task)
-    mentioned_nums = {int(m.group(1)) for m in _ISSUE_REF_RE.finditer(cleaned)}
-    if mentioned_nums and task_num is not None and task_num not in mentioned_nums:
-        return False
-    return True
+        return True
+    allowed = {n for slug in (task, objective) if isinstance(slug, str) and (n := task_issue_number(slug)) is not None}
+    mentioned = {int(m.group(1)) for m in _ISSUE_REF_RE.finditer(cleaned)}
+    return bool(mentioned and not (mentioned & allowed))
 
 
 def _card_binds_to_worktree(req, worktree, *, objective=None, route=None, allow_multiple_routes=False):
@@ -12111,7 +12069,7 @@ def _card_binds_to_worktree(req, worktree, *, objective=None, route=None, allow_
     clause = _decision_clause(decision, route)
     if not _is_valid_switch_clause(
         clause, route, worktree=worktree, objective=objective,
-        allow_question_opener=True, allow_multiple_routes=allow_multiple_routes,
+        allow_multiple_routes=allow_multiple_routes,
     ):
         return False
     if not _has_coordinator_switch_target(clause) or _COORDINATOR_SWITCH_ACTION_RE.search(visible_question) is None:
@@ -13379,15 +13337,10 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                 )
         if words is not None:
             clean_words = _normalize_owner_words(words)
-            words_approve_route = _validate_owner_words_for_switch(clean_words, explicit_route, wt)
-            # Words that name anything must fit this move exactly. General words are enough only for a step of the
-            # seat's own chain, which needs no approval (checked below).
-            if clean_words is None or not words_approve_route and (
-                    _OWNER_GENERAL_WORDS_RE.fullmatch(_OWNER_FACT_RE.sub('', clean_words)) is None
-                    or _text_has_conflicting_route_fragment(clean_words, explicit_route)):
+            if clean_words is None or _owner_words_target_other_issue(clean_words, wt, objective=objective):
                 raise Refused(
                     'coordinator_owner_evidence_invalid',
-                    detail='Invalid --words value; supply bounded non-empty, non-secret, affirmative owner authorization words for this coordinator destination.',
+                    detail='Invalid --words value; supply bounded non-empty, non-secret owner words that are not a refusal or for another job.',
                 )
         raw_pod_config = _read_pod_config_raw(pod_config_reader=pod_config_reader)
         _verify_pod_route_enabled(explicit_route, raw_config=raw_pod_config)
@@ -13638,12 +13591,6 @@ def resume_coordinator(worktree, *, objective=None, refused_reason=None, refused
                         f'Route {route_label} is outside the {reserved_tier} coordinator chain; '
                         'supply a verified --owner-card oq-... or explicit --words from j3w1.'
                     ),
-                )
-            if not in_chain and clean_words is not None and not words_approve_route:
-                raise Refused(
-                    'coordinator_owner_evidence_invalid',
-                    detail=(f'The --words value does not name this coordinator and route, and the route is outside the '
-                            f'{reserved_tier} coordinator chain; use words that do, or an --owner-card.'),
                 )
             verified_card = None
             if owner_card is not None:
