@@ -1283,6 +1283,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                 'modules': '',
                 'recovery': 'true',
                 'orca_stop': 'true',
+                'release_return': 'true',
                 'browser_file_dialog': 'true',
                 'hermes_windows': 'true',
             })

@@ -239,6 +239,8 @@ def run_case_box4(work_root: pathlib.Path) -> None:
         status='complete', completed_at='2027-01-02T00:00:02+00:00',
         installed_release_changed=True, config_reconciled=True, pending_activation_unknown=False,
         phases=[{'name': 'admin-migrate', 'status': 'done', 'effect': {'known': True, 'changed': False}}],
+        browser_engine={'state': 'absent'},
+        hermes={'state': 'current', 'managed_changed': False},
     )
     tx.save()
 
