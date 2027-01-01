@@ -36,6 +36,7 @@ def _full_jobs():
     return [
         {'name': 'static', 'status': 'completed', 'conclusion': 'success'},
         *[{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in tool('ci-groups').GROUPS],
+        {'name': 'Pod checks', 'status': 'completed', 'conclusion': 'success'},
         {'name': 'Check the full test inventory', 'status': 'completed', 'conclusion': 'success'},
     ]
 
@@ -64,7 +65,7 @@ class SelectGreenCommitTests(unittest.TestCase):
     def test_cut_needs_each_named_job_once_and_green(self):
         names = ['static', 'Layout & theme', 'Pages & panels', 'Dashboard & system', 'Phone & viewer',
                  'Browser engine & routes', 'Watch, seats & host', 'Telegram, cards & settings',
-                 'Install, Windows & tools', 'Check the full test inventory']
+                 'Install, Windows & tools', 'Pod checks', 'Check the full test inventory']
         jobs = [dict(name=name, status='completed', conclusion='success') for name in names]
         self.assertTrue(build_release.is_full_green_run(jobs))
         for i, name in enumerate(names):
@@ -73,7 +74,63 @@ class SelectGreenCommitTests(unittest.TestCase):
                 self.assertFalse(build_release.is_full_green_run(rest))
                 self.assertFalse(build_release.is_full_green_run(jobs + [jobs[i]]))
                 self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], conclusion='failure')]))
+                self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], conclusion='skipped')]))
                 self.assertFalse(build_release.is_full_green_run(rest + [dict(jobs[i], name='Affected modules')]))
+
+    def test_check_pod_ci_workflow_rejects_removed_skipped_or_partial_pod_job(self):
+        import copy
+
+        self.assertEqual(build_release.check_pod_ci_workflow(ROOT), [])
+        main_wf = yaml.safe_load((ROOT / '.github/workflows/main.yml').read_text(encoding='utf-8'))
+        pr_wf = yaml.safe_load((ROOT / '.github/workflows/pr.yml').read_text(encoding='utf-8'))
+        self.assertEqual(build_release.check_pod_ci_workflow(main_wf=main_wf, pr_wf=pr_wf), [])
+
+        def mutate_main(fn):
+            m = copy.deepcopy(main_wf)
+            fn(m)
+            return build_release.check_pod_ci_workflow(main_wf=m, pr_wf=pr_wf)
+
+        # Removed pod job, wrong name, conditional job, continue-on-error on job.
+        self.assertTrue(mutate_main(lambda m: m['jobs'].pop('pod')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod'].__setitem__('name', 'Other')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod'].__setitem__('if', '${{ !inputs.modules }}')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod'].__setitem__('continue-on-error', True)))
+
+        # Conditional step, continue-on-error on step, missing runner step.
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod']['steps'][-1].__setitem__('if', 'false')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod']['steps'][-1].__setitem__('continue-on-error', True)))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['pod']['steps'].pop()))
+
+        # Partial invocations or failure-swallowing shell commands must all fail.
+        for bad_cmd in (
+            'python3 -B tests/pod/run_pod_checks.py --suites models --skip-static --skip-smoke',
+            'python3 -B tests/pod/run_pod_checks.py --suites models',
+            'python3 -B tests/pod/run_pod_checks.py --skip-smoke',
+            'python3 -B tests/pod/run_pod_checks.py --skip-static',
+            'python3 -B tests/pod/run_pod_checks.py --jobs 4 || true',
+            'python3 -B tests/pod/run_pod_checks.py --jobs 4; exit 0',
+            'python3 -B tests/pod/run_pod_checks.py --jobs 4\necho ok',
+        ):
+            with self.subTest(bad_cmd=bad_cmd):
+                self.assertTrue(mutate_main(lambda m, c=bad_cmd: m['jobs']['pod']['steps'][-1].__setitem__('run', c)))
+
+        # Removing or weakening the independent static workflow gate must fail.
+        self.assertTrue(mutate_main(lambda m: m['jobs']['static']['steps'].pop()))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['static']['steps'][-1].__setitem__('if', 'false')))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['static']['steps'][-1].__setitem__('continue-on-error', True)))
+        self.assertTrue(mutate_main(lambda m: m['jobs']['static'].__setitem__('if', 'false')))
+
+        # PR workflow weakening checks or verify must fail.
+        for label, mut in (
+            ('checks_if', lambda p: p['jobs']['checks'].__setitem__('if', 'false')),
+            ('checks_continue', lambda p: p['jobs']['checks'].__setitem__('continue-on-error', True)),
+            ('verify_continue', lambda p: p['jobs']['verify'].__setitem__('continue-on-error', True)),
+            ('verify_drops_checks', lambda p: p['jobs']['verify']['needs'].remove('checks')),
+        ):
+            with self.subTest(pr_mutation=label):
+                p = copy.deepcopy(pr_wf)
+                mut(p)
+                self.assertTrue(build_release.check_pod_ci_workflow(main_wf=main_wf, pr_wf=p))
 
     def test_selects_newest_green_main_commit_starting_at_630(self):
         runs = [
@@ -1283,6 +1340,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                 'modules': '',
                 'recovery': 'true',
                 'orca_stop': 'true',
+                'release_return': 'true',
                 'browser_file_dialog': 'true',
                 'hermes_windows': 'true',
             })
@@ -1311,6 +1369,128 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                                STOP_REQUIRED=required, STOP_TRIAL=result)
                     done = subprocess.run(['bash', '-c', gate['run']], env=env, capture_output=True)
                     self.assertEqual(done.returncode == 0, (required, result) in {('true', 'success'), ('false', 'skipped')})
+
+    def test_pr_runs_and_requires_the_release_return_trial_only_for_release_return_files_168(self):
+        import runpy
+        trial = runpy.run_path(str(ROOT / 'tools/try-release-return.py'))
+        jobs = self._load_workflow('pr.yml')['jobs']
+        self.assertEqual(jobs['plan']['outputs']['release_return'], '${{ steps.select.outputs.release_return }}')
+        self.assertIn("needs.plan.outputs.release_return == 'true'", jobs['release_return']['if'])
+        self.assertLessEqual(jobs['release_return']['timeout-minutes'], 10)
+        self.assertNotIn('permissions', jobs['release_return'])
+        self.assertIn('release_return', jobs['verify']['needs'])
+        self.assertFalse(trial['needed']({'README.md', 'docs/run/MAINTAIN.md'}))
+        expected_triggers = {
+            'kit/lib/om_core.py', 'kit/lib/om_install.py', 'kit/lib/om_installed_release.py',
+            'kit/lib/om_kit.py', 'kit/lib/om_release.py', 'kit/lib/om_release_jobs.py',
+            'kit/lib/om_release_lane.py', 'kit/lib/om_retention.py',
+            'tools/try-release-return.py', '.github/workflows/pr.yml',
+        }
+        self.assertTrue(expected_triggers <= set(trial['PATHS']))
+        for paths in (None, set(), {'README.md', 'kit/lib/om_release_jobs.py'}, *({p} for p in sorted(expected_triggers))):
+            self.assertTrue(trial['needed'](paths), paths)
+        for path in trial['PATHS']:
+            self.assertTrue((ROOT / path).is_file(), path)
+        gate = jobs['verify']['steps'][0]
+        self.assertEqual(gate['env']['RETURN_REQUIRED'], '${{ needs.plan.outputs.release_return }}')
+        self.assertEqual(gate['env']['RETURN_TRIAL'], '${{ needs.release_return.result }}')
+        for required in ('true', 'false', ''):
+            for result in ('success', 'failure', 'cancelled', 'skipped', ''):
+                with self.subTest(required=required, result=result):
+                    env = dict(PLAN='success', CHECKS='success', REQUIRED='false', TRIAL='skipped',
+                               STOP_REQUIRED='false', STOP_TRIAL='skipped',
+                               RETURN_REQUIRED=required, RETURN_TRIAL=result)
+                    done = subprocess.run(['bash', '-c', gate['run']], env=env, capture_output=True)
+                    self.assertEqual(done.returncode == 0, (required, result) in {('true', 'success'), ('false', 'skipped')})
+
+    def test_release_return_trial_refuses_non_hosted_runners_and_unsafe_inner_hosts_168(self):
+        # 1. Outer launcher refuses unless BOTH GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted
+        for env_extra in (
+            {},
+            {'GITHUB_ACTIONS': 'true'},
+            {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted'},
+            {'RUNNER_ENVIRONMENT': 'github-hosted'},
+            {'GITHUB_ACTIONS': 'false', 'RUNNER_ENVIRONMENT': 'github-hosted'},
+        ):
+            with self.subTest(outer_env=env_extra):
+                env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), **env_extra}
+                done = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/try-release-return.py'), '--case', 'box4'],
+                                      env=env, capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('Refused:', done.stderr)
+        # 2. _require_disposable_container() isolates every guard independently
+        import runpy
+        trial = runpy.run_path(str(ROOT / 'tools/try-release-return.py'))
+        guard = trial['_require_disposable_container']
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            dockerenv = base / '.dockerenv'
+            marker = base / 'marker'
+            existing_inst = base / 'om'
+            existing_settings = base / 'settings.toml'
+            dockerenv.write_text('')
+            marker.write_text('')
+            hosted = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}
+            # Baseline: all prerequisites satisfied -> passes
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
+                guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+            # Missing .dockerenv with marker present -> refused
+            dockerenv.unlink()
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
+                with self.assertRaises(SystemExit) as ctx_docker:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('container marker', str(ctx_docker.exception))
+            dockerenv.write_text('')
+            # Missing marker with .dockerenv present -> refused
+            marker.unlink()
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
+                with self.assertRaises(SystemExit) as ctx_marker:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('container marker', str(ctx_marker.exception))
+            marker.write_text('')
+            # Non-root -> refused
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=os.getuid() or 1001),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
+                with self.assertRaises(SystemExit) as ctx_root:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('requires root', str(ctx_root.exception))
+            # Non-systemd PID 1 -> refused
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='bash\n')):
+                with self.assertRaises(SystemExit) as ctx_pid1:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('systemd as PID 1', str(ctx_pid1.exception))
+            # Existing installed dir, dangling installed symlink, existing settings, dangling settings symlink -> refused
+            with (patch.dict(os.environ, hosted, clear=True),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
+                existing_inst.mkdir()
+                with self.assertRaises(SystemExit) as ctx_inst:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('existing OS installation', str(ctx_inst.exception))
+                existing_inst.rmdir()
+                existing_inst.symlink_to(base / 'dangling-om')
+                with self.assertRaises(SystemExit) as ctx_inst_link:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('existing OS installation', str(ctx_inst_link.exception))
+                existing_inst.unlink()
+                existing_settings.write_text('')
+                with self.assertRaises(SystemExit) as ctx_set:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('existing OS installation', str(ctx_set.exception))
+                existing_settings.unlink()
+                existing_settings.symlink_to(base / 'dangling-settings')
+                with self.assertRaises(SystemExit) as ctx_set_link:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('existing OS installation', str(ctx_set_link.exception))
 
     def test_the_orca_stop_trial_uses_the_real_stop_settings_and_never_a_real_orca_212(self):
         import runpy

@@ -303,7 +303,6 @@ class TierTests(unittest.TestCase):
 
                 with patch.object(runner, 'list_tests', return_value=listed), \
                         patch.object(runner, 'modules', return_value=list(listed)), \
-                        patch.object(runner, 'local_times', return_value={}), \
                         patch.object(runner, 'recorded', return_value={}), \
                         patch.object(runner, 'measured', return_value={}), \
                         patch.object(runner, 'run_unit', run_unit), contextlib.redirect_stdout(out):

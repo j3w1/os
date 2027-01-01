@@ -27,7 +27,7 @@ class FallbackDrillTests(unittest.TestCase):
         self.config = {
             'status': 'ok', 'path': str(drill.quota.POD_CONFIG_DEFAULT),
             'preferred': None, 'pinned': None, 'paused_agents': [], 'soft_drained_agents': [],
-            'enabled': [SONNET, HYDROGEN] + [drill._label(route) for chain in self.tiers.values() for route in chain],
+            'enabled': [SONNET, HYDROGEN, SOL] + [drill._label(route) for chain in self.tiers.values() for route in chain],
             'profiles': {name: {'role': 'investigate', 'routes': [SONNET, SOL, HYDROGEN]}
                          for name in drill.PROFILES},
         }
