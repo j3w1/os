@@ -1041,11 +1041,15 @@ can do it; `Export-HermesRestore.ps1` is the reviewed form.
 
 One command reads the newest backup on `main` of the backup repository back and restores nothing. With another
 `branch` in the settings, it does not prove the backups there. Run it in the unpacked OS release folder, on any
-workstation; replace `dev-server` with the name you use with `ssh`, and `OWNER/REPO` with the backup repository.
+workstation; replace `YOUR-SSH-HOST` with your own SSH host name for the server (the name you pass to `ssh`), and
+`OWNER/REPO` with the backup repository.
 
 ```powershell
-pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -ReadBack -Server dev-server -Repository OWNER/REPO
+pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -ReadBack -Server YOUR-SSH-HOST -Repository OWNER/REPO
 ```
+
+When unpacking the OS release archive with Windows `tar`, it may report an error on `CLAUDE.md` (a symlink); that error
+is harmless for `-ReadBack`.
 
 It asks for `Identity`, the path of your recovery identity file, unless you add `-Identity`. The key stays on your
 workstation. The server reads every file into a private folder, compares it and removes the folder. The last line is
@@ -1054,10 +1058,11 @@ of the backup is shown, so a failure gives only its step and a general reason. A
 
 You can paste each answer with surrounding spaces and one pair of quotes. The window names each step and shows
 the size of each file before copying it. If a copy fails, it retries only that file after 5 seconds and then after
-15 seconds, for three attempts in total. Each attempt gets a minute plus enough time for 32 KiB per second.
-Short SSH commands, including cleanup, get one minute each. The server comparison gets 30 minutes. These limits
-cover the local SSH and SCP processes and their output, not a sleeping PC or the Git download. A timeout can
-leave a command running on the server. Check any reported folder before removing it.
+15 seconds (showing the file number and attempt number as each retry starts, without file names), for three attempts
+in total. Each attempt gets a minute plus enough time for 32 KiB per second. Short SSH commands, including cleanup,
+get one minute each. The server comparison gets 30 minutes. These limits cover the script's direct SSH and SCP calls
+and their output, not a sleeping PC, the Git and Git LFS download, or a separate SSH process started by a custom Git
+`-Url`. A timeout can leave a command running on the server. Check any reported folder before removing it.
 
 After a run, a failure or Ctrl+C the script tries to remove its own files on both machines. It uses two transfer
 folders, one on the server and one on your workstation. When it cannot remove one of them, for example because the
@@ -1073,8 +1078,8 @@ The one-time key stays on the server, for root only, and ends by itself within 2
 which replaces the key of a manual export you have not imported yet: that export then has to be made again.
 
 - If the login over `ssh` fails, on any workstation, you see `Reason: ssh could not reach the server or log in.` and
-  then `FAILED at:` with the step, normally `asking the server for a one-time key`. Run `ssh dev-server` in the same
-  window, with your own name for the server: it shows the real message, which the script hides. When that login works,
+  then `FAILED at:` with the step, normally `asking the server for a one-time key`. Run `ssh YOUR-SSH-HOST` in the same
+  window, replacing `YOUR-SSH-HOST` with your own SSH host name for the server: it shows the real message, which the script hides. When that login works,
   leave it with `exit` and start the command again. When it does not, check that Tailscale is connected on this
   workstation, then follow [Workstation SSH client](../run/SSH.md#workstation-ssh-client-any-registered-workstation).
   Never accept a changed host key just to get in.

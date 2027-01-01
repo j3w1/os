@@ -1207,6 +1207,31 @@ class ParserTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.parse('restore', '--import', '/x', '--target', 'elsewhere')
 
+    @unittest.skipUnless(AGE, 'age-keygen is needed for --import-prepare')
+    def test_omctl_import_prepare_has_no_plan_only_and_prints_exactly_one_key(self):
+        import re
+        from omctl import cli, model, registry
+        spec = registry.by_path(('host', 'hermes'))
+        inv = model.Invocation(role='dev')
+        with tempfile.TemporaryDirectory() as tmp:
+            buf = io.StringIO()
+            with patch.object(hp, 'STATE', pathlib.Path(tmp)), \
+                    patch.object(hp, 'read_settings', return_value={'state_repo': 'j3w1/restore-fixture', 'branch': 'main'}), \
+                    patch('sys.stdout', buf):
+                rc = cli.public_dispatch(spec, ['restore', '--import-prepare'], inv)
+            out = buf.getvalue()
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn('PLAN ONLY', out)
+            keys = [m.group(1) for line in out.splitlines()
+                    for m in (re.match(r'^\s*(age1[02-9ac-hj-np-z]{58})\s*$', line),) if m]
+            self.assertEqual(len(keys), 1, out)
+            # Preview of --import without apply still shows PLAN ONLY.
+            preview_buf = io.StringIO()
+            with patch('sys.stdout', preview_buf), patch.object(pr, 'restore_import', return_value=0):
+                rc2 = cli.public_dispatch(spec, ['restore', '--import', '/synthetic/export', '--target', 'scratch'], inv)
+            self.assertEqual(rc2, 0)
+            self.assertIn('PLAN ONLY:', preview_buf.getvalue())
+
 
 #: ssh and scp as the script calls them: each hands its words to the test, which answers as the server.
 CALL = """#!/usr/bin/python3 -I
@@ -1306,7 +1331,8 @@ class ReadBackScriptTests(RecoveryRepoCase):
         p = subprocess.run(['/bin/sh', '-c', command], capture_output=True, text=True)
         return p.returncode, p.stdout, p.stderr
 
-    def read_back(self, repository='j3w1/private-state', server='dev-server', identity=None):
+    def read_back(self, repository='j3w1/private-state', server='dev-server', identity=None, timeout=240):
+        import signal
         import socket
         import threading
         settings = [w for w in pr.lfs_config('j3w1/private-state') if w != '-c']
@@ -1326,28 +1352,50 @@ function Start-Sleep([int]$Seconds) { & "$PSScriptRoot/delay" $Seconds }
 exit $LASTEXITCODE
 """)
         result = {}
-        with socket.socket(socket.AF_UNIX) as door:
-            door.bind(str(self.tools / 'answer'))
-            door.listen()
-            door.settimeout(0.2)
-            self.process = subprocess.Popen(
-                [self.pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
-                 str(script), '-ReadBack', '-Server', server,
-                 '-Repository', repository, '-Url', 'file://' + str(self.bare),
-                 '-Identity', identity if identity is not None else str(self.base / 'owner.key')],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
-            waiting = threading.Thread(target=lambda: result.update(out=self.process.communicate(timeout=240)[0]))
-            waiting.start()
-            while waiting.is_alive():
-                try:
-                    line, _ = door.accept()
-                except TimeoutError:
-                    continue
-                with line:
-                    rc, out, err = self.server(json.loads(line.makefile().readline()))
-                    with contextlib.suppress(OSError):
-                        line.sendall(json.dumps({'rc': rc, 'out': out, 'err': err}).encode() + b'\n')
-        (self.tools / 'answer').unlink()
+        try:
+            with socket.socket(socket.AF_UNIX) as door:
+                door.bind(str(self.tools / 'answer'))
+                door.listen()
+                door.settimeout(0.2)
+                self.process = subprocess.Popen(
+                    [self.pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+                     str(script), '-ReadBack', '-Server', server,
+                     '-Repository', repository, '-Url', 'file://' + str(self.bare),
+                     '-Identity', identity if identity is not None else str(self.base / 'owner.key')],
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+
+                def collect():
+                    try:
+                        result['out'] = self.process.communicate(timeout=timeout)[0]
+                    except subprocess.TimeoutExpired as error:
+                        result['timeout'] = error
+                        with contextlib.suppress(OSError):
+                            os.killpg(self.process.pid, signal.SIGKILL)
+                        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                            out = self.process.communicate(timeout=5)[0]
+                            result['out'] = out if isinstance(out, str) else (out or b'').decode('utf-8', 'replace')
+
+                waiting = threading.Thread(target=collect)
+                waiting.start()
+                while waiting.is_alive():
+                    try:
+                        line, _ = door.accept()
+                    except TimeoutError:
+                        continue
+                    with line:
+                        rc, out, err = self.server(json.loads(line.makefile().readline()))
+                        with contextlib.suppress(OSError):
+                            line.sendall(json.dumps({'rc': rc, 'out': out, 'err': err}).encode() + b'\n')
+                waiting.join()
+        finally:
+            if getattr(self, 'process', None) is not None and self.process.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    self.process.wait(timeout=5)
+            (self.tools / 'answer').unlink(missing_ok=True)
+        if 'timeout' in result:
+            self.fail(f'pwsh -ReadBack timed out after {timeout}s (calls: {self.calls}):\n{result.get("out", "")}')
         return self.process.returncode, result.get('out', '')
 
     def folder(self):
@@ -1429,7 +1477,7 @@ exit $LASTEXITCODE
                 self.assertNotIn('ZZMARK', out)
                 if disconnected:
                     self.assertTrue((folder / copies[0][4:]).is_file())
-                    self.assertIn('Left on the server, encrypted: ' + str(folder), out)
+                    self.assertIn('May still be on the server, encrypted: ' + str(folder), out)
                 else:
                     self.assert_nothing_left(out)
 
@@ -1531,6 +1579,54 @@ exit $LASTEXITCODE
         self.assertNotIn('PASSED', out)
         self.assert_nothing_left(out)
 
+    def test_abort_during_remote_cleanup_after_failure_prints_failed(self):
+        import signal
+
+        def abort_cleanup(command):
+            os.killpg(self.process.pid, signal.SIGINT)
+            return 130, '', ''
+        self.break_at = {'--target scratch': lambda c: (1, '', 'refused\n'), 'rm -f ': abort_cleanup}
+        _, out = self.read_back()
+        folder = pathlib.Path(self.folder())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        self.assertEqual(out.rstrip().splitlines()[-1], 'FAILED at: reading back on the server', out)
+        self.assertNotIn('PASSED', out)
+        self.assertIn('Could not confirm removal', out)
+        self.assertIn(str(folder), out)
+
+    def test_abort_during_remote_cleanup_after_success_preserves_passed(self):
+        import signal
+
+        def abort_cleanup(command):
+            os.killpg(self.process.pid, signal.SIGINT)
+            return 130, '', ''
+        self.break_at = {'rm -f ': abort_cleanup}
+        _, out = self.read_back()
+        folder = pathlib.Path(self.folder())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        self.assertRegex(out.rstrip().splitlines()[-1], r'^PASSED: [1-9][0-9,]* files read back and compared$', out)
+        self.assertIn('Could not confirm removal', out)
+        self.assertIn(str(folder), out)
+
+    def test_retry_announces_file_and_attempt_number_without_names(self):
+        self.interruptions = 1
+        code, out = self.read_back()
+        self.assertEqual(code, 0, out)
+        retry_lines = [line for line in out.splitlines() if line.startswith('Retrying file ')]
+        self.assertEqual(retry_lines, ['Retrying file 2 (attempt 2 of 3).'], out)
+        self.assert_nothing_left(out)
+
+    def test_stalled_powershell_is_stopped_and_reports_timeout(self):
+        import time
+
+        def stall(command):
+            time.sleep(5)
+            return 0, '', ''
+        self.break_at = {'--import-prepare': stall}
+        with self.assertRaisesRegex(AssertionError, r'pwsh -ReadBack timed out after 1s'):
+            self.read_back(timeout=1)
+        self.assertIsNotNone(self.process.poll(), 'stalled PowerShell must be stopped')
+
 
 class ExportScriptTests(unittest.TestCase):
     """machines/windows/Export-HermesRestore.ps1 cannot run here (no pwsh); its contract with dev is checked
@@ -1583,6 +1679,7 @@ class ExportScriptTests(unittest.TestCase):
         self.assertIn('if ($LASTEXITCODE -ne 0) {throw "git $($Arguments[0]) failed', self.script)
         self.assertIn('if ($D.ExitCode -ne 0)', self.script)
         self.assertIn('if ($E.ExitCode -ne 0)', self.script)
+        self.assertIn('Retrying file $Index (attempt $Attempt of 3).', self.script)
 
 
 if __name__ == '__main__':
