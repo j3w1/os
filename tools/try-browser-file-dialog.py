@@ -421,8 +421,9 @@ def _prove_save_page_as() -> int:
                         if not wins:
                             raise RuntimeError(f'{name}: Save dialog did not open after Ctrl+S')
                         subprocess.run(['xdotool', 'windowactivate', '--sync', wins[-1]], env=xenv, check=True)
-                        time.sleep(0.2)
-                        subprocess.run(['xdotool', 'key', '--window', wins[-1], 'Return'], env=xenv, check=True)
+                        time.sleep(0.3)
+                        # Omit --window so xdotool uses XTest instead of XSendEvent (GTK ignores synthetic XSendEvent keys).
+                        subprocess.run(['xdotool', 'key', '--clearmodifiers', 'Return'], env=xenv, check=True)
                         saved = None
                         end = time.monotonic() + 10.0
                         while time.monotonic() < end:
