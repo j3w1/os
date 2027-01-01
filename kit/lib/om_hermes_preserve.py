@@ -256,16 +256,16 @@ def _pin_requested_branch(repo: str, branch: str, timeout: int = 120) -> tuple[s
         git(repo, tmp, 'init', '-q', '--bare')
         git(repo, tmp, 'remote', 'add', 'origin', remote_url(repo))
         git(repo, tmp, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-        refspecs = ['+' + branch_sha + ':refs/remotes/origin/' + branch]
+        refspecs = ['+' + branch_sha + ':refs/inspect/' + branch]
         readable_sha = remote_map.get(READABLE_BRANCH)
         if readable_sha:
-            refspecs.append('+' + readable_sha + ':refs/remotes/origin/' + READABLE_BRANCH)
+            refspecs.append('+' + readable_sha + ':refs/inspect/' + READABLE_BRANCH)
         git(repo, tmp, 'fetch', '-q', '--no-tags', '--filter=blob:none', 'origin', *refspecs, timeout=timeout)
         git(repo, tmp, 'remote', 'remove', 'origin')
-        branch_roots = set(git(repo, tmp, 'rev-list', '--max-parents=0', 'refs/remotes/origin/' + branch).stdout.split())
+        branch_roots = set(git(repo, tmp, 'rev-list', '--max-parents=0', 'refs/inspect/' + branch).stdout.split())
         if readable_sha:
             readable_roots = set(git(repo, tmp, 'rev-list', '--max-parents=0',
-                                     'refs/remotes/origin/' + READABLE_BRANCH).stdout.split())
+                                     'refs/inspect/' + READABLE_BRANCH).stdout.split())
             if branch_roots & readable_roots:
                 raise Refused('Branch "' + branch + '" shares history with the reading copy and cannot be used for backups.')
         for root in branch_roots:
@@ -288,13 +288,13 @@ def _find_backup_branch_for_commit(repo: str, commit: str, timeout: int = 120) -
         git(repo, tmp, 'init', '-q', '--bare')
         git(repo, tmp, 'remote', 'add', 'origin', remote_url(repo))
         git(repo, tmp, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
-        refspecs = ['+' + sha + ':refs/remotes/origin/' + name for name, sha in all_branches]
+        refspecs = ['+' + sha + ':refs/inspect/' + name for name, sha in all_branches]
         git(repo, tmp, 'fetch', '-q', '--no-tags', '--filter=blob:none', 'origin', *refspecs, timeout=timeout)
         git(repo, tmp, 'remote', 'remove', 'origin')
         roots: dict[str, set[str]] = {}
         readable_roots: set[str] = set()
         for name, _ in all_branches:
-            ref = 'refs/remotes/origin/' + name
+            ref = 'refs/inspect/' + name
             branch_roots = set(git(repo, tmp, 'rev-list', '--max-parents=0', ref).stdout.split())
             roots[name] = branch_roots
             if name == READABLE_BRANCH:
@@ -307,7 +307,7 @@ def _find_backup_branch_for_commit(repo: str, commit: str, timeout: int = 120) -
         for name, sha in all_branches:
             if name == READABLE_BRANCH or (roots[name] & readable_roots):
                 continue
-            ref = 'refs/remotes/origin/' + name
+            ref = 'refs/inspect/' + name
             if git(repo, tmp, 'merge-base', '--is-ancestor', commit, ref, check=False).returncode != 0:
                 continue
             # Require the target commit's own tree to look like a backup commit (encrypted LFS payload
