@@ -957,7 +957,11 @@ no lane verification, baseline, binding or journal. This lane covers dev and the
 
 Use `sudo omctl host update apply` to install and run the unified post-exchange verdict
 automatically (`release-sweep-ready.json` is written only after the verdict passes). Automatic
-return stays off by default (`AUTO_RETURN_ENABLED = False`). Detached release job units always set
+return (`AUTO_RETURN_ENABLED = False`) and boot resume (`BOOT_RESUME_ENABLED = False`) stay off by
+default; `om-release-recover.service` is installed dormant (never enabled or started by ordinary
+installs), performs a clean no-op while `BOOT_RESUME_ENABLED` is `False`, and when enabled makes
+at most one bounded resume attempt for an existing `RESTORE` transaction without overwriting
+missing or broken `/etc/om/settings.toml`. Detached release job units always set
 `RuntimeMaxSec=7200` (even while both switches are off). After a `HOLD`, fix the underlying cause
 and re-run `sudo omctl host update apply` (or follow a tagged retry if reported); `recover --transaction`
 is strictly for an active `RESTORE` record (see below).

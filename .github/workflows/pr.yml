@@ -130,8 +130,8 @@ jobs:
         with:
           persist-credentials: false
       - *python
-      - name: Prove forced failure HOLD, flush order, and manual restore without candidate command
-        run: python3 -B tools/try-release-return.py --case box4
+      - name: Prove release hold, frozen lead alert, automatic return, and bounded boot resume
+        run: python3 -B tools/try-release-return.py --case box4 --case box5 --case box7
 
   browser_file_dialog:
     name: Browser file dialogs in Arch container

@@ -2611,6 +2611,89 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 self.assertIn('Lane settled HOLD (auto_return_disabled)', body3)
                 self.assertNotIn('--resume-job', body3)
 
+    def test_ordinary_install_lane_off_check_capabilities_preserves_record_under_management_lock(self):
+        import contextlib
+        import io
+        import om_release_jobs as jobs
+        import om_release_lane as lane
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            tx_path = base / 'release-update-status.json'
+            sweep_path = base / om_release.SWEEP_READY_NAME
+            jobs_dir = base / 'jobs'
+            jobs_dir.mkdir()
+            commit = 'c' * 40
+            tx_id = '6' * 32
+            ident = commit + '-' + '5' * 32
+            log_path = jobs_dir / (ident + '.log')
+            log_path.write_text('ok\n')
+            original_tx = {
+                'id': tx_id, 'role': 'dev', 'started_at': '2027-01-02T00:00:00+00:00',
+                'completed_at': '2027-01-02T00:00:05+00:00', 'status': 'complete',
+                'from_version': '5.0.1', 'to_version': '5.0.2', 'source_commit': commit,
+                'installed_release_changed': True, 'config_reconciled': True,
+                'pending_activation_unknown': False, 'phases': [],
+                'seat_admission_peer': None, 'candidate_extra_field': 'ordinary-keep',
+            }
+            tx_path.write_text(json.dumps(original_tx, indent=2) + '\n')
+            job = {
+                'id': ident, 'kind': 'install', 'commit': commit, 'run': 'run_lead',
+                'transaction': tx_id, 'log': str(log_path), 'state': 'running', 'created': 1.0,
+            }
+            lock_events = []
+            held = {'active': False}
+
+            @contextlib.contextmanager
+            def tracked_lock():
+                held['active'] = True
+                lock_events.append('enter')
+                try:
+                    yield
+                finally:
+                    lock_events.append('exit')
+                    held['active'] = False
+
+            real_atomic = jobs.core.atomic
+
+            def obs_atomic(path, text, mode=0o644, **kw):
+                if pathlib.Path(path) in (tx_path, sweep_path):
+                    self.assertTrue(held['active'], f'{path} written outside management_lock')
+                    lock_events.append('atomic:' + pathlib.Path(path).name)
+                return real_atomic(path, text, mode, **kw)
+
+            def obs_read(p, **kw):
+                if pathlib.Path(p) == tx_path:
+                    self.assertTrue(held['active'], 'RECORD read outside management_lock')
+                    lock_events.append('read:' + pathlib.Path(p).name)
+                return json.loads(pathlib.Path(p).read_text()) if pathlib.Path(p).is_file() else None
+
+            with (patch.object(jobs, '_directory', return_value=jobs_dir),
+                  patch.object(jobs.os, 'chown'),
+                  patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())),
+                  patch.object(jobs, 'management_lock', side_effect=tracked_lock),
+                  patch.object(jobs.core, 'atomic', side_effect=obs_atomic),
+                  patch.object(jobs, '_completed_transaction', return_value={'id': tx_id, 'status': 'complete', 'source_commit': commit}),
+                  patch.object(om_release, 'RECORD', tx_path),
+                  patch.object(om_release, '_seat_admission_peer', return_value={'pid': 1}),
+                  patch.object(lane, 'RECORD', base / 'missing-lane.json'),
+                  patch.object(lane, 'INSTALL_LANE_ENABLED', False),
+                  patch('om_release.read_release_receipt', side_effect=obs_read),
+                  patch('om_telegram_relay.exchange', return_value={'ok': True, 'capabilities': ['a']}),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(jobs._check_capabilities(job), 0)
+
+            saved = json.loads(tx_path.read_text())
+            expected = {**original_tx, 'install_receipt_at': '2027-01-02T00:00:05+00:00'}
+            self.assertEqual(saved, expected)
+            self.assertTrue(sweep_path.is_file())
+            self.assertEqual(lock_events[0], 'enter')
+            self.assertEqual(lock_events[-1], 'exit')
+            self.assertEqual(lock_events.count('enter'), 1)
+            self.assertIn('read:release-update-status.json', lock_events)
+            self.assertIn('atomic:release-update-status.json', lock_events)
+            self.assertIn('atomic:' + om_release.SWEEP_READY_NAME, lock_events)
+
 
 if __name__ == '__main__':
     unittest.main()

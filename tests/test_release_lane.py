@@ -2438,6 +2438,81 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 rec_path.unlink()
                 self.assertEqual(lane.rollback_dependencies(base=rollback), set())
 
+    def test_boot_resume_defaults_off_is_noop_and_bounded_one_try_when_enabled(self):
+        import contextlib
+        import io
+        # 1. BOOT_RESUME_ENABLED must default False on disk.
+        self.assertFalse(lane.BOOT_RESUME_ENABLED)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            rec_path = base / 'release-lane.json'
+            tx_id = 'd' * 32
+            restore_rec = {
+                'schema': 1, 'transaction_id': tx_id, 'status': 'RESTORE', 'phase': 'RESTORE',
+                'highest_attempted_version': '5.0.2', 'interrupted': False, 'reason': '',
+                'snapshot': str(base / 'rollback/kit-1'), 'restorable': True,
+                'restore': {'state': 'restore_intent_recorded', 'step': 'exchange'},
+            }
+            with (patch.object(lane, 'RECORD', rec_path),
+                  patch.object(lane, 'ROOT_UID', os.getuid()),
+                  patch('os.geteuid', return_value=0)):
+                lane.save(dict(restore_rec))
+                before_text = rec_path.read_text()
+                # 2. Switch OFF -> manual boot-resume is a clean no-op (exit 0, zero disk mutation).
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = lane.main(['boot-resume', '--json'])
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(buf.getvalue())['code'], 'boot_resume_disabled')
+                self.assertEqual(rec_path.read_text(), before_text)
+
+                # 3. Switch ON: non-RESTORE records (missing, FORWARD, HOLD, COMPLETE) are clean no-ops.
+                with patch.object(lane, 'BOOT_RESUME_ENABLED', True):
+                    rec_path.unlink()
+                    self.assertEqual(lane.boot_resume()['code'], 'no_active_restore')
+                    for st in ('FORWARD', 'HOLD', 'COMPLETE'):
+                        lane.save({**restore_rec, 'status': st, 'phase': st})
+                        self.assertEqual(lane.boot_resume()['code'], 'no_active_restore')
+
+                    # 4. Switch ON + RESTORE: persists boot_resume_attempts=1 BEFORE invoking run_pending_recover.
+                    lane.save(dict(restore_rec))
+                    seen_attempts = []
+
+                    def fake_pending(res):
+                        seen_attempts.append(lane.load().get('boot_resume_attempts'))
+                        return {'status': 'RESTORE', 'code': 'recovery_incomplete', 'recovery': 'restore_intent_recorded'}
+
+                    with (patch('om_core.require_host'),
+                          patch('om_release.transaction_lock', return_value=contextlib.nullcontext()),
+                          patch.object(lane, 'run_pending_recover', side_effect=fake_pending) as run_mock):
+                        first = lane.boot_resume()
+                        self.assertEqual(seen_attempts, [1])
+                        self.assertEqual(run_mock.call_count, 1)
+                        self.assertEqual(first['status'], 'RESTORE')
+                        # 5. Second boot after incomplete resume -> strict one-try bound settles HOLD without retrying.
+                        second = lane.boot_resume()
+                        self.assertEqual(run_mock.call_count, 1)
+                        self.assertEqual((second['status'], second['reason']), ('HOLD', 'boot_resume_exhausted'))
+                        self.assertEqual(lane.load()['status'], 'HOLD')
+
+                # 6. Missing/broken settings (_SETTINGS_ERROR): boot-resume stops cleanly without burning attempt.
+                lane.save(dict(restore_rec))
+                before_err = rec_path.read_text()
+                with (patch.object(lane, '_SETTINGS_ERROR', 'Missing /etc/om/settings.toml'),
+                      patch.object(lane, 'BOOT_RESUME_ENABLED', True)):
+                    buf2 = io.StringIO()
+                    with contextlib.redirect_stdout(buf2):
+                        rc_err = lane.main(['boot-resume', '--json'])
+                    self.assertEqual(rc_err, 1)
+                    self.assertEqual(json.loads(buf2.getvalue())['code'], 'settings_unreadable')
+                    self.assertEqual(rec_path.read_text(), before_err)
+                    buf3 = io.StringIO()
+                    with contextlib.redirect_stdout(buf3):
+                        rc_rec = lane.main(['recover', '--transaction', tx_id, '--json'])
+                    self.assertEqual(rc_rec, 1)
+                    self.assertEqual(json.loads(buf3.getvalue())['code'], 'settings_unreadable')
+                    self.assertEqual(rec_path.read_text(), before_err)
+
 
 if __name__ == '__main__':
     unittest.main()

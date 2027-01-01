@@ -1327,6 +1327,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
             'kit/lib/om_core.py', 'kit/lib/om_install.py', 'kit/lib/om_installed_release.py',
             'kit/lib/om_kit.py', 'kit/lib/om_release.py', 'kit/lib/om_release_jobs.py',
             'kit/lib/om_release_lane.py', 'kit/lib/om_retention.py',
+            'kit/templates/om-release-recover.service',
             'tools/try-release-return.py', '.github/workflows/pr.yml',
         }
         self.assertTrue(expected_triggers <= set(trial['PATHS']))
@@ -1434,6 +1435,14 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx_set_link:
                     guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
                 self.assertIn('existing OS installation', str(ctx_set_link.exception))
+        # 3. Inner CLI dispatch (main(['--inside-container', ...])) enforces the guard before running any case (a3.1).
+        box4_called = []
+        with (patch.dict(os.environ, {'PATH': os.environ.get('PATH', '/usr/bin:/bin')}, clear=True),
+              patch.dict(trial['CASES'], {'box4': lambda root: box4_called.append(root)})):
+            with self.assertRaises(SystemExit) as ctx_cli:
+                trial['main'](['--inside-container', '--case', 'box4'])
+            self.assertIn('Refused:', str(ctx_cli.exception))
+        self.assertEqual(box4_called, [])
 
     def test_the_orca_stop_trial_uses_the_real_stop_settings_and_never_a_real_orca_212(self):
         import runpy
