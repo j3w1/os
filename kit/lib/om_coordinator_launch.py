@@ -2960,9 +2960,7 @@ def _analyst_tabs(rec, *others, designers=()):
 
     tabs = _RoleTabs({'role': 'analyst', 'project': rec['studied_repo'], 'worktree': rec['terminal']['worktreePath'],
                       'workspace_id': rec['workspace_id'], 'provider_session': _analyst_record_session(rec)},
-                     own=[{'terminal': pane['handle'],
-                           **({'pane_key': f"{pane['tabId']}:{pane['leafId']}"}
-                              if pane.get('tabId') and pane.get('leafId') else {})}
+                     own=[{'terminal': pane['handle'], 'pane_key': f"{pane['tabId']}:{pane['leafId']}"}
                           for pane in (rec['terminal'], *filter(None, others))],
                      other=[f"{pane['tabId']}:{pane['leafId']}" for pane in designers])
     tabs.designers = designers
@@ -3556,91 +3554,8 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
         fd = lock_stack.enter_context(lock())
         _locked_analyst(fd, expected=rec)
         pending = _read_analyst_attempt(fd)
-        created_tab = (pending.get('created_terminal')
-                       if isinstance(pending, dict) and pending.get('kind') == 'fence_in_place'
-                       and pending.get('stage') == 'launching'
-                       and isinstance(pending.get('created_terminal'), dict)
-                       and isinstance(pending['created_terminal'].get('handle'), str) else None)
-        tabs = _analyst_tabs(rec, (pending or {}).get('terminal'), created_tab,
-                             designers=[*_designer_panes(fd), *beside])
+        tabs = _analyst_tabs(rec, (pending or {}).get('terminal'), designers=[*_designer_panes(fd), *beside])
         rows, own = _analyst_inventory(adapter, runtime, rec, tabs, reading=True)
-        def close_os_created(row, created_ref, *, attempt_ticket, attempt_boot, attempt_runtime, all_rows):
-            if (row.get('handle') != created_ref['handle'] or row.get('connected') is not False
-                    or (created_ref.get('tabId') and row.get('tabId') != created_ref['tabId'])
-                    or (created_ref.get('leafId') and row.get('leafId') != created_ref['leafId'])):
-                raise Refused('analyst_attempt_pending')
-            if attempt_boot == boot and attempt_ticket and _launcher_alive(attempt_ticket, proc=proc):
-                raise Refused('analyst_attempt_pending')
-            if is_processless_disconnected_terminal(row):
-                roles.close_dead_tab(adapter, row, runtime, session=session, proc=proc,
-                                     effect_check=effect_check, closed=record_close)
-                return
-            if attempt_runtime != runtime:
-                raise Refused('analyst_attempt_pending')
-            if created_ref.get('incarnationId') and row.get('incarnationId') != created_ref['incarnationId']:
-                raise Refused('analyst_attempt_pending')
-
-            def _same_created_row(candidate, inv_rows):
-                return (isinstance(candidate, dict)
-                        and candidate.get('handle') == created_ref['handle']
-                        and candidate.get('connected') is False
-                        and candidate.get('executionHostId') == 'local'
-                        and not candidate.get('workerId') and not candidate.get('taskId')
-                        and candidate.get('agentIdentity') in (None, '', 'shell')
-                        and bool(candidate.get('tabId')) and bool(candidate.get('leafId'))
-                        and sum(r.get('tabId') == candidate.get('tabId') for r in inv_rows) == 1
-                        and (not created_ref.get('tabId') or candidate.get('tabId') == created_ref['tabId'])
-                        and (not created_ref.get('leafId') or candidate.get('leafId') == created_ref['leafId'])
-                        and (not created_ref.get('incarnationId')
-                             or candidate.get('incarnationId') == created_ref['incarnationId']))
-
-            fresh_row = roles.live_terminal(adapter, row['handle'], runtime)
-            if fresh_row is None:
-                return
-            if not _same_created_row(fresh_row, all_rows):
-                raise Refused('analyst_attempt_pending')
-            effect_check()
-            roles.prove_tab_unused(fresh_row, session, worktree=old['worktreePath'], proc=proc)
-            inv_before, _ = roles.recovery_inventory(adapter, runtime)
-            fresh_row = roles.live_terminal(adapter, row['handle'], runtime)
-            if fresh_row is None:
-                return
-            if not _same_created_row(fresh_row, inv_before):
-                raise Refused('analyst_attempt_pending')
-            close_reply = roles._local_role_call(adapter, 'terminal', 'close', '--terminal', fresh_row['handle'], write=True)
-            if not isinstance(close_reply, dict) or close_reply.get('ok') is not True:
-                raise Refused('analyst_attempt_pending')
-            inv_after, _ = roles.recovery_inventory(adapter, runtime)
-            if any(r.get('handle') == fresh_row['handle'] for r in inv_after):
-                raise Refused('analyst_attempt_pending')
-            left = roles.live_terminal(adapter, fresh_row['handle'], runtime)
-            if left is not None:
-                closed_reason = roles.operator_closed_reason(
-                    left, fresh_row['handle'],
-                    incarnation=fresh_row.get('incarnationId'),
-                    pane_key=f"{fresh_row['tabId']}:{fresh_row['leafId']}",
-                    session=session, worktree=old['worktreePath'], proc=proc,
-                )
-                if closed_reason is not None:
-                    raise Refused('analyst_attempt_pending')
-            record_close(fresh_row['handle'])
-
-        # If an earlier OS-created launching attempt left a disconnected empty tab, prove it unused and close it.
-        if (created_tab is not None and not live_only
-                and (pending.get('boot_id') != boot
-                     or (pending.get('ticket') and not _launcher_alive(pending['ticket'], proc=proc)))):
-            dead_created = [
-                tab for tab in own if tab.get('connected') is False
-                and tab.get('handle') == created_tab['handle']
-                and (not created_tab.get('tabId') or tab.get('tabId') == created_tab['tabId'])
-                and (not created_tab.get('leafId') or tab.get('leafId') == created_tab['leafId'])
-            ]
-            if len(dead_created) == 1:
-                before_effect()
-                close_os_created(dead_created[0], created_tab, attempt_ticket=pending.get('ticket'),
-                                 attempt_boot=pending.get('boot_id'), attempt_runtime=pending.get('runtime'),
-                                 all_rows=rows)
-                rows, own = _analyst_inventory(adapter, runtime, rec, tabs, reading=True)
         # The file stays until the seat is back or a new attempt replaces it, so a crash here loses nothing.
         # A start by hand leaves its file too. Once it published this very receipt it is over, and settled like an old one.
         expired = pending if pending is not None and (_analyst_attempt_published(pending, rec) or _analyst_attempt_expired(
@@ -3805,40 +3720,18 @@ def _recover_analyst_locked(adapter, runtime, rec, *, session, status_root, proc
                                '--text', 'exec ' + command, '--enter', write=True)
     else:
         created = roles._local_role_call(adapter, 'terminal', 'create', '--worktree', rec['workspace_selector'],
-                                         '--title', title, '--command', 'exec ' + command, write=True)
+                                         '--title', title, '--command', command, write=True)
         if _reply_runtime(created) != runtime:
             raise Refused('analyst_attempt_pending')
-        created_term = roles._native_field(created, 'terminal') or {}
-        handle = created_term.get('handle')
+        handle = (roles._native_field(created, 'terminal') or {}).get('handle')
         if not HANDLE.fullmatch(str(handle)):
             raise Refused('analyst_attempt_pending')
-        created_ref = {'handle': handle}
-        if all(isinstance(created_term.get(key), str) and created_term[key] for key in ('tabId', 'leafId')):
-            created_ref.update(tabId=created_term['tabId'], leafId=created_term['leafId'])
-        if isinstance(created_term.get('incarnationId'), str) and created_term['incarnationId']:
-            created_ref['incarnationId'] = created_term['incarnationId']
-        with lock() as record_fd:
-            current_attempt = _read_analyst_attempt(record_fd)
-            if (isinstance(current_attempt, dict) and current_attempt.get('ticket') == ticket
-                    and current_attempt.get('stage') == 'launching'):
-                save(record_fd, dict(current_attempt, created_terminal=created_ref))
     roles._wait_seat_ready(adapter, handle, deadline=deadline)
     with contextlib.ExitStack() as lock_stack:
         fd = lock_stack.enter_context(lock())
         saved, pending = _locked_analyst(fd), _read_analyst_attempt(fd)
         if (not pending or pending.get('ticket') != ticket or pending.get('stage') != 'published'
                 or pending.get('successor_digest') != digest(saved) or saved['terminal']['handle'] != handle):
-            if (not pane and isinstance(pending, dict) and pending.get('ticket') == ticket
-                    and pending.get('stage') == 'launching'):
-                with contextlib.suppress(OSError, ValueError, roles.RoleProblem, Refused):
-                    inv, _ = roles.recovery_inventory(adapter, runtime)
-                    dead = next((row for row in inv if row.get('handle') == handle and row.get('connected') is False), None)
-                    if dead is not None:
-                        close_os_created(dead, created_ref, attempt_ticket=ticket, attempt_boot=boot,
-                                         attempt_runtime=runtime, all_rows=inv)
-                        effect_check()
-                        os.unlink(_ANALYST_RECOVERY_ATTEMPT, dir_fd=fd)
-                        os.fsync(fd)
             if session:
                 _require_analyst_process_access(proc)
             raise Refused('analyst_attempt_pending')
