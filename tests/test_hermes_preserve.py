@@ -2743,7 +2743,7 @@ class ReadableCopyTests(PreserveRepoCase):
         only.write_text(marker + '\n')
         self.assertEqual(self.publish_notes()['result'], 'published')
         only.unlink()
-        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_LFS_SKIP_SMUDGE='1')
+        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_LFS_SKIP_SMUDGE='1')
 
         def all_objects(repo_dir):
             return subprocess.run(['git', '-C', str(repo_dir), 'cat-file', '--batch-all-objects', '--batch'],

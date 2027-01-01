@@ -401,9 +401,6 @@ def _ensure_checkout_disposable(repo: str, folder: pathlib.Path, branch: str, br
         raise Refused('Legacy backup checkout at ' + str(folder) + ' has stashed changes; inspect it before rebuilding.')
     if git(repo, folder, 'for-each-ref', '--format=%(refname)', 'refs/tags').stdout.strip():
         raise Refused('Legacy backup checkout at ' + str(folder) + ' has local tags; inspect it before rebuilding.')
-    lfs_tmp = folder / '.git/lfs/tmp'
-    if lfs_tmp.is_dir() and any(p.is_file() or p.is_symlink() for p in lfs_tmp.rglob('*')):
-        raise Refused('Legacy backup checkout at ' + str(folder) + ' has in-progress LFS temp files; inspect it before rebuilding.')
     local_refs = git(repo, folder, 'for-each-ref', '--format=%(objectname)%09%(refname:short)', 'refs/heads').stdout.splitlines()
     for line in local_refs:
         sha, _, name = line.partition('\t')
@@ -437,6 +434,9 @@ def _ensure_checkout_disposable(repo: str, folder: pathlib.Path, branch: str, br
             if not known:
                 raise Refused('Legacy checkout at ' + str(folder) + ' has an unpublished detached HEAD ('
                               + head[:12] + '); inspect it before rebuilding.')
+    lfs_tmp = folder / '.git/lfs/tmp'
+    if lfs_tmp.is_dir() and any(p.is_symlink() or (p.is_file() and p.stat().st_size > 0) for p in lfs_tmp.rglob('*')):
+        raise Refused('Legacy backup checkout at ' + str(folder) + ' has in-progress LFS temp files; inspect it before rebuilding.')
 
 
 def _verify_rebuilt_and_no_local_lfs(repo: str, old_folder: pathlib.Path, staging: pathlib.Path,
