@@ -113,9 +113,9 @@ _ICNS_ICONS: dict[str, tuple[tuple[str, ...], dict[str, tuple[int, int, int, int
         {'.': (0, 0, 0, 0), '#': (112, 120, 132, 255), 'p': (236, 240, 244, 255)},
     ),
 }
-_GTK_SETTINGS_INI = '[Settings]\ngtk-icon-theme-name=om-minimal\n'
+_GTK_SETTINGS_INI = '[Settings]\ngtk-icon-theme-name=browser-minimal\n'
 _GTK_INDEX_THEME = (
-    '[Icon Theme]\nName=om-minimal\n'
+    '[Icon Theme]\nName=browser-minimal\n'
     'Comment=Minimal ICNS-backed icon theme for OM Browser GTK file dialogs\n'
     'Directories=16x16/status,16x16/places,16x16/mimetypes\n\n'
     '[16x16/status]\nSize=16\nContext=Status\nType=Scalable\n\n'
@@ -146,7 +146,7 @@ def gtk_theme_root() -> Path:
 def gtk_staged_files(root: Path | None = None) -> dict[Path, bytes]:
     """Expected staged GTK file-dialog theme files and their exact bytes."""
     base = gtk_theme_root() if root is None else root
-    theme = base / 'data/icons/om-minimal'
+    theme = base / 'data/icons/browser-minimal'
     files = {
         base / 'config/gtk-3.0/settings.ini': _GTK_SETTINGS_INI.encode(),
         theme / 'index.theme': _GTK_INDEX_THEME.encode(),
@@ -1559,7 +1559,7 @@ def chromium_env() -> dict:
     # XDG search paths (never replacing them, so Chromium MIME types and GTK GSettings schemas stay intact).
     # Keeps om-browser.service's RestrictSUIDSGID=yes without glycin/bwrap aborting GTK file dialogs (#420).
     base = gtk_theme_root()
-    overlay = base / 'data/icons/om-minimal/16x16/status'
+    overlay = base / 'data/icons/browser-minimal/16x16/status'
     env['XDG_CONFIG_DIRS'] = str(base / 'config') + ':/etc/xdg'
     env['XDG_DATA_DIRS'] = str(base / 'data') + ':/usr/local/share:/usr/share'
     env['G_RESOURCE_OVERLAYS'] = ':'.join(

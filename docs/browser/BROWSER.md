@@ -236,7 +236,7 @@ installs its own seccomp-BPF filter and needs `chroot` and `unshare`), `MemoryDe
 compiles code) and `PrivateDevices=`/`PrivateIPC=` (shared memory with Xvnc). `NoNewPrivileges=` does
 not stop it: Chromium's namespace sandbox uses unprivileged user namespaces, not the setuid helper.
 `RestrictSUIDSGID=yes` also stays on: `om-browser-launch` stages four original 16×16 ICNS icons
-under `.png` names in the browser's runtime folder (`om-minimal` theme; GTK 3 looks up `.png` names
+under `.png` names in the browser's runtime folder (`browser-minimal` theme; GTK 3 looks up `.png` names
 while `gdk-pixbuf2` sniffs the ICNS header and decodes via `io-icns.c`), prepends them in front of
 the standard `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS`, and sets `G_RESOURCE_OVERLAYS`, so GTK 3 Save As
 and Open File dialogs work without invoking glycin's `bwrap --unshare-all` loader (#420).
