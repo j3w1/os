@@ -1680,9 +1680,8 @@ limit, the import leaves them alone. Check both destinations before saving.
 
 When the installed Chromium is newer than the profile's `Last Version` (the first start after an Arch upgrade,
 before Chromium migrates the profile), the launcher copies the profile and session to
-`~/.local/share/om-browser/rollback/<last version>-<UTC time>/` first, without caches. Each live import
-requires a fresh copy before an upgrade, even for the same version change. The launcher retires earlier
-copies only after success. If the copy cannot be completed, the browser does not start (exit 18): a
+`~/.local/share/om-browser/rollback/<last version>-<UTC time>/` first, without caches. One copy per version
+change; only the newest is kept. If the copy cannot be completed, the browser does not start (exit 18): a
 migration never starts without its rollback. `omctl host browser status` shows the copy's versions, time
 and size. To roll back an upgrade that damaged the profile, follow these steps.
 If you copy a pre-rename profile by hand, before starting Chromium change any

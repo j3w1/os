@@ -24,7 +24,6 @@ attached and resets what a client can leave switched on browser-wide.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import errno
 import fcntl
 import json
@@ -155,19 +154,6 @@ def paths(instance=None):
     if instance == instances.MAIN:
         return sys.modules[__name__]
     return types.SimpleNamespace(**instance.launcher_paths())
-
-
-@contextlib.contextmanager
-def placement_lock(refused, *, exclusive=False):
-    """Both services see this same tmpfiles directory even with ProtectHome."""
-    with contextlib.ExitStack() as stack:
-        try:
-            fd = os.open(paths().RUNTIME, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            stack.callback(os.close, fd)
-            fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise refused(f'Browser runtime unavailable or busy during restore ({exc.strerror}).') from None
-        yield
 
 
 def rendered_config(template, name):
@@ -1325,17 +1311,11 @@ def upgrade_rollback(last: tuple, installed: tuple) -> dict:
     if copies:
         folder, record = copies[-1]
         try:
-            version = os.stat(paths().PROFILE / 'Last Version')
-            ran = max(version.st_mtime, version.st_ctime)
+            ran = os.stat(paths().PROFILE / 'Last Version').st_mtime
         except OSError:
-            ran = float('inf')
+            ran = 0
         created = record.get('created')
-        marker = read_marker()
-        generation = (marker or {}).get('restore_generation')
-        valid = isinstance(generation, str) and re.fullmatch('[0-9a-f]{32}', generation)
         if record.get('from_version') == old and record.get('to_version') == new \
-                and marker and ('restore_generation' not in marker or valid) \
-                and record.get('restore_generation') == generation \
                 and isinstance(created, (int, float)) and created >= ran:
             log('The upgrade rollback copy of Chromium ' + old + ' -> ' + new + ' is already there: ' + str(folder) + '.')
             return {'path': str(folder), 'taken': False}
@@ -1367,14 +1347,8 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
     root.mkdir(mode=0o700, exist_ok=True)
     for name in os.listdir(root):
         if name.startswith('.partial-'):
-            entry = root / name
-            if ROLLBACK_NAME.fullmatch(name[len('.partial-'):]) and stat.S_ISDIR(entry.lstat().st_mode) \
-                    and all((p.name in ('profile', 'session') and stat.S_ISDIR(p.lstat().st_mode)) or
-                            (p.name in (ROLLBACK_RECORD, '.rollback.json.new') and stat.S_ISREG(p.lstat().st_mode))
-                            for p in entry.iterdir()):
-                shutil.rmtree(entry)
-            else:
-                log('Left unrecognized rollback entry ' + repr(name))
+            # What an interrupted copy left: this launcher's own, never a copy.
+            shutil.rmtree(root / name)
     _, need = state_size()
     free = shutil.disk_usage(root).free
     if free < need + ROLLBACK_MARGIN:
@@ -1384,7 +1358,7 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
                       'rollback. Free space in /home, then start again.')
     name = stamp = old + '-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     n = 1
-    while os.path.lexists(root / name) or os.path.lexists(root / ('.partial-' + name)):
+    while os.path.lexists(root / name):
         n += 1
         name = stamp + '-' + str(n)
     partial = root / ('.partial-' + name)
@@ -1416,7 +1390,6 @@ def _take_rollback(root: Path, old: str, new: str) -> dict:
                + str(files) + ' files to disk')
         os.sync()
         record = {'schema': 1, 'kind': ROLLBACK_KIND, 'from_version': old, 'to_version': new,
-                  'restore_generation': (read_marker() or {}).get('restore_generation'),
                   'created_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'created': time.time(),
                   'files': files, 'bytes': size, 'excluded': {k: v for k, v in left.items() if v},
                   'roots': [top for top, folder in state_roots() if (partial / top).is_dir()]}
@@ -2479,9 +2452,6 @@ def _entry(argv) -> int:
             return _manager_download_mount_check()
         if argv[0] in ('browser', 'display', 'session'):
             require_private_process_view()
-        if argv[0] in ('browser', 'session'):
-            with placement_lock(lambda reason: Refusal(EXIT_PROFILE_UNKNOWN, reason)):
-                return asyncio.run(_main(argv[0]))
         return asyncio.run(_main(argv[0]))
     except Refusal as error:
         return refused(error)

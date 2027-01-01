@@ -9,8 +9,6 @@ import contextlib
 import io
 import json
 import os
-import pathlib
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -152,8 +150,7 @@ class RefusalExitTests(unittest.TestCase):
         self.assertEqual(self.run_cli('status', 'apply')[0], 2)
 
     def test_an_operation_error_is_not_a_refusal(self):
-        with tempfile.TemporaryDirectory() as runtime, patch.object(L, 'RUNTIME', pathlib.Path(runtime)), \
-                patch.object(B, 'require_host'), patch.object(B, 'unit_names', return_value=['om-browser.service']), \
+        with patch.object(B, 'require_host'), patch.object(B, 'unit_names', return_value=['om-browser.service']), \
                 patch.object(B, 'profile_state', return_value='ce'), \
                 patch.object(B, 'run', side_effect=ValueError('systemctl start failed')):
             code, err = self.run_cli('start', 'apply')

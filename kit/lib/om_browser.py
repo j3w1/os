@@ -1183,10 +1183,9 @@ def start(do_apply) -> int:
         echo('Would: start ' + ', '.join(names) + instances.prose(' (the browser refuses a missing, foreign, in-use or downgraded '
              'profile and a locked key store; omctl host browser status says why).'))
         return 0
-    with launch.placement_lock(Refused):
-        if profile_state() != 'ce':
-            raise Refused(instances.current().title + ' is not set up: ' + paths().SETUP)
-        run(['systemctl', 'start', *names], timeout=180)
+    if profile_state() != 'ce':
+        raise Refused(instances.current().title + ' is not set up: ' + paths().SETUP)
+    run(['systemctl', 'start', *names], timeout=180)
     return _report_active(names)
 
 
