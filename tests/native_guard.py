@@ -83,7 +83,7 @@ PROGRAMS = {
                 'dbus-launch', 'dbus-run-session', 'dbus-send', 'dbus-monitor', 'gdbus', 'gnome-keyring-daemon',
                 'secret-tool', 'xdotool', 'xclip', 'xsel', 'xwd', 'xset', 'xrandr', 'xprop', 'vncpasswd', 'tesseract', 'adb'),
     'ce': ('omctl',),
-    'system': ('pacman', 'pacman-conf', 'paccache', 'paru', 'yay', 'npm', 'pnpm', 'docker', 'podman', 'pasta', 'bwrap',
+    'system': ('pacman', 'pacman-conf', 'paccache', 'paru', 'yay', 'npm', 'pnpm', 'npx', 'docker', 'podman', 'pasta', 'bwrap',
                'nginx', 'nft', 'iptables', 'ip6tables', 'ip',
                'nmcli', 'mount', 'umount', 'findmnt', 'lsblk', 'blkid', 'mkfs.ext4', 'e2fsck', 'swapon', 'swapoff', 'nsenter', 'ss',
                'netstat', 'lsof', 'getent', 'id', 'useradd', 'usermod', 'userdel', 'groupadd', 'groupmod', 'groupdel',
