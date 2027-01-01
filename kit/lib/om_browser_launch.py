@@ -2197,11 +2197,9 @@ class Bridge:
             if session in self.sessions and (parent is None or parent not in self.sessions):
                 await self.command('Target.detachFromTarget', {'sessionId': session}, timeout=CLEANUP_TIMEOUT)
                 self._discard_session(session)
-        download_behavior = {'behavior': 'default'}
         for method, params in (('Target.setAutoAttach', {'autoAttach': False, 'waitForDebuggerOnStart': False,
                                                          'flatten': True}),
                                ('Target.setDiscoverTargets', {'discover': False}),
-                               ('Browser.setDownloadBehavior', download_behavior),
                                ('Fetch.disable', {})):
             await self.command(method, params, timeout=CLEANUP_TIMEOUT)
         disposed = 0
@@ -2213,7 +2211,7 @@ class Bridge:
         self.contexts.clear()
         self.pending.clear()
         return ('released ' + str(held) + ' session(s), disposed ' + str(disposed) + ' browser context(s), reset '
-                'auto-attach, target discovery, downloads and request interception')
+                'auto-attach, target discovery and request interception')
 
     async def shutdown(self, code, reason):
         """No new clients; the connected one, if any, is closed with `code`."""

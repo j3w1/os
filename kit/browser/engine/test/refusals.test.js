@@ -46,8 +46,6 @@ describe('cdp.send', () => {
   });
 
   test('allowed calls reach the browser on their own session', async () => {
-    const r = await w.engine.call('cdp.send', { target: 'browser', method: 'Browser.setDownloadBehavior', params: { behavior: 'default', eventsEnabled: true } });
-    assert.deepEqual(r, { result: {} });
     const other = await w.engine.call('cdp.send', { target: 'browser', method: 'Target.disposeBrowserContext', params: { browserContextId: 'SOMEOTHERCONTEXT' } });
     assert.deepEqual(other, { result: {} });
     const v = await w.engine.call('cdp.send', { target: 'browser', method: 'Browser.getVersion' });
@@ -111,11 +109,13 @@ describe('cdp.send', () => {
 test('created browser contexts deny downloads on the control session and fail closed', async () => {
   const w = await startWorld();
   try {
-    // Caller cdp.send refuses Browser.setDownloadBehavior with deny or non-default context resets.
+    // Caller cdp.send refuses all Browser.setDownloadBehavior calls, including default-context resets (#429).
     for (const params of [
       { behavior: 'deny', browserContextId: 'DISPOSABLE-TEST' },
       { behavior: 'default', browserContextId: 'DISPOSABLE-TEST' },
       { behavior: 'default', browserContextId: '' },
+      { behavior: 'default', browserContextId: DEFAULT_CONTEXT, eventsEnabled: true },
+      { behavior: 'default' },
     ]) {
       const denied = await w.engine.rpc('cdp.send', {
         target: 'browser', method: 'Browser.setDownloadBehavior', params,
@@ -123,21 +123,11 @@ test('created browser contexts deny downloads on the control session and fail cl
       assert.equal(denied.error && denied.error.code, -32001, JSON.stringify(params));
       assert.equal(denied.error.data.refusal, 'forbidden_download_behavior', JSON.stringify(params));
     }
-    // Default-context resets stay allowed on Browser.setDownloadBehavior and Page.setDownloadBehavior.
-    const defaultBrowserOk = await w.engine.call('cdp.send', {
-      target: 'browser', method: 'Browser.setDownloadBehavior',
-      params: { behavior: 'default', browserContextId: DEFAULT_CONTEXT, eventsEnabled: true },
-    });
-    assert.deepEqual(defaultBrowserOk, { result: {} });
-    const defaultPageOk = await w.engine.call('cdp.send', {
-      target: PAGE, method: 'Page.setDownloadBehavior', params: { behavior: 'default' },
-    });
-    assert.deepEqual(defaultPageOk, { result: {} });
 
-    // Page.setDownloadBehavior with behavior:default on a disposable context (or browser target) is refused.
+    // Page.setDownloadBehavior is refused on default, disposable, and browser targets (#429).
     const ISOLATED_PAGE = 'PAGE0000000000000000000000000002';
     w.fake.addTarget({ targetId: ISOLATED_PAGE, url: 'http://127.0.0.1:9/isolated', title: 'iso', browserContextId: 'DISPOSABLE-TEST' });
-    for (const target of [ISOLATED_PAGE, 'browser']) {
+    for (const target of [PAGE, ISOLATED_PAGE, 'browser']) {
       const deniedPage = await w.engine.rpc('cdp.send', {
         target, method: 'Page.setDownloadBehavior', params: { behavior: 'default' },
       });
@@ -268,6 +258,9 @@ test('created browser contexts deny downloads on the control session and fail cl
 test('cold browser-session attach counts against timeout and deduplicates retries (a7.1, a8.1)', async () => {
   const w = await startWorld();
   try {
+    const beforeCreate = w.fake.sent('Target.createBrowserContext').length;
+    assert.equal(beforeCreate, 1, 'startWorld arms download events via one temporary context');
+    assert.equal(w.fake.sent('Target.disposeBrowserContext').length, 1, 'startWorld disposes its temporary context');
     let releaseAttach = null;
     let attachCalls = 0;
     w.fake.hooks['Target.attachToBrowserTarget'] = (p, { session, fake }) => {
@@ -290,7 +283,7 @@ test('cold browser-session attach counts against timeout and deduplicates retrie
     });
     assert.equal(r2.error && r2.error.data.reason, 'timeout');
     assert.equal(attachCalls, 1, 'retried cold calls must share one in-flight browser attach');
-    assert.equal(w.fake.sent('Target.createBrowserContext').length, 0);
+    assert.equal(w.fake.sent('Target.createBrowserContext').length, beforeCreate);
     releaseAttach();
     const warm = await w.engine.call('cdp.send', { target: 'browser', method: 'Browser.getVersion' });
     assert.ok(warm.result && warm.result.product);
