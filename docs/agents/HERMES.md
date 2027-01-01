@@ -1012,24 +1012,26 @@ sudo omctl host hermes restore --import ~/hermes-export --target scratch apply  
    The checks run on the result. The copy stays there: the next scratch import refuses until you remove
    it, and prints the command.
 
-Once an import `apply` has decrypted with the transport key, the key is destroyed, whatever happens
-next; a further import needs `--import-prepare` and a new export.
+Once an import `apply` (`--target scratch apply` or `--target live apply`) has decrypted with the transport
+key, the key is destroyed, whatever happens next; a further `apply` needs `--import-prepare` and a new export.
+Previews (without `apply`) keep the transport key.
 
-**Replacing the live state (`--target live`):** prepare and export again (or use `--target live` directly
-after verifying in scratch):
+**Replacing the live state (`--target live`):** use `--target live` directly (after a preview, which keeps the
+key), or run `--import-prepare` and export again if you already ran `--target scratch apply`:
 
 ```bash
-sudo omctl host hermes restore --import ~/hermes-export --target live         # preview + live preflight
-sudo omctl host hermes restore --import ~/hermes-export --target live apply   # RESTORE-HERMES
+sudo omctl host hermes restore --import ~/hermes-export --target live         # preview + live preflight (keeps key)
+sudo omctl host hermes restore --import ~/hermes-export --target live apply   # RESTORE-HERMES (consumes key)
 ```
 
-All preflight checks (export, decryption, shapes, links, free space, live-home readability, and non-symlink
-safety on `cron` and login/pairing paths) run before anything changes; any refusal leaves the live Hermes
-untouched. With `apply` (after `RESTORE-HERMES`), OS stages and verifies a complete copy beside the running
-Hermes, copies current logins and pairings into the staged copy without printing them, disables restored
-schedules and waiting deliveries and verifies them in place, records the state file first
-(`/var/lib/om/hermes/live-restore.json`), stops Hermes, atomically swaps the live home with the staged copy,
-pauses Hermes, and restarts it if it was running.
+All preflight checks (open chats, export, decryption, shapes, links, candidate safety scan, free space,
+mount/bind-mount identity, live-home readability, and non-symlink safety on `cron` and login/pairing paths)
+run before anything changes; any refusal leaves the live Hermes untouched. With `apply` (after `RESTORE-HERMES`),
+OS stages and verifies a complete copy beside the running Hermes, records the state file first
+(`/var/lib/om/hermes/live-restore.json`), establishes a verified hold and stops Hermes, reconciles current
+logins and pairings from the stopped source and re-verifies the staged candidate digest and inert stores,
+atomically swaps the live home with the staged copy, pauses Hermes, and restores original unit enablement and
+running state (verifying Hermes comes up active before committing).
 
 The previous Hermes stays complete beside the live home (`/home/om-hermes/.hermes-restore-previous-ID`)
 until you remove it or run another live restore.
@@ -1135,11 +1137,12 @@ the result says that the check did not pass. Resuming a real session is proven l
 
 A restored home never runs anything from before. `cron/jobs.json` and the cron delivery queue
 (`cron/deliveries.db`) move to `cron/restored-inert/N/`, a new N each restore, and `cron/jobs.json`
-is the empty store again. The restore prints how many jobs it kept; re-create deliberately what you
-still want. A restore never revives monitoring. The protected environment's mount points (`.env`,
-`.op.env`, `profiles/`) are recreated as `om-hermes`, for a version 3 copy by the next start. If the administrator is
-set up, a live restore of a version 2 copy first moves its epoch, so no operation requested before the restore starts
-after it; if the epoch cannot move, nothing is restored.
+is the empty store again. The restore prints counts of archived jobs and waiting messages separately;
+re-create deliberately what you still want. A restore never revives monitoring. The protected
+environment's mount points (`.env`, `.op.env`, `profiles/`, `skills/ce-operator/`) are set up as
+`om-hermes` during staging. If the administrator is set up, both `--target live apply` and a
+`--rollback apply` that replaces a live home first move its epoch, so no operation requested before
+the replacement starts after it; if the epoch cannot move, nothing is replaced.
 
 ### When the disk fills or GitHub refuses
 
@@ -1197,11 +1200,12 @@ sudo omctl host hermes recover apply      # with the key: the transport key and 
    the configured `state_repo`. Run that command from an owner shell. Use the repository and
    revocation instructions printed by `recover` to identify and remove the old machine's key,
    which can still write.
-2. Run `recover apply` again. It finds the latest preservation on `main`, prepares the transport key
+2. Run `recover apply` again. It finds the latest version 3 preservation on `main`, prepares the transport key
    and prints the `Export-HermesRestore.ps1` command for that revision. Export on your workstation, copy the
-   folder here and [import it](#restore-decrypt-on-laptop-1-import-here) with `--target scratch`. `recover` ends
-   there; [the next step](#put-a-restored-copy-in-place) is a case for the OS lead. An older copy of version 2 goes in with
-   `--target live`, after preparing and exporting again.
+   folder here, preview (without `apply`, which keeps the key), and apply into live Hermes with
+   `sudo omctl host hermes restore --import <folder> --target live apply` (or inspect in scratch first with
+   `--target scratch apply`, then run `--import-prepare` and export again before `--target live apply`).
+   Legacy version 2 backups are retired and refused.
 3. Sign Codex in again and store the Telegram bot token with `telegram apply`: they are never
    preserved.
 

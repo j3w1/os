@@ -34,7 +34,6 @@ from om_core import (DEV_HOST, INSTALLED, atomic, iso_now, local_time, preserve_
 from omctl.style import echo
 
 REPO_DIR = hp.PRESERVE / 'repo'
-SKILL_SOURCE_NAMES = ('hermes', 'hermes-optional', 'ce')
 STAGING = hp.PRESERVE / 'staging'
 KNOWN_HOSTS = hp.PRESERVE / 'known_hosts'
 LFS_PATTERN = 'payload/*.age filter=lfs diff=lfs merge=lfs -text\n'
@@ -69,6 +68,12 @@ import (docs/agents/HERMES.md, "Preservation and restore"):
     sudo omctl host hermes restore --import-prepare        # a transport key; prints its recipient
     pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision <commit> -Recipient <age1...> -Identity <file> -Out <dir> -Repository "<your state repository>" -Apply
     Use state_repo in /etc/om/hermes.json for the repository.
+
+    # Preview without consuming the transport key (either target):
+    sudo omctl host hermes restore --import <dir> --target scratch
+    sudo omctl host hermes restore --import <dir> --target live
+
+    # Apply to ONE target (apply consumes the transport key; run --import-prepare and export again for a second apply):
     sudo omctl host hermes restore --import <dir> --target scratch apply
     sudo omctl host hermes restore --import <dir> --target live apply
 
@@ -1016,9 +1021,11 @@ def import_steps(revision='COMMIT', *, repo=None) -> str:
             '  2. On your workstation: pwsh -NoProfile -File .\\machines\\windows\\Export-HermesRestore.ps1 -Revision ' + revision
             + ' -Recipient <that recipient> -Identity <your recovery identity file> -Out <folder>'
             + hp.restore_repository_option(repo)
-            + '  3. Copy <folder> here, then verify in scratch: sudo omctl host hermes restore --import <folder> --target scratch apply\n'
-            '  4. To replace live Hermes: steps 1 and 2 again, then sudo omctl host hermes restore --import <folder> --target live apply '
-            '(RESTORE-HERMES). To go back afterwards: sudo omctl host hermes restore --rollback apply.')
+            + '  3. Copy <folder> here, then preview (keeps key) or apply to scratch (consumes key): '
+            'sudo omctl host hermes restore --import <folder> --target scratch [apply]\n'
+            '  4. To replace live Hermes directly (or after a fresh step 1 + 2 if scratch apply consumed the key): '
+            'sudo omctl host hermes restore --import <folder> --target live apply (RESTORE-HERMES). '
+            'To go back afterwards: sudo omctl host hermes restore --rollback apply.')
 
 
 def restore_main(revision, do_apply) -> int:
@@ -1148,9 +1155,10 @@ def stage_import(folder: pathlib.Path, doc: dict, clone: pathlib.Path, manifest:
     used, so the folder changing afterwards changes nothing."""
     want = sorted(c['file'] for c in manifest['components'].values())
     if sorted(doc['files']) != want:
-        odd = sorted(set(doc['files']) ^ set(want))
-        raise Refused('The export does not hold exactly the components the revision names (' + ', '.join(odd[:3])
-                      + '); nothing was imported.')
+        missing = len(set(want) - set(doc['files']))
+        extra = len(set(doc['files']) - set(want))
+        raise Refused('The export does not hold exactly the components the revision names ('
+                      + str(missing) + ' missing, ' + str(extra) + ' unexpected); nothing was imported.')
     for rel in want:
         meta, dest = doc['files'][rel], clone / rel
         try:
@@ -1220,12 +1228,19 @@ NO_SEARCH = 'the check of the old sessions did not pass; every message is kept. 
 
 def copy_lines(result) -> list[str]:
     """What a version 3 copy proved, read back in its new folder: counts only."""
+    jobs = result.get('jobs')
+    waiting = result.get('waiting')
+    jobs_txt = 'unknown' if jobs is None else str(jobs)
+    wait_txt = 'unknown' if waiting is None else str(waiting)
+    kept = int(result.get('kept') or 0)
+    inert_line = ('  Kept as data only    ' + str(kept) + ' store(s) archived: ' + jobs_txt + ' job(s), '
+                  + wait_txt + ' waiting message(s); none of them runs' if kept else
+                  '  Kept as data only    0 job(s), 0 waiting message(s); none of them runs')
     lines = ['  Read back            ' + str(result['files']) + ' files, ' + str(result['links']) + ' links and '
              + str(result['databases']) + ' databases, exactly as backed up',
              '  Search and lineage   ' + (probe_summary(result['probe']) if result['probe'] else NO_SEARCH if result['probe'] is False
                                          else 'no session database in this copy'),
-             '  Kept as data only    ' + str(result['kept']) + ' store(s) of old jobs and deliveries'
-             + (' with ' + str(result['jobs']) + ' job(s)' if result['jobs'] else '') + '; none of them runs']
+             inert_line]
     if 'credentials_preserved' in result:
         lines.append('  Logins & pairings    ' + str(result['credentials_preserved']) + ' file(s) preserved (never printed)')
     return lines
@@ -1247,6 +1262,8 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
     if not hp.DEPLOY_KEY.is_file():
         raise Refused('No preservation deploy key on this machine: run sudo omctl host hermes recover apply first.')
     if target == 'live':
+        if upd.chats():
+            raise Refused('A Hermes chat is open; end it before restoring.')
         _require_no_unfinished_live_restore()
         _run_live_preflight(0)
     for old in scratch_root().glob('*/' + KEPT) if do_apply and target == 'scratch' else ():
@@ -1281,8 +1298,8 @@ def restore_import(folder, target, do_apply, revision=None) -> int:
         props, env = isolated(clone)
         used = True
         rc, out, err = upd.as_hermes(['/usr/bin/python3', '-I', str(INSTALLED / 'bin/om-assist-state'),
-                                      'restore-copy', str(clone)], props=props, env=env,
-                                     stdin=key['identity'] + '\n', timeout=1800)
+                                      'restore-copy', *(['--live-check'] if target == 'live' else []), str(clone)],
+                                     props=props, env=env, stdin=key['identity'] + '\n', timeout=1800)
         check = state_json(rc, out, err)
         if rc or check.get('error'):
             raise Refused('The export did not decrypt and validate: ' + str(check.get('error'))[:300] + '. Nothing was '
@@ -1346,8 +1363,9 @@ def import_scratch(clone, identity, revision) -> int:
             'jobs_inert': result.get('jobs'), 'probe': bool(result.get('probe'))})
     echo('✓ Imported ' + revision[:12] + ' into the scratch home ' + str(base / 'home') + '.')
     echo('\n'.join([*copy_lines(result),
-                    'The live home and Hermes were not touched. To put a verified export into live Hermes: '
-                    'sudo omctl host hermes restore --import <folder> --target live apply']))
+                    'The live home and Hermes were not touched. Applying to scratch consumed the transport key; '
+                    'to restore into live Hermes, run --import-prepare and export again, then: '
+                    'sudo omctl host hermes restore --import <new-folder> --target live apply']))
     return 0
 
 
@@ -1439,10 +1457,13 @@ def recover_main(do_apply) -> int:
 
 
 RUNNING = ('active', 'activating', 'reloading')
+INACTIVE = ('inactive', 'dead', 'deactivating', 'failed')
+ENABLED_STATES = ('enabled', 'enabled-runtime', 'disabled', 'static', 'indirect', 'masked', 'not-found')
 LIVE_STAGE_RE = re.compile(r'\.hermes-restore-stage-[0-9a-f]{12}\Z')
 LIVE_PREV_RE = re.compile(r'\.hermes-restore-previous-[0-9a-f]{12}\Z')
 LIVE_RESTORE_MARGIN = 32 * 1024 * 1024
-LIVE_STAGES = ('staged', 'stopped', 'parked_old', 'swapped', 'paused', 'done', 'rolled_back')
+ROLLBACK_STAGES = ('rolling_back', 'rollback_stopped', 'rollback_parked_new', 'rollback_swapped')
+LIVE_STAGES = ('staged', 'stopped', 'parked_old', 'swapped', 'paused', 'done', *ROLLBACK_STAGES, 'rolled_back')
 
 
 def live_restore_state_path() -> pathlib.Path:
@@ -1478,6 +1499,10 @@ def _read_live_state() -> dict | None:
         raise Refused('The live-restore state file is malformed; inspect ' + str(path) + '.')
     _validated_home_child(doc['staged_path'], LIVE_STAGE_RE)
     _validated_home_child(doc['previous_path'], LIVE_PREV_RE)
+    if doc.get('rollback_discard_path') is not None:
+        if not isinstance(doc['rollback_discard_path'], str):
+            raise Refused('The live-restore state file is malformed; inspect ' + str(path) + '.')
+        _validated_home_child(doc['rollback_discard_path'], LIVE_STAGE_RE)
     return doc
 
 
@@ -1489,10 +1514,29 @@ def _write_live_state(doc: dict):
 def _require_no_unfinished_live_restore():
     state = _read_live_state()
     if state is not None and state['stage'] not in ('done', 'rolled_back'):
+        if state['stage'] in ROLLBACK_STAGES:
+            raise Refused('A live-restore rollback is already in progress (stage: ' + state['stage']
+                          + '). Finish it with: sudo omctl host hermes restore --rollback apply')
         raise Refused('A live restore is already in progress (stage: ' + state['stage'] + ', revision '
                       + str(state.get('revision', ''))[:12] + '). Finish it with: '
                       'sudo omctl host hermes restore --continue apply  or go back with: '
                       'sudo omctl host hermes restore --rollback apply')
+
+
+def _read_mountinfo() -> str:
+    try:
+        return pathlib.Path('/proc/self/mountinfo').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return ''
+
+
+def _mount_points() -> set[str]:
+    pts = set()
+    for line in _read_mountinfo().splitlines():
+        fields = line.split(' ')
+        if len(fields) >= 5:
+            pts.add(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), fields[4]))
+    return pts
 
 
 def _check_home_mount():
@@ -1508,6 +1552,59 @@ def _check_home_mount():
             raise Refused('The live Hermes home is not a regular directory; nothing was changed.')
         if st_live.st_dev != st_parent.st_dev:
             raise Refused('The live Hermes home is on another filesystem than its parent; atomic swap is impossible.')
+        mounts = _mount_points()
+        if str(hp.HERMES_HOME) in mounts or str(hp.HERMES_HOME.resolve()) in mounts:
+            raise Refused('The live Hermes home is a mount point; atomic swap is impossible.')
+
+
+def _unit_active() -> bool:
+    import om_hermes_update as upd
+    cur = str((upd.running() or {}).get('state') or '').strip()
+    if cur in RUNNING:
+        return True
+    if cur in INACTIVE:
+        return False
+    raise Refused('Hermes service state is unknown (' + (cur or 'empty') + '); refusing live restore.')
+
+
+def _unit_enabled() -> bool:
+    p = run(['systemctl', 'is-enabled', hp.UNIT], check=False, timeout=30)
+    lines = (p.stdout or '').strip().splitlines()
+    val = lines[0].strip() if lines else ''
+    if val not in ENABLED_STATES:
+        raise Refused('Hermes service enablement state is unknown; refusing live restore.')
+    return val in ('enabled', 'enabled-runtime')
+
+
+def _establish_hold_and_stop(state: dict):
+    """Establish a verified persistent hold (disable if enabled) and stop Hermes before moving any home."""
+    if _unit_enabled():
+        run(['systemctl', 'disable', hp.UNIT], timeout=60)
+        if _unit_enabled():
+            raise Refused('Could not disable ' + hp.UNIT + ' before moving Hermes state; nothing was moved.')
+        state['hold_active'] = True
+        _write_live_state(state)
+    if _unit_active():
+        run(['systemctl', 'stop', hp.UNIT], timeout=120)
+        if _unit_active():
+            raise Refused('Hermes did not stop cleanly; refusing to move Hermes state.')
+
+
+def _restore_service(state: dict):
+    """Restore original unit enablement and start Hermes if it was running, verifying it comes up active."""
+    import om_hermes_update as upd
+    if state.get('was_enabled') and state.get('hold_active'):
+        run(['systemctl', 'enable', hp.UNIT], timeout=60)
+        if not _unit_enabled():
+            raise Refused('Could not re-enable ' + hp.UNIT + '; recovery remains retryable.')
+        state['hold_active'] = False
+        _write_live_state(state)
+    if state.get('was_active') and os.path.lexists(hp.HERMES_HOME):
+        run(['systemctl', 'start', hp.UNIT], timeout=120)
+        cur = str((upd.running() or {}).get('state') or '').strip()
+        if cur != 'active':
+            raise Refused('Hermes did not come up active after start (unit state: ' + (cur or 'unknown')
+                          + '); recovery remains retryable.')
 
 
 def _run_live_preflight(copy_bytes: int) -> dict:
@@ -1562,6 +1659,28 @@ def _stage_live_candidate(clone: pathlib.Path, identity: str, op_id: str) -> tup
         raise
 
 
+def _verify_live_stage(staged: pathlib.Path, state: dict, source_home: pathlib.Path | None) -> dict:
+    """Reconcile credentials against the stopped source and re-verify the staged candidate right before swap."""
+    import om_hermes_update as upd
+    expected = str(state.get('candidate_digest') or '')
+    if not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise Refused('The live-restore state file lacks a verification digest; run --rollback apply.')
+    inert_folder = state.get('inert_folder') or '-'
+    inert_kept = int((state.get('counts') or {}).get('kept') or 0)
+    props = hp.hardening() + ['BindPaths=' + str(staged), 'PrivateNetwork=yes']
+    argv = ['/usr/bin/python3', '-I', str(INSTALLED / 'bin/om-assist-state'), 'verify-live-stage',
+            str(staged), expected, str(inert_folder), str(inert_kept)]
+    if source_home is not None and os.path.lexists(source_home):
+        props.append('BindReadOnlyPaths=' + str(source_home))
+        argv.append(str(source_home))
+    env = {'LANG': 'C.UTF-8', 'PATH': '/usr/bin', 'USER': hp.USER, 'LOGNAME': hp.USER, 'HOME': '/tmp'}
+    rc, out, err = upd.as_hermes(argv, props=props, env=env, timeout=300)
+    res = state_json(rc, out, err)
+    if rc or res.get('error'):
+        raise Refused('Pre-swap verification failed: ' + str(res.get('error'))[:300] + '. Run --rollback apply.')
+    return res
+
+
 def admin_store():
     """The administrator's store (a seam for tests)."""
     import om_admin_store
@@ -1592,10 +1711,24 @@ def _effective_live_stage(state: dict) -> str:
     live_exists = os.path.lexists(hp.HERMES_HOME)
     staged_exists = os.path.lexists(staged)
     prev_exists = os.path.lexists(prev)
-    if stage == 'stopped' and not live_exists and staged_exists and (prev_exists or not state.get('had_previous_home')):
+    had_prev = bool(state.get('had_previous_home'))
+    if stage == 'stopped' and not live_exists and staged_exists and (prev_exists or not had_prev):
         return 'parked_old'
     if stage == 'parked_old' and live_exists and not staged_exists:
         return 'swapped'
+    if stage in ('rollback_stopped', 'rollback_parked_new'):
+        rb_from = state.get('rollback_from')
+        move_prev = had_prev and rb_from in ('parked_old', 'swapped', 'paused', 'done')
+        remove_rebuilt = (not had_prev) and rb_from in ('swapped', 'paused', 'done')
+        discard_raw = state.get('rollback_discard_path')
+        discard_exists = bool(discard_raw and os.path.lexists(_validated_home_child(discard_raw, LIVE_STAGE_RE)))
+        if stage == 'rollback_stopped' and not live_exists and (discard_exists or not (move_prev or remove_rebuilt)):
+            return 'rollback_parked_new'
+        if stage == 'rollback_parked_new':
+            if move_prev and live_exists and not prev_exists:
+                return 'rollback_swapped'
+            if remove_rebuilt and not live_exists:
+                return 'rollback_swapped'
     return stage
 
 
@@ -1624,18 +1757,24 @@ def _advance_live_restore(state: dict) -> int:
     staged = _validated_home_child(state['staged_path'], LIVE_STAGE_RE)
     prev = _validated_home_child(state['previous_path'], LIVE_PREV_RE)
     revision = state.get('revision')
+    verified_in_run = False
     try:
         stage = _reconcile_live_stage(state)
         if stage == 'staged':
-            if state.get('was_active'):
-                run(['systemctl', 'stop', hp.UNIT], timeout=120)
+            _establish_hold_and_stop(state)
             state['stage'] = 'stopped'
             _write_live_state(state)
             stage = 'stopped'
         if stage == 'stopped':
             _check_home_mount()
-            if not staged.is_dir() or staged.is_symlink():
-                raise Refused('The staged restore folder is missing; run --rollback apply.')
+            _establish_hold_and_stop(state)
+            src = hp.HERMES_HOME if state.get('had_previous_home') else None
+            ver = _verify_live_stage(staged, state, src)
+            counts = dict(state.get('counts') or {}, credentials_preserved=ver['credentials_preserved'],
+                          jobs=ver['jobs'], waiting=ver['waiting'])
+            state['counts'] = counts
+            _write_live_state(state)
+            verified_in_run = True
             if os.path.lexists(hp.HERMES_HOME):
                 if os.path.lexists(prev):
                     raise Refused('The previous-home destination already exists; inspect ' + str(hp.HOME) + '.')
@@ -1644,6 +1783,13 @@ def _advance_live_restore(state: dict) -> int:
             _write_live_state(state)
             stage = 'parked_old'
         if stage == 'parked_old':
+            _establish_hold_and_stop(state)
+            if not verified_in_run:
+                src = prev if state.get('had_previous_home') else None
+                ver = _verify_live_stage(staged, state, src)
+                state['counts'] = dict(state.get('counts') or {}, credentials_preserved=ver['credentials_preserved'],
+                                       jobs=ver['jobs'], waiting=ver['waiting'])
+                _write_live_state(state)
             if os.path.lexists(hp.HERMES_HOME):
                 raise Refused('The live Hermes path reappeared before swap; inspect ' + str(hp.HOME) + '.')
             if not staged.is_dir() or staged.is_symlink():
@@ -1653,30 +1799,21 @@ def _advance_live_restore(state: dict) -> int:
             _write_live_state(state)
             stage = 'swapped'
         if stage == 'swapped':
+            _establish_hold_and_stop(state)
             rc, _out, _err = upd.as_hermes(hp.guarded(hp.CURRENT, [hp.CURRENT / 'venv/bin/hermes', 'pause']),
                                            timeout=60, extra=['PrivateNetwork=yes'])
             if rc:
                 # Never include raw Hermes stderr/stdout: it may contain a filename from the restored copy.
                 raise Refused('The state was swapped, but pausing Hermes failed (exit ' + str(rc)
-                              + '); Hermes stays stopped and disabled. Run --continue apply or --rollback apply.')
+                              + '); Hermes stays stopped and held. Run --continue apply or --rollback apply.')
             state['stage'] = 'paused'
             _write_live_state(state)
             stage = 'paused'
         if stage == 'paused':
-            if state.get('disabled_by_restore'):
-                run(['systemctl', 'enable', hp.UNIT], timeout=60)
-                state['disabled_by_restore'] = False
-                _write_live_state(state)
-            if state.get('was_active'):
-                run(['systemctl', 'start', hp.UNIT], timeout=120)
+            _restore_service(state)
             state['stage'] = 'done'
             _write_live_state(state)
     except BaseException as e:
-        with contextlib.suppress(OSError):
-            if state.get('stage') in ('stopped', 'parked_old', 'swapped', 'paused'):
-                run(['systemctl', 'disable', hp.UNIT], check=False, timeout=60)
-                state['disabled_by_restore'] = True
-                _write_live_state(state)
         with contextlib.suppress(OSError):
             record({'kind': 'restore', 'result': 'held', 'commit': revision,
                     'stage': state.get('stage'), 'reason': type(e).__name__})
@@ -1707,13 +1844,14 @@ def live_restore_apply(clone: pathlib.Path, identity: str, revision: str, digest
             raise Refused('A Hermes chat is open; end it before restoring.')
         _require_no_unfinished_live_restore()
         _run_live_preflight(int(check.get('bytes') or 0))
+        was_active = _unit_active()
+        was_enabled = _unit_enabled()
         op_id = uuid.uuid4().hex[:12]
         staged, staged_counts = _stage_live_candidate(clone, identity, op_id)
         try:
             epoch = bump_admin_epoch(revision)
             if epoch is not None:
                 echo('Moved the administrator epoch to ' + str(epoch) + ': nothing requested before the restore starts.')
-            was_active = upd.running()['state'] in RUNNING
             prev = hp.HOME / ('.hermes-restore-previous-' + op_id)
             state = {
                 'schema_version': 1,
@@ -1725,8 +1863,11 @@ def live_restore_apply(clone: pathlib.Path, identity: str, revision: str, digest
                 'previous_path': str(prev),
                 'had_previous_home': os.path.lexists(hp.HERMES_HOME),
                 'was_active': was_active,
-                'disabled_by_restore': False,
+                'was_enabled': was_enabled,
+                'hold_active': False,
                 'epoch': epoch,
+                'candidate_digest': staged_counts.get('candidate_digest'),
+                'inert_folder': staged_counts.get('inert_folder'),
                 'counts': staged_counts,
             }
             _write_live_state(state)
@@ -1742,9 +1883,13 @@ def restore_continue(do_apply: bool) -> int:
     state = _read_live_state()
     if state is None or state['stage'] in ('done', 'rolled_back'):
         raise Refused('No interrupted live restore to continue.')
+    stage = _effective_live_stage(state)
+    if stage in ROLLBACK_STAGES:
+        raise Refused('A live-restore rollback is already in progress (stage: ' + stage
+                      + '). Finish it with: sudo omctl host hermes restore --rollback apply')
     echo('OM Hermes LIVE RESTORE CONTINUE ' + ('' if do_apply else 'PLAN'))
     echo('  Revision             ' + str(state.get('revision', ''))[:12])
-    echo('  Current stage        ' + _effective_live_stage(state))
+    echo('  Current stage        ' + stage)
     if not do_apply:
         echo('\nNo changes made. Apply with: sudo omctl host hermes restore --continue apply')
         return 0
@@ -1754,6 +1899,9 @@ def restore_continue(do_apply: bool) -> int:
         state = _read_live_state()
         if state is None or state['stage'] in ('done', 'rolled_back'):
             raise Refused('No interrupted live restore to continue.')
+        if _effective_live_stage(state) in ROLLBACK_STAGES:
+            raise Refused('A live-restore rollback is already in progress; finish it with: '
+                          'sudo omctl host hermes restore --rollback apply')
         return _advance_live_restore(state)
 
 
@@ -1763,15 +1911,17 @@ def restore_rollback(do_apply: bool) -> int:
     state = _read_live_state()
     if state is None or state['stage'] == 'rolled_back':
         raise Refused('No live restore is available to roll back.')
-    staged = _validated_home_child(state['staged_path'], LIVE_STAGE_RE)
     prev = _validated_home_child(state['previous_path'], LIVE_PREV_RE)
     stage = _effective_live_stage(state)
-    if state.get('had_previous_home') and stage in ('parked_old', 'swapped', 'paused', 'done') and not os.path.lexists(prev):
+    had_prev = bool(state.get('had_previous_home'))
+    rb_from = state.get('rollback_from') if stage in ROLLBACK_STAGES else stage
+    needs_prev = had_prev and rb_from in ('parked_old', 'swapped', 'paused', 'done') and stage != 'rollback_swapped'
+    if needs_prev and not os.path.lexists(prev):
         raise Refused('The kept previous Hermes folder is missing (' + str(prev) + '); cannot roll back.')
     echo('OM Hermes LIVE RESTORE ROLLBACK ' + ('' if do_apply else 'PLAN'))
     echo('  Revision             ' + str(state.get('revision', ''))[:12])
     echo('  Current stage        ' + stage)
-    if state.get('had_previous_home'):
+    if had_prev:
         echo('  Previous Hermes      ' + str(prev))
     if not do_apply:
         echo('\nNo changes made. Apply with: sudo omctl host hermes restore --rollback apply')
@@ -1787,43 +1937,69 @@ def restore_rollback(do_apply: bool) -> int:
         stage = _reconcile_live_stage(state)
         _check_home_mount()
         had_prev = bool(state.get('had_previous_home'))
-        prev_exists = os.path.lexists(prev)
-        if had_prev and stage in ('parked_old', 'swapped', 'paused', 'done') and not prev_exists:
-            raise Refused('The kept previous Hermes folder is missing (' + str(prev) + '); cannot roll back.')
-        if upd.running()['state'] in RUNNING:
-            run(['systemctl', 'stop', hp.UNIT], timeout=120)
-        live_exists = os.path.lexists(hp.HERMES_HOME)
-        if had_prev:
-            if stage in ('parked_old', 'swapped', 'paused', 'done'):
-                discard = None
-                if live_exists:
-                    discard = hp.HOME / ('.hermes-restore-stage-' + uuid.uuid4().hex[:12])
+        if stage not in ROLLBACK_STAGES:
+            if had_prev and stage in ('parked_old', 'swapped', 'paused', 'done') and not os.path.lexists(prev):
+                raise Refused('The kept previous Hermes folder is missing (' + str(prev) + '); cannot roll back.')
+            if stage in ('swapped', 'paused', 'done') and not state.get('rollback_epoch_bumped'):
+                rb_epoch = bump_admin_epoch('rollback-' + str(state.get('revision', ''))[:12])
+                state['rollback_epoch_bumped'] = True
+                state['rollback_epoch'] = rb_epoch
+                if rb_epoch is not None:
+                    echo('Moved the administrator epoch to ' + str(rb_epoch) + ': nothing requested before rollback starts.')
+            state['rollback_from'] = stage
+            state['rollback_discard_path'] = str(hp.HOME / ('.hermes-restore-stage-' + uuid.uuid4().hex[:12]))
+            state['stage'] = 'rolling_back'
+            _write_live_state(state)
+            stage = 'rolling_back'
+        discard = _validated_home_child(state['rollback_discard_path'], LIVE_STAGE_RE)
+        rb_from = state.get('rollback_from')
+        move_prev = had_prev and rb_from in ('parked_old', 'swapped', 'paused', 'done')
+        remove_rebuilt = (not had_prev) and rb_from in ('swapped', 'paused', 'done')
+        try:
+            if stage == 'rolling_back':
+                _establish_hold_and_stop(state)
+                state['stage'] = 'rollback_stopped'
+                _write_live_state(state)
+                stage = 'rollback_stopped'
+            if stage == 'rollback_stopped':
+                _establish_hold_and_stop(state)
+                if move_prev and not os.path.lexists(prev):
+                    raise Refused('The kept previous Hermes folder is missing (' + str(prev) + '); cannot roll back.')
+                if (move_prev or remove_rebuilt) and os.path.lexists(hp.HERMES_HOME):
                     os.rename(hp.HERMES_HOME, discard)
-                try:
+                state['stage'] = 'rollback_parked_new'
+                _write_live_state(state)
+                stage = 'rollback_parked_new'
+            if stage == 'rollback_parked_new':
+                _establish_hold_and_stop(state)
+                if move_prev:
+                    if os.path.lexists(hp.HERMES_HOME):
+                        raise Refused('The live Hermes path reappeared during rollback; inspect ' + str(hp.HOME) + '.')
+                    if not os.path.lexists(prev):
+                        raise Refused('The kept previous Hermes folder is missing (' + str(prev) + '); cannot roll back.')
                     os.rename(prev, hp.HERMES_HOME)
-                except BaseException:
-                    if discard is not None and not os.path.lexists(hp.HERMES_HOME) and os.path.lexists(discard):
-                        os.rename(discard, hp.HERMES_HOME)
-                    raise
-                if discard is not None:
+                elif had_prev and not os.path.lexists(hp.HERMES_HOME):
+                    raise Refused('Neither the previous Hermes nor the live Hermes folder exists; inspect ' + str(hp.HOME) + '.')
+                state['stage'] = 'rollback_swapped'
+                _write_live_state(state)
+                stage = 'rollback_swapped'
+            if stage == 'rollback_swapped':
+                _restore_service(state)
+                if os.path.lexists(staged):
+                    shutil.rmtree(staged, ignore_errors=True)
+                if os.path.lexists(discard):
                     shutil.rmtree(discard, ignore_errors=True)
-            elif not live_exists:
-                raise Refused('Neither the previous Hermes nor the live Hermes folder exists; inspect ' + str(hp.HOME) + '.')
-        else:
-            # Rebuilt server (no previous home existed before restore): remove restored copy if already swapped.
-            if stage in ('swapped', 'paused', 'done') and live_exists:
-                discard = hp.HOME / ('.hermes-restore-stage-' + uuid.uuid4().hex[:12])
-                os.rename(hp.HERMES_HOME, discard)
-                shutil.rmtree(discard, ignore_errors=True)
-        if os.path.lexists(staged):
-            shutil.rmtree(staged, ignore_errors=True)
-        if state.get('disabled_by_restore'):
-            run(['systemctl', 'enable', hp.UNIT], timeout=60)
-            state['disabled_by_restore'] = False
-        if state.get('was_active') and os.path.lexists(hp.HERMES_HOME):
-            run(['systemctl', 'start', hp.UNIT], timeout=120)
-        state['stage'] = 'rolled_back'
-        _write_live_state(state)
-        record({'kind': 'restore', 'result': 'rolled_back', 'commit': state.get('revision')})
+                state['stage'] = 'rolled_back'
+                _write_live_state(state)
+        except BaseException as e:
+            with contextlib.suppress(OSError):
+                record({'kind': 'restore', 'result': 'rollback_held', 'commit': state.get('revision'),
+                        'stage': state.get('stage'), 'reason': type(e).__name__})
+            if isinstance(e, Refused):
+                raise
+            raise Refused('Live restore rollback stopped at stage "' + str(state.get('stage')) + '" (' + type(e).__name__
+                          + '). Retry with: sudo omctl host hermes restore --rollback apply') from None
+        record(dict({'kind': 'restore', 'result': 'rolled_back', 'commit': state.get('revision')},
+                    **({'epoch': state['rollback_epoch']} if state.get('rollback_epoch') else {})))
         echo('✓ Rolled back live restore; the previous Hermes state is back in place.')
         return 0

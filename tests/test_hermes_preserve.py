@@ -128,7 +128,6 @@ class PreserveRepoCase(unittest.TestCase):
         self.sources = {'hermes': base / 'release/src/skills', 'ce': base / 'kit/templates/hermes-seed/skills'}
         for root in self.sources.values():
             root.mkdir(parents=True)
-        e(patch.dict(st.SKILL_SOURCES, self.sources, clear=True))
         e(contextlib.redirect_stdout(io.StringIO()))
         self.settings = hp.validate_settings({'state_repo': 'j3w1/private-state', 'age_recipient': RECIPIENT, 'lfs_cap_bytes': 10 * 1024**2})
 
@@ -409,9 +408,6 @@ class ProvenanceRecheckTests(unittest.TestCase):
 
 
 class ProvenanceWiringTests(unittest.TestCase):
-    def test_a_version_2_copy_names_only_known_skill_sources(self):
-        self.assertEqual(set(st.SKILL_SOURCES), set(pr.SKILL_SOURCE_NAMES))
-
     def test_the_state_program_runs_isolated_from_the_hermes_account_s_python_paths(self):
         # F6: a .pth in om-hermes's user site must not run inside capture or restore.
         import om_hermes_update as upd
@@ -449,7 +445,8 @@ class RestoreApplyTests(unittest.TestCase):
                 fake_seal(plain, recipient, out)
                 sealed[out.read_bytes()] = plain
 
-            with patch.object(st, 'HERMES_HOME', home), patch.object(st, 'seal', side_effect=keep), \
+            with patch.object(st, 'HERMES_HOME', home), patch.object(st, 'CAPTURE_TMP', base / 'capture-tmp'), \
+                 patch.object(st, 'seal', side_effect=keep), \
                  patch.object(st, '_decrypt', side_effect=lambda blob, identity, name: sealed[blob.read_bytes()]):
                 cap = st.capture(staging, RECIPIENT, {})
                 manifest = {'schema_version': 3, 'layout': 'payload/*.tar.zst.age (Git LFS)',
@@ -496,31 +493,50 @@ class RestoreFailureTests(unittest.TestCase):
         home = base / 'om-hermes'
         hermes_home = home / '.hermes'
         hermes_home.mkdir(parents=True)
-        return contextlib.ExitStack(), [
+        svc = {'active': True, 'enabled': True}
+        calls = []
+
+        def fake_ctl(argv, **kw):
+            cmd = [str(a) for a in argv]
+            calls.append(cmd)
+            if cmd[:2] == ['systemctl', 'is-enabled']:
+                return subprocess.CompletedProcess(cmd, 0 if svc['enabled'] else 1,
+                                                   ('enabled\n' if svc['enabled'] else 'disabled\n'), '')
+            if cmd[:2] == ['systemctl', 'disable']:
+                svc['enabled'] = False
+            elif cmd[:2] == ['systemctl', 'enable']:
+                svc['enabled'] = True
+            elif cmd[:2] == ['systemctl', 'stop']:
+                svc['active'] = False
+            elif cmd[:2] == ['systemctl', 'start']:
+                svc['active'] = True
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        return contextlib.ExitStack(), calls, [
             patch.object(hp, 'HOME', home),
             patch.object(hp, 'HERMES_HOME', hermes_home),
             patch.object(hp, 'STATE', base / 'state'),
             patch.object(upd, 'management', return_value=contextlib.nullcontext()),
             patch.object(upd, 'chats', return_value=list(chats)),
-            patch.object(upd, 'running', return_value={'state': 'active'}),
+            patch.object(upd, 'running', side_effect=lambda: {'state': 'active' if svc['active'] else 'inactive'}),
             patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())),
             patch.object(pr, 'admin_store', return_value=NoAdmin()),
+            patch.object(pr, 'run', side_effect=fake_ctl),
         ]
 
     def test_any_failed_restore_after_stop_leaves_hermes_disabled(self):
         for error in (ValueError('did not finish within 60 s'), KeyboardInterrupt()):
             with self.subTest(type(error).__name__), tempfile.TemporaryDirectory() as t:
                 base = pathlib.Path(t)
-                calls = []
-                stack, patches = self.lifecycle(base)
+                stack, calls, patches = self.lifecycle(base)
                 with stack:
                     for p in patches:
                         stack.enter_context(p)
                     staged = hp.HOME / ('.hermes-restore-stage-' + 'a' * 12)
                     staged.mkdir()
                     stack.enter_context(patch.object(pr, '_run_live_preflight', return_value={'exists': True, 'credentials': 0, 'credentials_bytes': 0, 'live_bytes': 0}))
-                    stack.enter_context(patch.object(pr, '_stage_live_candidate', return_value=(staged, {'files': 1, 'links': 0, 'databases': 0, 'kept': 0, 'jobs': None, 'probe': None})))
-                    stack.enter_context(patch.object(pr, 'run', side_effect=lambda argv, **kw: calls.append(argv)))
+                    stack.enter_context(patch.object(pr, '_stage_live_candidate', return_value=(staged, {'files': 1, 'links': 0, 'databases': 0, 'kept': 0, 'jobs': 0, 'waiting': 0, 'probe': None, 'candidate_digest': '0' * 64, 'inert_folder': None})))
+                    stack.enter_context(patch.object(pr, '_verify_live_stage', return_value={'credentials_preserved': 0, 'jobs': 0, 'waiting': 0, 'candidate_digest': '0' * 64}))
                     import om_hermes_update as upd
                     stack.enter_context(patch.object(upd, 'as_hermes', side_effect=error))
                     recorded = stack.enter_context(patch.object(pr, 'record'))
@@ -534,15 +550,15 @@ class RestoreFailureTests(unittest.TestCase):
     def test_a_good_restore_ends_an_earlier_hold(self):
         with tempfile.TemporaryDirectory() as t:
             base = pathlib.Path(t)
-            stack, patches = self.lifecycle(base)
+            stack, _, patches = self.lifecycle(base)
             with stack:
                 for p in patches:
                     stack.enter_context(p)
                 staged = hp.HOME / ('.hermes-restore-stage-' + 'b' * 12)
                 staged.mkdir()
                 stack.enter_context(patch.object(pr, '_run_live_preflight', return_value={'exists': True, 'credentials': 0, 'credentials_bytes': 0, 'live_bytes': 0}))
-                stack.enter_context(patch.object(pr, '_stage_live_candidate', return_value=(staged, {'files': 1, 'links': 0, 'databases': 0, 'kept': 0, 'jobs': None, 'probe': None})))
-                stack.enter_context(patch.object(pr, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')))
+                stack.enter_context(patch.object(pr, '_stage_live_candidate', return_value=(staged, {'files': 1, 'links': 0, 'databases': 0, 'kept': 0, 'jobs': 0, 'waiting': 0, 'probe': None, 'candidate_digest': '0' * 64, 'inert_folder': None})))
+                stack.enter_context(patch.object(pr, '_verify_live_stage', return_value={'credentials_preserved': 0, 'jobs': 0, 'waiting': 0, 'candidate_digest': '0' * 64}))
                 import om_hermes_update as upd
                 stack.enter_context(patch.object(upd, 'as_hermes', return_value=(0, '', '')))
                 recorded = stack.enter_context(patch.object(pr, 'record'))
@@ -554,12 +570,10 @@ class RestoreFailureTests(unittest.TestCase):
     def test_a_refusal_before_anything_is_touched_leaves_hermes_enabled(self):
         with tempfile.TemporaryDirectory() as t:
             base = pathlib.Path(t)
-            calls = []
-            stack, patches = self.lifecycle(base, chats=['om-hermes-chat-0123456789ab.service'])
+            stack, calls, patches = self.lifecycle(base, chats=['om-hermes-chat-0123456789ab.service'])
             with stack:
                 for p in patches:
                     stack.enter_context(p)
-                stack.enter_context(patch.object(pr, 'run', side_effect=lambda argv, **kw: calls.append(argv)))
                 with self.assertRaisesRegex(pr.Refused, 'chat is open'):
                     pr.live_restore_apply(base / 'clone', 'AGE-SECRET-KEY-1X', 'e' * 40, '3' * 64, {'bytes': 1})
             self.assertEqual(calls, [])
@@ -659,9 +673,11 @@ class CopyCase(ApplyCase):
 class CopyFormatTests(CopyCase):
     def test_legacy_v2_live_restore_code_is_removed_and_v2_manifest_is_refused(self):
         for removed in ('validate_readable', 'validate_plain', 'restore_check', 'verify_restored',
-                        'rebuild_entries', 'skill_folder', 'rebuild_plan', 'rebuild', 'restore_apply'):
+                        'rebuild_entries', 'skill_folder', 'rebuild_plan', 'rebuild', 'restore_apply',
+                        'SKILL_SOURCES', 'STOCK_EARLIER', 'source_file'):
             self.assertFalse(hasattr(st, removed), removed + ' must be removed with legacy v2 live restore')
-        for removed in ('LEAD_ONLY', 'check_lines', 'restored_lines', 'rebuild_lines', 'restore_apply', '_restore_apply'):
+        for removed in ('LEAD_ONLY', 'check_lines', 'restored_lines', 'rebuild_lines', 'restore_apply',
+                        '_restore_apply', 'SKILL_SOURCE_NAMES'):
             self.assertFalse(hasattr(pr, removed), removed + ' must be removed with legacy v2 live restore')
         v2 = {'schema_version': 2, 'layout': 'readable/ + payload/*.tar.zst.age (Git LFS)',
               'readable': [], 'components': {'history': {'file': 'payload/history.tar.zst.age', 'digest': 'tar:' + '0' * 64}}}
@@ -1667,10 +1683,6 @@ pr.remote_url = lambda repo: url
 pr.lfs_config = lambda repo: [w if not w.startswith('lfs.url=') else 'lfs.url=' + url for w in real_lfs(repo)]
 st.HERMES_HOME = home
 st.CAPTURE_TMP = base / 'capture-tmp'
-for source in ('hermes', 'ce'):
-    (base / ('src-' + source)).mkdir()
-st.SKILL_SOURCES.clear(); st.SKILL_SOURCES.update({'hermes': base / 'src-hermes', 'ce': base / 'src-ce'})
-pr.skill_sources = lambda: dict(st.SKILL_SOURCES)
 settings = hp.validate_settings({'state_repo': 'j3w1/private-state', 'age_recipient': recipient, 'lfs_cap_bytes': 64 * 1024**2})
 
 def unit(argv, **kw):
