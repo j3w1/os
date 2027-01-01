@@ -1384,6 +1384,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
             'kit/lib/om_core.py', 'kit/lib/om_install.py', 'kit/lib/om_installed_release.py',
             'kit/lib/om_kit.py', 'kit/lib/om_release.py', 'kit/lib/om_release_jobs.py',
             'kit/lib/om_release_lane.py', 'kit/lib/om_retention.py',
+            'kit/templates/om-release-recover.service',
             'tools/try-release-return.py', '.github/workflows/pr.yml',
         }
         self.assertTrue(expected_triggers <= set(trial['PATHS']))
@@ -1491,6 +1492,37 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx_set_link:
                     guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
                 self.assertIn('existing OS installation', str(ctx_set_link.exception))
+        # 3. Inner CLI dispatch (main(['--inside-container', ...])) enforces _require_disposable_container
+        # (not just _require_hosted_runner) with explicit present /.dockerenv and absent trial marker (a3.1 / a1.6 / a2.3).
+        box4_called = []
+        hosted_env = {
+            'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
+            'GITHUB_ACTIONS': 'true',
+            'RUNNER_ENVIRONMENT': 'github-hosted',
+        }
+        orig_exists = pathlib.Path.exists
+        orig_is_file = pathlib.Path.is_file
+
+        def fake_exists(p):
+            if p == pathlib.Path('/.dockerenv'):
+                return True
+            return orig_exists(p)
+
+        def fake_is_file(p):
+            if p == trial['CONTAINER_MARKER']:
+                return False
+            return orig_is_file(p)
+
+        with (patch.dict(os.environ, hosted_env, clear=True),
+              patch('os.geteuid', return_value=0),
+              patch.object(pathlib.Path, 'read_text', return_value='systemd\n'),
+              patch.object(pathlib.Path, 'exists', fake_exists),
+              patch.object(pathlib.Path, 'is_file', fake_is_file),
+              patch.dict(trial['CASES'], {'box4': lambda root: box4_called.append(root)})):
+            with self.assertRaises(SystemExit) as ctx_cli:
+                trial['main'](['--inside-container', '--case', 'box4'])
+            self.assertIn('container marker', str(ctx_cli.exception))
+        self.assertEqual(box4_called, [])
 
     def test_the_orca_stop_trial_uses_the_real_stop_settings_and_never_a_real_orca_212(self):
         import runpy
