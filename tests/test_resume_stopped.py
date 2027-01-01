@@ -4301,7 +4301,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 patch.object(launch, 'boot_id', return_value='boot-1104'):
             # Simulate pre-upgrade receipt (no 'tier', reserved_tier='standard') and pre-upgrade restart record (tier=None).
             receipt_path = launch.coordinator_status_path(wt, new['handle'])
-            receipt_path.parent.mkdir(parents=True, exist_ok=True)
+            receipt_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            receipt_path.parent.chmod(0o700)
             started = {
                 'schema': launch.COORDINATOR_RECORD_SCHEMA, 'role': 'coordinator', 'route': astra,
                 'placement': placement, 'terminal': new,
@@ -4311,6 +4312,7 @@ class WatchRestartStoppedTests(unittest.TestCase):
                 'exception_card': None, 'reserved_tier': 'standard', 'objective': objective, 'run': run,
             }
             receipt_path.write_text(json.dumps(started, sort_keys=True) + '\n')
+            receipt_path.chmod(0o600)
             digest = sr.watch_receipt_digest(started)
             self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.state_dir.chmod(0o700)
@@ -4328,7 +4330,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
             record_path = self.state_dir / f'restart-{objective}.json'
             record_path.write_text(json.dumps(record))
             record_path.chmod(0o600)
-            _, sr_env = self._build_envs(objectives=[], seat_map={}, pod_config=pod_config, now=now)
+            row = _make_row(objective, run=run, worktree=str(wt))
+            _, sr_env = self._build_envs(objectives=[row], seat_map={}, pod_config=pod_config, now=now)
             with patch.object(launch, 'coordinator_workspace',
                               return_value=({'unverifiableTerminalCount': 0}, placement)):
                 # Missing reserved_tier with tier=None is still refused.
