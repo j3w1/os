@@ -839,11 +839,8 @@ class ExportFolderTests(unittest.TestCase):
 
 
 @unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the import tests')
-class ImportTests(RecoveryRepoCase):
-    """The whole §0.7 path on fixtures: preserve to the owner's recipient, the owner's export
-    re-encrypted to the transport key (what Export-HermesRestore.ps1 does on laptop-1), and the import
-    into an isolated scratch home. The om-hermes units run in-process; the live home is never
-    touched."""
+class ImportFixtureCase(RecoveryRepoCase):
+    """Shared fixture setup for import and staged live-restore tests (no test methods of its own)."""
 
     def setUp(self):
         super().setUp()
@@ -929,6 +926,13 @@ class ImportTests(RecoveryRepoCase):
         self.assertEqual(len(homes), 1)
         return homes[0]
 
+
+class ImportTests(ImportFixtureCase):
+    """The whole §0.7 path on fixtures: preserve to the owner's recipient, the owner's export
+    re-encrypted to the transport key (what Export-HermesRestore.ps1 does on laptop-1), and the import
+    into an isolated scratch home. The om-hermes units run in-process; the live home is never
+    touched."""
+
     def test_the_preview_proves_everything_and_changes_nothing(self):
         folder = self.workstation_probe(self.prepare())
         code, out = self.run_import(folder, apply=False)
@@ -1007,6 +1011,7 @@ class ImportTests(RecoveryRepoCase):
         live_parent = self.base / 'live-v2'
         live_parent.mkdir()
         with patch.object(hp, 'HOME', live_parent), patch.object(hp, 'HERMES_HOME', live_parent / '.hermes'), \
+             patch.object(pr, '_blob', side_effect=lambda r, c, rev, p: (c / p).read_text()), \
              self.from_older(older):
             with self.assertRaisesRegex(pr.Refused, 'older schema_version 2'):
                 self.run_import(folder, target='live', apply=True)
@@ -1074,8 +1079,7 @@ class ImportTests(RecoveryRepoCase):
         self.assertEqual(list((hp.PRESERVE / 'restore').iterdir()), [], 'the fetched clone is removed')
 
 
-@unittest.skipUnless(AGE, 'age, age-keygen and zstd are needed for the staged live-restore tests')
-class StagedLiveRestoreTests(ImportTests):
+class StagedLiveRestoreTests(ImportFixtureCase):
     """os#337: staged v3 live restore, preflight checks, credential preservation, inert schedules,
     fault injection at every swap stage, continue, and rollback — all on invented fixture state."""
 
@@ -1099,6 +1103,7 @@ class StagedLiveRestoreTests(ImportTests):
         self.confirms = []
         self.ctl_hook = None
         self.pause_hook = None
+        self._real_pr_run = pr.run
         e = self.stack.enter_context
         e(patch.object(hp, 'HOME', self.live_parent))
         e(patch.object(hp, 'HERMES_HOME', self.live_home))
@@ -1110,6 +1115,8 @@ class StagedLiveRestoreTests(ImportTests):
 
     def fake_run(self, argv, **kw):
         cmd = [str(a) for a in argv]
+        if cmd[:1] != ['systemctl']:
+            return self._real_pr_run(argv, **kw)
         self.ctl_calls.append(cmd)
         if self.ctl_hook is not None:
             self.ctl_hook(cmd)
@@ -1525,8 +1532,8 @@ class ParserTests(unittest.TestCase):
                               (('restore', '--import-prepare', 'a' * 40), '--import-prepare takes no REVISION'),
                               (('restore', '--import-prepare', '--import', '/x'), '--import-prepare takes no'),
                               (('restore', '--continue', '--rollback'), 'not both'),
-                              (('restore', '--continue', '--target', 'live'), 'takes no other option'),
-                              (('restore', '--rollback', 'a' * 40), 'takes no other option'),
+                              (('restore', '--continue', '--target', 'live'), 'takes no REVISION'),
+                              (('restore', '--rollback', 'a' * 40), 'takes no REVISION'),
                               (('restore',), 'needs the REVISION')):
             with self.subTest(words), self.assertRaisesRegex(pr.Refused, reason):
                 self.dispatch(*words)
