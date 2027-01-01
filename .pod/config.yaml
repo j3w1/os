@@ -1,5 +1,6 @@
 schema: pod-project/v1
 review: required
 merge_method: squash
+gate_status: main
 required_checks:
   - PR checks passed
