@@ -242,6 +242,50 @@ def terminal_cwds(*, proc=pathlib.Path('/proc'), owner_uid=None):
     }
 
 
+def folder_procs(target: str, *, proc=pathlib.Path('/proc'), exclude_pids=()):
+    """Live non-zombie processes whose cwd, root, exe or open fd points inside `target`."""
+    if not isinstance(target, str) or not target.startswith('/'):
+        raise ValueError('Folder process target must be an absolute path.')
+    targets = {os.path.normpath(target)}
+    try:
+        targets.add(os.path.normpath(str(pathlib.Path(target).resolve())))
+    except OSError:
+        pass
+    skip, holders = {os.getpid(), *(int(p) for p in exclude_pids)}, []
+    try:
+        with os.scandir(proc) as listing:
+            entries = [item for item in listing if item.name.isdigit()]
+    except OSError as exc:
+        raise ValueError('Cannot inspect /proc for folder processes: ' + str(exc)) from None
+    for item in entries:
+        pid = int(item.name)
+        if pid in skip:
+            continue
+        try:
+            state = pathlib.Path(item.path, 'stat').read_text().rsplit(')', 1)[1].split()[0]
+            if state in ('Z', 'X', 'x'):
+                continue
+            with os.scandir(os.path.join(item.path, 'fd')) as fds:
+                links = [os.path.join(item.path, n) for n in ('cwd', 'root', 'exe')] + [fd.path for fd in fds]
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except (OSError, IndexError) as exc:
+            raise ValueError('Cannot inspect process ' + item.name + ': ' + str(exc)) from None
+        for link in links:
+            try:
+                raw = os.readlink(link).removesuffix(' (deleted)')
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError as exc:
+                raise ValueError('Cannot read link for process ' + item.name + ': ' + str(exc)) from None
+            if raw.startswith('/') and any(
+                (n := os.path.normpath(raw)) == t or n.startswith(t + os.sep) for t in targets
+            ):
+                holders.append(pid)
+                break
+    return {'pids': sorted(holders)}
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     c.require_host(c.HOSTS['dev'], root=True)
@@ -251,8 +295,10 @@ def main(argv=None):
         result = presentation_records(argv[1])
     elif len(argv) == 1 and argv[0] == 'terminal-cwds':
         result = terminal_cwds()
+    elif len(argv) == 2 and argv[0] == 'folder-procs':
+        result = folder_procs(argv[1])
     else:
-        raise ValueError('usage: om_cleanup_state.py role-reservations|presentation|terminal-cwds [PROJECT]')
+        raise ValueError('usage: om_cleanup_state.py role-reservations|presentation|terminal-cwds|folder-procs [ARG]')
     print(json.dumps(result, sort_keys=True))
     return 0
 

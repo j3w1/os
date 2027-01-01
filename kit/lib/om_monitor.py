@@ -499,6 +499,8 @@ def _sweep_mail_marks(key, mark):
         return key, 'afk-reask-dropped:' + key[len('afk-reask:'):]
     if key.startswith('replaced-mail:'):
         return key, None
+    if key.startswith('task-cleanup:'):
+        return key, None
     return None, None
 
 
@@ -816,7 +818,8 @@ def watch_change(store, mutate, now=None, *, blocking=True, admission=False, bef
              'pod-afk-wait': (int, float), 'pod-afk-wait-dropped': (int, float),
              'afk-reask': (int, float), 'afk-reask-dropped': (int, float), 'afk-summary': (int, float),
              'afk-unreadable': (int, float),
-             'replaced-mail': (int, float), 'replaced-mail-dropped': (int, float)}
+             'replaced-mail': (int, float), 'replaced-mail-dropped': (int, float),
+             'task-cleanup': (int, float), 'task-cleanup-dropped': (int, float)}
 
     def whole(key, row):
         text = lambda *names: all(isinstance(row.get(name), str) for name in names)
@@ -5700,6 +5703,9 @@ class Monitor:
                 if previous and mark == key and key.startswith('replaced-mail:'):
                     for item in previous.get('replaced_mail_marks', ()):
                         w['seen'][item] = now
+                if previous and mark == key and key.startswith('task-cleanup:'):
+                    for item in previous.get('task_cleanup_marks', ()):
+                        w['seen'][item] = now
                 for name in mark_names:
                     w['seen'][name] = now       # in the same write as the row it confirms (#649)
                 if stale_marks and previous and previous.get('epoch') == epoch:
@@ -6100,6 +6106,11 @@ class Monitor:
             self.scratch_round_watch(watch, save, letter, quiet, now)
         except Exception as error:
             note_problem('scratch round ' + type(error).__name__)
+        try:
+            import om_task_cleanup
+            om_task_cleanup.watch_notify(watch, save, letter, quiet, now, self._project_lead_run)
+        except Exception as error:
+            note_problem('task cleanup ' + type(error).__name__)
         try:
             self.lead_asks_watch(watch, save, letter, now, quiet)
         except Exception as error:

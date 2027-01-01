@@ -859,6 +859,22 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   in a live worktree. A blocked Pod closure retains its worktrees.
 - Role worktrees remain reserved, including while parked; only explicit owner retirement lifts
   the reservation.
+- **Automatic finished-job cleanup (#438).** Once an hour (in `om-root-hygiene.service`), and by hand with
+  `omctl tasks clean [PROJECT] [apply]`, OS checks each task folder and task branch of every registered project.
+  Preview is the default: the hourly pass previews until `[cleanup] enabled = true` is set in `/etc/om/settings.toml`;
+  manual `apply` works for one named `PROJECT` and prints what goes first. A task is surely finished only when it has
+  no Git lock, no open Pod job (`pod status --all --json`), no live Orca terminal/agent or process, no dirty files and
+  no ignored non-cache files (only known build/tool caches plus `.orca/drops/.gitignore`, `.claude/scheduled_tasks.lock`
+  and `.coverage`; `.orca/drops/` content, `.claude/` files, `.cache/` and `dist/` stay), its commit is proved on the
+  target branch (direct ancestry or exact `git merge-tree --write-tree` squash match) or preserved at exact
+  `refs/pull/N/head` of a closed/merged pull request (closed-unmerged also requires no open Pod job and no open issue
+  `Waits on` naming the branch/PR), and no open pull request uses the branch as head or base. Role folders (`lead`,
+  `director`), role branches (`os/*`), target branches and the Analysts' folder are never touched. Every check is read
+  again directly before each step, removing in order: ended coordinator tab, folder, local branch (only when no other
+  folder has it checked out) and GitHub branch, logging one line with the commit for each. Any failed or incomplete
+  reading of Git, GitHub, Pod, Orca or `/proc` removes nothing. Watch reads `/var/lib/om/task-cleanup-round.json` and
+  names what stays once to that repository's lead with its reason, and again only when the reason changes. Ending jobs,
+  closing issues, evidence folders and Pod stay out of scope.
 - OS has no general cleanup engine; none is rebuilt (#205, #1316). Ended Claude sessions' scratch goes by itself
   ([MAINTAIN.md](../run/MAINTAIN.md#finished-task-scratch)). Disk space is reported by
   host check, which the monitor reads: `/home` and `/` are WARN at 85% used and FAIL at 95%

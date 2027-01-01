@@ -740,7 +740,7 @@ _SAFE_PLANNERS = {
     ('projects', 'add'), ('projects', 'clone'), ('projects', 'rename'),
     ('projects', 'migrate'),
     ('projects', 'unregister'),
-    ('tasks', 'add'), ('tasks', 'remove'),
+    ('tasks', 'add'), ('tasks', 'remove'), ('tasks', 'clean'),
     ('tasks', 'roles', 'director'), ('tasks', 'roles', 'lead'), ('tasks', 'presentation'),
     ('host', 'orca'), ('host', 'hermes'), ('host', 'admin'), ('host', 'limits'), ('host', 'db'),
     ('host', 'disk'), ('link', 'dns'),

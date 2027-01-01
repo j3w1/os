@@ -331,6 +331,10 @@ REGISTRY = (
                                  live='worktrees',
                                  list_command='omctl tasks list PROJECT')),
                 handler='omctl.handlers:tasks', apply=True),
+    CommandSpec(('tasks', 'clean'), 'Preview or remove surely finished task tabs, folders and branches.',
+                args=(P('PROJECT', 'Registered repository to check (required with apply; omit to preview all).',
+                        live='projects', required=False, list_command='omctl projects list'),),
+                handler='omctl.handlers:tasks_clean', json=True, apply=True),
     CommandSpec(('tasks', 'start-ready'),
                 'Preview or start ready issues and control Watch during restart windows.',
                 handler='omctl.handlers:start_ready', mutating=True, strict_flags=True),
@@ -897,6 +901,7 @@ HELP_OPTIONS = {
     ('tasks', 'add'): ('--branch <branch>', '--branch-prefix <prefix>', '--parent <selector>', '--no-parent',
                        '--display-name <name>'),
     ('tasks', 'remove'): (),
+    ('tasks', 'clean'): ('--json',),
     ('tasks', 'start-ready'): ('--dry-run', '--issue <number>',
                                '--freeze-window <name>', '--cleanup-window <name>', '--release-window <name>'),
     ('tasks', 'resume-stopped'): ('--dry-run', '--objective <id>'),
@@ -1378,6 +1383,11 @@ HELP_NOTES = {
                         'safety, source checks, native caller APIs and receipts.',),
     ('projects', 'migrate'): ('Two populated registrations are never merged. A registered target is absorbed only after all of its managed roots are independently verified empty.',),
     ('tasks', 'remove'): ('Dirty or uninspectable worktrees are refused; the Git branch is kept.',),
+    ('tasks', 'clean'): (
+        'Preview is the default. Manual apply requires a registered PROJECT, prints what goes first, '
+        'rechecks every condition right before each step and removes in order: ended coordinator tab, '
+        'folder, local branch, GitHub branch. Hourly automatic runs obey [cleanup].enabled in settings.',
+    ),
     ('tasks', 'start-ready'): (
         'Use `--dry-run` for a read-only preview of open GitHub issues in `j3w1/os` labeled exactly '
         '`ready` (excluding `wait:*` and `on-hold:*` labels and open Pod objectives), or `--issue N` from the verified live '
@@ -1592,6 +1602,7 @@ EXAMPLES = {
                      'omctl tasks add os example-task main --branch-prefix om apply',
                      'omctl tasks add {domain} OM-0102 main --branch feature/OM-0102 apply'),
     ('tasks', 'remove'): ('omctl tasks remove os help-catalog apply',),
+    ('tasks', 'clean'): ('omctl tasks clean', 'omctl tasks clean os', 'omctl tasks clean os apply'),
     ('tasks', 'start-ready'): (
         'omctl tasks start-ready --dry-run',
         'omctl tasks start-ready --issue 896',

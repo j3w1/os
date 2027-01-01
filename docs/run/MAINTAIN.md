@@ -574,6 +574,18 @@ Pod objective. Before that, the lead that owns the repository may remove the fol
 Anything unknown or unreadable keeps the folder. A removal never touches evidence, archive, worktrees,
 OS state or tool state.
 
+**Finished task tabs, folders and branches.** Each hourly `om-root-hygiene` round also runs the bounded finished-job
+cleanup pass (`om_task_cleanup.hourly_round`), shared with manual `omctl tasks clean [PROJECT] [apply]` under one lock
+(`~/.local/state/om/task-cleanup.lock`). Preview is the default in `/etc/om/settings.toml` (`[cleanup] enabled = false`);
+setting `[cleanup] enabled = true` switches hourly removal on (bounded to 5 folders, 10 standalone branches and 120 s per
+round). Manual `omctl tasks clean PROJECT apply` prints the preview first and removes for that single repository even
+while the hourly setting is off. Every check is re-read directly before each step (ended coordinator tab, folder, local
+branch, GitHub branch) and logs one line with the commit SHA for each removal; any failed or incomplete read of Git,
+GitHub, Pod, Orca or `/proc` removes nothing. `/var/lib/om/task-cleanup-round.json` records what stayed so Watch mails
+each repository's lead once per kept item and reason, and again only when the reason changes. See
+[Completion and evidence-led cleanup](../agents/ROLES.md#completion-and-evidence-led-cleanup) for the exact keep and
+cache rules.
+
 `/tmp` can run out of file slots (inodes) long before it runs out of space, and then commands and tests
 fail on the whole host. `omctl host check` reports both: `space:/tmp` is WARN at 85% and FAIL at 95%, and
 `inodes:/tmp` is WARN above 85%. `om-monitor` reads both rows at medium cadence as the incidents

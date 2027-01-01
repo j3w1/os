@@ -111,6 +111,7 @@ SETTINGS: tuple[Setting, ...] = (
       'example', 'lowercase label up to 63 characters', _LABEL),
     S('disk', 'home_device', 'path', 'Dedicated /home block device path, e.g. /dev/sdb (fixed at install; empty when not separate).', '', 'absolute block device path or empty', allow_empty=True, fixed=True),
     S('disk', 'swap', 'bool', 'Whether swap is enabled (fixed at install; OS requires false).', False, 'false', fixed=True),
+    S('cleanup', 'enabled', 'bool', 'Remove surely finished task tabs, folders and branches in the hourly run. Preview only when false.', False, 'true or false'),
 )
 
 _SECTIONS: tuple[str, ...] = tuple(dict.fromkeys(s.section for s in SETTINGS if s.section))
@@ -319,8 +320,8 @@ def validate(
     out = _validate_section(raw, _BY_SECTION[''], '', errors)
     for section in _SECTIONS:
         if section not in raw:
-            if section in ('secrets', 'accounts'):
-                # Step 2a settings files drafted before these names were added retain their built-ins.
+            if section in ('secrets', 'accounts', 'cleanup'):
+                # Earlier settings files drafted before these sections were added retain their defaults.
                 out[section] = {key: spec.default for key, spec in _BY_SECTION[section].items()}
             else:
                 errors.append(f'Missing section: [{section}]')

@@ -2484,6 +2484,11 @@ def hourly_root_round(*, apply: bool = True) -> None:
                                                            places=('/tmp', CLAUDE_TMP_BASE))))
         except OSError as error:            # the removals are done and printed; only Watch misses this round
             print(f'Round result not written ({type(error).__name__}).')
+        try:
+            import om_task_cleanup
+            om_task_cleanup.hourly_round()
+        except Exception as error:          # noqa: BLE001 - task cleanup errors stay isolated from disk hygiene
+            print(f'Task cleanup round failed ({type(error).__name__}: {error}).', flush=True)
 
 
 if __name__ == '__main__':

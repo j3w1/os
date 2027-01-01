@@ -164,12 +164,14 @@ section is the boundary of its own account. [The role contract](../agents/ROLES.
 OM Hermes record reads and handovers; native operation callers have the separate
 [administrator boundary](#the-governed-administrator).
 
-**Cleanup authority.** OS has no cleanup engine. Each repository's lead removes its finished worktrees,
+**Cleanup authority.** OS has no general cleanup engine. Each repository's lead removes its finished worktrees,
 branches, tabs and scratch by hand ([the role contract](../agents/ROLES.md#completion-and-evidence-led-cleanup)),
-with the access its own session has and nothing more. The one root helper left, `om_cleanup_state.py`, only
-reads: `role-reservations` answers which role worktrees the ordinary worktree commands must never remove,
-`presentation` answers the display bindings, and `terminal-cwds` answers local Orca pane process cwds for
-worktree-removal checks. It changes nothing.
+with the access its own session has and nothing more; the bounded hourly finished-job cleanup
+(`om_task_cleanup.py`, preview by default via `[cleanup] enabled = false` in `/etc/om/settings.toml`) runs its Git,
+GitHub, Pod and Orca steps as the owner user through `as_owner` and rechecks every invariant right before each step.
+The one root helper left, `om_cleanup_state.py`, only reads: `role-reservations` answers which role worktrees the
+ordinary worktree commands must never remove, `presentation` answers the display bindings, `terminal-cwds` answers
+local Orca pane process cwds, and `folder-procs` answers live `/proc` holders of a folder. It changes nothing.
 
 **Fresh package metadata.** A fixed installed root reader refreshes only a disposable package
 database in `/var/cache/om/package-metadata`, retaining content-bound protected snapshots.
