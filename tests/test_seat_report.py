@@ -3612,7 +3612,7 @@ class TemporaryRulesTests(unittest.TestCase):
         before = _tree_snapshot(self.store.root)
         refused_cases = (
             ('director', 'director', 'claude/claude-opus-5-6/medium', 'j3w1/os#751'),
-            ('coordinator', 'coordinator:j3w1/os:t1', 'codex/gpt-6.2-sol/medium', 'j3w1/os#751'),
+            ('coordinator', 'coordinator:j3w1/os:t1', 'codex/gpt-6.3-astra/medium', 'j3w1/os#751'),
             ('coordinator', 'coordinator:j3w1/os:t1', 'antigravity/gemini-4-neon/medium', 'j3w1/os#751'),
             ('coordinator', 'coordinator:j3w1/os:t1', 'agy/gemini-4-neon/medium', 'j3w1/os#751'),
             ('coordinator', 'coordinator:j3w1/os:t1', 'claude/claude-opus-5-6/medium', 'j3w1/os#751'),

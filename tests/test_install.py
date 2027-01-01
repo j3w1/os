@@ -1629,6 +1629,14 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertIn('/etc/systemd/system/om-disk-hygiene.timer', written)
         self.assertIn('/etc/systemd/system/om-root-hygiene.service', written)
         self.assertIn('/etc/systemd/system/om-root-hygiene.timer', written)
+        # #168: om-release-recover.service is installed dormant (never enabled or started by ordinary install).
+        self.assertIn('/etc/systemd/system/om-release-recover.service', written)
+        rec_unit = written['/etc/systemd/system/om-release-recover.service']
+        self.assertIn('Type=oneshot', rec_unit)
+        self.assertIn('om_release_lane.py boot-resume', rec_unit)
+        for argv in argvs:
+            if argv[:2] in (['systemctl', 'enable'], ['systemctl', 'start'], ['systemctl', 'restart']):
+                self.assertNotIn('om-release-recover.service', argv)
         svc = written['/etc/systemd/system/om-disk-hygiene.service']
         tmr = written['/etc/systemd/system/om-disk-hygiene.timer']
         self.assertIn('User=j3w1', svc)
@@ -1650,6 +1658,7 @@ class BrowserStagingTests(unittest.TestCase):
         self.assertIn('om-disk-hygiene.timer', dev_units)
         self.assertIn('om-root-hygiene.service', dev_units)
         self.assertIn('om-root-hygiene.timer', dev_units)
+        self.assertIn('om-release-recover.service', dev_units)
         for argv in argvs:
             self.assertNotIn(pathlib.Path(argv[0]).name,
                              ('docker', 'podman', 'useradd', 'usermod', 'groupadd', 'groupmod', 'gpasswd', 'setfacl'))
@@ -3345,6 +3354,27 @@ class AtomicSwapTests(unittest.TestCase):
             (bindir / 'omctl').write_text('regular file\n')
             with patch.object(inst, 'DEST', dest), patch.object(inst, 'BINDIR', bindir):
                 self.assertEqual(inst.non_symlink_aliases(kit=kit), [str(bindir / 'omctl')])
+
+    def test_unretained_prior_prints_plain_notice_naming_leftover_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+            # Corrupt installed manifest so _retain_prior() refuses to move retired copy to rollback
+            (dest / inst.MANIFEST_FILE).write_text('{invalid json\n')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                backup = self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+            self.assertIsNone(backup)
+            leftovers = list(base.glob('.om-old-*'))
+            self.assertEqual(len(leftovers), 1)
+            text = out.getvalue()
+            self.assertIn(str(leftovers[0]), text)
+            self.assertIn('rollback retention will pin prior copies', text)
+            self.assertIn('inspect and remove', text)
 
 
 if __name__ == '__main__':

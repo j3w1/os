@@ -545,33 +545,58 @@ class CoordinatorRecovery1166Tests(CoordinatorDesk):
         self.desk.exits = 'gone'
         self.fence_a_former_complex_step('fenced_session_resumed')
 
-    def fence_a_former_complex_step(self, code):
+    def test_393_tierless_legacy_astra_medium_keeps_complex_tier_when_fenced(self):
+        """Regression for a1.2: a tierless legacy Astra Medium receipt keeps tier='complex' across fencing in both tab paths."""
         astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
-        earlier = {**roles.COORDINATOR_ROUTES_BY_TIER, 'complex': (astra,)}
+        for exits, code in (('shell', 'fenced_in_place'), ('gone', 'fenced_session_resumed')):
+            with self.subTest(code=code):
+                self.setUp()
+                self.desk.exits = exits
+                # Simulate a pre-#393 non-issue launch that wrote a tierless Astra Medium receipt.
+                with patch.object(roles, 'COORDINATOR_ROUTES_BY_TIER', {'standard': (), 'complex': ()}):
+                    self.restored(astra)
+                old = roles.read_status_file(cl.coordinator_status_path(self.worktree, OLD))
+                self.assertNotIn('tier', old)
+                self.assertNotIn('reserved_tier', old)
+                screen = self.desk.screen
+                with patch.object(self.desk, 'screen', side_effect=lambda handle: [
+                        line.replace('gpt-6.2-sol', 'gpt-6.3-astra') for line in screen(handle)]):
+                    _, item = self.recover()
+                self.assertBack(item, code)
+                fenced = roles.read_status_file(cl.coordinator_status_path(self.worktree, item['handle']))
+                self.assertEqual((fenced['route'], fenced['tier'], 'reserved_tier' in fenced), (astra, 'complex', False))
+                again = cl._receipt_recovery_route(fenced, objective='issue-1166', run=RUN)
+                self.assertEqual(cl._route_reserved_tier(again), 'complex')
+                self.assertEqual(cl.coordinator_issue_resume_tier('complex', 'complex'), 'complex')
+
+    def fence_a_former_complex_step(self, code):
+        sol_high = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
+        earlier = {**roles.COORDINATOR_ROUTES_BY_TIER, 'complex': (sol_high,)}
         with patch.object(roles, 'COORDINATOR_ROUTES_BY_TIER', earlier):
-            self.restored(astra)
+            self.restored(sol_high)
         old = roles.read_status_file(cl.coordinator_status_path(self.worktree, OLD))
         self.assertEqual((old['tier'], 'reserved_tier' in old), ('complex', False))
-        self.assertIsNone(roles.coordinator_route_tier(astra))
+        self.assertIsNone(roles.coordinator_route_tier(sol_high))
         screen = self.desk.screen
         with patch.object(self.desk, 'screen', side_effect=lambda handle: [
-                line.replace('gpt-6.2-sol', 'gpt-6.3-astra') for line in screen(handle)]):
+                line.replace('medium', 'high') for line in screen(handle)]):
             _, item = self.recover()
         self.assertBack(item, code)
         fenced = roles.read_status_file(cl.coordinator_status_path(self.worktree, item['handle']))
-        self.assertEqual((fenced['route'], fenced['tier'], 'reserved_tier' in fenced), (astra, 'complex', False))
+        self.assertEqual((fenced['route'], fenced['tier'], 'reserved_tier' in fenced), (sol_high, 'complex', False))
         again = cl._receipt_recovery_route(fenced, objective='issue-1166', run=RUN)
-        self.assertEqual((dict(again), cl._route_reserved_tier(again)), (astra, 'complex'))
+        self.assertEqual((dict(again), cl._route_reserved_tier(again)), (sol_high, 'complex'))
         # It was a chain step, so nobody approved it; and the complex label finds no conflict.
         self.assertFalse(cl._route_approved_out_of_chain(again))
         self.assertEqual(cl.coordinator_issue_resume_tier(cl._route_reserved_tier(again), 'complex'), 'complex')
 
     def test_1288_a_handoff_names_only_the_tier_that_its_route_had(self):
         astra = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        sol_high = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'}
         binding = _binding(PANE, str(self.worktree))
         path = cl.coordinator_handoff_path(self.worktree, PANE)
-        for route, tier, valid in ((astra, 'complex', True), (astra, 'standard', False), (astra, 'other', False),
-                                   (dict(astra, effort='low'), 'complex', False)):
+        for route, tier, valid in ((astra, 'complex', True), (astra, 'standard', True), (sol_high, 'standard', False),
+                                   (astra, 'other', False), (dict(astra, effort='low'), 'complex', False)):
             with self.subTest(route=route, tier=tier):
                 write = partial(cl._write_coordinator_handoff, path, binding, route, '/usr/bin/codex', 'Coordinator',
                                 ticket='a' * 32, worktree=self.worktree, step_tier=tier)
