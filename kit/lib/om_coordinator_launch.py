@@ -10135,7 +10135,9 @@ def select_coordinator_recovery_route(recorded_route, *, reserved_tier=None, ref
         and (
             (route_tier is not None and route_tier == tier)
             or (valid_coordinator_route(recorded_route) and tier in ('standard', 'complex')
-                and _route_approved_out_of_chain(recorded_route))
+                and (_route_approved_out_of_chain(recorded_route)
+                     or (tier == 'standard'
+                         and dict(recorded_route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'})))
         )
     )
     if allow_kept:
@@ -10407,7 +10409,7 @@ def _receipt_recovery_route(record, *, objective=None, run=None):
         )
     if record.get('tier') in ('standard', 'complex'):
         return _CoordinatorRecoveryRoute(route, reserved_tier=record['tier'])
-    if 'tier' not in record and route_tier == 'complex':
+    if 'tier' not in record and route_tier == 'complex' and route.get('effort') == 'high':
         # A high-effort exception from before tiers belongs to the legacy Standard chain.
         legacy = dict(next(step for step in COORDINATOR_DEFAULT_ROUTES if step['agent'] == route['agent']))
         return _CoordinatorRecoveryRoute(legacy, reserved_tier='standard')
@@ -10805,7 +10807,7 @@ def _coordinator_start_prompt(issue_number, route, *, lead_run=None, target='mai
     from om_roles_thin import COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
 
     route_str = f"{route['agent']}/{route['model']}/{route['effort']}"
-    tier = coordinator_route_tier(route, recorded=True) or 'standard'
+    tier = coordinator_route_tier(route) or coordinator_route_tier(route, recorded=True) or 'standard'
     chain = COORDINATOR_ROUTES_BY_TIER[tier]
     step_index = chain.index(route) + 1 if route in chain else None
     route_desc = (
@@ -11180,7 +11182,8 @@ def start_guarded_coordinator(worktree, route, *, issue_number, lead_run=None, t
         raise Refused('reserved_role_worktree', detail=reserved_detail)
     if type(issue_number) is not int or not (1 <= issue_number <= 9_999_999):
         raise Refused('coordinator_launch_unproved', detail='Invalid issue number.')
-    if not valid_coordinator_route(route) or coordinator_route_tier(route) is None:
+    named_sol_standard = dict(route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'} if isinstance(route, dict) else False
+    if not valid_coordinator_route(route) or (coordinator_route_tier(route) is None and not named_sol_standard):
         raise Refused(
             'coordinator_launch_unproved',
             detail='Guarded start requires a step of the permanent coordinator fallback chain.',
@@ -11202,6 +11205,7 @@ def start_guarded_coordinator(worktree, route, *, issue_number, lead_run=None, t
         objective_id = f'issue-{issue_number}'
         launched = _launch_coordinator_pane(
             wt, dict(route), executable=executable, exception_card=exception_card,
+            step_tier='standard' if named_sol_standard else None,
             objective=objective_id, lead_run=lead_run, native=native, seen=seen if prepare_only else None,
         )
         new_binding = launched['terminal']
@@ -11370,7 +11374,9 @@ def prepare_watch_restart_pane(worktree, route, *, objective, run_id=None,
             effective_reserved in ('standard', 'complex')
             and stored_prev is not None
             and dict(stored_prev) == dict(route)
-            and _route_approved_out_of_chain(stored_prev)
+            and (_route_approved_out_of_chain(stored_prev)
+                 or (effective_reserved == 'standard'
+                     and dict(route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}))
             and _route_reserved_tier(stored_prev) == effective_reserved
         )
         if not approved_kept:
@@ -16464,7 +16470,11 @@ def start(args):
                     selection = select_coordinator_launch_route(tier=tier)
                     route = selection['selected']
                 if issue_number is not None:
-                    if coordinator_route_tier(route) != tier:
+                    named_sol_standard = (
+                        tier == 'standard'
+                        and dict(route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+                    )
+                    if coordinator_route_tier(route) != tier and not named_sol_standard:
                         raise Refused('coordinator_launch_unproved',
                                       detail=f'The explicit route must belong to the issue’s {tier.title()} tier.')
                     lead_run = None

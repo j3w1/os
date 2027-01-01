@@ -22320,7 +22320,8 @@ class AstraMediumRoutingTests(unittest.TestCase):
 
         self.assertEqual(roles.coordinator_route_tier(astra_med), 'standard')
         self.assertEqual(roles.coordinator_route_tiers(astra_med), ('standard',))
-        self.assertEqual(roles.coordinator_route_tiers(astra_med, recorded=True), ('standard', 'complex'))
+        self.assertEqual(roles.coordinator_route_tier(astra_med, recorded=True), 'complex')
+        self.assertEqual(roles.coordinator_route_tiers(astra_med, recorded=True), ('complex', 'standard'))
         self.assertIsNone(roles.coordinator_route_tier(sol_med))
         self.assertEqual(roles.coordinator_route_tiers(sol_med, recorded=True), ('standard',))
         self.assertEqual(roles.coordinator_route_tiers(neon_med, recorded=True), ('standard',))
@@ -22343,9 +22344,13 @@ class AstraMediumRoutingTests(unittest.TestCase):
             'exception_card': None,
         }
         complex_astra = dict(base_record, route=astra_med, tier='complex')
+        standard_astra = dict(base_record, route=astra_med, tier='standard')
+        tierless_astra = dict(base_record, route=astra_med)
         standard_sol = dict(base_record, route=sol_med, tier='standard')
         forged_neon = dict(base_record, route=neon_med, tier='complex')
         self.assertTrue(launch._valid_coordinator_record(complex_astra))
+        self.assertTrue(launch._valid_coordinator_record(standard_astra))
+        self.assertTrue(launch._valid_coordinator_record(tierless_astra))
         self.assertTrue(launch._valid_coordinator_record(standard_sol))
         self.assertFalse(launch._valid_coordinator_record(forged_neon))
 
@@ -22353,6 +22358,17 @@ class AstraMediumRoutingTests(unittest.TestCase):
         self.assertEqual(launch._route_reserved_tier(recovered_complex), 'complex')
         self.assertFalse(launch._route_approved_out_of_chain(recovered_complex))
         self.assertEqual(launch._coordinator_reserved_tier({'receipt': complex_astra}, astra_med), 'complex')
+
+        # Stored tier 'standard' stays Standard, while a new start on astra/med uses Standard.
+        recovered_standard_astra = launch._receipt_recovery_route(standard_astra)
+        self.assertEqual(launch._route_reserved_tier(recovered_standard_astra), 'standard')
+        self.assertIn('Coordinator launch tier: standard.', launch._coordinator_start_prompt(393, astra_med))
+
+        # Legacy record naming astra/med with NO stored tier must stay Complex.
+        recovered_tierless = launch._receipt_recovery_route(tierless_astra)
+        self.assertEqual(launch._route_reserved_tier(recovered_tierless), 'complex')
+        self.assertFalse(launch._route_approved_out_of_chain(recovered_tierless))
+        self.assertEqual(launch._coordinator_reserved_tier({'receipt': tierless_astra}, astra_med), 'complex')
 
         recovered_sol = launch._receipt_recovery_route(standard_sol)
         self.assertEqual(launch._route_reserved_tier(recovered_sol), 'standard')
@@ -22384,6 +22400,106 @@ class AstraMediumRoutingTests(unittest.TestCase):
         self.assertTrue(launch._valid_coordinator_handoff(dict(handoff_base, route=astra_med, step_tier='complex')))
         self.assertTrue(launch._valid_coordinator_handoff(dict(handoff_base, route=sol_med, step_tier='standard')))
         self.assertFalse(launch._valid_coordinator_handoff(dict(handoff_base, route=neon_med, step_tier='complex')))
+
+    def test_complex_astra_medium_falls_back_to_high_effort_never_medium(self):
+        astra_med = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        pod_cfg = {
+            'enabled': [
+                'antigravity/gemini-4-neon/high',
+                'codex/gpt-6.3-astra/high',
+                'claude/claude-opus-5-6/high',
+                'antigravity/gemini-4-neon/medium',
+                'codex/gpt-6.3-astra/medium',
+                'claude/claude-opus-5-6/medium',
+            ],
+            'paused_agents': [],
+            'soft_drained_agents': [],
+        }
+        quota = {
+            'ok': True,
+            'providers': {
+                'antigravity': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
+                'codex': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
+                'claude': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
+            },
+        }
+        claude = {'stage': 'ok', 'remaining_percent': 80}
+
+        # With stored tier 'complex' and Codex refused, next step is a high step, never medium.
+        sel_quota = launch.select_coordinator_recovery_route(
+            astra_med, reserved_tier='complex', refused_agents=('codex',), refusal_kind='quota_refusal',
+            pod_config_reader=lambda: pod_cfg, quota_reader=lambda: quota, claude_reader=lambda: claude, now=1000.0,
+        )
+        self.assertTrue(sel_quota['ok'])
+        self.assertEqual(sel_quota['selected']['effort'], 'high')
+        self.assertEqual(sel_quota['selected'], {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'})
+
+        # On content refusal from Codex, advances forward to Opus high (never medium).
+        sel_content = launch.select_coordinator_recovery_route(
+            astra_med, reserved_tier='complex', refused_agents=('codex',), refusal_kind='content_refusal',
+            pod_config_reader=lambda: pod_cfg, quota_reader=lambda: quota, claude_reader=lambda: claude, now=1000.0,
+        )
+        self.assertTrue(sel_content['ok'])
+        self.assertEqual(sel_content['selected'], {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'})
+
+        # With no stored tier at all (legacy Astra Medium), recovery still infers Complex and selects high.
+        sel_tierless = launch.select_coordinator_recovery_route(
+            astra_med,
+            pod_config_reader=lambda: pod_cfg, quota_reader=lambda: quota, claude_reader=lambda: claude, now=1000.0,
+        )
+        self.assertTrue(sel_tierless['ok'])
+        self.assertEqual(sel_tierless['selected']['effort'], 'high')
+
+    def test_sol_medium_stays_usable_by_name_and_resting_seat_comes_back_on_it(self):
+        sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        pod_cfg = {
+            'enabled': [
+                'antigravity/gemini-4-neon/medium',
+                'codex/gpt-6.3-astra/medium',
+                'codex/gpt-6.2-sol/medium',
+                'claude/claude-opus-5-6/medium',
+            ],
+            'paused_agents': [],
+            'soft_drained_agents': [],
+        }
+        quota = {
+            'ok': True,
+            'providers': {
+                'antigravity': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
+                'codex': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
+                'claude': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
+            },
+        }
+        claude = {'stage': 'ok', 'remaining_percent': 80}
+
+        # Resting Standard seat on sol/med comes back on sol/med when enabled and eligible.
+        sel_kept = launch.select_coordinator_recovery_route(
+            sol_med, reserved_tier='standard',
+            pod_config_reader=lambda: pod_cfg, quota_reader=lambda: quota, claude_reader=lambda: claude, now=1000.0,
+        )
+        self.assertTrue(sel_kept['ok'])
+        self.assertTrue(sel_kept.get('kept_route'))
+        self.assertEqual(sel_kept['selected'], sol_med)
+        self.assertEqual(sel_kept['reserved_tier'], 'standard')
+
+        # Named sol/med for a new Standard seat is accepted by start_guarded_coordinator and records step_tier='standard'.
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = pathlib.Path(tmp) / 'worktrees/os/issue-393'
+            wt.mkdir(parents=True)
+            binding = {'handle': 'term_sol393', 'incarnationId': 'inc_1', 'ptyId': 'pty_1', 'worktreePath': str(wt)}
+            with patch.object(launch, '_normalize_coordinator_worktree', return_value=wt), \
+                    patch.object(launch, 'reserved_role_worktree_reason', return_value=None), \
+                    patch.object(launch, 'direct_worktree', return_value=('os', 'issue-393')), \
+                    patch.object(launch, '_is_registered_repo', return_value=True), \
+                    patch('om_roles_thin.agent_executable', return_value='/usr/bin/codex'), \
+                    patch.object(launch, '_launch_coordinator_pane', return_value={'terminal': binding}) as launched:
+                res = launch.start_guarded_coordinator(
+                    wt, sol_med, issue_number=393, lead_run='run_lead', prepare_only=True, lock_held=True,
+                )
+            self.assertTrue(res['ok'])
+            self.assertEqual(res['route'], sol_med)
+            self.assertEqual(launched.call_args.kwargs.get('step_tier'), 'standard')
+            self.assertIn('Coordinator launch tier: standard.', launch._coordinator_start_prompt(393, sol_med))
 
 
 if __name__ == '__main__':

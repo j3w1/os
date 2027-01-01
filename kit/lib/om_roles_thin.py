@@ -108,8 +108,9 @@ COORDINATOR_COMPLEX_LABEL = 'deep'
 
 
 def coordinator_route_tiers(route, *, recorded=False):
-    """Return every tier that names `route`, including retired steps when reading an older record."""
-    tables = (COORDINATOR_ROUTES_BY_TIER, *((RETIRED_COORDINATOR_ROUTES_BY_TIER,) if recorded else ()))
+    """Return every tier that names `route`; recorded lookups put retired tiers first so legacy Astra medium stays Complex."""
+    tables = ((RETIRED_COORDINATOR_ROUTES_BY_TIER, COORDINATOR_ROUTES_BY_TIER)
+              if recorded else (COORDINATOR_ROUTES_BY_TIER,))
     return tuple(dict.fromkeys(tier for table in tables for tier, chain in table.items() if route in chain))
 
 
