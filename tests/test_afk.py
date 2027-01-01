@@ -252,6 +252,7 @@ class AfkUnitTests(unittest.TestCase):
         self.assertEqual(cards.get(eligible['id'])['afk_delegated_window'], result['window']['id'])
 
     def test_select_pod_afk_refusal_names_exact_condition_without_card_content(self):
+        self.store.init()
         secret_question = 'UNIQUE-CARD-QUESTION-CONTENT-183'
         secret_option = 'One more round'
         secret_ref = 'unique-card-ref-183'
