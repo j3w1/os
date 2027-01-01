@@ -1189,10 +1189,10 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 if m['method'] != 'Browser.getVersion']
         self.assertEqual(sent, [
             # On the browser session, which answers even while a dialog blocks the page; S2 goes with S1.
+            # Browser.setDownloadBehavior is never sent on the default context (#429).
             ('Target.detachFromTarget', None, {'sessionId': 'S1'}),
             ('Target.setAutoAttach', None, {'autoAttach': False, 'waitForDebuggerOnStart': False, 'flatten': True}),
             ('Target.setDiscoverTargets', None, {'discover': False}),
-            ('Browser.setDownloadBehavior', None, {'behavior': 'default'}),
             ('Fetch.disable', None, {}),
             ('Target.disposeBrowserContext', None, {'browserContextId': 'CTX3'})])
         # The next client sees none of the bridge's own answers or the cleanup's events.
