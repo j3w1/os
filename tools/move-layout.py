@@ -2745,7 +2745,7 @@ def back_preflight(state, attempted, *, automatic=False):
             return_plan(state, attempted, (str(UNITS / u) for u in units))
         except (OSError, ValueError) as exc:
             errors.append(str(exc))
-    if not automatic and 'reversing' not in state and state.get('last') == ['forward', 'done'] and not any(s.startswith('back') for s in (*done, *state.get('attempted', ()))) and (b_errs := browser_rest(state, new_layout=True, check_marker=False)):
+    if not automatic and 'reversing' not in state and state.get('last') == ['forward', 'done'] and not any(s == 'back' or s.startswith('back-') for s in (*done, *state.get('attempted', ()))) and (b_errs := browser_rest(state, new_layout=True, check_marker=False)):
         errors.append('Browser check refused (--back): ' + '; '.join(b_errs) + '. Nothing was changed; leave the browser off; bring back the Chromium version that fits, or have the lead move the .partial aside; then repeat the same --back command.')
     require(not errors, 'Rollback preflight refused (nothing changed); repair this, then repeat --back:\n'
             + '\n'.join(dict.fromkeys(errors)))
