@@ -119,6 +119,7 @@ function Invoke-ReadBack {
     if ($Repository -notmatch '^j3w1/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') {Stop-Step 'Repository must be the backup repository, OWNER/REPO.'}
     if ($Server -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._@-]*$') {Stop-Step 'Server must be the name you use with ssh.'}
     if (-not (Test-Path -LiteralPath $Identity -PathType Leaf)) {Stop-Step 'There is no recovery identity file at that path.'}
+    # Deadlines below cover direct ssh and scp calls only, not git/git-lfs or any separate ssh process a custom -Url starts.
     $Source=if ($Url) {$Url} else {"https://github.com/$Repository.git"}
     $script:Ssh=(Get-Command ssh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $Scp=(Get-Command scp -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -166,6 +167,7 @@ function Invoke-ReadBack {
             # Track the destination before the first attempt so cleanup includes a partial file.
             $script:Copied+="$Folder/$Name"
             for ($Attempt=1; $Attempt -le 3; $Attempt++) {
+                if ($Attempt -gt 1) {Write-Host "Retrying file $Index (attempt $Attempt of 3)."}
                 $Result=Invoke-Transport $Scp ($KeepAlive + @('-q',$Name,"${Server}:$Folder/$Name")) $Seconds
                 if ($Result.Code -eq 0) {break}
                 if ($Result.TimedOut) {Write-Host "File $Index timed out after $Seconds seconds."}
@@ -202,25 +204,38 @@ if ($ReadBack) {
         Write-Host ('Reason: '+$(if ($Why) {$Why} else {'an unexpected '+$_.Exception.GetType().Name+' on this PC.'}))
     }
     finally {
-        # Each cleanup stands alone: one that fails stops neither the other nor the result.
-        if ($Folder) {
-            [Console]::WriteLine('Removing the temporary copy on the server.')
-            $Gone=$false
-            # Only what this run copied, by name; a folder that holds anything else stays.
-            try {
-                $Remove="rm -f $($Copied -join ' '); ${Below}rmdir $Folder"
-                $Gone=(Invoke-Transport $Ssh ($KeepAlive + @('-T',$Server,$Remove)) 60).Code -eq 0
-            } catch {$Gone=$false}
-            if (-not $Gone) {[Console]::WriteLine("Left on the server, encrypted: $Folder. Could not confirm removal. Check the folder before removing it.")}
+        # Each cleanup stands alone; nested try/finally preserves the final result even if Ctrl+C hits during remote cleanup.
+        try {
+            if ($Folder) {
+                [Console]::WriteLine('Removing the temporary copy on the server.')
+                $Gone=$false
+                # Only what this run copied, by name; a folder that holds anything else stays.
+                try {
+                    $Remove="rm -f $($Copied -join ' '); ${Below}rmdir $Folder"
+                    $Gone=(Invoke-Transport $Ssh ($KeepAlive + @('-T',$Server,$Remove)) 60).Code -eq 0
+                }
+                catch {$Gone=$false}
+                finally {
+                    if (-not $Gone) {
+                        [Console]::WriteLine("May still be on the server, encrypted: $Folder. Could not confirm removal. Check the folder before removing it.")
+                    }
+                }
+            }
         }
-        try {if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}}
-        catch {[Console]::WriteLine("Left on this PC, encrypted: $Local. You can delete it.")}
-        # After Ctrl+C nothing below runs, and PowerShell itself ends with code 0: say it here.
-        if (-not $Ended) {[Console]::WriteLine("FAILED at: $Step")}
+        finally {
+            try {if (Test-Path -LiteralPath $Local) {Remove-Item -LiteralPath $Local -Recurse -Force}}
+            catch {[Console]::WriteLine("Left on this PC, encrypted: $Local. You can delete it.")}
+            # After Ctrl+C nothing below runs, and PowerShell itself ends with code 0: print the result here.
+            if (-not $Ended -or $Files -le 0) {
+                [Console]::WriteLine("FAILED at: $Step")
+            }
+            else {
+                [Console]::WriteLine('Nothing was restored. The one-time key on the server ends by itself within 24 hours.')
+                [Console]::WriteLine('PASSED: '+$Files.ToString('N0',[Globalization.CultureInfo]::InvariantCulture)+' files read back and compared')
+            }
+        }
     }
-    if ($Files -le 0) {Write-Host "FAILED at: $Step";exit 1}
-    Write-Host 'Nothing was restored. The one-time key on the server ends by itself within 24 hours.'
-    Write-Host ('PASSED: '+$Files.ToString('N0',[Globalization.CultureInfo]::InvariantCulture)+' files read back and compared')
+    if ($Files -le 0) {exit 1}
     exit 0
 }
 if ($Revision -notmatch '^[0-9a-f]{40}$') {throw 'Revision must be the full 40-character commit id dev printed.'}
