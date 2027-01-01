@@ -2524,7 +2524,7 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch.object(jobs, '_directory', return_value=jobs_dir),
                   patch.object(jobs, 'management_lock'),
                   patch.object(jobs, '_completed_transaction', return_value={'id': tx_id, 'status': 'complete', 'source_commit': commit}),
-                  patch.object(jobs, '_seat_admission_peer', return_value={'pid': 1}),
+                  patch.object(om_release, '_seat_admission_peer', return_value={'pid': 1}),
                   patch.object(lane, 'RECORD', rec_path),
                   patch.object(lane, 'ROOT_UID', os.getuid()),
                   patch.object(lane, 'INSTALL_LANE_ENABLED', True),

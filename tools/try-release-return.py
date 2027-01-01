@@ -238,6 +238,7 @@ def run_case_box4(work_root: pathlib.Path) -> None:
         from_version='0.6.900', to_version='0.6.901', source_commit='b' * 40,
         status='complete', completed_at='2027-01-02T00:00:02+00:00',
         installed_release_changed=True, config_reconciled=True, pending_activation_unknown=False,
+        phases=[{'name': 'admin-migrate', 'status': 'done', 'effect': {'known': True, 'changed': False}}],
     )
     tx.save()
 
