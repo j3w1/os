@@ -1275,10 +1275,10 @@ class RelayRestartTests(unittest.TestCase):
                 helper = candidate / RELAY_CHANGE.subject
                 helper.write_bytes(helper.read_bytes() + b'\n# new helper loaded after promotion\n')
                 old_digest = rel.relay_inputs.digest(h.relay_kit, h.relay_unit)
-                original_rename = pathlib.Path.rename
+                original_exchange = inst.exchange_dirs
 
-                def rename(path, target):
-                    result = original_rename(path, target)
+                def exchange(path, target):
+                    result = original_exchange(path, target)
                     if target == h.relay_kit and path.name.startswith('.om-stage-'):
                         h.start_relay(launcher_code=old_code)
                         startup = rel.relay_inputs.read_startup(h.relay_runtime, os.getuid(), h.relay_invocation,
@@ -1297,7 +1297,7 @@ class RelayRestartTests(unittest.TestCase):
                 stack.enter_context(patch.object(inst, 'confirm'))
                 stack.enter_context(patch.object(inst, 'policy_sources', return_value={}))
                 stack.enter_context(patch.object(inst, 'release_document', return_value={'version': '2.16.0'}))
-                stack.enter_context(patch.object(pathlib.Path, 'rename', new=rename))
+                stack.enter_context(patch.object(inst, 'exchange_dirs', side_effect=exchange))
                 h.mocks['sync_source'].side_effect = promote
                 if interrupted:
                     with self.assertRaisesRegex(RuntimeError, 'interrupted after promotion'):
