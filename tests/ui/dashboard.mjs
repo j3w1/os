@@ -750,10 +750,16 @@ async function checkQueue(browser, screens, hasTouch) {
       { id: 'os#756', repo: sample.repo, item: 'Unobserved row', stage: 'next', status: 'Unknown' },
     ],
   };
-  for (const screen of screens) {
-    const { page, context, diagnostics } = await openPage(browser, screen, hasTouch);
-    try {
-      await assertDashboard(page, pageUrl);
+  const { page, context, diagnostics } = await openPage(browser, screens[0], hasTouch);
+  try {
+    await assertDashboard(page, pageUrl);
+    logPhase(`queue loaded ${screens[0].join('x')}`);
+    for (let i = 0; i < screens.length; i++) {
+      const [width, height] = screens[i];
+      if (i > 0) {
+        await page.setViewportSize({ width, height });
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      }
       const [queued, paused] = await page.locator('[data-qh-toggle]').all();
       assert.equal(await page.locator('[data-qh-toggle]').count(), 2);
       // Unknown row in next is NOT queued (queued = 1); pod_hold blocked row is in paused ONLY (paused = 2, blocked = 0)
@@ -792,9 +798,10 @@ async function checkQueue(browser, screens, hasTouch) {
       assert.deepEqual(await page.locator('[data-qh-toggle]').evaluateAll(nodes =>
         nodes.map(node => node.getAttribute('aria-expanded'))), ['false', 'false']);
       assert.deepEqual(diagnostics.all(), []);
-    } finally {
-      await context.close();
+      logPhase(`queue checked ${width}x${height}`);
     }
+  } finally {
+    await context.close();
   }
 }
 
@@ -2631,10 +2638,15 @@ async function checkDashboardStates(browser) {
     }
 }
 
+const startedAt = Date.now();
+const logPhase = phase => console.error(`[dashboard:${scenario} +${Date.now() - startedAt}ms] ${phase}`);
+
 let browser;
 try {
   if (scenario !== 'align') {
+    logPhase('launching browser');
     browser = await loadPlaywright().chromium.launch({ executablePath: chromiumExecutable(), headless: true });
+    logPhase('browser launched');
   }
   if (scenario === 'row') await checkRowLinks(browser);
   else if (scenario === 'settled-operation') await checkSettledOperation(browser);
@@ -2654,10 +2666,10 @@ try {
   else if (scenario === 'states') await checkDashboardStates(browser);
   else assert.fail('Unknown Dashboard scenario: ' + scenario);
 } finally {
-  console.error(`[dashboard:${scenario}] closing browser`);
+  logPhase('closing browser');
   await browser?.close();
-  console.error(`[dashboard:${scenario}] closing server`);
+  logPhase('closing server');
   server.closeAllConnections?.();
   await new Promise(resolve => server.close(resolve));
-  console.error(`[dashboard:${scenario}] closed`);
+  logPhase('closed');
 }
