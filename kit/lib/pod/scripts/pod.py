@@ -6,14 +6,64 @@ prerequisite instead of a syntax error. Nothing from the Pod package is imported
 prerequisites hold.
 """
 
+import fcntl
 import importlib.util
 import json
 import os
 import sys
+import time
 
 REINSTALL = "curl -fsSL https://raw.githubusercontent.com/j3w1/pod/main/install.sh | sh"
+OS_REPAIR = "sudo omctl host update apply"
+_RUNTIME_LOCK_FD = None
 # What must exist before the package can even report its own problems.
 ENTRY_FILES = ("__init__.py", "cli.py", "errors.py", "VERSION")
+
+
+def _acquire_runtime_lock():
+    global _RUNTIME_LOCK_FD
+    if os.geteuid() == 0 or _RUNTIME_LOCK_FD is not None or os.environ.get("POD_RUNTIME_LOCK_HELD") == str(os.getpid()):
+        return
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = xdg if xdg and os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".local", "share")
+    try:
+        fd = os.open(os.path.join(base, "pod", ".runtime.lock"), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as exc:
+        raise RuntimeError("Pod runtime lock is redirected or unreadable: %s" % exc)
+    try:
+        wait = min(max(float(os.environ.get("POD_RUNTIME_LOCK_WAIT_S") or 5.0), 0.05), 10.0)
+    except ValueError:
+        wait = 5.0
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            _RUNTIME_LOCK_FD = fd
+            os.environ["POD_RUNTIME_LOCK_HELD"] = str(os.getpid())
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise RuntimeError("Pod is being updated or repaired by OS; wait a moment and retry.")
+            time.sleep(0.05)
+
+
+def _repair_sentence(rerun=False):
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = xdg if xdg and os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".local", "share")
+    managed = False
+    try:
+        with os.fdopen(os.open(os.path.join(base, "pod", "install.json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as f:
+            data = f.read(65537)
+        value = json.loads(data.decode("utf-8")) if len(data) <= 65536 else None
+        managed = isinstance(value, dict) and (value.get("schema") == "os-pod-install/v1" or value.get("managed_by") == "os")
+    except (OSError, UnicodeError, ValueError):
+        pass
+    if managed:
+        return ("repair via OS: " if rerun else "Repair via OS: ") + OS_REPAIR
+    return ("rerun: " if rerun else "Reinstall it: ") + REINSTALL
 
 
 def bundle_dir(script=None):
@@ -35,8 +85,8 @@ def preflight(version_info=None, bundle=None):
     missing = [name for name in ENTRY_FILES if not os.path.isfile(os.path.join(root, name))]
     if missing:
         return {"code": "bundle_incomplete",
-                "message": ("Pod bundle at %s is incomplete (missing %s). Reinstall it: %s"
-                            % (root, ", ".join(missing), REINSTALL))}
+                "message": ("Pod bundle at %s is incomplete (missing %s). %s"
+                            % (root, ", ".join(missing), _repair_sentence()))}
     return None
 
 
@@ -76,7 +126,7 @@ def _integrity_failure(bundle):
     except Exception as exc:
         reason = "missing installer.py" if isinstance(exc, FileNotFoundError) else "installer.py cannot be loaded"
         return {"code": "bundle_incomplete",
-                "message": "Pod bundle at %s is incomplete (%s). Reinstall it: %s" % (bundle, reason, REINSTALL)}
+                "message": "Pod bundle at %s is incomplete (%s). %s" % (bundle, reason, _repair_sentence())}
     try:
         receipt = installer.read_receipt(installer.receipt_path())
     except Exception:
@@ -91,7 +141,7 @@ def _integrity_failure(bundle):
                if isinstance(item, dict)}
     if actual is not None and actual in allowed:
         return None
-    return {"code": "install_incomplete", "message": "Installation stopped during skill copy; rerun: " + REINSTALL}
+    return {"code": "install_incomplete", "message": "Installation stopped during skill copy; " + _repair_sentence(True)}
 
 
 def _blocked(arguments, failure):
@@ -111,8 +161,12 @@ def main(argv=None):
         try:
             return _installer(root).main(arguments[1:] if arguments[0] == "__install" else ["--update"])
         except (OSError, ValueError, SyntaxError):
-            print("pod-install: installer bundle is incomplete; rerun: " + REINSTALL, file=sys.stderr)
+            print("pod-install: installer bundle is incomplete; " + _repair_sentence(True), file=sys.stderr)
             return 2
+    try:
+        _acquire_runtime_lock()
+    except RuntimeError as exc:
+        return _blocked(arguments, {"code": "runtime_busy", "message": str(exc)})
     integrity = _integrity_failure(root)
     if integrity is not None:
         return _blocked(arguments, integrity)
@@ -134,8 +188,8 @@ def main(argv=None):
         # The entry-file check covers what is needed to start. A module missing deeper in the
         # package would otherwise surface as a traceback, which a prerequisite failure must never be.
         return _blocked(arguments, {"code": "bundle_incomplete",
-                                    "message": ("Pod bundle at %s is incomplete (%s). Reinstall it: %s"
-                                                % (root, exc, REINSTALL))})
+                                    "message": ("Pod bundle at %s is incomplete (%s). %s"
+                                                % (root, exc, _repair_sentence()))})
     return entry(arguments)
 
 
