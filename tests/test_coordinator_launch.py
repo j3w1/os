@@ -22333,9 +22333,9 @@ class AstraMediumRoutingTests(unittest.TestCase):
         base_record = {
             'schema': launch.COORDINATOR_RECORD_SCHEMA,
             'role': 'coordinator',
-            'placement': ['os', 'issue-393'],
+            'placement': ['wt_393', None, None],
             'terminal': {'handle': 'term_393', 'incarnationId': 'inc_1', 'ptyId': 'pty_1', 'worktreePath': '/wt'},
-            'pty': {'fd': 1, 'name': '/dev/pts/1'},
+            'pty': {'tty': 1, 'dev': 0, 'ino': 1, 'session': {'pid': 5, 'start_ticks': 50}},
             'parent': {'pid': 10, 'start_ticks': 100},
             'process': {'pid': 20, 'start_ticks': 200},
             'executable': '/usr/bin/codex',
@@ -22415,12 +22415,13 @@ class AstraMediumRoutingTests(unittest.TestCase):
             'paused_agents': [],
             'soft_drained_agents': [],
         }
+        pool_ok = {'state': 'ok', 'available': True, 'updated_at': 1000.0, 'weekly': {'used_percent': 20}}
         quota = {
             'ok': True,
-            'providers': {
-                'antigravity': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
-                'codex': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
-                'claude': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
+            'pools': {
+                'agy-gemini': dict(pool_ok),
+                'codex': dict(pool_ok),
+                'claude-max': dict(pool_ok),
             },
         }
         claude = {'stage': 'ok', 'remaining_percent': 80}
@@ -22462,12 +22463,13 @@ class AstraMediumRoutingTests(unittest.TestCase):
             'paused_agents': [],
             'soft_drained_agents': [],
         }
+        pool_ok = {'state': 'ok', 'available': True, 'updated_at': 1000.0, 'weekly': {'used_percent': 20}}
         quota = {
             'ok': True,
-            'providers': {
-                'antigravity': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
-                'codex': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
-                'claude': {'ok': True, 'remaining_percent': 80, 'checked_at': 1000.0},
+            'pools': {
+                'agy-gemini': dict(pool_ok),
+                'codex': dict(pool_ok),
+                'claude-max': dict(pool_ok),
             },
         }
         claude = {'stage': 'ok', 'remaining_percent': 80}

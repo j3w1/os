@@ -11368,15 +11368,17 @@ def prepare_watch_restart_pane(worktree, route, *, objective, run_id=None,
             'coordinator_launch_unproved',
             detail='Watch restart requires a valid coordinator route.',
         )
-    if route_tier is None:
+    named_sol_standard = (
+        dict(route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        and effective_reserved in (None, 'standard')
+    )
+    if route_tier is None and not named_sol_standard:
         stored_prev = _latest_stored_coordinator_receipt_route(wt)
         approved_kept = (
             effective_reserved in ('standard', 'complex')
             and stored_prev is not None
             and dict(stored_prev) == dict(route)
-            and (_route_approved_out_of_chain(stored_prev)
-                 or (effective_reserved == 'standard'
-                     and dict(route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}))
+            and _route_approved_out_of_chain(stored_prev)
             and _route_reserved_tier(stored_prev) == effective_reserved
         )
         if not approved_kept:
@@ -11409,7 +11411,8 @@ def prepare_watch_restart_pane(worktree, route, *, objective, run_id=None,
         executable = agent_executable(route['agent'])
         launched = _launch_coordinator_pane(
             wt, dict(route), executable=executable, exception_card=None,
-            reserved_tier=launch_reserved, objective=objective, run=run_id, native=native,
+            reserved_tier=launch_reserved, step_tier='standard' if named_sol_standard else None,
+            objective=objective, run=run_id, native=native,
             lead_run=recorded_lead_run(wt, run_holder, objective_id=objective, run_id=existing_run_id), seen=seen,
         )
         new_binding = launched['terminal']

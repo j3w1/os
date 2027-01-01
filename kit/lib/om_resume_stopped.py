@@ -1873,7 +1873,7 @@ def submit_watch_restart(
 ) -> dict[str, Any]:
     """Submit the `pod resume` prompt once after Watch's host-side proof of the prepared restart pane."""
     from om_orca_names import ORCA_SNAPSHOT_LIMIT
-    from om_roles_thin import RecordError, coordinator_route_tiers, read_status_file
+    from om_roles_thin import RecordError, coordinator_route_tier, coordinator_route_tiers, read_status_file
 
     sr_env = sr_env if sr_env is not None else sr.StartReadyEnv(owner_uid=c.uidgid()[0], watch_reservation=True)
     fail = {'ok': False, 'code': 'watch_restart_unconfirmed'}
@@ -1906,7 +1906,8 @@ def submit_watch_restart(
                 or record.get('terminal') != binding
                 or binding['worktreePath'] != str(wt)
                 # An approved route outside the current chains is recorded without a tier.
-                or recorded_tier not in coordinator_route_tiers(route, recorded=True)
+                or (recorded_tier is not None and recorded_tier not in coordinator_route_tiers(route, recorded=True))
+                or (recorded_tier is None and coordinator_route_tier(route) is not None)
             ):
                 return fail
             terminal = launch._local_call(native, 'terminal', 'show', '--terminal', handle, timeout=5).get('terminal')
