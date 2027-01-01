@@ -8559,6 +8559,15 @@ def dispatch_plan_review(worktree, plan_path, title, *, brief='', brief_file=Non
 
     if not dispatched.get('dispatch') or not dispatched.get('assignment'):
         raise Refused('challenger_dispatch_failed')
+    end_notice_cmd = f"omctl tasks wake --dispatch {dispatched['dispatch']} --title {shlex.quote(clean_title)} --json"
+    try:
+        from ce_operation_cli import register_dispatch_wake
+        wake_reply = register_dispatch_wake(dispatched['dispatch'], title=clean_title, timeout=15)
+        end_notice = ({'set': True, 'state': wake_reply.get('state'), 'wake': wake_reply.get('wake')}
+                      if isinstance(wake_reply, dict) and wake_reply.get('ok') else
+                      {'set': False, 'message': 'No end notice was set for this helper.', 'command': end_notice_cmd})
+    except Exception:
+        end_notice = {'set': False, 'message': 'No end notice was set for this helper.', 'command': end_notice_cmd}
 
     requested_route = str(dispatched.get('route') or '')
     effective_route = _observed_effective_route(
@@ -8595,6 +8604,7 @@ def dispatch_plan_review(worktree, plan_path, title, *, brief='', brief_file=Non
             'terminal_handle': challenger_handle,
             'requested_route': requested_route or None,
             'effective_route': effective_route,
+            'end_notice': end_notice,
             'reason': reason,
         }
 
@@ -8611,6 +8621,7 @@ def dispatch_plan_review(worktree, plan_path, title, *, brief='', brief_file=Non
         'terminal_handle': challenger_handle,
         'requested_route': requested_route or None,
         'effective_route': effective_route,
+        'end_notice': end_notice,
         'route': effective_route,
     }
 
