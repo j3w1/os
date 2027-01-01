@@ -2245,8 +2245,9 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                         p.chmod(0o644)
 
             tx_id = 'd' * 32
-            prior_id = lane.claimed_identity(snapshot)
-            cand_id = lane.claimed_identity(installed)
+            with patch.object(lane, 'ROOT_UID', os.getuid()):
+                prior_id = lane.claimed_identity(snapshot)
+                cand_id = lane.claimed_identity(installed)
             runner_sha = lane.digest((snapshot / 'lib/om_release_lane.py').read_bytes())
             rec_path = var / 'release-lane.json'
             record = {
@@ -2308,8 +2309,9 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
             bindir.mkdir()
             rec_path = base / 'release-lane.json'
             tx_id = 'e' * 32
-            prior_id = lane.claimed_identity(installed)
-            cand_id = lane.claimed_identity(snapshot)
+            with patch.object(lane, 'ROOT_UID', os.getuid()):
+                prior_id = lane.claimed_identity(installed)
+                cand_id = lane.claimed_identity(snapshot)
             prior_sha = lane.digest((installed / 'lib/om_release_lane.py').read_bytes())
             # Journal still has pre-handoff state/runner_path=snapshot (crash right after _exchange)
             record = {
