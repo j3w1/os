@@ -148,11 +148,12 @@ class _PipeCDP:
                 os.dup2(ow, 4)
             os.set_inheritable(3, True)
             os.set_inheritable(4, True)
+            os.closerange(5, max(1024, os.sysconf('SC_OPEN_MAX')))
 
         self.proc = subprocess.Popen(
             argv, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            pass_fds=(cmd_r, out_w), preexec_fn=_preexec,
+            close_fds=False, preexec_fn=_preexec,
         )
         os.close(cmd_r)
         os.close(out_w)
