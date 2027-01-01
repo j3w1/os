@@ -39,6 +39,20 @@ STAGING = hp.PRESERVE / 'staging'
 KNOWN_HOSTS = hp.PRESERVE / 'known_hosts'
 LFS_PATTERN = 'payload/*.age filter=lfs diff=lfs merge=lfs -text\n'
 POINTER = re.compile(r'version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d+)\n?\Z')
+README_TEXT = f"""# OM Hermes state backup
+
+This private repository holds manually preserved OM Hermes personal state from {DEV_HOST}, written by
+`sudo omctl host hermes preserve apply`.
+
+- `payload/`: four age-encrypted parts stored in Git LFS (`databases`, `personal`, `sessions`, `supporting`).
+  The private recovery identity stays off {DEV_HOST} with the owner; this repository never holds it.
+- `manifest.json`: each part's digest, size and file count, and the recovery recipient fingerprint.
+  No file names from Hermes appear here.
+- `RESTORE.md`: step-by-step restore instructions (see also `docs/agents/HERMES.md` in the OS repository).
+
+Credentials, logins and the Telegram bot token are never backed up.
+To prove the newest backup from a workstation without restoring anything, run `Export-HermesRestore.ps1 -ReadBack`.
+"""
 RESTORE_TEXT = f"""# Restoring OM Hermes
 
 This repository holds manually preserved OM Hermes state from {DEV_HOST}, written only by
@@ -677,8 +691,8 @@ def publish(repo, branch, head, staging, result, settings) -> int:
             raise Refused('The part ' + name + ' is not the file the capture sealed; nothing was published.')
     if {'payload/' + name for name in staged(staging)} != set(payload):
         raise Refused('The capture left other files than its parts; nothing was published.')
-    texts = {'manifest.json': json.dumps(manifest, indent=2, sort_keys=True) + '\n', 'RESTORE.md': RESTORE_TEXT,
-             '.gitattributes': LFS_PATTERN}
+    texts = {'manifest.json': json.dumps(manifest, indent=2, sort_keys=True) + '\n', 'README.md': README_TEXT,
+             'RESTORE.md': RESTORE_TEXT, '.gitattributes': LFS_PATTERN}
     commit = None
     try:
         with phase('write', 'unchanged'):
