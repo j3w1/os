@@ -10815,6 +10815,15 @@ class WatchDispatchWakeTests(WatchWakeTests):
         with self.assertRaises(SystemExit):
             op_cli.wake_main(['--dispatch', 'ctx_cli000000001', '--repo', 'j3w1/os'])
 
+    def test_tasks_wake_registry_help_context_and_warning_cover_dispatch_and_title(self):
+        from ce_dev import registry
+        title_help = registry.OPTION_CONTEXT.get(('tasks', 'wake'), {}).get('--title <text>', '')
+        self.assertIn('--dispatch', title_help)
+        self.assertIn('160', title_help)
+        spec = next(s for s in registry.REGISTRY if s.path == ('tasks', 'wake'))
+        self.assertIn('--dispatch', spec.warning)
+        self.assertIn('8 waiting helper wakes', spec.warning)
+
 
 class WatchRecordTests(WatchCase):
     """A malformed row neither lives for ever nor stops the rows beside it (review finding 11)."""
