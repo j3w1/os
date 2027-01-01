@@ -298,7 +298,7 @@ class AfkUnitTests(unittest.TestCase):
                                         owner=owner_fixtures.OWNER, destination_verified=True)
         cards.record_discussion(
             nonce=with_question['card']['nonce'], message_id=102, owner=owner_fixtures.OWNER, answer='Why?',
-            source={'kind': 'telegram', 'update_id': 502, 'message_id': 102, 'date': int(self.now)},
+            source={'kind': 'telegram', 'update_id': 502, 'message_id': 202, 'date': int(self.now)},
         )
         self.assertIsNotNone(cards.select_pod_afk(
             other_selected['id'], revision='1', window_id=window['id'],
