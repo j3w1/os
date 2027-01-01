@@ -14,6 +14,7 @@ _SOURCES = ('switch', 'telegram')
 _READABLE_END_REASONS = (*_SOURCES, 'backstop_0900', 'restart')
 _START = re.compile(r"afk mode(?: on)?[.!]?", re.IGNORECASE)
 _RETURN = re.compile(r"(?:i['’]?m back|afk(?: mode)? off)[.!]?", re.IGNORECASE)
+_PROMPT = re.compile(r"afk", re.IGNORECASE | re.ASCII)
 
 
 def afk_path(store):
@@ -34,6 +35,10 @@ def telegram_switch_words(value):
         return None
     phrase = ' '.join(value.split())
     return value if _START.fullmatch(phrase) or _RETURN.fullmatch(phrase) else None
+
+
+def telegram_prompt_word(value):
+    return isinstance(value, str) and bool(_PROMPT.fullmatch(value.strip()))
 
 
 def _time(value):

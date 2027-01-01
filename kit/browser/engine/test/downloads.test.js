@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Downloads } = require('../lib/downloads');
 const { EngineProcess, initParams, startWorld, until } = require('./support/harness');
+const { DEFAULT_CONTEXT } = require('./support/fake-cdp');
 
 test('partial reconciliation reports unreadable scans and only ends rows on ENOENT', t => {
   const dir = '/fixture/downloads';
@@ -119,8 +120,11 @@ describe('downloads', () => {
     await w.engine.waitEvent('event.download', p => p.guid === 'file:Unconfirmed 4242.crdownload' && p.state === 'ended_unknown');
   });
 
-  test('the engine never redirected downloads', () => {
-    for (const m of w.fake.sent('Browser.setDownloadBehavior')) assert.equal(m.params.behavior, 'default');
+  test('the engine never redirected or overrode default-context downloads', () => {
+    for (const m of w.fake.sent('Browser.setDownloadBehavior')) {
+      assert.equal(m.params.behavior, 'deny');
+      assert.ok(m.params.browserContextId && m.params.browserContextId !== DEFAULT_CONTEXT);
+    }
     assert.equal(w.fake.sent('Page.setDownloadBehavior').length, 0);
   });
 });
