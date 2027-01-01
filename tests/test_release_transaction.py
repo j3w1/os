@@ -4101,5 +4101,47 @@ class RetiredManagedConfigTests(unittest.TestCase):
                 self.assertTrue(h3.tx()['config_reconciled'])
 
 
+class CarriedServiceRestartFilterTests(unittest.TestCase):
+    def test_carried_restarts_drop_unknown_units_and_keep_stopped_or_uninstalled_os_units(self):
+        prior_services = {
+            'ce-browser.service': {
+                'state': 'manual', 'required_since': 100.0, 'inputs': ['lib/ce_browser.py'],
+            },
+            'om-browser-display.service': {
+                'state': 'manual', 'required_since': 100.0, 'inputs': ['lib/om_browser.py'],
+            },
+            'om-browser-tls.service': {
+                'state': 'manual', 'required_since': 100.0, 'inputs': ['lib/om_browser.py'],
+            },
+            'om-browser.service': {
+                'state': 'manual', 'required_since': 100.0, 'inputs': ['lib/om_browser.py'],
+            },
+        }
+        previous = rel.Transaction(
+            'prev-tx', 'dev', '2027-01-01T00:00:00+00:00',
+            status='complete', services=prior_services,
+        )
+        carried = rel._carried_service_restarts(previous, 'dev', False)
+        self.assertNotIn('ce-browser.service', carried)
+        self.assertEqual(
+            set(carried),
+            {'om-browser-display.service', 'om-browser-tls.service', 'om-browser.service'},
+        )
+
+        facts = {
+            'om-browser-display.service': {'active': 'inactive', 'load': 'loaded'},
+            'om-browser-tls.service': {'active': 'inactive', 'load': 'not-found'},
+            'om-browser.service': {'active': 'active', 'main_pid': 202, 'started_at_unix': 50.0},
+        }
+        with Harness(a_plan()) as h, patch.object(rel, '_service_facts', return_value=facts):
+            previous.save()
+            self.assertEqual(rel.apply('dev'), 0)
+            services = h.tx()['services']
+        self.assertNotIn('ce-browser.service', services)
+        self.assertEqual(services['om-browser-display.service']['state'], 'not-running')
+        self.assertEqual(services['om-browser-tls.service']['state'], 'not-running')
+        self.assertEqual(services['om-browser.service']['state'], 'manual')
+
+
 if __name__ == '__main__':
     unittest.main()

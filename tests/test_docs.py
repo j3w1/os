@@ -842,7 +842,6 @@ class GuidanceScanTests(unittest.TestCase):
             r'|(?=["\x27]?(?:[~.$/]|[\w-]+\.(?:py|sh)\b)))'
             r"""["']?([^'"\s`]+)""")
         protected = ('/root/', '/usr/bin/', '/usr/local/lib/', '/var/lib/om/', 'NEW/kit/')
-        exact = ('/var/lib/os-move/tree/tools/move-layout.py',)
 
         def unsafe(text):
             text = text.replace('\\\n', ' ')
@@ -854,7 +853,7 @@ class GuidanceScanTests(unittest.TestCase):
                 if script == '-c':
                     if re.search(r'(?:~|/home/|/tmp/|\$HOME|\./|\binstall\.sh\b)', rest):
                         yield rest
-                elif script != '-' and ('..' in script.split('/') or (script not in exact and not script.startswith(protected))):
+                elif script != '-' and ('..' in script.split('/') or not script.startswith(protected)):
                     yield script
 
         for bad in ('sudo bash ~/dev/os/install.sh dev recovery', 'sudo /home/user/tool.py',
