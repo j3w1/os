@@ -363,7 +363,7 @@ class TestAgentsQuotaCommand(unittest.TestCase):
             with self.subTest(session=sorted(extra_env)):
                 with (
                     mock.patch.dict(os.environ, extra_env, clear=False),
-                    mock.patch.object(os, 'geteuid', return_value=1000),
+                    mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
                     mock.patch.object(oq.time, 'time', return_value=NOW),
                     mock.patch.object(oq, 'local_orca_account_list', return_value=_fresh_orca_payload()) as m_orca,
                     mock.patch.object(oq, 'local_pod_config', return_value=_pod_config_payload(paused=['agy-claude'])) as m_pod,
@@ -437,7 +437,7 @@ class TestAgentsQuotaCommand(unittest.TestCase):
             return pod_err
 
         with (
-            mock.patch.object(os, 'geteuid', return_value=1000),
+            mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
             mock.patch.object(oq.subprocess, 'run', side_effect=_fake_run),
         ):
             report = oq.read_quota_report(now=NOW)
@@ -482,7 +482,7 @@ class TestAgentsQuotaCommand(unittest.TestCase):
             )
 
         with (
-            mock.patch.object(os, 'geteuid', return_value=1000),
+            mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
             mock.patch.object(oq.subprocess, 'run', side_effect=_fake_run),
         ):
             report = oq.read_quota_report(now=NOW)
@@ -516,7 +516,7 @@ class TestAgentsQuotaCommand(unittest.TestCase):
             raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs.get('timeout'))
 
         with (
-            mock.patch.object(os, 'geteuid', return_value=1000),
+            mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
             mock.patch.object(oq.subprocess, 'run', side_effect=_hanging_pod),
         ):
             report_pod_hang = oq.read_quota_report(now=NOW)
