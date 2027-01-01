@@ -15273,7 +15273,8 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             proved = _sealed_coordinator_sessions(worktree, objective_id=row.objective, run_id=row.run, handle=own['handle'])
             for tab in filter(None, (own, pane)):
                 proved.add(_recorded_coordinator_session(worktree, tab, row.objective, row.run))
-            proved.update(_saved_codex_coordinator_sessions(worktree, route, filter(None, (own, pane))))
+            saved_tabs = [own] + ([pane] if pane is not None and (not live or pane['handle'] == own['handle']) else [])
+            proved.update(_saved_codex_coordinator_sessions(worktree, route, saved_tabs))
             proved.discard(None)
             if len(proved) == 1:
                 session = proved.pop()
