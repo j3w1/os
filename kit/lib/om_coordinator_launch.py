@@ -14551,6 +14551,45 @@ def _sealed_coordinator_sessions(worktree, *, objective_id, run_id, handle):
     }
 
 
+def _saved_codex_coordinator_sessions(worktree, route, tabs, *, worktree_id=None):
+    """Codex session UUIDs Orca saved for these exact panes, only when Orca's saved layout still places each tab in this worktree."""
+    import om_orca_status_prune as saved
+    from om_roles_thin import _retained_session_file
+
+    if route.get('agent') != 'codex':
+        return set()
+    try:
+        snapshot = saved.owner_saved_panes()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return set()
+    saved_tabs = snapshot.get('tabs') if isinstance(snapshot, dict) else None
+    conversations = snapshot.get('conversations') if isinstance(snapshot, dict) else None
+    if not isinstance(saved_tabs, dict) or not isinstance(conversations, dict):
+        return set()
+    found = set()
+    for tab in tabs:
+        if not isinstance(tab, dict):
+            continue
+        tab_id, leaf_id = tab.get('tabId'), tab.get('leafId')
+        if not (isinstance(tab_id, str) and tab_id and isinstance(leaf_id, str) and leaf_id):
+            continue
+        expected_wt = worktree_id or tab.get('worktreeId')
+        if not (isinstance(expected_wt, str) and expected_wt):
+            continue
+        if tab.get('worktreeId') and tab['worktreeId'] != expected_wt:
+            continue
+        entry = saved_tabs.get(tab_id)
+        if (not isinstance(entry, (list, tuple)) or len(entry) < 2
+                or entry[0] != expected_wt
+                or not isinstance(entry[1], (list, tuple)) or leaf_id not in entry[1]):
+            continue
+        candidate = conversations.get(f'{tab_id}:{leaf_id}')
+        if (isinstance(candidate, str) and UUID.fullmatch(candidate)
+                and _retained_session_file(candidate, {'worktree': str(worktree)}, route)):
+            found.add(candidate)
+    return found
+
+
 def _live_coordinator_session(adapter, runtime, pane, route, *, proc):
     """The conversation the provider in this pane is on, from its own record, command line or footer, or a hold."""
     from om_orca_restart import _current_claude_session, _session
@@ -15392,8 +15431,9 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
         if len(live) > 1 and not any(old['worktree_id'] == space['id'] for old in workers['old']):
             raise _hold_seat('duplicate_tabs', 'Several coordinator tabs are live: ' + ', '.join(t['handle'] for t in live))
         holder, owned = run['coordinator_handle'], []
+        live_single = live[0]['handle'] if len(live) == 1 else None
         receipt = _find_coordinator_receipt(worktree, objective_id=row.objective, run_id=row.run, run_holder=holder,
-                                            live_handle=live[0]['handle'] if len(live) == 1 else None, former=owned,
+                                            live_handle=live_single, former=owned,
                                             sealed_source=(row.repository, row.branch))
         route, own = receipt['route'], receipt['terminal']
         item['old_handle'] = own['handle']
@@ -15416,14 +15456,20 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             proved = _sealed_coordinator_sessions(worktree, objective_id=row.objective, run_id=row.run, handle=own['handle'])
             for tab in filter(None, (own, pane)):
                 proved.add(_recorded_coordinator_session(worktree, tab, row.objective, row.run))
+            decided = own['handle'] in (holder, live_single)
+            saved_tabs = [own] if decided else list(owned)
+            if pane is not None and (not live or pane['handle'] == own['handle']):
+                saved_tabs.append(pane)
+            proved.update(_saved_codex_coordinator_sessions(worktree, route, saved_tabs, worktree_id=space['id']))
             proved.discard(None)
             if len(proved) == 1:
                 session = proved.pop()
-            elif live and own['handle'] == pane['handle']:
+            elif not proved and live and own['handle'] == pane['handle']:
                 session = _live_coordinator_session(adapter, view['runtime'], pane, route, proc=proc)
             else:
                 raise _hold_seat('coordinator_session_unproved', (
-                    'Neither the receipt, its live pane, one sealed capture nor an earlier recovery names the conversation.'))
+                    'Multiple conversations found for this coordinator.' if len(proved) > 1
+                    else 'Neither the receipt, its live pane, one sealed capture nor an earlier recovery names the conversation.'))
         panes = {tab['handle']: tab for tab in (*owned, own, *filter(None, (pane,)))}
         former = [{'terminal': handle, 'incarnation': tab['incarnationId'], 'pane_key': f"{tab['tabId']}:{tab['leafId']}"}
                   for handle, tab in panes.items()]
