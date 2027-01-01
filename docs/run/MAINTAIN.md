@@ -393,6 +393,8 @@ Gateway operators maintain that machine independently. Use the restricted client
 | `sudo omctl host update apply --all` | both | restarted |
 | `sudo omctl host update apply --missing` | only declared packages and tools that are absent | keeps running |
 
+**Chromium upgrades:** Until #398 is fixed, a Chromium upgrade runs only the supervised way, arranged with the OS lead. Do not run `omctl host update apply --system`, `omctl host update apply --all`, or `pacman -Syu` outside that supervised upgrade.
+
 Each runs the release first, in the same command; `omctl host update plan --system` shows it
 first. On dev, add `--commit FULL_COMMIT` as for a release. `--only` is the exception: it runs no
 release and needs no commit, because no checkout code runs (`omctl host update plan --only
