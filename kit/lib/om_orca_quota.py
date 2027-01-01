@@ -60,6 +60,9 @@ _POOL_PAUSE_TARGETS = {
 FRESH_WINDOW_S = 600
 DEFAULT_CACHE_TTL_S = 60
 DEFAULT_TIMEOUT_S = 20.0
+QUOTA_CMD_ORCA_TIMEOUT_S = 10.0
+QUOTA_CMD_AGY_TIMEOUT_S = 8.0
+QUOTA_CMD_POD_TIMEOUT_S = 5.0
 AGY_TIMEOUT_MIN_S = 0.001
 AGY_TIMEOUT_MAX_S = 60.0
 LOCAL_OUTPUT_MAX_BYTES = 2 * 1024 * 1024
@@ -2194,30 +2197,30 @@ def read_quota_report(*, now: float | None = None, timeout: float = DEFAULT_TIME
     """Read live AI quotas via ``fetch_rate_limits`` and Pod pauses without sudo."""
     import om_quota_handoff as qh
 
-    deadline = time.monotonic() + float(timeout)
-
-    def _rem(cap: float = AGY_TIMEOUT_MAX_S) -> float:
-        return max(AGY_TIMEOUT_MIN_S, min(cap, deadline - time.monotonic()))
+    orca_timeout = max(AGY_TIMEOUT_MIN_S, min(float(timeout), QUOTA_CMD_ORCA_TIMEOUT_S))
+    agy_timeout = max(AGY_TIMEOUT_MIN_S, min(float(timeout), QUOTA_CMD_AGY_TIMEOUT_S))
+    pod_timeout = max(AGY_TIMEOUT_MIN_S, min(float(timeout), QUOTA_CMD_POD_TIMEOUT_S))
+    fetch_timeout = max(AGY_TIMEOUT_MIN_S, min(float(timeout), orca_timeout + agy_timeout))
 
     if runner is not None:
-        snapshot = fetch_rate_limits(now=now, timeout=timeout, runner=runner, agy_runner=agy_runner)
+        snapshot = fetch_rate_limits(now=now, timeout=fetch_timeout, runner=runner, agy_runner=agy_runner)
     elif os.geteuid() != 0:
         snapshot = fetch_rate_limits(
             now=now,
-            timeout=timeout,
-            runner=lambda: local_orca_account_list(timeout=_rem()),
+            timeout=fetch_timeout,
+            runner=lambda: local_orca_account_list(timeout=orca_timeout),
             agy_runner=(
                 agy_runner if agy_runner is not None
-                else (lambda: local_agy_usage(timeout=_rem()))
+                else (lambda: local_agy_usage(timeout=agy_timeout))
             ),
         )
     else:
-        snapshot = fetch_rate_limits(now=now, timeout=timeout, agy_runner=agy_runner)
+        snapshot = fetch_rate_limits(now=now, timeout=fetch_timeout, agy_runner=agy_runner)
 
     ts = float(snapshot['read_at']) if _epoch_seconds(snapshot.get('read_at')) else (
         time.time() if now is None else float(now)
     )
-    raw_pod = pod_config_reader() if callable(pod_config_reader) else local_pod_config(timeout=_rem(10.0))
+    raw_pod = pod_config_reader() if callable(pod_config_reader) else local_pod_config(timeout=pod_timeout)
     holds = qh.parse_pod_config_holds(
         raw_pod,
         expected_path=c.HOME / '.config/pod/config.yaml',

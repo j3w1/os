@@ -5,18 +5,19 @@ import io
 import json
 import os
 import pathlib
-import sys
+import subprocess
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'kit/lib'))
+import support  # noqa: F401 - must precede kit imports
 
 import om_core as c
 import om_orca_quota as oq
 from omctl import cli as omctl_cli
 from omctl import registry as omctl_registry
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 NOW = 1799000000.0  # 2027-01-04 02:13:20 +08:00 (Mon)
@@ -400,6 +401,131 @@ class TestAgentsQuotaCommand(unittest.TestCase):
         self.assertEqual(oq._format_age(90000.0), '1d 1h')
         self.assertEqual(oq._format_age(None), 'UNKNOWN')
         self.assertEqual(oq._format_age(-120.0), 'UNKNOWN')
+
+    def test_raw_error_text_from_orca_agy_or_pod_never_reaches_output(self):
+        orca_err = subprocess.CompletedProcess(
+            args=['orca-ide'],
+            returncode=1,
+            stdout=json.dumps({
+                'ok': False,
+                'error': {
+                    'code': 'raw/path/orca-err@example.com',
+                    'message': 'orca failed for orca-msg@example.com at /home/j3w1/private/orca.json',
+                },
+            }).encode('utf-8'),
+            stderr=b'stderr orca-stderr@example.com /home/j3w1/.config/orca/secret',
+        )
+        pod_err = subprocess.CompletedProcess(
+            args=['pod'],
+            returncode=1,
+            stdout=b'pod stdout pod-out@example.com /home/j3w1/.config/pod/secret',
+            stderr=b'pod stderr pod-err@example.com /home/j3w1/.local/share/pod/secret',
+        )
+        agy_err = subprocess.CompletedProcess(
+            args=['agy'],
+            returncode=1,
+            stdout=b'agy stdout agy-out@example.com /home/j3w1/.config/agy/secret',
+            stderr=b'agy stderr agy-err@example.com /home/j3w1/.local/share/agy/secret',
+        )
+
+        def _fake_run(argv, **kwargs):
+            cmd = str(argv[0])
+            if cmd == 'orca-ide':
+                return orca_err
+            if cmd.endswith('/agy') or cmd == 'agy':
+                return agy_err
+            return pod_err
+
+        with (
+            mock.patch.object(os, 'geteuid', return_value=1000),
+            mock.patch.object(oq.subprocess, 'run', side_effect=_fake_run),
+        ):
+            report = oq.read_quota_report(now=NOW)
+        json_out = json.dumps(report, sort_keys=True)
+        text_out = oq.format_quota_report(report)
+        leaked = (
+            'orca-err@example.com',
+            'orca-msg@example.com',
+            'orca-stderr@example.com',
+            'pod-out@example.com',
+            'pod-err@example.com',
+            'agy-out@example.com',
+            'agy-err@example.com',
+            '/home/j3w1/',
+            'private/orca.json',
+        )
+        for item in leaked:
+            self.assertNotIn(item, json_out)
+            self.assertNotIn(item, text_out)
+
+    def test_hanging_pool_reader_ends_unknown_while_other_pools_and_pauses_still_show(self):
+        partial_orca = _fresh_orca_payload()
+        partial_orca['result']['rateLimits']['antigravity']['buckets'] = []
+        observed_timeouts: dict[str, float] = {}
+
+        def _fake_run(argv, **kwargs):
+            cmd = str(argv[0])
+            timeout = kwargs.get('timeout')
+            if cmd == 'orca-ide':
+                observed_timeouts['orca'] = timeout
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=0,
+                    stdout=json.dumps(partial_orca).encode('utf-8'), stderr=b'',
+                )
+            if cmd.endswith('/agy') or cmd == 'agy':
+                observed_timeouts['agy'] = timeout
+                raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
+            observed_timeouts['pod'] = timeout
+            return subprocess.CompletedProcess(
+                args=argv, returncode=0,
+                stdout=json.dumps(_pod_config_payload(paused=['codex'])).encode('utf-8'), stderr=b'',
+            )
+
+        with (
+            mock.patch.object(os, 'geteuid', return_value=1000),
+            mock.patch.object(oq.subprocess, 'run', side_effect=_fake_run),
+        ):
+            report = oq.read_quota_report(now=NOW)
+
+        self.assertEqual(observed_timeouts['orca'], oq.QUOTA_CMD_ORCA_TIMEOUT_S)
+        self.assertEqual(observed_timeouts['agy'], oq.QUOTA_CMD_AGY_TIMEOUT_S)
+        self.assertEqual(observed_timeouts['pod'], oq.QUOTA_CMD_POD_TIMEOUT_S)
+
+        # claude-max and codex still show fresh readings and Pod pauses
+        self.assertEqual(report['pools']['claude-max']['state'], 'ok')
+        self.assertEqual(report['pools']['claude-max']['weekly']['remaining_percent'], 86.0)
+        self.assertFalse(report['pools']['claude-max']['paused'])
+        self.assertEqual(report['pools']['codex']['state'], 'ok')
+        self.assertEqual(report['pools']['codex']['weekly']['remaining_percent'], 80.0)
+        self.assertTrue(report['pools']['codex']['paused'])
+
+        # hanging AGY pools end as UNKNOWN (never 0 or 100)
+        for pool in ('agy-gemini', 'agy-claude'):
+            self.assertEqual(report['pools'][pool]['state'], 'UNKNOWN')
+            self.assertEqual(report['pools'][pool]['weekly']['status'], 'UNKNOWN')
+            self.assertIsNone(report['pools'][pool]['weekly']['remaining_percent'])
+
+        # hanging Pod reader leaves pauses UNKNOWN while all 4 quota pools still show
+        def _hanging_pod(argv, **kwargs):
+            cmd = str(argv[0])
+            if cmd == 'orca-ide':
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=0,
+                    stdout=json.dumps(_fresh_orca_payload()).encode('utf-8'), stderr=b'',
+                )
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs.get('timeout'))
+
+        with (
+            mock.patch.object(os, 'geteuid', return_value=1000),
+            mock.patch.object(oq.subprocess, 'run', side_effect=_hanging_pod),
+        ):
+            report_pod_hang = oq.read_quota_report(now=NOW)
+
+        self.assertFalse(report_pod_hang['pod_holds_ok'])
+        for pool in oq.POOLS:
+            self.assertEqual(report_pod_hang['pools'][pool]['state'], 'ok')
+            self.assertIsNone(report_pod_hang['pools'][pool]['paused'])
+            self.assertEqual(report_pod_hang['pools'][pool]['pause_state'], 'UNKNOWN')
 
     def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
         guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')
