@@ -1197,11 +1197,16 @@ Before selecting a commit, Cut writes a summary listing what merged since the la
   quietly as superseded and records that in its summary.
 - **Red `main`:** if `Main` fails or does not turn green within 8 minutes, Cut publishes nothing
   and ends red once with one clear sentence in the workflow summary naming the commit and run.
-- **Urgent repairs:** `om_kit`, `build-release.py`, and the offline repair check accept an
-  optional signed `"urgent": true` field inside `RELEASE.json` (omitted on routine releases;
-  any other value or extra key is refused). The Cut workflow does not expose an urgent dispatch
-  input until a release that understands `"urgent": true` is installed everywhere. After an
-  urgent repair, the evening Cut still runs when something new has merged.
+- **Daily ordinary limit & urgent repairs:** at most one ordinary (routine) release publishes per
+  China calendar day (including around midnight and when a published release failed half-way, such
+  as missing its archive); an unreadable release list or timestamp stops red. An ordinary manual
+  Cut stays possible when no routine release came out that China day; if one already came out, the
+  evening schedule ends quietly (`already_released_today`) and a manual Cut without a reason is
+  refused. For a second release on the same China day, start Cut by hand with a public
+  `urgent_reason` (one plain line, up to 200 characters of letters, digits, spaces, and basic
+  punctuation): it is written as the fixed `Urgent:` line on the release page (no mark in
+  `RELEASE.json`), stays across **Ship as Latest**, and does not use up the evening Cut. Dry runs
+  (`dry_run: true`) are always allowed without a reason.
 
 Keep versions in the `0.6.N` series and increase `N` by one for each release. If a version
 is bad, replace it with the next version. Never retag or overwrite a published version.
