@@ -1264,7 +1264,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'issue': 896,
             'goal': 'Deliver #896',
             'terminal': {'handle': 'term_coord-896', 'incarnationId': 'inc_896'},
-            'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+            'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
         }
         launcher = MagicMock(
             return_value=default_launch if launcher_return is None else launcher_return,
@@ -1307,7 +1307,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'state': state,
             'boot_id': 'boot-1',
             'started_at': 1796547900.0,
-            'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+            'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
             'terminal_handle': handle or f'term_coord-{issue_num}',
             'incarnation_id': inc,
             'lead_run': self.lead_run,
@@ -2916,7 +2916,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher.assert_not_called()
 
     def test_start_ready_falls_back_to_neon_and_opus_and_refuses_when_none_eligible(self):
-        codex_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        codex_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
 
         # 1. Neon paused -> starts on Sol med (step 2) bound to issue #896 with verified receipt.
@@ -4331,7 +4331,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_a1_4_prepared_pane_paused_route_or_conflicting_priority_never_reports_proved_empty(self):
         ts = 1_796_788_800.0
-        sol_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        sol_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         path = self._write_record(961, state='unknown')
         record = json.loads(path.read_text())
         pathlib.Path(record['worktree']).mkdir(parents=True, exist_ok=True)
@@ -4355,6 +4355,29 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         code_h, res_h = start_ready.prepare_watch_start(self.lead_run, env=env_held, include_queue_state=True)
         self.assertEqual((code_h, res_h['state'], res_h['queue_state']), (0, 'none', 'held'))
         self.assertEqual(res_h['reason'], 'prepared_route_held')
+
+        # 1b. Regression for a1.3: a Watch start prepared when Astra Medium was Complex (tier='complex')
+        #     enforces retired-Complex Pod enablement & quota checks and declares Complex in its prompt.
+        astra_med = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        disabled_cfg = dict(_pod_config(), enabled=['antigravity/gemini-4-neon/high', 'codex/gpt-6.3-astra/high'])
+        env_dis, _, _ = self._build_env(pod_config=disabled_cfg, quota_snapshot=_healthy_quota_snap(now=ts))
+        env_dis.now = ts
+        with self.assertRaises(start_ready.StartReadyRefused) as ctx_dis:
+            start_ready._check_prepared_route(env_dis, astra_med, disabled_cfg, reserved_tier='complex')
+        self.assertEqual(ctx_dis.exception.code, 'prepared_route_held')
+
+        enabled_cfg = dict(_pod_config(), enabled=['codex/gpt-6.3-astra/medium'])
+        empty_codex = _healthy_quota_snap(now=ts, codex_used=100.0)
+        empty_codex['pools']['codex']['extra_usage'] = {'enabled': False, 'unlimited': False, 'balance': 0.0}
+        env_empty, _, _ = self._build_env(pod_config=enabled_cfg, quota_snapshot=empty_codex)
+        env_empty.now = ts
+        with self.assertRaises(start_ready.StartReadyRefused) as ctx_empty:
+            start_ready._check_prepared_route(env_empty, astra_med, enabled_cfg, reserved_tier='complex')
+        self.assertEqual(ctx_empty.exception.code, 'prepared_route_held')
+
+        import om_coordinator_launch as launch
+        self.assertIn('Coordinator launch tier: complex.', launch._coordinator_start_prompt(961, astra_med, tier='complex'))
+        self.assertIn('Coordinator launch tier: standard.', launch._coordinator_start_prompt(961, astra_med))
 
         # 2. Live prepared pane whose issue has conflicting priority labels -> queue_state='unavailable', NEVER 'empty'!
         env_pri, _, _ = self._build_env(
