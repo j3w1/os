@@ -553,6 +553,7 @@ class ApplyCase(PreserveRepoCase):
         e(patch.object(upd, 'running', return_value={'state': 'inactive'}))
         e(patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())))
         e(patch.object(upd, 'as_hermes', side_effect=self.unit))
+        e(patch.object(pr, 'update_readable_copy', return_value=None))
 
     def unit(self, argv, **kw):
         out = io.StringIO()
@@ -1755,7 +1756,8 @@ used = lambda: os.statvfs(small).f_bfree
 report = {}
 with patch.object(upd, 'management', return_value=contextlib.nullcontext()), patch.object(upd, 'chats', return_value=[]), \
      patch.object(upd, 'running', return_value={'state': 'inactive'}), patch.object(upd, 'account', return_value=(0, 0)), \
-     patch.object(upd, 'as_hermes', side_effect=unit), contextlib.redirect_stdout(io.StringIO()):
+     patch.object(upd, 'as_hermes', side_effect=unit), patch.object(pr, 'update_readable_copy', return_value=None), \
+     contextlib.redirect_stdout(io.StringIO()):
     report['baseline'] = apply()
     before, free = head(), used()
     (home / 'sessions/big.bin').write_bytes(os.urandom(3 * 1024**2))
@@ -2661,7 +2663,8 @@ class ReadableCopyTests(PreserveRepoCase):
             'with patch.object(pr, "remote_url", return_value=url), '
             'patch.object(pr, "private", return_value=True), '
             'patch.object(pr, "_readable_git", side_effect=pause_before_push):\n'
-            '    pr.publish_readable("j3w1/private-state", "main", exporter=exp)\n'
+            '    res = pr.update_readable_copy({"state_repo": "j3w1/private-state", "branch": "main"}, exporter=exp)\n'
+            '    assert res is None\n'
         )
         proc = subprocess.Popen([sys.executable, '-I', '-c', script],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -2672,12 +2675,17 @@ class ReadableCopyTests(PreserveRepoCase):
             self.assertTrue(list(self.work_root.iterdir()), 'working folder exists while run is active')
             proc.send_signal(signal.SIGTERM)
             proc.wait(timeout=15)
+            rest_out = proc.stdout.read()
+            rest_err = proc.stderr.read()
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
             proc.stdout.close()
             proc.stderr.close()
+        self.assertEqual(proc.returncode, 0, rest_err)
+        self.assertEqual(rest_err, '', 'SIGTERM must not produce a traceback')
+        self.assertIn('Reading copy stopped by signal; the encrypted backup is complete.', rest_out)
         self.assertEqual(self.remote('rev-parse', '--verify', '-q', 'refs/heads/readable').strip(), '')
         self.assertEqual(list(self.work_root.iterdir()), [], 'SIGTERM left working folder or .git behind')
         for root in (self.work_root, hp.PRESERVE):
@@ -2732,7 +2740,7 @@ class ReadableCopyTests(PreserveRepoCase):
         only.write_text(marker + '\n')
         self.assertEqual(self.publish_notes()['result'], 'published')
         only.unlink()
-        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null')
+        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_LFS_SKIP_SMUDGE='1')
 
         def all_objects(repo_dir):
             return subprocess.run(['git', '-C', str(repo_dir), 'cat-file', '--batch-all-objects', '--batch'],
@@ -2742,49 +2750,125 @@ class ReadableCopyTests(PreserveRepoCase):
             return subprocess.run(['git', '-C', str(repo_dir), 'for-each-ref', '--format=%(refname)'],
                                   check=True, capture_output=True, text=True, env=env).stdout.splitlines()
 
-        # Fresh checkout while refs/heads/readable exists on remote must not fetch it.
+        # 1. Real legacy wildcard clone actually fetches readable objects onto disk; migration
+        # refuses while pending/unpublished work exists, then rebuilds clean once disposable.
         shutil.rmtree(pr.REPO_DIR)
-        pr.checkout('j3w1/private-state', 'main')
-        self.assertNotIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
-        self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
-        # Legacy checkout that lacked the exclusion and held origin/readable is pruned on next checkout.
-        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'config', '--local', '--unset-all', 'remote.origin.fetch'],
+        subprocess.run(['git', 'clone', '-q', 'file://' + str(self.bare), str(pr.REPO_DIR)], check=True, env=env)
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'fetch', '-q', 'origin', '+refs/heads/*:refs/remotes/origin/*'],
                        check=True, env=env)
-        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'config', '--local', '--add', 'remote.origin.fetch',
-                        '+refs/heads/*:refs/remotes/origin/*'], check=True, env=env)
-        readable_sha = self.remote('rev-parse', 'readable').strip()
-        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'update-ref', 'refs/remotes/origin/readable',
-                        self.remote('rev-parse', 'main').strip()], check=True, env=env)
-        self.assertTrue(readable_sha)
+        self.assertIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
+        self.assertIn(marker.encode(), all_objects(pr.REPO_DIR), 'legacy wildcard fetch put marker in .git/objects')
+        # Pending backup marker blocks automatic rebuild so pending work is preserved.
+        pr.pending_path().write_text(json.dumps({'repo': 'j3w1/private-state', 'branch': 'main',
+                                                 'commit': self.remote('rev-parse', 'main').strip()}) + '\n')
+        with self.assertRaisesRegex(pr.Refused, 'pending'):
+            pr.checkout('j3w1/private-state', 'main')
+        self.assertTrue(pr.pending_path().exists())
+        pr.pending_path().unlink()
+        # Unpublished local commit on main also blocks automatic rebuild.
+        (pr.REPO_DIR / 'unpushed.txt').write_text('keep me\n')
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'add', 'unpushed.txt'], check=True, env=env)
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), '-c', 'user.name=t', '-c', 'user.email=t@x',
+                        'commit', '-qm', 'unpushed'], check=True, env=env)
+        with self.assertRaisesRegex(pr.Refused, 'unpublished'):
+            pr.checkout('j3w1/private-state', 'main')
+        # Once clean and disposable, migration rebuilds a fresh checkout with zero readable blobs.
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'reset', '-q', '--hard', 'origin/main'], check=True, env=env)
         pr.checkout('j3w1/private-state', 'main')
         self.assertNotIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
-        self.assertIn(pr.NO_READABLE_FETCH,
-                      pr.git('j3w1/private-state', pr.REPO_DIR, 'config', '--local', '--get-all',
-                             'remote.origin.fetch').stdout.splitlines())
-        # Subsequent backup (checkout + publish + readback) never brings readable objects into REPO_DIR.
+        self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR), 'rebuilt cache must drop legacy readable blobs')
+        self.assertEqual(pr.git('j3w1/private-state', pr.REPO_DIR, 'config', '--local', '--get',
+                                'preserve.filteredBranches').stdout.strip(), 'true')
+
+        # 2. Symbolic origin/HEAD pruning must use --no-deref so origin/main stays intact.
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'symbolic-ref', 'refs/remotes/origin/HEAD',
+                        'refs/remotes/origin/main'], check=True, env=env)
+        pr.checkout('j3w1/private-state', 'main')
+        self.assertNotIn('refs/remotes/origin/HEAD', refs(pr.REPO_DIR))
+        self.assertIn('refs/remotes/origin/main', refs(pr.REPO_DIR))
+
+        # 3. Second branches from readable (same-tip alias and descendant) are excluded everywhere,
+        # while genuine backup lanes (e.g. om-browser with LFS payloads) stay included for LFS accounting.
+        readable_sha = self.remote('rev-parse', 'readable').strip()
+        subprocess.run(['git', '--git-dir', str(self.bare), 'update-ref', 'refs/heads/readable-alias', readable_sha],
+                       check=True, env=env)
+        scratch = self.base / 'descendant-work'
+        subprocess.run(['git', 'clone', '-q', '--single-branch', '--branch', 'readable',
+                        'file://' + str(self.bare), str(scratch)], check=True, env=env)
+        (scratch / 'README.md').write_text('edited readme on descendant\n')
+        subprocess.run(['git', '-C', str(scratch), 'add', 'README.md'], check=True, env=env)
+        subprocess.run(['git', '-C', str(scratch), '-c', 'user.name=t', '-c', 'user.email=t@x',
+                        'commit', '-qm', 'descendant edit'], check=True, env=env)
+        subprocess.run(['git', '-C', str(scratch), 'push', '-q', 'origin', 'HEAD:refs/heads/readable-descendant'],
+                       check=True, env=env)
+        descendant_sha = self.remote('rev-parse', 'readable-descendant').strip()
+        shutil.rmtree(scratch)
+        browser_work = self.base / 'browser-lane'
+        browser_work.mkdir()
+        subprocess.run(['git', '-C', str(browser_work), 'init', '-q', '-b', 'om-browser'], check=True, env=env)
+        (browser_work / 'om-browser/payload').mkdir(parents=True)
+        (browser_work / 'om-browser/payload/profile.tar.zst.age').write_text(
+            'version https://git-lfs.github.com/spec/v1\noid sha256:' + ('a' * 64) + '\nsize 4096\n')
+        subprocess.run(['git', '-C', str(browser_work), 'add', '-A'], check=True, env=env)
+        subprocess.run(['git', '-C', str(browser_work), '-c', 'user.name=t', '-c', 'user.email=t@x',
+                        'commit', '-qm', 'browser backup'], check=True, env=env)
+        subprocess.run(['git', '-C', str(browser_work), 'push', '-q', 'file://' + str(self.bare),
+                        'HEAD:refs/heads/om-browser'], check=True, env=env)
+        shutil.rmtree(browser_work)
+
+        pr.checkout('j3w1/private-state', 'main')
+        got_refs = refs(pr.REPO_DIR)
+        self.assertIn('refs/remotes/origin/main', got_refs)
+        self.assertIn('refs/remotes/origin/om-browser', got_refs)
+        for bad in ('refs/remotes/origin/readable', 'refs/remotes/origin/readable-alias',
+                    'refs/remotes/origin/readable-descendant'):
+            self.assertNotIn(bad, got_refs)
+        self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
+        self.assertIn('a' * 64, pr.pointer_sizes('j3w1/private-state', pr.REPO_DIR))
+
+        # Subsequent backup (checkout + publish + readback) keeps both kept and temporary readback stores clean.
         earlier_main = self.remote('rev-parse', 'main').strip()
         say(self.home, 'another invented turn')
-        clone_calls = []
-        real_git = pr.git
+        clone_calls, readback_checked = [], []
+        real_git, real_rmtree = pr.git, shutil.rmtree
 
         def spy_git(repo, cwd, *args, **kw):
             if args and args[0] == 'clone':
                 clone_calls.append(args)
             return real_git(repo, cwd, *args, **kw)
 
-        with patch.object(pr, 'git', side_effect=spy_git):
+        def spy_rmtree(path, *a, **kw):
+            p = pathlib.Path(path)
+            if p.name.startswith('readback-') and (p / 'c/.git').is_dir():
+                readback_checked.append((refs(p / 'c'), all_objects(p / 'c')))
+            return real_rmtree(path, *a, **kw)
+
+        with patch.object(pr, 'git', side_effect=spy_git), patch.object(shutil, 'rmtree', side_effect=spy_rmtree):
             self.assertEqual(self.preserve(), 0)
-        self.assertNotIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
         self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
         self.assertTrue(clone_calls and all('--no-tags' in c and '--single-branch' in c for c in clone_calls))
-        # fetch_revision excludes refs/heads/readable for both tip and non-tip commits.
+        self.assertTrue(readback_checked, 'readback temporary clone must be inspected before cleanup')
+        for rb_refs, rb_objs in readback_checked:
+            self.assertNotIn('refs/remotes/origin/readable', rb_refs)
+            self.assertNotIn(marker.encode(), rb_objs)
+
+        # fetch_revision refuses readable, alias, and descendant commits, and keeps tip + non-tip clones clean.
+        for bad_rev in (readable_sha, descendant_sha):
+            with self.assertRaisesRegex(pr.Refused, 'verified backup branch'):
+                pr.fetch_revision('j3w1/private-state', bad_rev, lfs=False)
         for rev in (self.remote('rev-parse', 'main').strip(), earlier_main):
             clone = pr.fetch_revision('j3w1/private-state', rev, lfs=False)
             try:
-                self.assertNotIn('refs/remotes/origin/readable', refs(clone))
                 self.assertNotIn(marker.encode(), all_objects(clone))
             finally:
                 shutil.rmtree(clone.parent, ignore_errors=True)
+
+        # Even if refs/heads/readable is deleted on remote, readable-descendant is still excluded.
+        subprocess.run(['git', '--git-dir', str(self.bare), 'update-ref', '-d', 'refs/heads/readable'],
+                       check=True, env=env)
+        pr.checkout('j3w1/private-state', 'main')
+        self.assertNotIn('refs/remotes/origin/readable-descendant', refs(pr.REPO_DIR))
+        self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
 
     def test_case_insensitive_git_names_and_root_total_limit(self):
         self.assertFalse(st.is_readable_path('skills/x/.GIT/config'))
@@ -2804,6 +2888,35 @@ class ReadableCopyTests(PreserveRepoCase):
         self.assertIn('memories/a.md', prepared)
         self.assertNotIn('memories/b.md', prepared)
         self.assertEqual((counts['shown'], counts['not_shown_check']), (1, 1))
+
+    def test_deadline_enforced_in_privacy_lookup_and_file_preparation(self):
+        seen_timeouts = []
+
+        def fake_private(repo, timeout=20):
+            seen_timeouts.append(timeout)
+            return True
+
+        now = [100.0]
+        with patch.object(pr.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(pr, 'private', side_effect=fake_private):
+            pr._require_private_for_readable('j3w1/private-state', 104.2)
+        self.assertEqual(len(seen_timeouts), 1)
+        self.assertAlmostEqual(seen_timeouts[0], 4.2, places=3)
+
+        fake_exp = self.base / 'deadline-export'
+        (fake_exp / 'files/memories').mkdir(parents=True)
+        (fake_exp / 'files/memories/a.md').write_text('first\n')
+        (fake_exp / 'files/memories/b.md').write_text('second\n')
+        ticks = iter([100.0, 106.0, 106.0])
+        with patch.object(pr.time, 'monotonic', side_effect=lambda: next(ticks)):
+            with self.assertRaisesRegex(pr.Refused, 'time limit'):
+                pr.prepare_readable_files(
+                    fake_exp,
+                    {'files': [{'path': 'memories/a.md', 'executable': False},
+                               {'path': 'memories/b.md', 'executable': False}], 'shipped': 0, 'skipped': 0},
+                    'main',
+                    deadline=105.0,
+                )
 
 
 if __name__ == '__main__':
