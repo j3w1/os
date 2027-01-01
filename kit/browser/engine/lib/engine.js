@@ -47,8 +47,8 @@ function pageHost(address) {
 }
 
 // Before Playwright attaches: on the one shared pipe Chromium keeps whatever an earlier client left
-// (its root auto-attach, which hides every existing page from the next client; stale sessions; a
-// download override). Reset that, and find pages whose renderer does not answer: each one blocks
+// (its root auto-attach, which hides every existing page from the next client; stale sessions; target
+// discovery). Reset that, and find pages whose renderer does not answer: each one blocks
 // Playwright's attach. An open JavaScript dialog or a hung page can hold unsent input, so it is only
 // reported. Chromium calls two kinds of page crashed. A tab that session restore has not loaded yet
 // still holds its page and typed text: going to its current history entry loads it as a click on the
@@ -88,7 +88,6 @@ async function preflight(utilsBundle, endpoint, timeoutMs, diag = () => {}) {
       }
     }
     await send('Target.setDiscoverTargets', { discover: false }).catch(() => {});
-    await send('Browser.setDownloadBehavior', { behavior: 'default' }).catch(() => {});
     const pages = (await send('Target.getTargets')).targetInfos.filter(t => t.type === 'page');
     const stuck = (t, state) => {
       report.unresponsive.push({ target_id: t.targetId, url: t.url, title: t.title });
@@ -199,7 +198,7 @@ class Engine {
       this.downloads = new Downloads({ dir: downloadsDir, emit: d => this.notify('event.download', d) });
       this.control.on('Browser.downloadWillBegin', q => this.downloads.willBegin(q));
       this.control.on('Browser.downloadProgress', q => this.downloads.progress(q));
-      await this.control.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: true });
+      await this._armDownloadEvents();
       const reconciled = this.downloads.reconcile();
 
       this.control.on('Target.targetCreated', q => this._targetCreated(q.targetInfo));
@@ -258,7 +257,30 @@ class Engine {
     };
   }
 
-  // Disconnect only. Leaves no session, auto-attach or download override behind on the pipe.
+  // Calling Browser.setDownloadBehavior on the default browser context permanently replaces
+  // ChromeDownloadManagerDelegate with DevToolsDownloadManagerDelegate, which does not override
+  // ChooseSavePath and silently disables "Save page as" (#429). Arming BrowserHandler's
+  // handler-wide download events through a temporary disposable context keeps download events
+  // active for the default profile without touching its DownloadManagerDelegate.
+  async _armDownloadEvents() {
+    const created = await this.control.send('Target.createBrowserContext', { disposeOnDetach: true });
+    const browserContextId = created && created.browserContextId;
+    if (!browserContextId || browserContextId === this.defaultContextId) {
+      throw failed('download_events_unavailable', 'could not create a temporary browser context to arm download events');
+    }
+    try {
+      await this.control.send('Browser.setDownloadBehavior', {
+        behavior: 'deny', browserContextId, eventsEnabled: true,
+      });
+    } finally {
+      await this.control.send('Target.disposeBrowserContext', { browserContextId }, 5_000)
+        .catch(err => this.diag(`download-events context cleanup failed: ${err && (err.code || err.message || 'error')}`));
+    }
+    this.diag('download events armed via temporary browser context');
+  }
+
+  // Disconnect only. Leaves no session or auto-attach behind on the pipe; detaching control
+  // disables its BrowserHandler download events without touching the default DownloadManagerDelegate.
   async shutdown() {
     if (this.state === 'shutting_down') return { ok: true };
     const wasConnected = this.state === 'connected';
@@ -274,7 +296,6 @@ class Engine {
     if (this.mcp) await step('mcp sessions', () => this.mcp.closeAll());
     for (const k of this.kept.values()) clearTimeout(k.timer);
     if (this.control && !this.control.closed) {
-      await step('download events', () => this.control.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: false }));
       await step('target discovery', () => this.control.send('Target.setDiscoverTargets', { discover: false }));
     }
     if (this.extensions && this.extensions.sw && !this.extensions.sw.closed)
@@ -665,13 +686,7 @@ class Engine {
         throw refused('forbidden_download_behavior');
       }
     }
-    let targetContextId;
-    if (method === 'Page.setDownloadBehavior' && target !== 'browser') {
-      const targetInfo = await this._targetInfo(target);
-      if (!targetInfo) throw refused('target_gone');
-      targetContextId = targetInfo.browserContextId;
-    }
-    const refusal = cdpRefusal(method, params, { defaultContextId: this.defaultContextId, targetContextId });
+    const refusal = cdpRefusal(method, params, { defaultContextId: this.defaultContextId });
     if (refusal) throw refused(refusal);
 
     let session;

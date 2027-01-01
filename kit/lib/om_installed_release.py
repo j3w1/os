@@ -108,14 +108,9 @@ def read_installed_release(path: pathlib.Path) -> dict:
     return {'version': version, 'source_commit': commit, 'source_tree': source_tree}
 
 
-def completed_dev_release(env: SweepEnv, installed: dict) -> dict | None:
-    """Require the protected completion marker and the exact completed dev transaction."""
-    from om_release import RECORD, read_release_receipt, read_sweep_ready
+def _completed_dev_tx(env: SweepEnv, installed: dict) -> dict | None:
+    from om_release import RECORD, read_release_receipt
 
-    marker = read_sweep_ready(env.release_completion_file,
-                              expected_uid=0 if env.release_completion_file is None else os.getuid())
-    if marker is None or any(marker.get(name) != installed[name] for name in ('version', 'source_commit')):
-        return None
     record = read_release_receipt(env.release_status_file or RECORD,
                                   expected_uid=0 if env.release_status_file is None else os.getuid(),
                                   limit=1024 * 1024)
@@ -127,6 +122,27 @@ def completed_dev_release(env: SweepEnv, installed: dict) -> dict | None:
             and bool(record.get('completed_at'))):
         return record
     return None
+
+
+def release_verdict_state(env: SweepEnv, installed: dict) -> str:
+    """Three-way verdict marker state: 'ready', 'pending' (exchanged, awaiting verdict), or 'missing'."""
+    from om_release import read_sweep_ready
+
+    record = _completed_dev_tx(env, installed)
+    if record is None:
+        return 'missing'
+    marker = read_sweep_ready(env.release_completion_file,
+                              expected_uid=0 if env.release_completion_file is None else os.getuid())
+    if marker is not None and all(marker.get(name) == installed[name] for name in ('version', 'source_commit')):
+        return 'ready'
+    return 'pending'
+
+
+def completed_dev_release(env: SweepEnv, installed: dict) -> dict | None:
+    """Require the protected completion marker and the exact completed dev transaction."""
+    if release_verdict_state(env, installed) != 'ready':
+        return None
+    return _completed_dev_tx(env, installed)
 
 
 def _validate_local_orca_list(result: dict, list_key: str, label: str) -> list[dict]:

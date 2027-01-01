@@ -728,24 +728,27 @@ class ReleaseDownloadTests(unittest.TestCase):
                 admin.release_install(bad_ship_step)
             child.assert_not_called()
 
-    def test_installed_entry_cannot_choose_git_during_the_promotion_gap(self):
+    def test_installed_entry_cannot_choose_git_during_atomic_exchange(self):
         with om_kit.verified_release(persist=True) as record:
             tree = pathlib.Path(record['path'])
             self.promote(tree)
-        rename = pathlib.Path.rename
-        gap = []
+        real_exchange = inst.exchange_dirs
+        present = []
 
         def during_promotion(source, target):
             if target == om_kit.INSTALLED:
-                gap.append(not target.exists())
+                present.append(target.exists())
                 with (patch.object(om_kit, 'installed_release', self.installed_reader),
                       patch.object(om_manage, 'authorize'), self.assertRaisesRegex(ValueError, 'installed release')):
                     om_kit.update_main(['apply', '--no-pull', '--commit', self.sha, '--yes'], here=target)
-            return rename(source, target)
+            result = real_exchange(source, target)
+            if target == om_kit.INSTALLED:
+                present.append(target.exists())
+            return result
 
-        with patch.object(inst, 'confirm'), patch.object(pathlib.Path, 'rename', during_promotion):
+        with patch.object(inst, 'confirm'), patch.object(inst, 'exchange_dirs', side_effect=during_promotion):
             self.promote(tree)
-        self.assertEqual(gap, [True])
+        self.assertEqual(present, [True, True])
 
     def test_rollback_refuses_a_verified_child_without_the_locked_check_before_prompt(self):
         upstream = self.base / 'src'

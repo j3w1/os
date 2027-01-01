@@ -2748,7 +2748,10 @@ confirmation card. AFK mode has no time limit (no 09:00 automatic end) and stays
 reboots and installs until j3w1 ends it.
 
 In the verified Telegram chat, only an exact whole message of “AFK mode” or “AFK mode on”
-(any case, optional surrounding blanks and at most one trailing `.` or `!`) starts AFK.
+(any case, optional surrounding blanks and at most one trailing `.` or `!`) starts AFK
+directly. Sending “afk” alone (any upper or lower case, optional surrounding blanks) is
+answered by OS itself with one button, **Switch AFK mode on**; only the verified owner can
+start AFK mode this way, and any longer message containing “afk” changes nothing.
 “going to sleep”, “good night”, and sentences that only mention or ask about AFK (such as
 “if i enable afk mode ...?”) change nothing. Send “im back”, “I'm back”, “I’m back”,
 “AFK mode off” or “AFK off” (any case, optional surrounding blanks and at most one trailing
@@ -3352,6 +3355,27 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   operation and its result is still mailed, once.
   An operation admitted from a [confirmation card](#confirmation-cards) is mailed the same way, to the Run of
   the agent that asked for the card.
+- **Unread requests.** Watch checks the Runs of open Pod jobs and standing seats. After 15 minutes
+  from creation, an unread question, handoff, dispatch, decision gate, worker result or escalation
+  gets one notice to its sender. If the sender has gone, the project lead or Director gets it.
+  The lead reminder keeps its own schedule for the questions it covers. Watch sends no extra wake
+  to the reader. Service mail from `service:ce-dev`, including CI handoffs, is excluded.
+  A partial read leaves delivery unknown.
+  For an open job without a reader, even a status message counts. Watch groups these by Run and
+  sender within each sweep. New messages from the same sender can trigger a new notice. Watch
+  forgets individual message marks after a complete read shows the message was read or the job closed.
+  A failure affecting one seat leaves other checks running. Common read failures and due notices
+  with no available recipient use the existing `monitor/watch` warning threshold. The first complete
+  sweep treats overdue messages as known. Younger messages stay eligible.
+  Even after a refused release, Watch discovers panes first, then reads open jobs, standing seats
+  and unread mail again just before each send. The final read and send are separate operations.
+  Mail can still be read in the milliseconds between them.
+  Watch reserves the last 50 seconds of the sweep. If new unread records would take Watch state
+  above 3 MiB, it reports a capacity problem and defers them. Existing records remain usable.
+  A queued warning cannot cross an administration Stop. Only a verified receipt counts as delivery.
+  An absent receipt alone cannot move an attempted notice to a new recipient or a changed batch; unlike
+  ordinary Watch mail, an unread-request notice stays queued beyond three sweeps until its receipt is
+  resolved or the underlying mail is read or closed.
 - **Unread mail in a former mailbox.** When a Director, lead or Analyst got a new terminal or Run, or a coordinator
   a new terminal, Watch looks at the old one, reading only, and mails the running agent once how many messages wait
   there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
@@ -3467,9 +3491,9 @@ that lands during a sweep still counts. While administration is stopped Watch do
 
 Waiting wakes and unfinished mail live in one small record, `watch.json` in the administrator store.
 The send intent (including its stable `--retry-request` id and `service:ce-dev` sender) is saved before
-Watch calls `orca orchestration send`. An unproved mail retries under the same retry id so at most one
+Watch calls `orca orchestration send`. An unproved ordinary mail retries under the same retry id so at most one
 message lands; after three sweeps without proof the mail
-is dropped; every sweep counts, also one that fails before the send. A malformed row is dropped
+is dropped (unread-request notices keep their own reconciliation rule above); every sweep counts, also one that fails before the send. A malformed row is dropped
 when the record is read, the rows beside it are kept, and the record as found is copied to
 `watch.json.unreadable`. A record unreadable as a whole is set aside under that name and Watch starts
 fresh from that moment: waiting wakes are lost and nothing older is mailed. A sweep in which Watch

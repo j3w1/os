@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import time
 import uuid
@@ -841,9 +842,32 @@ def _notify_orca_down(store=None):
         return None
 
 
+class _RecoveryStopped(BaseException):
+    """Raised on SIGTERM so a stopped recovery clears its running flag and exits cleanly."""
+
+
+def _clear_running_state(store=None):
+    try:
+        store = st.Store() if store is None else store
+        def _clear(state):
+            row = state.get('orca_start')
+            if isinstance(row, dict) and row.get('running') is True:
+                row['running'] = False
+                if row.get('status') == 'running':
+                    row['status'] = 'stopped'
+        store.update_state(_clear)
+    except (OSError, ValueError, st.StoreError):
+        pass
+
+
 def main():
     rc = 0
     triggered = False
+
+    def _on_term(_signum, _frame):
+        raise _RecoveryStopped()
+
+    previous_sigterm = signal.signal(signal.SIGTERM, _on_term)
 
     def _on_ready():
         nonlocal triggered, rc
@@ -857,9 +881,14 @@ def main():
 
     try:
         run(on_ready=_on_ready)
+    except _RecoveryStopped:
+        _clear_running_state()
+        return 0
     except (OSError, ValueError, st.StoreError) as error:
         print(str(error))
         if not triggered:
             _notify_orca_down()
         rc = 1
+    finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
     return rc

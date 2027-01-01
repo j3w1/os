@@ -4,11 +4,11 @@
 #   bash tests/run.sh static   source, secrets, guidance and generated-content checks (seconds)
 #   bash tests/run.sh tests    the unit suite only; options go to tools/run-tests.py
 #   bash tests/run.sh plan     which checks the changes since origin/main need (tools/ci-plan.py)
-#   bash tests/run.sh release [--base REF]  required final manifest/evidence checks before a PR
+#   bash tests/run.sh release [--base REF]  verify SHA256SUMS on a checkout or unpacked archive
 # The unit tests are mocked; OM_LIVE_TESTS=1 adds the classes that inspect this machine. OM Browser's engine
 # suite (node --test kit/browser/engine/test) runs inside them when its dependencies are installed
 # (tests/test_browser_engine_suite.py: OM_BROWSER_ENGINE_MODULES, or the tree a release installed).
-# Prepare the manifest and paired evidence first; release checks never regenerate either.
+# On a checkout, run python3 tools/make-manifest.py first without committing SHA256SUMS; release checks never regenerate it.
 set -Eeuo pipefail
 unset OM_SUITE_LOCK_WAIT_US
 ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd)

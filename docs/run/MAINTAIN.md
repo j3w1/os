@@ -950,187 +950,81 @@ lane journal return to its instructions now. Otherwise, once the machine is stab
 ## Roll back
 
 The dev kit acceptance lane ships with `INSTALL_LANE_ENABLED = False`, separate from the install
-classification switch. Ordinary `host update apply` keeps its existing behavior while disabled:
+classification switch. `INSTALL_LANE_ENABLED` may be switched on only in a release **after** the one
+that first installs A4, because an older frozen release worker knows only `release-sweep-ready.json`.
+Ordinary `host update apply` keeps its existing behavior while disabled:
 no lane verification, baseline, binding or journal. This lane covers dev and the kit only.
 
-Use `sudo omctl host update accept plan --json` for the detailed journal, and
-`sudo omctl host update accept apply --json` to act. The parent `host update accept` uses the
-registry's ordinary plan/apply gate: its bare command shows a generic plan; only the explicit
-`apply` word permits changes. Options may sit before or after that word. Reading the private
-journal requires root too: a non-root plan returns `record_requires_root` before opening the lock.
-Starting new acceptance while the switch is off returns `lane_disabled`; existing recovery and
-settled-result readback remain available.
-With the switch off, a release whose administrator migration changes nothing no longer rewrites
+Use `sudo omctl host update apply` to install and run the unified post-exchange verdict
+automatically (`release-sweep-ready.json` is written only after the verdict passes). Automatic
+return stays off by default (`AUTO_RETURN_ENABLED = False`). Detached release job units always set
+`RuntimeMaxSec=7200` (even while both switches are off). After a `HOLD`, fix the underlying cause
+and re-run `sudo omctl host update apply` (or follow a tagged retry if reported); `recover --transaction`
+is strictly for an active `RESTORE` record (see below).
+With the lane switch off, a release whose administrator migration changes nothing no longer rewrites
 state.json or republishes pub/status.json.
 
-With the switch on, the lane records a baseline, binds the exact prior kit and runs acceptance.
-Recorded kit-backed unit restarts are reversible. Restoration after a definite acceptance failure
-requires proof that every effect outside the kit is reversible or made no change, as detailed below.
+With the lane switch on, the lane binds the exact prior kit and runs the unified verdict (identity,
+integrity, command startup, local admission, and affected active services). Recorded kit-backed unit
+restarts are reversible. Restoration after a definite failure requires proof that every effect
+outside the kit is reversible or made no change, as detailed below.
 
-When enabled, a dev release verifies the current kit against its own manifest and captures a
-readable host-check baseline, Hermes health and boundary verdict before promotion. It also records
-the monotonic transaction start with its boot id and the pre-forward `ActiveState` of every
-concrete kit-backed inventory unit, including loaded template instances, within a 128-unit bound.
-Bare template definitions stay in the inventory name match but are never passed to `systemctl show`.
-Every state and timestamp observation has a 10-second timeout. Unreadable pre-forward states hold
-`unit_state_unreadable`; an unreadable boot id holds `boot_id_unreadable`. PREPARE runs
-the Hermes health wait and boundary probe under the apply lock, so that lock remains held during
-both probes. It binds and re-verifies the exact newly retained `rollback/kit-<ns>` prior, then
-records the candidate. Candidate verification failure is
-`candidate_unverifiable`; a mismatched retained prior is `prior_snapshot_missing`. A promotion
-that creates no new retained kit (a skipped step, or a resumed step whose source was already promoted) continues
-normally with snapshot null, restorable false and `no_retained_prior`. Acceptance can still
-complete; a later definite failure holds instead of attempting a restore without that prior.
-If the PREPARE record exceeds 64 KiB, it drops the unit baseline and writes a durable
-`HOLD lane_record_bound` before any forward change.
-An identity-only promotion retains the replaced kit under `rollback/kit-<ns>` with hard-linked
-unchanged source and is restorable.
+When enabled, a dev release verifies the current kit against its own manifest and records the
+pre-forward `ActiveState` of every concrete kit-backed inventory unit (including loaded template
+instances, within a 128-unit bound), the monotonic transaction start with boot id, and whether the
+prior copy supports `PRIOR_RECOVER_PROTOCOL = 2` (`prior_recover_capable` + `prior_runner_sha256`).
+Before the exchange it writes `/var/lib/om/release-lane.json` (root-only `0600`, max 65,536 bytes)
+with `prior`, `candidate`, `highest_attempted_version`, and `owner_job_id` (for detached jobs).
+If the record exceeds 64 KiB, `unit_baseline` is dropped and a durable `HOLD lane_record_bound` is
+written before any forward change.
 
-After the install and the Hermes restart, inspect the plan and apply acceptance. Blocking checks
-are installed integrity, no new host failures, Hermes health and a current boundary verdict. A
-unit already failing in the baseline is not new. A NOT_TESTED row that remains a coverage gap
-under the same id is recorded and does not block; a failure on that baseline gap is unknown,
-including any `unit:*` failure when `failed-units` was a gap. A failing check emitted only by
-the candidate's checker is unknown too: only a check observed on both sides can fail definitely.
-Unit failures compare through the observed `failed-units` row. A new gap, a baseline row missing
-after installation, or a row that was PASS/INFO before and becomes NOT_TESTED is unknown.
-Repeated row ids count as one observed check; the worst level wins, in descending order FAIL,
-DRIFT, WARN, NOT_TESTED, INFO, PASS. Failed units from repeated `failed-units` rows are combined.
-An id already failing in the baseline cannot fail newly again, even when another subject under
-that repeated id starts failing; aggregation compares ids, not individual subjects.
-Malformed reports remain unreadable. The closed nonblocking set is
-`https-egress`, `preview:*` and `edge:*`: their results are recorded, including WARN/NOT_TESTED,
-but do not trigger a kit restore. Other WARN rows remain failures in the baseline comparison.
-A Hermes health ValueError followed by a known inactive or failed service is a definite failure
-only when Hermes was healthy in the baseline. If it was already unhealthy or unknown, that
-failure is unknown. A definite boundary failure likewise counts only when the boundary baseline
-was healthy; an unhealthy, unknown or absent boundary baseline makes that failure unknown.
-Other probe exceptions except process interruptions are unknown, never a pass or a restore.
+After the exchange, `sudo omctl host update apply` (or the frozen `.pyz` observer for detached
+installs) runs the unified verdict once: candidate identity & integrity, command startup
+(`bin/omctl help` + `help host update apply --json`), local admission (manual: `tx.seat_admission`
+from `_check_release_seats`; detached: pinned `operation.capabilities`), touched kit-backed
+services after one `UNIT_SETTLE_SECONDS` (16s) settle delay (distinguishing `Type=oneshot` from
+long-running services; pre-existing failed units stay no failure; newly failed untouched units are
+named in `unrelated_failed_units`), and post-exchange child exit code. `release-sweep-ready.json`
+is written only after the verdict passes.
 
-`COMPLETE` accepts the candidate. A definite failure permits kit-only restoration only when no
-generated configuration or runtime policy changed, the configuration step, the administrator
-migration and the Hermes stage each reported a known no-change, the browser engine was `absent` or
-`current`, the forward transaction performed no maintenance, and every kit-backed unit it restarted
-maps to the installer's unit inventory. A migration that reports any change, warning
-or exception holds `irreversible_effect:admin-migrate`; a missing or unknown effect also holds,
-including an explicitly skipped phase without a known no-change effect. A no-op store migration
-leaves both state.json and pub/status.json untouched, including the public timestamp; history
-trimming and serialization changes count as changes. The lane uses the complete migration effect
-report and records no administrator-store digests in the release record.
-The browser engine holds `irreversible_effect:browser-engine` unless its recorded state is `absent`
-or `current`; an install, failure, missing or unreadable result holds.
-Hermes holds `irreversible_effect:hermes` unless its stage state is `current` and the managed-config
-writer explicitly reports no byte change; a missing, unreadable or incomplete result holds.
-The real `reconcile-config` phase performs writes without a complete change report, even when the
-plan lists no `GENERATED_CONFIG` changes.
-It therefore holds `irreversible_effect:reconcile-config`, and a dev restore stays unreachable until
-`reconcile_config` reports its own writes.
-After a restore, the machine lock names the candidate's kit version until the next release.
-Maintenance (`--system`, `--orca`, `--all` or `--missing`) holds `irreversible_effect:maintenance`.
-For `--missing`, the enabled lane records maintenance intent before attempting package/tool
-installation; a failed or unanswered attempt also prevents kit-only restoration.
-Recorded kit-unit restarts no longer block restoration when they can be mapped through the
-installer's rendered unit inventory, including template instances. An unreadable or unmappable
-restart inventory still holds `irreversible_effect:units`. Pending browser restart advice is not
-an actual restart. `orca-serve.service` is outside this inventory and the lane never restarts it;
-Orca maintenance owns that lifecycle.
-The certificate guard's actual restart is recorded separately from a no-op configuration migration.
+`COMPLETE` accepts the candidate. Any unreadable/uncertain check (`partial` integrity, `activating`/
+`reloading`/`deactivating` service at the second read, unavailable seat admission, malformed socket
+reply) settles `HOLD`. A definite failure settles `HOLD` unless `AUTO_RETURN_ENABLED` is on AND
+every return precondition holds (prior copy supports `PRIOR_RECOVER_PROTOCOL = 2`, verified prior
+snapshot + `prior_runner_sha256`, no Orca restart / `runtime_policy_staged` / `pending_activation`,
+no maintenance/reboot, no irreversible `GENERATED_CONFIG` / `admin-migrate` / `reconcile-config` /
+`browser-engine` / `hermes` effect, no leftover `.om-old-*`, no active `RESTORE`).
 
-An eligible restore performs one atomic exchange. The exact prior becomes the live kit and the
-failed kit stays at the bound `rollback/kit-<ns>` path; neither kit is renamed afterward. If the
-exchange is unavailable or refused, including across filesystems, nothing moves and the lane
-settles `HOLD atomic_exchange_unavailable`. There is no two-rename fallback. The parent releases
-the transaction lock and replaces itself with the recorded retained-runner command, so lazy
-imports after the exchange use forward code rather than mixing it with the prior kit.
-Before the exchange, the lane renders the installer inventory once. It combines the forward
-transaction's actual relay, browser and phase restart receipts with units whose
-`ExecMainStartTimestampMonotonic` is later than the recorded transaction start. A changed boot
-id counts every observed unit as started later; an unreadable start time or boot id holds
-`unit_start_unreadable` or `boot_id_unreadable` before anything moves. Automatically restarted
-display units appear in the same receipts. A failed activation records which units started.
-`orca-serve.service` remains outside the inventory.
+### Clearing a `HOLD` vs continuing an existing `RESTORE`
 
-Only that combined list is classed against the pre-forward states. A unit that was active gets
-`systemctl restart`; a unit that was failed or inactive is left alone and named, with its state,
-in `left_as_before` only after a current `ActiveState` read confirms its pre-forward state; a change
-holds `unit_state_changed` before the exchange, and an unreadable state holds `unit_state_unreadable`.
-An active unit in neither the receipts nor the observed later starts is
-left alone too. Missing or unreadable pre-forward state holds `unit_state_unreadable`. Every
-name to restart must satisfy the systemd unit-name grammar and match an inventory unit or an
-instance of an inventory template; a bare template or bad name holds `unit_name_invalid` before
-the exchange. The intent also reserves the encoded record's maximum size after unit progress,
-re-acceptance verdicts and settlement. Optional re-acceptance host-summary fields are omitted,
-with `summary_omitted` recorded, only if the full report would exceed that reservation; all four
-verdicts and their details remain. If the reservation cannot fit 64 KiB it holds
-`lane_record_bound` before the exchange, retaining enough room for every later units checkpoint
-and settlement.
+- **Settled readable `HOLD` (has `restore: null`):** Fix the underlying cause (for example restart
+  a failed service or remove a verified `.om-old-*` leftover), then re-run
+  `sudo omctl host update apply`. Re-running on the same installed version skips `promote-source`
+  (no second exchange), archives the `HOLD`, re-runs the unified verdict on the installed candidate,
+  and writes `release-sweep-ready.json` when it passes. Do **not** run `recover --transaction` on a
+  `HOLD` (`recover` only runs on an active `RESTORE` record).
+- **Active `RESTORE` (created only when automatic return saved a `RESTORE` intent and was
+  interrupted or hit `lock_busy`):** Run the recorded command from the kept prior copy:
 
-An `Accept=yes` per-connection instance loaded after PREPARE holds `unit_state_unreadable`
-because it has no pre-forward state to classify safely.
-A restore can therefore wait for quiet broker traffic.
+  ```bash
+  sudo python3 -I /var/lib/om/rollback/kit-<ns>/lib/om_release_lane.py recover --transaction <id>
+  ```
 
-After reconciling aliases and before re-acceptance, the retained runner's `units` step runs
-`systemctl restart` once per stored unit with the forward relay's shared 90-second timeout. It
-uses the stored list, without rendering the restored kit's inventory. Each unit's intent and
-result are journaled with the closed progress states `running`, `done` and `failed`; an
-interruption resumes at the first unit not recorded done, repeating an unfinished restart. An
-empty list skips the step. Immediately after each restart, one combined read records `ActiveState`,
-`SubState`, `NRestarts` and `ExecMainStartTimestampMonotonic` durably beside that unit's done result.
-After all restarts, one fixed 16-second settle delay exceeds the kit's largest `RestartSec` (15 seconds),
-then one combined read per restarted unit checks the same four properties before re-acceptance.
-Each read has a 10-second timeout; both must report active/running, with the restart count and main
-start time unchanged across the delay. An unreadable or changed value names that unit as failed in
-`unit_progress` and settles `FAILED restore_failed`; recovery reuses the durable observations for
-units already done and performs the same single delay and readback.
-A restart's nonzero exit, timeout or error does the same, with the exact prior live and the
-record readback only; nothing retries in a loop, and later restarts and re-acceptance do not run.
-
-The root-only (0600) `/var/lib/om/release-lane.json` is limited to 65,536 bytes. It contains
-identities, digests, paths, statuses and short reason codes, not probe output or environments.
-Reasons/details and row ids are bounded at 160 characters. Observed blocking row ids have their
-own limit of 160 distinct ids, reserving room for failure data and both acceptance reports. The
-encoded record, including JSON escapes, must still fit 65,536 bytes. Baseline failure, coverage
-and excluded identities together retain
-the separate limit of 128, including at most 32 non-PASS excluded ids. Excluded PASS results are
-stored as a count and do not consume either identity bound; the host report itself remains limited
-to 2,048 rows. Earlier settled records are retained under `rollback/release-lane-<transaction-id>.json`.
-Rollback retention preserves the journals and the kits they reference.
-
-An interrupted restore records intent before each step. The plan reports `restore_intent_recorded`
-before the exchange and `restored_unaccepted` after it, using the recorded directory identities
-if the exchange outpaced its journal update. Text and JSON plans print the recorded command:
-
-```bash
-sudo python3 -I /var/lib/om/rollback/kit-<ns>/lib/om_release_lane.py recover --transaction <id>
-```
-
-The retained runner prints text by default and JSON with `--json`; its exit code is 0 only for
-`COMPLETE`, including when `accept apply` hands off to it. A restored failed install exits 1.
-
-Recovery requires root, a readable 0600 journal naming this exact transaction and kit path, and
-verification against the runner digest recorded there before the exchange. A kit's own digest
-assertion cannot authorize it. Only a definite mismatch settles `FAILED recovery_runner_unverified`.
-An unreadable state observation returns `recovery_state_unreadable`, and an unreadable runner
-returns `recovery_runner_unreadable`, without rewriting the record. A pre-exchange or other active
-state is refused without effects. Recovery reconciles command aliases to the prior, removes
-a managed alias that the prior does not provide, finishes the stored unit restarts, rechecks the
-same baseline and records the final outcome. It cannot start a restore, exchange, rename, move or
-install a kit.
-Likewise, `accept apply` or the restore's initial observation returns `restore_state_unreadable`
-without writing its RESTORE journal on a transient read error; fix the read problem and retry.
-A loadable but malformed RESTORE journal, such as one missing `restore.failed_path`, can keep
-returning `restore_state_unreadable` on every retry and continue blocking new updates. Repeating
-the command cannot repair missing fields; use the manual journal procedure below.
-
-Passing re-acceptance settles `FAILED_RESTORED`: the install failed, with the exact prior restored.
-A post-exchange error or failed/unknown re-acceptance settles `FAILED restore_failed`. Settled
-COMPLETE, FAILED_RESTORED, FAILED and HOLD records are readback only: repeated apply returns
-`already_settled`. An active RESTORE journal is never automatically settled by a new update.
+  `recover` verifies root, the `RESTORE` record, and `prior_runner_sha256`, performs the flushed
+  atomic exchange back to the prior copy if not yet swapped, reconciles aliases and affected
+  active units, re-verifies prior identity and integrity, and settles `FAILED_RESTORED` (or
+  `FAILED restore_failed`).
+- **Unreadable `/var/lib/om/release-lane.json`:** Inspect with
+  `sudo stat --format='%F %U:%G %a %s' /var/lib/om/release-lane.json` and repair `root:root 0600`
+  permissions or follow the manual journal move-aside procedure below before re-running
+  `sudo omctl host update apply`.
 A readable PREPARE/FORWARD/ACCEPT journal whose release transaction failed, was interrupted,
-was superseded or is unreadable can settle `HOLD transaction_unknown`, then be archived before
-a new update. This check runs before replacing the old release record. A still-complete transaction
-awaiting acceptance, an active restore or an unreadable lane journal returns `previous_lane_unsettled`;
-inspect it rather than deleting the journal to bypass the refusal.
+was superseded or is unreadable settles `HOLD transaction_unknown`, and a non-running
+PREPARE/FORWARD/ACCEPT journal with no other active install job settles `HOLD interrupted_<status>`,
+then is archived before a new update. This check runs before replacing the old release record.
+Another active install job, an active `RESTORE`, or an unreadable lane journal returns
+`previous_lane_unsettled` in `check_previous` (leftover `.om-old-*` directories raise
+`leftover_old_copy` in `prepare`); inspect it rather than deleting the journal to bypass the refusal.
 
 For an unreadable lane journal or a persistent malformed-RESTORE refusal, j3w1 follows these
 steps without deleting the journal or inventing missing identity fields:
@@ -1147,7 +1041,7 @@ steps without deleting the journal or inventing missing identity fields:
    ```bash
    sudo chown root:root /var/lib/om/release-lane.json
    sudo chmod 0600 /var/lib/om/release-lane.json
-   sudo omctl host update accept plan --json
+   sudo cat /var/lib/om/release-lane.json
    ```
 
    If the repaired journal is readable and complete, follow its plan. The recorded retained-runner
@@ -1176,18 +1070,19 @@ steps without deleting the journal or inventing missing identity fields:
 
 The accepted limits of this slice are explicit:
 
-- The unchanged installer promotion still uses two renames. A crash between them can leave the live
-  kit absent, or the prior at `/usr/local/lib/.om-old-<ns>` before it reaches rollback. The lane's
-  atomic restore does not repair that pre-existing forward-promotion window; use the existing repair
-  procedure when needed.
+- Forward promotion uses atomic `RENAME_EXCHANGE` on Linux; pre-existing `/usr/local/lib/.om-old-*`
+  leftovers from earlier two-rename installs still block the lane (`leftover_old_copy`) until
+  verified and removed or repaired via [the offline repair procedure](#when-omctl-itself-is-broken).
 - Directory device/inode recovery assumes the documented ext4 single-root layout and stable device
   identities across boots; filesystems with unstable device ids are not certified here.
 - Integrity includes managed-configuration drift. A kit restore cannot repair it, and failed
   re-acceptance ends `FAILED restore_failed`.
 - Candidate source damage ends `FAILED recovery_runner_unverified` with the exact prior live
   but unaccepted and aliases unreconciled, because recovery must not trust damaged candidate code.
-- `HOLD acceptance_unknown` is terminal even for a transient health gap. This differs from a read-only
-  recovery-observation refusal, which leaves its active journal available for later readback.
+- Any uncertain post-exchange check settles `HOLD` (no automatic return); clear it by fixing the
+  underlying cause and re-running `sudo omctl host update apply` on the same installed release (or
+  the tagged retry for a specific release), which archives the `HOLD` and re-runs the unified
+  verdict without a second exchange.
 - Archived lane records and their referenced kits are kept without a count limit.
 - On a dev host with OM Browser set up, every update restarts `om-browser-cert-window.service`;
   after integrity verification, the release checks a running `om-telegram-relay.service` against
@@ -1302,11 +1197,16 @@ Before selecting a commit, Cut writes a summary listing what merged since the la
   quietly as superseded and records that in its summary.
 - **Red `main`:** if `Main` fails or does not turn green within 8 minutes, Cut publishes nothing
   and ends red once with one clear sentence in the workflow summary naming the commit and run.
-- **Urgent repairs:** `om_kit`, `build-release.py`, and the offline repair check accept an
-  optional signed `"urgent": true` field inside `RELEASE.json` (omitted on routine releases;
-  any other value or extra key is refused). The Cut workflow does not expose an urgent dispatch
-  input until a release that understands `"urgent": true` is installed everywhere. After an
-  urgent repair, the evening Cut still runs when something new has merged.
+- **Daily ordinary limit & urgent repairs:** at most one ordinary (routine) release publishes per
+  China calendar day (including around midnight and when a published release failed half-way, such
+  as missing its archive); an unreadable release list or timestamp stops red. An ordinary manual
+  Cut stays possible when no routine release came out that China day; if one already came out, the
+  evening schedule ends quietly (`already_released_today`) and a manual Cut without a reason is
+  refused. For a second release on the same China day, start Cut by hand with a public
+  `urgent_reason` (one plain line, up to 200 characters of letters, digits, spaces, and basic
+  punctuation): it is written as the fixed `Urgent:` line on the release page (no mark in
+  `RELEASE.json`), stays across **Ship as Latest**, and does not use up the evening Cut. Dry runs
+  (`dry_run: true`) are always allowed without a reason.
 
 Keep versions in the `0.6.N` series and increase `N` by one for each release. If a version
 is bad, replace it with the next version. Never retag or overwrite a published version.

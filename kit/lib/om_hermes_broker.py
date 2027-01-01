@@ -647,13 +647,13 @@ STANDING_ROLE_REFUSALS = frozenset({
 })
 
 
-def _standing_user_manager(deadline):
+def _standing_user_manager(deadline, *, allow_owner=False):
     from om_core import uidgid
     from om_roles_thin import process_stat
 
-    if os.geteuid() != 0:
-        return None
     uid = uidgid()[0]
+    if os.geteuid() != 0 and not (allow_owner and os.geteuid() == uid):
+        return None
     try:
         timeout = min(0.25, deadline - time.monotonic())
         if timeout < 0.001:
@@ -674,13 +674,13 @@ def _standing_user_manager(deadline):
     return None
 
 
-def _standing_ssh_sessions(deadline):
+def _standing_ssh_sessions(deadline, *, allow_owner=False):
     from om_core import uidgid
     from om_roles_thin import process_stat
 
-    if os.geteuid() != 0:
-        return {}
     uid = uidgid()[0]
+    if os.geteuid() != 0 and not (allow_owner and os.geteuid() == uid):
+        return {}
 
     def loginctl(*args):
         timeout = min(0.25, deadline - time.monotonic())

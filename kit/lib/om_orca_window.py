@@ -681,7 +681,7 @@ def final_read(read=None, clock=time.time) -> dict:
     read = read or _orca
     reply = read('terminal', 'list', '--limit', str(MAX_HANDLES))
     runtime = _runtime(reply)
-    handles, reason = None, None
+    handles, reason, meta = None, None, {}
     result = reply.get('result') if isinstance(reply, dict) and reply.get('ok') is True else None
     terminals = result.get('terminals') if isinstance(result, dict) else None
     if not isinstance(result, dict):
@@ -693,11 +693,13 @@ def final_read(read=None, clock=time.time) -> dict:
     elif runtime is None:
         reason = 'Orca listed its terminals without a runtime identity'
     else:
-        handles = sorted({t['handle'] for t in terminals if t.get('connected') is True and t.get('orphaned') is not True})
+        live = [t for t in terminals if t.get('connected') is True and t.get('orphaned') is not True]
+        handles = sorted({t['handle'] for t in live})
+        meta = {t['handle']: {'title': t.get('title'), 'worktree': t.get('worktreePath')} for t in live}
     if runtime is None:
         runtime = _runtime(read('status'))
     return {'old_runtime': runtime, 'live_handles': handles, 'complete': handles is not None,
-            'reason': reason, 'at': utc(clock())}
+            'reason': reason, 'at': utc(clock()), 'terminal_meta': meta}
 
 
 def _complete(result) -> bool:
@@ -1048,6 +1050,8 @@ def begin(*, operation, effect, kind, authorization, read=None, root=None, clock
         capture_kw = {}
         if lead_settings:
             capture_kw['lead_settings'] = lead_settings
+        if final.get('terminal_meta'):
+            capture_kw['terminal_meta'] = final['terminal_meta']
         diag = _CAPTURE_DIAGNOSTICS.get() if capture_diagnostics is None else capture_diagnostics
         if diag is not None:
             capture_kw['capture_diagnostics'] = diag
