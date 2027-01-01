@@ -1176,10 +1176,14 @@ def _proved_standing_seat(record, native_terms, run_reader, current_reader, *, t
             'rebind_session_mismatch': 'Inspect the provider in the role worktree and identify its session.',
             'role_process_duplicate': 'Inspect the two live providers before recovering the retained session.',
         }.get(error.code)
+        detail = error.message
+        if role == 'lead' and record['state'] == 'parked' and error.code == 'rebind_launch_unverified':
+            detail = 'The provider launch could not be verified.'
+            next_step = 'Inspect the unfenced provider tab in Orca.'
         return _seat(role, 'director' if role == 'director' else f'lead:{project}', roles.label(role, project),
                      'DUPLICATE' if error.code == 'role_process_duplicate' else 'UNKNOWN',
                      project=project, worktree=record['worktree'], run=record['run'],
-                     route=roles.admitted_route(record), reason=error.code, detail=error.message, next_step=next_step)
+                     route=roles.admitted_route(record), reason=error.code, detail=detail, next_step=next_step)
     if observed is None:
         return None
     role, project = record['role'], record['project']
@@ -1328,7 +1332,8 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
                       if t['handle'] == row.get('terminal') or _same_path(t['worktree'], row['worktree'])]
             if listed:
                 seat['handles'] = list(dict.fromkeys(seat['handles'] + listed))
-                if seat['reason'] not in ('unexpected_tab_in_parked_role', 'unexpected_tabs_in_parked_role'):
+                if seat['reason'] not in ('unexpected_tab_in_parked_role', 'unexpected_tabs_in_parked_role',
+                                          'rebind_launch_unverified'):
                     seat['next_step'] = ' '.join(filter(None, (seat.get('next_step'), 'Inspect the tab in Orca.')))
             if info['state'] in ('unreadable', 'mixed_runtime'):
                 seat['status'] = 'UNKNOWN'
@@ -1469,7 +1474,7 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
             'run': row.run,
         }
 
-    card_workers = {} if for_card else None
+    card_workers = {}  # Exact worker bindings also explain tabs beside a waiting job.
     mail_reader = lambda run_id, handle: _peek_coordinator_unread_mail(guard, run_id, handle)
     for obj in sorted(coord_rows, key=lambda o: (o.run in waiting_runs, o.repository, o.objective)):
         wt_key = _norm_path(obj.worktree)
@@ -1492,10 +1497,11 @@ def build_report(*, store=None, native=None, analyst_status_root=None, for_card=
         others = same_seat.get((obj.repository, obj.objective))
         if obj.run in waiting_runs:
             # A shared folder is safe only when every connected agent belongs to a proved peer.
-            peers = {s['handle'] for s in seats if s['kind'] == 'coordinator' and s['status'] == 'BACK'
+            peers = {s['handle']: s['seat'] for s in seats if s['kind'] == 'coordinator' and s['status'] == 'BACK'
                      and _same_path(s['worktree'], wt_key)}
             tabs = [t for t in terminals if t['connected'] and t['agent'] and _same_path(t['worktree'], wt_key)]
-            if (not is_ambiguous_wt and all(t['handle'] in peers for t in tabs)
+            if (not is_ambiguous_wt
+                    and all(t['handle'] in peers or card_workers.get(t['handle']) in peers.values() for t in tabs)
                     and sum(w['host_id'] == 'local' and not w['is_archived'] and _same_path(w['path'], wt_key)
                             for w in worktrees) <= 1):
                 project = obj.repository.rpartition('/')[2]

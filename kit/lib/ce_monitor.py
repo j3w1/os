@@ -5534,6 +5534,9 @@ class Monitor:
         watch = watch_change(self.store, lambda w: w, now)
         rows, done = watch['rows'], {'status': 'ran', 'mailed': 0, 'dropped': 0}
 
+        def note_problem(detail):
+            done.setdefault('problem', detail)
+
         def save(section, key, value=None, mark=None, stale_marks=(), *, before_replace=None):
             stored = copy.deepcopy(value) if value is not None else None
             mark_names = [mark] if isinstance(mark, str) else list(mark or ())
@@ -5630,7 +5633,8 @@ class Monitor:
                     sent = self.watch_mail(native, sk, srow, save, final, gone,
                                            deadline=send_dl, charge_before_send=True)
                 except Exception as error:
-                    sent, done['problem'] = None, 'mail ' + type(error).__name__
+                    sent = None
+                    note_problem('mail ' + type(error).__name__)
                 disposition = srow.get('send', {}).get('disposition') if isinstance(srow.get('send'), dict) else None
                 if disposition:
                     done.setdefault('unproved', {})[sk] = disposition
@@ -5656,13 +5660,13 @@ class Monitor:
                     try:
                         delivered = self.answer_alert_receipt(native, row, send) is True
                     except Exception as error:
-                        done['problem'] = 'mail ' + type(error).__name__
+                        note_problem('mail ' + type(error).__name__)
                     else:
                         if delivered:
                             try:
                                 save('rows', key, mark=key)
                             except Exception as error:
-                                done['problem'] = 'mail ' + type(error).__name__
+                                note_problem('mail ' + type(error).__name__)
                             else:
                                 done['mailed'] += 1
 
@@ -5699,7 +5703,7 @@ class Monitor:
                     reconcile_pod_afk()
                 return
             except (OSError, st.StoreError, Refusal) as error:
-                done['problem'] = 'mail ' + type(error).__name__
+                note_problem('mail ' + type(error).__name__)
                 return
             disposition = row.get('send', {}).get('disposition') if isinstance(row.get('send'), dict) else None
             if disposition:
@@ -5723,7 +5727,7 @@ class Monitor:
                         mail(k, row['run'], 'your wake', timed_wake_text(row))
                     deliver_early_keys([k])
             except Exception as error:
-                done['problem'] = 'wake ' + type(error).__name__
+                note_problem('wake ' + type(error).__name__)
 
             # AFK answers and their command mails go before every GitHub read (#1292). At the end of the turn there was no
             # time left to send them.
@@ -5747,7 +5751,7 @@ class Monitor:
                         native, owner_cards, now,
                         lambda: min(15, early_deadline - time.monotonic() - 50) if early_deadline else 15)
             except Exception as error:
-                done['problem'] = 'AFK cards ' + type(error).__name__
+                note_problem('AFK cards ' + type(error).__name__)
 
         def wake_age_key(r):
             return r['checked'] if 'checked' in r else r.get('admitted', 0)
@@ -5833,7 +5837,7 @@ class Monitor:
                 else:
                     ci_results[k_i] = ci
         except Exception as error:
-            done['problem'] = 'wake ' + type(error).__name__
+            note_problem('wake ' + type(error).__name__)
 
         # Deliver completed CI wakes (including pre-existing standing-lead sending retries)
         # right away so slow watchers cannot starve them (#1268). Freshly completed standing os lead CI
@@ -5923,7 +5927,7 @@ class Monitor:
                     if queued == 'queued':
                         new_early_keys.append(k)
                 except Exception as error:
-                    done['problem'] = 'wake ' + type(error).__name__
+                    note_problem('wake ' + type(error).__name__)
         early_send_keys = existing_early_keys + [k for k in new_early_keys if k not in existing_early_keys]
         deliver_early_keys(early_send_keys)
         if ci_only:
@@ -5933,31 +5937,31 @@ class Monitor:
         try:
             director_launch = self.director_launch_watch(native, watch, save, letter, quiet)
         except Exception as error:
-            done['problem'] = 'Director launch ' + type(error).__name__
+            note_problem('Director launch ' + type(error).__name__)
         lead_launch = None
         lead_hook_ratio = {}
         try:
             lead_launch = self.lead_mail_hook_watch(watch, save, letter, quiet, now=now, ratio_state=lead_hook_ratio)
         except Exception as error:
-            done['problem'] = 'Lead mail hook ' + type(error).__name__
+            note_problem('Lead mail hook ' + type(error).__name__)
         try:
             self.scratch_round_watch(watch, save, letter, quiet, now)
         except Exception as error:
-            done['problem'] = 'scratch round ' + type(error).__name__
+            note_problem('scratch round ' + type(error).__name__)
         try:
             self.lead_asks_watch(watch, save, letter, now, quiet)
         except Exception as error:
-            done['problem'] = 'Lead asks ' + type(error).__name__
+            note_problem('Lead asks ' + type(error).__name__)
         former = {}
         try:
             former = self._former_coordinator_terminals(native)
         except Exception as error:
-            done['problem'] = 'Former coordinator mail ' + type(error).__name__
+            note_problem('Former coordinator mail ' + type(error).__name__)
         try:
             if problem := self.replaced_seat_mail_watch(native, watch, save, letter, quiet, now=now, former_coordinators=former):
-                done.setdefault('problem', problem)
+                note_problem(problem)
         except Exception as error:
-            done['problem'] = 'Replaced seat mail ' + type(error).__name__
+            note_problem('Replaced seat mail ' + type(error).__name__)
 
         # Existing pending notifications cannot prove a gateway installation.
         edge_lead, current_edge_notice, edge_checked = None, None, False
@@ -5991,13 +5995,13 @@ class Monitor:
         try:
             self.unknown_wakes(watch, save, letter, now)
         except Exception as error:
-            done['problem'] = 'unknown ' + type(error).__name__
+            note_problem('unknown ' + type(error).__name__)
         deferred_answers = set()
         try:
             done['mailed'] += self.overdue_answer_alerts(
                 native, watch, save, letter, now, epoch, deferred_answers, quiet=quiet)
         except Exception as error:
-            done['problem'] = 'owner answers ' + type(error).__name__
+            note_problem('owner answers ' + type(error).__name__)
             deferred_answers.update(key for key in rows if key.startswith((OVERDUE_ANSWER_PREFIX, ORPHANED_ANSWER_PREFIX, FINAL_REFUSED_ANSWER_PREFIX)))
         release_waits = {'rows': None}
         pending_stale = {}
@@ -6019,12 +6023,12 @@ class Monitor:
                     and item.get('reasons') in (['overlap'], ['unbound_duplicate'])
                 }
         except Exception as error:
-            done['problem'] = 'release waits ' + type(error).__name__
+            note_problem('release waits ' + type(error).__name__)
         active_owner_waits = None
         try:
             active_owner_waits = self.undelivered_owner_card_checks(native, watch, save, letter, now, epoch, deferred_answers)
         except Exception as error:
-            done['problem'] = 'owner cards ' + type(error).__name__
+            note_problem('owner cards ' + type(error).__name__)
             deferred_answers.update(key for key in rows if key.startswith(UNDELIVERED_CARD_PREFIX))
         deadline, reads = admission_deadline(), detail_reads
         for key in [k for k, at in watch['seen'].items()
@@ -6147,7 +6151,7 @@ class Monitor:
             except (KeyError, TypeError):
                 save('rows', key)
             except Exception as error:
-                done['problem'] = 'wake ' + type(error).__name__
+                note_problem('wake ' + type(error).__name__)
         # Deliver freshly completed standing-lead CI wakes (now carrying pending_stale) before pane watchers (#1268 a5.7).
         for sk in standing_lead_ci_keys:
             if sk in early_attempted_keys:
@@ -6168,7 +6172,8 @@ class Monitor:
                 sent = self.watch_mail(native, sk, srow, save, final, gone,
                                        deadline=send_dl, charge_before_send=True)
             except Exception as error:
-                sent, done['problem'] = None, 'mail ' + type(error).__name__
+                sent = None
+                note_problem('mail ' + type(error).__name__)
             disposition = srow.get('send', {}).get('disposition') if isinstance(srow.get('send'), dict) else None
             if disposition:
                 done.setdefault('unproved', {})[sk] = disposition
@@ -6178,7 +6183,7 @@ class Monitor:
         try:
             follow_ups = self.owed_follow_up_alerts(watch, save, letter, now)
         except Exception as error:
-            done['problem'] = 'owed follow-ups ' + type(error).__name__
+            note_problem('owed follow-ups ' + type(error).__name__)
         skipped = set()
 
         def send_owed():
@@ -6312,7 +6317,8 @@ class Monitor:
                         final = final or gone(row)
                         sent = self.watch_mail(native, key, row, save, final, gone)
                 except Exception as error:
-                    sent, done['problem'] = None, 'mail ' + type(error).__name__
+                    sent = None
+                    note_problem('mail ' + type(error).__name__)
                     if final:
                         durable = watch['rows'].get(key)
                         attempted = (isinstance(durable, dict) and isinstance(durable.get('send'), dict)
@@ -6335,19 +6341,19 @@ class Monitor:
             try:
                 self.standstill_watch(native, watch, save, letter, now, gone, done, deadline=deadline)
             except Exception as error:
-                done['problem'] = 'standstill ' + type(error).__name__
+                note_problem('standstill ' + type(error).__name__)
             try:
                 self.waiting_issue_watch(native, watch, save, letter, now, quiet, deadline=deadline)
             except Exception as error:
-                done['problem'] = 'waiting issues ' + type(error).__name__
+                note_problem('waiting issues ' + type(error).__name__)
             try:
                 self.limit_menu_watch(native, watch, save, letter, now, quiet, deadline=deadline)
             except Exception as error:
-                done['problem'] = 'limit menu ' + type(error).__name__
+                note_problem('limit menu ' + type(error).__name__)
             try:
                 self.refusal_and_blocked_seat_watch(native, watch, save, letter, now, quiet, deadline=deadline)
             except Exception as error:
-                done['problem'] = 'refusal/seat watch ' + type(error).__name__
+                note_problem('refusal/seat watch ' + type(error).__name__)
         send_owed()
         if skipped:
             print(f'ce-monitor: Watch left {len(skipped)} owed mail(s) for the next round, '
@@ -7496,60 +7502,61 @@ class Monitor:
         to_check = sorted(addresses, key=lambda entry: reads.get(entry[0], [0])[0])[:READY_WAKE_LIST]
         last = max(now, max((v[0] for v in reads.values()), default=0))
         deadline = time.monotonic() + REPLACED_MAIL_BUDGET_S
-        for mailbox, recipient in to_check:
-            remaining = deadline - time.monotonic()
-            if remaining < 2:
-                break
-            call_timeout = min(5, int(remaining))
-            reply = native.orca(
-                'orchestration', 'inbox', '--terminal', mailbox, '--limit', '200', '--full',
-                timeout=call_timeout, bounded_read=True,
-            )
-            parsed = _parse_replaced_inbox(reply)
-            last = math.nextafter(last, math.inf)
-            if parsed is None:
-                cause = 'unknown form'
-                if isinstance(reply, dict) and reply.get('ok') is False:
-                    code = reply.get('code') or reply.get('error')
-                    cause = 'unknown form' if code == 'orca_contract' else 'Orca error'
-                    if re.search(r'timeout|timed out|time limit', f"{code} {reply.get('message', '')}", re.I):
-                        cause = 'time limit'
-                reads[mailbox] = [last, reads.get(mailbox, [0, 0])[1] + 1, cause]
-                continue
-            reads[mailbox] = [last, 0, '']
-            unread, hit_cap = parsed
-            new_unread = [
-                item for item in unread
-                if (f"replaced-mail:msg:{mailbox}:{item['id']}" not in watch['seen']
-                    and f"replaced-mail:msg:{mailbox}:{item['id']}" not in in_flight_marks)
-            ]
-            if not new_unread:
-                continue
+        try:
+            for mailbox, recipient in to_check:
+                remaining = deadline - time.monotonic()
+                if remaining < 2:
+                    break
+                call_timeout = min(5, int(remaining))
+                reply = native.orca(
+                    'orchestration', 'inbox', '--terminal', mailbox, '--limit', '200', '--full',
+                    timeout=call_timeout, bounded_read=True,
+                )
+                parsed = _parse_replaced_inbox(reply)
+                last = math.nextafter(last, math.inf)
+                if parsed is None:
+                    cause = 'unknown form'
+                    if isinstance(reply, dict) and reply.get('ok') is False:
+                        code = reply.get('code') or reply.get('error')
+                        cause = 'unknown form' if code == 'orca_contract' else 'Orca error'
+                        if re.search(r'timeout|timed out|time limit', f"{code} {reply.get('message', '')}", re.I):
+                            cause = 'time limit'
+                    reads[mailbox] = [last, reads.get(mailbox, [0, 0])[1] + 1, cause]
+                    continue
+                reads[mailbox] = [last, 0, '']
+                unread, hit_cap = parsed
+                new_unread = [
+                    item for item in unread
+                    if (f"replaced-mail:msg:{mailbox}:{item['id']}" not in watch['seen']
+                        and f"replaced-mail:msg:{mailbox}:{item['id']}" not in in_flight_marks)
+                ]
+                if not new_unread:
+                    continue
 
-            new_ids = sorted({item['id'] for item in new_unread})
-            count_text = '200 or more' if (hit_cap or len(unread) >= 200) else str(len(new_ids))
-            age_text = _format_mail_age([item['ts'] for item in new_unread if item['ts'] is not None], now)
-            batch_key = f"replaced-mail:{mailbox}:{st.digest([mailbox, *new_ids])[7:23]}"
-            if batch_key in watch['rows'] or batch_key in watch['seen']:
-                continue
-            msg_marks = [f'replaced-mail:msg:{mailbox}:{mid}' for mid in new_ids]
-            body = (
-                f'Replaced mailbox {mailbox} has {count_text} unread message(s) '
-                f'(oldest {age_text}). '
-                f'Inspect read-only with: orca orchestration inbox --terminal {mailbox}'
-            )
-            mail_row = dict(
-                letter(recipient, f'Unread mail in replaced mailbox {mailbox}', body,
-                       ref=st.digest([batch_key, recipient])[7:39]),
-                mark=batch_key,
-                replaced_mail_marks=msg_marks,
-            )
-            save('rows', batch_key, mail_row)
-            in_flight_marks.update(msg_marks)
-
-        if reads != previous:
-            watch_change(self.store, lambda w: w.update(replaced_mail_reads=reads), now)
-            watch['replaced_mail_reads'] = reads
+                new_ids = sorted({item['id'] for item in new_unread})
+                count_text = '200 or more' if (hit_cap or len(unread) >= 200) else str(len(new_ids))
+                age_text = _format_mail_age([item['ts'] for item in new_unread if item['ts'] is not None], now)
+                batch_key = f"replaced-mail:{mailbox}:{st.digest([mailbox, *new_ids])[7:23]}"
+                if batch_key in watch['rows'] or batch_key in watch['seen']:
+                    continue
+                msg_marks = [f'replaced-mail:msg:{mailbox}:{mid}' for mid in new_ids]
+                body = (
+                    f'Replaced mailbox {mailbox} has {count_text} unread message(s) '
+                    f'(oldest {age_text}). '
+                    f'Inspect read-only with: orca orchestration inbox --terminal {mailbox}'
+                )
+                mail_row = dict(
+                    letter(recipient, f'Unread mail in replaced mailbox {mailbox}', body,
+                           ref=st.digest([batch_key, recipient])[7:39]),
+                    mark=batch_key,
+                    replaced_mail_marks=msg_marks,
+                )
+                save('rows', batch_key, mail_row)
+                in_flight_marks.update(msg_marks)
+        finally:
+            if reads != previous:
+                watch_change(self.store, lambda w: w.update(replaced_mail_reads=reads), now)
+                watch['replaced_mail_reads'] = reads
         return next((f'mailbox {box} unreadable three times ({cause})'
                      for box, (at, count, cause) in reads.items() if count >= 3 and at > now - 3600), None)
 
