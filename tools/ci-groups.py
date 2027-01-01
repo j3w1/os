@@ -137,11 +137,19 @@ def stale_durations(row, durations=None):
     for name, stats in modules.items():
         if not isinstance(stats, dict) or name not in durations:
             continue
-        actual = stats.get('tests')
+        tests_sec = stats.get('tests')
+        overhead = stats.get('overhead', 0.0)
+        processes = stats.get('processes', 1)
         recorded = durations.get(name)
-        if (not isinstance(actual, (int, float)) or isinstance(actual, bool)
-                or not math.isfinite(actual) or actual < 0):
+        if (not isinstance(tests_sec, (int, float)) or isinstance(tests_sec, bool)
+                or not math.isfinite(tests_sec) or tests_sec < 0):
             continue
+        if (not isinstance(overhead, (int, float)) or isinstance(overhead, bool)
+                or not math.isfinite(overhead) or overhead < 0):
+            continue
+        if not isinstance(processes, int) or isinstance(processes, bool) or processes < 1:
+            continue
+        actual = float(tests_sec) + float(overhead) * processes
         if (not isinstance(recorded, (int, float)) or isinstance(recorded, bool)
                 or not math.isfinite(recorded) or recorded <= 0):
             continue

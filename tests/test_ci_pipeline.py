@@ -102,9 +102,10 @@ class HostedGroupsTests(unittest.TestCase):
                 'test_slow': {'tests': 74.1, 'overhead': 0.5, 'processes': 1},
                 'test_over': {'tests': 0.6, 'overhead': 0.2, 'processes': 1},
                 'test_ok': {'tests': 35.0, 'overhead': 0.2, 'processes': 1},
+                'test_setup': {'tests': 0.3, 'overhead': 30.0, 'processes': 7},
             },
         )
-        durations = {'test_slow': 1.3, 'test_over': 582.8, 'test_ok': 25.0}
+        durations = {'test_slow': 1.3, 'test_over': 582.8, 'test_ok': 25.0, 'test_setup': 210.0}
         buf = io.StringIO()
         with patch('sys.stdout', new_callable=io.StringIO) as out:
             self.ci.summary(row, buf, durations=durations)
@@ -112,11 +113,12 @@ class HostedGroupsTests(unittest.TestCase):
         summary = buf.getvalue()
         self.assertNotIn('::error::', stdout)
         self.assertIn('Stale durations (tests/durations.json):', stdout)
-        self.assertIn('test_over: recorded 582.8s vs measured 0.6s', stdout)
-        self.assertIn('test_slow: recorded 1.3s vs measured 74.1s', stdout)
+        self.assertIn('test_over: recorded 582.8s vs measured 0.8s', stdout)
+        self.assertIn('test_slow: recorded 1.3s vs measured 74.6s', stdout)
         self.assertNotIn('test_ok', stdout)
+        self.assertNotIn('test_setup', stdout)
         self.assertIn('### Stale durations', summary)
-        self.assertIn('test_slow: recorded 1.3s vs measured 74.1s', summary)
+        self.assertIn('test_slow: recorded 1.3s vs measured 74.6s', summary)
 
     def test_every_module_has_exactly_one_home(self):
         self.ci.check_groups(self.ci.GROUPS, RT.modules())
@@ -490,6 +492,25 @@ class SuiteRunnerTests(unittest.TestCase):
         sel_code, sel_out = self.main('--list', '--only', 'test_long.C0')
         self.assertEqual(sel_code, 0)
         self.assertIn('test_long', sel_out)
+
+    def test_modules_with_setup_class_split_by_whole_classes(self):
+        self.classes('test_one_setup', [6])
+        self.classes('test_two_setup', [4, 4])
+        self.passing('test_plain', 6)
+        (self.tests / 'durations.json').write_text(json.dumps({
+            'test_one_setup': 45.0, 'test_two_setup': 45.0, 'test_plain': 45.0,
+        }))
+        self.assertEqual(RT.class_split_modules(['test_one_setup', 'test_two_setup', 'test_plain']),
+                         {'test_one_setup', 'test_two_setup'})
+        code, listing = self.main('--list')
+        self.assertEqual(code, 0)
+        units = [line.split()[1] for line in listing.splitlines()[1:]]
+        self.assertIn('test_one_setup', units)
+        self.assertFalse(any(u.startswith('test_one_setup[') for u in units), units)
+        self.assertIn('test_two_setup[1/2]', units)
+        self.assertIn('test_two_setup[2/2]', units)
+        self.assertFalse(any(u.startswith('test_two_setup[3/') for u in units), units)
+        self.assertTrue(any(u.startswith('test_plain[1/') for u in units), units)
 
     def test_a_repeated_only_adds_up(self):
         """The last --only used to replace the earlier ones, so modules that never ran were reported green (#1340)."""
