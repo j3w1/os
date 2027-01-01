@@ -1211,7 +1211,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(lines[-1], 'PY')
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
-            select_py = base / 'select.py'
+            select_py = base / 'pr_plan_select.py'
             select_py.write_text('\n'.join(lines[1:-1]) + '\n', encoding='utf-8')
             fake_bin = base / 'bin'
             fake_bin.mkdir()
