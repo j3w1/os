@@ -2,6 +2,7 @@
 file://. Encryption is replaced by a stand-in that, like age, never repeats its output and
 carries no plaintext; everything else is the real capture, commit, push and read-back."""
 import contextlib
+import datetime as dt
 import hashlib
 import io
 import json
@@ -182,10 +183,15 @@ class PublishTests(PreserveRepoCase):
         self.assertTrue(pointer.startswith('version https://git-lfs.github.com/spec/v1'))
         oid = pointer.split('sha256:')[1].split()[0]
         self.assertTrue((self.bare / 'lfs/objects' / oid[:2] / oid[2:4] / oid).is_file(), 'the real object was uploaded')
-        self.assertEqual(self.records()[-1]['result'], 'published')
-        self.assertEqual(self.preserve(), 0)
+        row = self.records()[-1]
+        self.assertEqual((row['result'], row['branch']), ('published', 'main'))
+        self.assertEqual(row['copied_at'], self.remote('show', '-s', '--format=%cI', head).strip())
+        later = pr.iso_now() + dt.timedelta(days=5)
+        with patch.object(pr, 'iso_now', return_value=later):
+            self.assertEqual(self.preserve(), 0)
         self.assertEqual(self.remote('rev-parse', 'main').strip(), head, 'no commit from timestamps or re-encryption')
-        self.assertEqual(self.records()[-1]['result'], 'no-change')
+        row = self.records()[-1]
+        self.assertEqual((row['result'], row['branch'], row['copied_at']), ('no-change', 'main', later.isoformat()))
 
     def test_no_sentinel_reaches_git_history(self):
         self.preserve()
@@ -562,6 +568,12 @@ class ApplyCase(PreserveRepoCase):
 
     def head(self):
         return self.remote('rev-parse', 'main').strip()
+
+    def assert_delayed_copy(self, marker, later):
+        row = next(r for r in self.records() if r.get(marker))
+        self.assertEqual((row['branch'], row['at']), ('main', later.isoformat()))
+        self.assertEqual(row['copied_at'], self.remote('show', '-s', '--format=%cI', row['commit']).strip())
+        self.assertNotEqual(row['copied_at'], row['at'])
 
     def main_objects(self):
         """{oid: held} for every LFS object main's tree names: whether the remote really has it."""
@@ -1534,7 +1546,10 @@ class DiskFullTests(ApplyCase):
             self.apply()
         self.assertEqual((caught.exception.phase, caught.exception.left), ('readback', 'unverified'))
         pending = self.head()
-        self.assertEqual(self.apply(), 0)
+        later = pr.iso_now() + dt.timedelta(days=5)
+        with patch.object(pr, 'iso_now', return_value=later):
+            self.assertEqual(self.apply(), 0)
+        self.assert_delayed_copy('resumed', later)
         self.assertEqual([r for r in self.records() if r.get('resumed')][-1]['commit'], pending)
 
 
@@ -1570,8 +1585,10 @@ class LfsQuotaTests(ApplyCase):
         self.assertEqual(self.records()[-1]['phase'], 'lfs-push')
         # Everything that arrived is accounted, referenced or not.
         self.assertEqual(pr.lfs_usage('r')['total'], self.stored())
-        self.assertEqual(self.apply(), 0, 'once the quota allows it, the kept commit is published first')
-        self.assertTrue(any(r.get('reconciled') for r in self.records()))
+        later = pr.iso_now() + dt.timedelta(days=5)
+        with patch.object(pr, 'iso_now', return_value=later):
+            self.assertEqual(self.apply(), 0, 'once the quota allows it, the kept commit is published first')
+        self.assert_delayed_copy('reconciled', later)
 
 
 class LfsAccountingTests(ApplyCase):

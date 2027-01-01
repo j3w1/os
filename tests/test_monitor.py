@@ -746,6 +746,137 @@ class BlindSpotTests(MonitorCase):
 
 # ---------- the outbox ----------
 
+class HermesBackupTests(MonitorCase):
+    day = 86400
+
+    def setUp(self):
+        super().setUp()
+        import ce_hermes_paths as hp
+        self.settings = dict(state_repo='example/hermes-state', branch='main', age_recipient='age1example')
+        self.log = self.tmp / 'preservations.jsonl'
+        self.enterContext(patch.multiple(hp, CURRENT=self.tmp, PRESERVATIONS=self.log,
+                                         read_settings=lambda: self.settings))
+        self.monitor = self.make({'world': self.world, 'hermes-backup': mon.collect_hermes_backup})
+
+    def record(self, at=T0, **fields):
+        row = dict(result='published', repo=self.settings['state_repo'], at=mon.iso(at))
+        row.update(fields)
+        with self.log.open('a') as stream:
+            stream.write(json.dumps(row) + '\n')
+
+    def reminders(self, elapsed):
+        self.clock.t = T0 + elapsed
+        self.monitor.sweep()
+        return [r for r in self.relay.notices() if r['dedupe_key'].startswith('hermes-backup:')]
+
+    def test_copy_age_weekly_repeat_and_fresh_copy_reset(self):
+        self.record()
+        self.assertEqual(self.reminders(3 * self.day), [])
+        first, = self.reminders(3 * self.day + 1)
+        self.assertIn('hermes preserve apply', first['text_html'])
+        self.assertEqual(self.reminders(10 * self.day), [first])
+        self.assertEqual(len(self.reminders(10 * self.day + 1)), 2)
+        self.record(T0 + 11 * self.day, result='no-change')
+        self.assertEqual(len(self.reminders(14 * self.day)), 2)
+        self.assertEqual(len(self.reminders(14 * self.day + 1)), 3)
+
+    def test_gateway_outage_during_maintenance_does_not_hide_reminder(self):
+        self.record()
+        self.held = {c.LOCKS['release']}
+        self.world.findings = [F('hermes', 'gateway', 'FAIL', 'outage')]
+        self.assertEqual(len(self.reminders(4 * self.day)), 1)
+        self.assertEqual(self.rec('hermes/gateway')['held']['reason'], 'lock')
+
+    def test_newer_copy_already_stale_on_restart(self):
+        self.record()
+        self.assertEqual(len(self.reminders(4 * self.day)), 1)
+        self.record(T0 + 5 * self.day)
+        self.monitor = self.make({'hermes-backup': mon.collect_hermes_backup})
+        self.assertEqual(len(self.reminders(9 * self.day)), 2)
+
+    def test_week_begins_at_delivery(self):
+        self.record()
+        self.relay.outcomes = ['down', 'ok']
+        # Allow the same pending entry to survive two days for this delivery scenario.
+        with patch.object(mon, 'OUTBOX_MAX_AGE_S', 3 * self.day):
+            attempt, = self.reminders(4 * self.day)
+            self.assertIsNone(self.state()['hermes_backup']['said'])
+            self.assertEqual(self.reminders(6 * self.day), [attempt, attempt])
+        self.assertEqual(len(self.reminders(13 * self.day - 1)), 2)
+        self.assertEqual(len(self.reminders(13 * self.day)), 3)
+
+    def test_refused_then_expired_retries_next_sweep(self):
+        self.record()
+        self.relay.outcomes = ['refused']
+        first, = self.reminders(4 * self.day)
+        expired = 4 * self.day + mon.OUTBOX_MAX_AGE_S + 1
+        self.assertEqual(self.reminders(expired), [first])
+        self.assertEqual(self.state()['outbox'][0]['state'], 'undelivered')
+        self.assertIsNone(self.state()['hermes_backup']['said'])
+        _, retry = self.reminders(expired + 600)
+        self.assertNotEqual(first['dedupe_key'], retry['dedupe_key'])
+
+    def test_failed_attempt_retries_next_sweep_with_same_key(self):
+        self.record()
+        self.relay.outcomes = ['refused']
+        first, = self.reminders(4 * self.day)
+        self.assertIsNone(self.state()['hermes_backup']['said'])
+        self.assertEqual(self.reminders(4 * self.day + 600), [first, first])
+        self.assertEqual(self.state()['hermes_backup']['said'], self.clock())
+
+    def test_uncertain_counts_as_delivered(self):
+        self.record()
+        self.relay.outcomes = ['down', 'relay-uncertain']
+        self.reminders(4 * self.day)
+        self.reminders(4 * self.day + 600)
+        self.assertEqual(self.state()['hermes_backup']['said'], T0 + 4 * self.day + 600)
+        self.assertEqual(len(self.reminders(11 * self.day)), 2)
+
+    def test_delivery_survives_compaction_in_same_flush(self):
+        self.record()
+        self.relay.outcomes = ['down']
+        first, = self.reminders(4 * self.day)
+        state = self.monitor.load()
+        for _ in range(mon.OUTBOX_KEEP + 1):
+            self.monitor.enqueue(state, {'kind': 'incident'}, text_html=first['text_html'])
+        self.clock.advance(600)
+        self.monitor.flush(state)
+        self.assertNotIn(first['dedupe_key'], [e['dedupe_key'] for e in state['outbox']])
+        self.assertEqual(state['hermes_backup']['said'], self.clock())
+        self.assertIsNone(state['hermes_backup']['notice'])
+
+    def test_record_time_legacy_rows_and_torn_line(self):
+        self.record(T0 + self.day, branch='main', copied_at=mon.iso(T0 - 2 * self.day))
+        self.assertEqual(mon.collect_hermes_backup()['context']['hermes_backup']['copy'], T0 - 2 * self.day)
+        self.record(T0 - self.day)
+        self.record(branch='other')
+        self.record(repo='example/other')
+        self.record(result='stopped')
+        self.record(kind='restore')
+        with self.log.open('a') as stream:
+            stream.write('{"result":')
+        facts = mon.collect_hermes_backup()['context']['hermes_backup']
+        self.assertEqual(facts['copy'], T0 - self.day)
+        self.assertEqual(len(self.reminders(3 * self.day)), 1)
+
+    def test_unconfigured_then_first_copy_grace_and_destination_switches(self):
+        self.settings['age_recipient'] = ''
+        self.assertEqual(mon.collect_hermes_backup()['findings'], [])
+        self.assertEqual(self.reminders(0), [])
+        self.settings['age_recipient'] = 'age1example'
+        self.assertEqual(self.reminders(self.day), [])
+        self.assertEqual(self.reminders(4 * self.day), [])
+        self.relay.outcomes = ['down']
+        first, = self.reminders(4 * self.day + 1)
+        self.settings['branch'] = 'next'
+        self.assertEqual(self.reminders(5 * self.day), [first])
+        self.assertEqual(self.state()['outbox'][0]['state'], 'superseded')
+        self.assertEqual(len(self.reminders(8 * self.day + 1)), 2)
+        self.settings['state_repo'] = 'example/other'
+        self.assertEqual(len(self.reminders(9 * self.day)), 2)
+        self.assertEqual(len(self.reminders(12 * self.day + 1)), 3)
+
+
 class OutboxTests(MonitorCase):
     def test_an_uncertain_send_is_retried_once_with_the_same_text_and_key(self):
         self.relay.outcomes = ['uncertain', 'uncertain']
