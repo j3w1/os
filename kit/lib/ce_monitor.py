@@ -346,12 +346,13 @@ LABELS = {'disk:/': 'disk space on /', 'disk:/boot': 'disk space on /boot', 'dis
           'reachable': 'reachability', 'service': 'service status', 'address': 'Tailscale address',
           'state': 'Tailscale connection', 'ipc': 'Orca IPC', 'listener': 'Orca network listener',
           'isolation': 'Orca isolation', 'policy': 'Orca policy', 'enrolled': 'enrolment',
-          'activation': 'staged release', 'watch': 'Watch alerts',
+          'activation': 'staged release', 'backup': 'Hermes backup', 'watch': 'Watch alerts',
           'watch-restart-held': 'Watch coordinator restart'}
 #: The collectors, named for people (a blind spot says which one could not answer).
 COLLECTORS = {'host-check': 'host check', 'update-status': 'update status', 'secrets-status': 'secrets status',
               'secrets-broker': 'Infisical sign-in record',
-              'hermes': 'Hermes lifecycle', 'relay': 'relay status', 'admin': 'operation store',
+              'hermes': 'Hermes lifecycle', 'hermes-backup': 'Hermes backup record',
+              'relay': 'relay status', 'admin': 'operation store',
               'secrets': 'secrets status', 'edge': 'edge health',
               'pressure': 'host pressure', 'pressure-memory': 'memory pressure'}
 #: The one next step the owner takes for a condition CE cannot fix itself.
@@ -362,6 +363,7 @@ OWNER_HINTS = {
     'relay/token': ('Telegram rejects the bot token; store the current one.', 'sudo omctl host hermes telegram apply'),
     'dev/release': ('The os lead installs it with the next release.', None),
     'dev/browser-memory:browser': ('Close heavy tabs in the OM Browser viewer', None),
+    'hermes/backup': ('Make a new copy; it says what stops it.', 'sudo omctl host hermes preserve apply'),
     'admin/store': ('The operation store does not match its anchor; every operation waits for you.',
                     'sudo omctl host admin status'),
 }
@@ -3871,6 +3873,45 @@ def collect_hermes(lifecycle=None) -> dict:
             'covers': [], 'context': {'lifecycle': {k: life.get(k) for k in ('mode', 'level', 'chat', 'gateway')}}}
 
 
+#: The last good copy of Hermes may be this old; while it stays old it is said again only after a week (#263).
+BACKUP_MAX_AGE_S = 3 * 86400
+BACKUP_REPEAT_S = 7 * 86400
+
+
+def backup_words(copy) -> str:
+    return ('no good copy exists yet' if copy is None else
+            'the last good copy is from ' + dt.datetime.fromtimestamp(copy, CHINA_TZ).strftime('%b %-d'))
+
+
+def collect_hermes_backup() -> dict:
+    """When the state of the last good copy was taken, from the record `preserve apply` keeps. Only where Hermes is
+    installed and its copy has a repository and a recovery key. The finding is information: Monitor.backup_notice
+    sends the message, outside the incidents, so that no gateway fault or maintenance hides it."""
+    import ce_hermes_paths as hp
+    out = {'findings': [], 'covers': ['monitor/observed:hermes-backup']}
+    settings = hp.read_settings()
+    if not hp.CURRENT.exists() or not settings['state_repo'] or not settings['age_recipient']:
+        return out
+    try:
+        lines = hp.PRESERVATIONS.read_text().splitlines()
+    except FileNotFoundError:
+        lines = []
+    copy = None
+    for line in lines:
+        try:
+            row = json.loads(line)
+            # A row without a branch was written before branches were recorded: it counts for the configured one.
+            if ('kind' not in row and row['result'] in ('published', 'no-change') and row['repo'] == settings['state_repo']
+                    and row.get('branch', settings['branch']) == settings['branch']):
+                # A copy uploaded late holds the state of its own day, not of the upload.
+                copy = max(copy or 0, dt.datetime.fromisoformat(row.get('copied_at') or row['at']).timestamp())
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue                     # a torn line is no proof of a copy
+    out['findings'] = [finding('hermes', 'backup', 'INFO', backup_words(copy), source='Hermes backup record')]
+    out['context'] = {'hermes_backup': {'to': settings['state_repo'] + ' ' + settings['branch'], 'copy': copy}}
+    return out
+
+
 def relay_findings(reply, now) -> list:
     import ce_telegram_relay as relay
     from ce_telegram_results import telegram_update_pair
@@ -5540,6 +5581,7 @@ class Monitor:
 
     def default_collectors(self) -> dict:
         return {'host-check': collect_host_check, 'update-status': collect_update_status, 'hermes': collect_hermes,
+                'hermes-backup': collect_hermes_backup,
                 'relay': lambda: collect_relay(self.control, self.clock), 'admin': lambda: collect_admin(self.store, self.clock),
                 'secrets': collect_secrets,
                 'orca-sidebar': self.collect_sidebar, 'analyst-closure': self.collect_analyst_closure,
@@ -11380,6 +11422,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                 alert_html = render_network_alert_html(owner_events, judged, state, now, doing=doing, sweep_id=sweep_id,
                                                        report=notice)
                 self.enqueue(state, notice, silent=notice['kind'] == 'recovery', text_html=alert_html, events=owner_events)
+            self.backup_notice(state, extra.get('hermes_backup'), now, sweep_id)
             if state['outbox']:
                 self.save(state)
                 self.flush(state)
@@ -12147,6 +12190,47 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             doing.append('Routine repair requested for ' + label(rec['condition']) + ' (' + cap + ', ' + str(op) + ').')
         return doing
 
+    @staticmethod
+    def settle_backup(state):
+        """Return an outstanding notice, or remember when it may have arrived before compaction."""
+        mem = state.get('hermes_backup')
+        if isinstance(mem, dict) and mem.get('notice'):
+            entry = next((e for e in state['outbox'] if e['dedupe_key'] == mem['notice']), None)
+            if entry and entry['state'] == 'pending':
+                return entry
+            if entry and entry['state'] in ('sent', 'uncertain'):
+                mem['said'] = dt.datetime.fromisoformat(entry['last_at']).timestamp()
+            mem['notice'] = None
+
+    def backup_notice(self, state, facts, now, sweep_id):
+        """One message when the last good copy of Hermes is too old, and the next only after a newer copy grew old
+        too or a week after the delivery. What was said is tied to the copy it was about, so neither a pause of the
+        monitor nor settings that are missing for a while change it."""
+        notice = self.settle_backup(state)
+        if not isinstance(facts, dict):
+            if notice:
+                notice['state'] = 'superseded'
+            return
+        mem = state.setdefault('hermes_backup', {})
+        switched = mem.get('to') != facts['to']
+        if switched or (facts['copy'] is not None and facts['copy'] != mem['copy']):
+            if notice:
+                notice['state'] = 'superseded'
+            if switched:
+                mem.update(to=facts['to'], since=now)
+            mem.update(copy=facts['copy'], said=None, notice=None)
+        elif notice:
+            return
+        old = now - (mem['since'] if mem['copy'] is None else mem['copy']) > BACKUP_MAX_AGE_S
+        if not old or (mem.get('said') is not None and now - mem['said'] < BACKUP_REPEAT_S):
+            return
+        event = {'event': 'detected', 'key': 'hermes/backup', 'resource': 'hermes', 'condition': 'backup', 'level': 'WARN',
+                 'detail': backup_words(mem['copy']), 'incident': None, 'at': iso(now), 'opened_at': None}
+        report = compose([event], [], state, now, sweep_id=sweep_id)
+        mem['notice'] = 'hermes-backup:' + secrets.token_hex(6)
+        self.enqueue(state, report, dedupe_key=mem['notice'], events=[event],
+                     text_html=render_network_alert_html([event], [], state, now, sweep_id=sweep_id, report=report))
+
     # ---- the outbox ----
 
     def enqueue(self, state, report, *, silent=False, dedupe_key=None, text_html=None, events=()):
@@ -12273,6 +12357,7 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
                     continue
                 e['resend'] = True
                 break                            # settle the ambiguous delivery before trying later notices
+        self.settle_backup(state)
         # Every pending notice stays; of the rest, keep the last few for diagnosis.
         state['outbox'] = ([e for e in state['outbox'] if e['state'] != 'pending'][-OUTBOX_KEEP:]
                            + [e for e in state['outbox'] if e['state'] == 'pending'])
