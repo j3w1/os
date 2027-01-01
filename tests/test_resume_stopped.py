@@ -4236,7 +4236,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
 
             # Repeated prepare sweep while prepared pane is live also carries recorded_tier='standard'.
             env_repeat, sr_env_repeat = self._build_envs(
-                objectives=[row], seat_map={objective: {'state': 'dead'}}, live_terminals=[shown],
+                objectives=[row], seat_map={objective: {'state': 'live_idle', 'run_holder': prior['handle']}},
+                live_terminals=[shown],
                 pod_config=pod_config, prepare_pane=lambda *_a, **_kw: {'ok': True, 'terminal': new}, now=now,
             )
             code2, prepared2 = rs.prepare_watch_restart(self.lead_run, env=env_repeat, sr_env=sr_env_repeat)
@@ -4311,28 +4312,35 @@ class WatchRestartStoppedTests(unittest.TestCase):
             }
             receipt_path.write_text(json.dumps(started, sort_keys=True) + '\n')
             digest = sr.watch_receipt_digest(started)
-            self.state_dir.mkdir(parents=True, exist_ok=True)
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.state_dir.chmod(0o700)
             record = {
                 'schema': rs.WATCH_RESTART_RECORD_SCHEMA, 'source': 'watch', 'project': 'os',
                 'repository': 'j3w1/os', 'objective': objective, 'worktree': str(wt), 'run': run,
                 'state': 'unknown', 'prepared': True, 'boot_id': 'boot-1104', 'started_at': now,
                 'route': astra, 'tier': None, 'reserved_tier': 'standard',
+                'selection': {'step_index': 1, 'skips': [], 'kept_route': True, 'reserved_tier': 'standard'},
+                'handoff_reason': 'fresh_resume', 'refusal_reason': None,
+                'prior_route': astra, 'prior_terminal': None,
                 'terminal': new, 'terminal_handle': new['handle'], 'incarnation_id': new['incarnationId'],
                 'lead_run': self.lead_run,
             }
             record_path = self.state_dir / f'restart-{objective}.json'
             record_path.write_text(json.dumps(record))
+            record_path.chmod(0o600)
             _, sr_env = self._build_envs(objectives=[], seat_map={}, pod_config=pod_config, now=now)
             with patch.object(launch, 'coordinator_workspace',
                               return_value=({'unverifiableTerminalCount': 0}, placement)):
                 # Missing reserved_tier with tier=None is still refused.
                 record_path.write_text(json.dumps({k: v for k, v in record.items() if k != 'reserved_tier'}))
+                record_path.chmod(0o600)
                 self.assertEqual(
                     rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native),
                     {'ok': False, 'code': 'watch_restart_unconfirmed'},
                 )
                 # Matching pre-upgrade record submits cleanly.
                 record_path.write_text(json.dumps(record))
+                record_path.chmod(0o600)
                 restarted = rs.submit_watch_restart(objective, self.lead_run, new, digest, sr_env=sr_env, native=native)
             self.assertEqual(restarted, {'ok': True, 'objective': objective, 'state': 'restarted'})
             self.assertEqual(len(prompts), 1)
