@@ -2128,7 +2128,22 @@ def _recovery_listing(adapter, runtime=None, *, only=None):
     return result, runtime
 
 
-def prove_tab_unused(pane, session, *, worktree=None, holder=None, proc=pathlib.Path('/proc')):
+def _owner_process_pins(proc, budget, *, user_manager=None, ssh_sessions=None):
+    """Pin the owner's user manager and sshd sessions via the single broker helper when scanning live /proc."""
+    if proc != pathlib.Path('/proc'):
+        return user_manager, ssh_sessions
+    import om_hermes_broker as broker
+
+    deadline = time.monotonic() + min(1.0, budget.remaining())
+    if user_manager is None:
+        user_manager = broker._standing_user_manager(deadline, allow_owner=True)
+    if ssh_sessions is None:
+        ssh_sessions = broker._standing_ssh_sessions(deadline, allow_owner=True)
+    return user_manager, ssh_sessions
+
+
+def prove_tab_unused(pane, session, *, worktree=None, holder=None, proc=pathlib.Path('/proc'),
+                     user_manager=None, ssh_sessions=None):
     """Hold unless no live owner process carries this tab's handle or pane key and `session` runs nowhere.
 
     Orca never looks for a process of a sleeping tab, so this reads /proc. A process that cannot be read counts as
@@ -2142,7 +2157,8 @@ def prove_tab_unused(pane, session, *, worktree=None, holder=None, proc=pathlib.
         try:
             entries = _scan_owner_processes(
                 proc=proc, budget=LauncherScan(), session=session or handle, handle=handle,
-                session_identities=_known_session_identities({'provider_session': session, 'worktree': worktree}))
+                session_identities=_known_session_identities({'provider_session': session, 'worktree': worktree}),
+                user_manager=user_manager, ssh_sessions=ssh_sessions)
             holders = {entry['row']['pid'] for entry in entries
                        if entry['holds_session'] and runs_provider(entry['path'], in_argv=entry['session_in_argv'])}
             break
@@ -4053,6 +4069,20 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
 
     entries = []
     exiting = []
+    lazy_pins_loaded = False
+
+    def is_pinned_host_process(path, row):
+        nonlocal user_manager, ssh_sessions, lazy_pins_loaded
+        if pid == recorded_pid:
+            return False
+        if (user_manager is None and ssh_sessions is None
+                and not lazy_pins_loaded and proc == pathlib.Path('/proc')):
+            lazy_pins_loaded = True
+            user_manager, ssh_sessions = _owner_process_pins(proc, budget)
+        return (_is_standing_user_manager(path, row, user_manager, budget=budget)
+                or _is_standing_pam_helper(path, row, user_manager, budget=budget)
+                or _is_standing_ssh_stub(path, row, ssh_sessions, budget=budget))
+
     for path in read(proc.iterdir):
         budget.entry()
         if not path.name.isdecimal() or int(path.name) <= 1:
@@ -4100,7 +4130,7 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
         # The PAM helper stays in the pinned manager's kernel session and group.
         # User-unit payloads run in their own sessions. The delegated cgroup
         # and argv alone cannot rule out a seat competitor.
-        if (worktree is not None and handle is None and pid != recorded_pid
+        if (pid != recorded_pid
                 and (_is_standing_user_manager(path, row, user_manager, budget=budget)
                      or _is_standing_pam_helper(path, row, user_manager, budget=budget)
                      or _is_standing_ssh_stub(path, row, ssh_sessions, budget=budget))):
@@ -4118,8 +4148,9 @@ def _scan_owner_processes(*, proc: pathlib.Path, budget, session: str,
                 if not still_owned(pid, row['start_ticks'], defer_exiting=True):
                     continue
                 if (isinstance(error, PermissionError)
-                        and _provably_foreign_process(path, pid, row['start_ticks'], owner_uid,
-                                                      recorded_pid=recorded_pid, proc=proc, budget=budget)):
+                        and (is_pinned_host_process(path, row)
+                             or _provably_foreign_process(path, pid, row['start_ticks'], owner_uid,
+                                                          recorded_pid=recorded_pid, proc=proc, budget=budget))):
                     continue
                 if (installer_retry or argv_retry) and allow_argv_sleep:
                     # An exiting process may lose its argv before the thread group is gone.

@@ -30,7 +30,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 import uuid
 
-from om_core import (DEV_HOST, HOME, LOCKS, ORCA_ROOT, ORCA_RUNTIME_ID, VAR, atomic, as_owner, boot_id, capture,
+from om_core import (DEV_HOST, HOME, LOCKS, LockBusy, ORCA_ROOT, ORCA_RUNTIME_ID, VAR, atomic, as_owner, boot_id, capture,
                      fsync_directory, lock, require_host, uidgid, update_bytes, update_progress)
 from omctl.style import echo
 from om_manage import confirm
@@ -117,6 +117,26 @@ def _probe_capture(args, timeout=20):
     return rc, output
 
 
+def _recovery_running_detail() -> str | None:
+    """Return a plain description when seat recovery is actively running, else None."""
+    import om_admin_store as st
+    import om_orca_restart as restart
+
+    try:
+        row = st.Store().state().get('orca_start')
+    except (OSError, ValueError, st.StoreError):
+        return None
+    if not isinstance(row, dict) or row.get('boot_id') != boot_id():
+        return None
+    if not (row.get('running') is True or row.get('status') == 'running'):
+        return None
+    at = row.get('at')
+    if not isinstance(at, (int, float)) or time.time() - at > restart.BUDGET_S:
+        return None
+    try_num = row.get('pass') or 1
+    return f'{restart.UNIT}: recovery running (try {try_num}/{restart.TRIES})'
+
+
 @contextlib.contextmanager
 def management(*, timeout=None):
     # One process can reconcile while already holding the lifecycle lock.
@@ -133,13 +153,21 @@ def management(*, timeout=None):
             with management_lock():
                 yield
             return
-    acquire = lock(LOCK) if timeout is None else lock(LOCK, timeout=timeout)
-    with acquire:
-        _MANAGEMENT_DEPTH += 1
-        try:
-            yield
-        finally:
-            _MANAGEMENT_DEPTH -= 1
+    try:
+        acquire = lock(LOCK) if timeout is None else lock(LOCK, timeout=timeout)
+        with acquire:
+            _MANAGEMENT_DEPTH += 1
+            try:
+                yield
+            finally:
+                _MANAGEMENT_DEPTH -= 1
+    except LockBusy:
+        detail = _recovery_running_detail()
+        if detail:
+            raise LockBusy(
+                f'Seat recovery is still running ({detail}); wait for it to finish before running an update.'
+            ) from None
+        raise
 
 
 @contextlib.contextmanager

@@ -5504,9 +5504,10 @@ def format_seat_recovery_report(summary: dict, *, max_chars: int = 2200) -> str:
     analyst_items = (summary.get('analysts') or {}).get('items') or []
     coord_items = (summary.get('coordinators') or {}).get('items') or []
     all_items = [*role_items, *analyst_items, *coord_items]
+    manual_tabs = [tab for tab in (summary.get('manual_tabs') or ()) if isinstance(tab, dict)]
     errors = _seat_recovery_errors(summary)
     note = summary.get('note')
-    if not all_items and not errors:
+    if not all_items and not errors and not manual_tabs:
         return 'Orca seat recovery: ' + note if note else ''
     back, fresh, held, counts = _seat_recovery_outcomes(summary)
     from om_seat_report import old_worker_lines
@@ -5516,10 +5517,17 @@ def format_seat_recovery_report(summary: dict, *, max_chars: int = 2200) -> str:
     for item in held:
         reason = item.get('code') or 'held'
         msg = item.get('message') or ''
+        if reason == 'rebind_session_unavailable' and 'waits for an answer in its tab' not in msg:
+            msg = (msg + ' ' if msg else '') + 'waits for an answer in its tab.'
         fb = item.get('fallback') or ''
         tail = f' — {msg}' if msg else ''
         cmd = f' Fix: {fb}' if fb else ''
         lines.append(f"- HELD {item.get('label', 'seat')} ({reason}){tail}{cmd}")
+    for tab in manual_tabs:
+        title = tab.get('title') or tab.get('handle') or 'tab'
+        place = ', '.join(part for part in (tab.get('worktree'), tab.get('handle')) if part)
+        where = f' ({place})' if place else ''
+        lines.append(f'- MANUAL {title}{where} — not managed by automatic seat recovery')
     for err in errors:
         lines.append(f'- ERROR {err}')
     lines.extend(old_worker_lines((summary.get('coordinators') or {}).get('old_workers')))
