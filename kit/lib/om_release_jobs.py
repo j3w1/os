@@ -20,7 +20,7 @@ if __name__ == '__main__':
     if lib.name == 'lib':
         sys.path.insert(0, str(lib))
     else:
-        # Python puts the job archive first, including its frozen completion dependencies.
+        # Python puts the job archive first, including its frozen verdict, hold and mail dependencies.
         sys.path.append('/usr/local/lib/om/lib')
 
 import om_core as core
@@ -31,6 +31,13 @@ COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 JOB = re.compile(r'[0-9a-f]{40}-[0-9a-f]{32}\Z')
 INSTALL = '/usr/local/bin/omctl'
 PROJECT = 'os'
+FROZEN_MODULES = (
+    'om_admin_fam_pod', 'om_admin_store', 'om_agents', 'om_browser_instances',
+    'om_core', 'om_installed_release', 'om_kit', 'om_owner_pts',
+    'om_owner_requests', 'om_phone_cards', 'om_pod_reads', 'om_policy',
+    'om_process_tree', 'om_project_contract', 'om_redact', 'om_release_lane',
+    'om_roles_thin', 'om_settings', 'om_telegram_relay',
+)
 
 
 class TransactionChanged(ValueError):
@@ -326,7 +333,8 @@ def _snapshot(script):
         try:
             with zipfile.ZipFile(f, 'w', compression=zipfile.ZIP_DEFLATED) as worker:
                 worker.write(__file__, '__main__.py')
-                for name in ('om_core', 'om_settings', 'om_browser_instances', 'om_agents', 'om_admin_fam_pod', 'om_redact'):
+                worker.write(__file__, 'om_release_jobs.py')
+                for name in FROZEN_MODULES:
                     worker.write(source / (name + '.py'), name + '.py')
             f.flush()
             os.fsync(f.fileno())
@@ -442,6 +450,8 @@ def _installed_transaction(commit):
 
 def _install(job):
     from om_release import CONTROLLER_UNITS
+    # Pre-import om_orca_update before swap so post-swap management_lock never mixes new code with frozen modules.
+    import om_orca_update  # noqa: F401
     from om_hold import StageDHoldError
 
     commit = job['commit']
@@ -729,6 +739,10 @@ def _run(job):
     except TransactionChanged as error:
         print(str(error), file=sys.stderr, flush=True)
         _save(job, retry=None)
+        code = 1
+    except (ImportError, SyntaxError) as error:
+        print(str(error), file=sys.stderr, flush=True)
+        _save(job, state='held', first_failure=f'Installed module unreadable ({error})'[:300])
         code = 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr, flush=True)
