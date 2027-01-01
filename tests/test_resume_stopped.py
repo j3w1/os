@@ -4311,10 +4311,12 @@ class WatchRestartStoppedTests(unittest.TestCase):
             digest = sr.watch_receipt_digest(started)
             self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.state_dir.chmod(0o700)
+            row = _make_row(objective, run=run, worktree=str(wt))
+            _, sr_env = self._build_envs(objectives=[row], seat_map={}, pod_config=pod_config, now=now)
             record = {
                 'schema': rs.WATCH_RESTART_RECORD_SCHEMA, 'source': 'watch', 'project': 'os',
                 'repository': 'j3w1/os', 'objective': objective, 'worktree': str(wt), 'run': run,
-                'state': 'unknown', 'prepared': True, 'boot_id': 'boot-1104', 'started_at': now,
+                'state': 'unknown', 'prepared': True, 'boot_id': sr_env.current_boot_id(), 'started_at': now,
                 'route': astra, 'tier': None, 'reserved_tier': 'standard',
                 'selection': {'step_index': 1, 'skips': [], 'kept_route': True, 'reserved_tier': 'standard'},
                 'handoff_reason': 'fresh_resume', 'refusal_reason': None,
@@ -4325,8 +4327,6 @@ class WatchRestartStoppedTests(unittest.TestCase):
             record_path = self.state_dir / f'restart-{objective}.json'
             record_path.write_text(json.dumps(record))
             record_path.chmod(0o600)
-            row = _make_row(objective, run=run, worktree=str(wt))
-            _, sr_env = self._build_envs(objectives=[row], seat_map={}, pod_config=pod_config, now=now)
             with patch.object(launch, 'coordinator_workspace',
                               return_value=({'unverifiableTerminalCount': 0}, placement)):
                 # Missing reserved_tier with tier=None is still refused.
