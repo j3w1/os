@@ -6592,6 +6592,103 @@ class WatchUnreadRequestsTests(WatchCase):
             self.assertEqual(self.watch(0)['mailed'], 0)
         self.outcome.assert_not_called()
 
+    def test_sibling_analyst_workspaces_keep_both_readers_and_senders_in_either_order(self):
+        root = self.FIXTURE + '/lab'
+        for name in ('one', 'two'):
+            run, handle = 'run_' + name, 'term_' + name
+            self.orca.objective('analysis-' + name, run, root)
+            self.orca.pane(handle, root)
+            tab = self.orca.live[handle]
+            tab['worktreeId'] = 'folder-' + name
+            pane = tab['tabId'] + ':' + tab['leafId']
+            self.db.execute('INSERT INTO runs VALUES (?,?,?,0)', (run, handle, pane))
+            self.trees.append(dict(hostId='local', path=root, worktreeId=tab['worktreeId'],
+                                   agents=[dict(paneKey=pane, hasLivePty=True, state='working')]))
+        for order in ('forward', 'reverse'):
+            with self.subTest(order=order):
+                if order == 'reverse':
+                    self.trees.reverse()
+                self.inventory.return_value = ('runtime-1', self.trees, list(self.orca.live.values()))
+                self.outcome.reset_mock()
+                for name in ('one', 'two'):
+                    self.put('msg_to_' + name + order, 'run_' + name, 'term_director')
+                    self.put('msg_from_' + name + order, 'run_director', 'term_' + name)
+                self.assertEqual(self.watch(1)['mailed'], 4)
+                self.assertCountEqual([call.args[1] for call in self.outcome.call_args_list],
+                                      ['run:run_director', 'run:run_director', 'run:run_one', 'run:run_two'])
+                self.assertEqual(self.watch(1)['mailed'], 0)
+
+    def test_lost_response_and_absent_receipt_do_not_retarget_a_late_notice(self):
+        self.put('msg_late')
+        self.outcome.return_value = {'state': 'failed', 'code': 'orca_unavailable'}
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        queued, = self.record()['rows'].values()
+        request = queued['send']['retry_request']
+        self.roles[1]['state'] = 'parked'
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_duplicate'}
+        self.watch(1)  # request-show reports absent, which can also mean a pruned receipt.
+        self.watch(1)
+        self.assertEqual(self.outcome.call_count, 1)
+        pending, = self.record()['rows'].values()
+        self.assertEqual(pending['send']['retry_request'], request)
+        message = dict(id='msg_landed', from_handle=fam.SERVICE_SENDER, to_handle=queued['to'],
+                       subject=queued['subject'], body=queued['body'], run_id='run_lead')
+        self.orca.requests = {request: dict(ok=True, result=dict(requestId=request, state='completed',
+            method='orchestration.send', receipt=dict(message=message)))}
+        self.watch(1)
+        self.assertFalse(self.record()['rows'])
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(self.outcome.call_count, 1)
+
+    def test_absent_receipt_keeps_a_changed_vacant_batch_until_proved_unsent(self):
+        self.put('msg_first', 'run_vacant')
+        self.put('msg_remaining', 'run_vacant')
+        self.outcome.return_value = {'state': 'failed', 'code': 'orca_unavailable'}
+        self.watch(0)
+        queued, = self.record()['rows'].values()
+        request = queued['send']['retry_request']
+        self.db.execute("UPDATE messages SET read=1 WHERE id='msg_first'")
+        self.db.commit()
+        self.watch(1)
+        self.watch(1)
+        self.assertEqual(self.outcome.call_count, 1)
+        self.orca.requests = {request: dict(ok=True, result=dict(requestId=request, state='failed',
+            method='orchestration.send', error=dict(code='run_not_found')))}
+        self.watch(1)
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_landed'}
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertIn('msg_remaining', self.outcome.call_args.args[3])
+        self.assertNotIn('msg_first', self.outcome.call_args.args[3])
+
+    def test_final_discovery_can_use_up_the_time_for_a_new_unread_send(self):
+        self.put('msg_no_budget')
+        elapsed = [0]
+        self.during_final_inventory(lambda: elapsed.__setitem__(0, 4))
+        with patch.object(st, 'admission_deadline', return_value=151), \
+                patch.object(mon.time, 'monotonic', side_effect=lambda: 100 + elapsed[0]):
+            self.assertEqual(self.watch(1)['mailed'], 0)
+        self.outcome.assert_not_called()
+        queued, = self.record()['rows'].values()
+        self.assertNotIn('send', queued)
+        self.inventory.side_effect = None
+        self.assertEqual(self.watch(1)['mailed'], 1)
+
+    def test_dense_vacant_batch_cannot_make_watch_state_unreadable(self):
+        self.put('msg_known')
+        self.assertEqual(self.watch(0)['mailed'], 1)
+        sent = dt.datetime.fromtimestamp(self.clock() - 900, dt.timezone.utc).isoformat()
+        self.db.executemany('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (
+            (f'msg_dense_{i}', 'run_vacant', 'run:run_vacant', 'term_lead', 'status', '', '', sent,
+             None, 0, 'current_delivery', None, None, i + 2) for i in range(42000)))
+        self.db.commit()
+        self.assertIn('capacity', self.watch(1)['problem'])
+        self.assertFalse(self.record()['rows'])
+        self.db.execute("UPDATE messages SET read=1 WHERE run_id='run_vacant' AND id!='msg_dense_0'")
+        self.db.commit()
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertIn('msg_dense_0', self.outcome.call_args.args[3])
+        self.assertEqual(self.outcome.call_count, 2)
+
     def test_an_uncertain_batch_does_not_block_later_mail_for_the_same_sender_and_run(self):
         self.put('msg_pending_first', 'run_vacant')
         self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
