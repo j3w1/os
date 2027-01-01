@@ -1206,11 +1206,15 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
     def test_pr_focus_allows_sha256sums_and_durations_without_weakening_other_paths(self):
         plan = self._load_workflow('pr.yml')['jobs']['plan']
         script = next(s['run'] for s in plan['steps'] if s.get('id') == 'select')
+        lines = script.strip().splitlines()
+        self.assertEqual(lines[0], "python3 - <<'PY'")
+        self.assertEqual(lines[-1], 'PY')
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
+            select_py = base / 'select.py'
+            select_py.write_text('\n'.join(lines[1:-1]) + '\n', encoding='utf-8')
             fake_bin = base / 'bin'
             fake_bin.mkdir()
-            (fake_bin / 'python3').symlink_to(sys.executable)
             fake_git = fake_bin / 'git'
             fake_git.write_text(
                 '#!/bin/sh\n'
@@ -1244,7 +1248,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                     'FAKE_DIFF_PATHS': '\n'.join(paths),
                     'FAKE_GIT_FAIL': '1' if fail else '0',
                 }
-                proc = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
+                proc = subprocess.run([sys.executable, str(select_py)],
                                       cwd=ROOT, env=env, capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 return dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
