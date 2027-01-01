@@ -3217,9 +3217,9 @@ reports a definite `succeeded`, clean `rolled_back`, or unchanged pre-install fa
 1. Connect to the gateway as the owner over SSH and inspect
    `/var/lib/ce-edge/releases/<version>-<commit[:12]>/status.json` and
    `/var/lib/ce-edge/release-state/pending.json`.
-2. If the release did not finish cleanly, run `sudo python3 -I scripts/undo.py` from
-   `/var/lib/ce-edge/releases/<version>-<commit[:12]>/ce-edge-<version>` and verify `edge.health`
-   reports the previous version.
+2. If the release did not finish cleanly, run
+   `sudo /usr/bin/python3 -I /var/lib/ce-edge/releases/<version>-<commit[:12]>/ce-edge-<version>/scripts/undo.py`
+   and verify `edge.health` reports the previous version.
 3. Once the gateway state is confirmed clean (and no stale `running` status remains in
    `/var/lib/ce-edge/releases/*/status.json`), lift the blocked `unknown` operation in OS with
    `admin.resolve`, which requires its own owner confirmation card.

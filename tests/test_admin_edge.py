@@ -1006,7 +1006,7 @@ class EdgeReleaseOrchestrationAndRemoteScriptTests(unittest.TestCase):
             (cfg_dir / 'paths.json').write_text(json.dumps({'tls_lock': str(tls_lock)}))
 
             # Active gateway-wildcard.service -> busy.
-            set_systemctl('if [ "$4" = "gateway-wildcard.service" ]; then echo "LoadState=loaded"; echo "ActiveState=activating"; else echo "LoadState=not-found"; echo "ActiveState=inactive"; fi; exit 0')
+            set_systemctl('if [ "$5" = "gateway-wildcard.service" ]; then echo "LoadState=loaded"; echo "ActiveState=activating"; else echo "LoadState=not-found"; echo "ActiveState=inactive"; fi; exit 0')
             self.assertEqual(self._run_remote(edge._REMOTE_GATEWAY_SCRIPT, ['preflight', rel_id, unit], env)['state'], 'busy')
 
             # Running status.json + nonzero systemctl show -> stays unknown (never falsely treated as stopped/interrupted!).
@@ -1055,7 +1055,7 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         super().setUp()
         self.now = time.time()
         self.admin.wall = lambda: self.now
-        self.policy_path = pathlib.Path(self.tmp.name) / 'admin-policy.json'
+        self.policy_path = self.tmp / 'admin-policy.json'
         self._write_policy({'schema_version': 1, 'owner': {'login': 'j3w1', 'github_id': 4242},
                             'edge': EDGE, 'edge_release': EDGE_RELEASE_POLICY})
         stack = contextlib.ExitStack()
