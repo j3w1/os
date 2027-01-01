@@ -1,0 +1,853 @@
+"""Hosted isolated-home proofs for #469: offline placement, ownership refusal, and active-caller deferral."""
+from __future__ import annotations
+
+import ast
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import support  # noqa: F401
+import importlib.util
+from support import ROOT
+
+import om_fallback_drill
+import om_inventory
+import om_machine_update
+import om_pod_install
+import om_toolchain
+
+FROZEN_OLD_INSTALLER = ROOT / 'tests/fixtures/pod-023-installer.py'
+FROZEN_OLD_INSTALLER_SHA256 = '92bc38842326d35cda211c7e4f7bb68b785116b638bcdf032936db29fac85e5e'
+SAMPLE_COMMIT = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2'
+SAMPLE_TREE = '1234567890abcdef1234567890abcdef12345678'
+SAMPLE_MANIFEST_DIGEST = 'b' * 64
+
+
+def _scrubbed_env(home: pathlib.Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {
+        'PATH': '/usr/bin:/bin',
+        'HOME': str(home),
+        'SHELL': '/bin/sh',
+        'LANG': 'C.UTF-8',
+        'NO_COLOR': '1',
+        'PYTHONDONTWRITEBYTECODE': '1',
+    }
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _build_verified_installed_release(
+    root: pathlib.Path,
+    *,
+    version: str = '0.6.645',
+    commit: str = SAMPLE_COMMIT,
+    tree: str = SAMPLE_TREE,
+    manifest_digest: str = SAMPLE_MANIFEST_DIGEST,
+    pod_source: pathlib.Path | None = None,
+    pod_edits: dict[str, bytes] | None = None,
+) -> pathlib.Path:
+    """Create a disposable installed OS tree (`release.json` + `source-manifest.json` + `VERSION` + `lib/pod`)."""
+    root.mkdir(parents=True, exist_ok=True)
+    src = ROOT / 'kit/lib/pod' if pod_source is None else pod_source
+    dst_pod = root / 'lib/pod'
+    shutil.copytree(src, dst_pod, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
+    for rel, data in (pod_edits or {}).items():
+        target = dst_pod / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    os.chmod(dst_pod / 'scripts/pod.py', 0o755)
+    for item in dst_pod.rglob('*'):
+        if item.is_file() and item != dst_pod / 'scripts/pod.py':
+            os.chmod(item, 0o644)
+    (root / 'VERSION').write_text(version + '\n', encoding='ascii')
+    os.chmod(root / 'VERSION', 0o644)
+    release_doc = {
+        'schema_version': 1,
+        'version': version,
+        'source_commit': commit,
+        'source_tree': tree,
+        'manifest_digest': manifest_digest,
+    }
+    (root / 'release.json').write_text(json.dumps(release_doc, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    os.chmod(root / 'release.json', 0o644)
+    manifest = {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob('*'))
+        if p.is_file() and '__pycache__' not in p.parts
+    }
+    (root / 'source-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    os.chmod(root / 'source-manifest.json', 0o644)
+    return root
+
+
+def _load_frozen_installer():
+    raw = FROZEN_OLD_INSTALLER.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != FROZEN_OLD_INSTALLER_SHA256:
+        raise AssertionError('Frozen 27b88a53 old installer fixture digest mismatch')
+    spec = importlib.util.spec_from_file_location('frozen_pod_installer_023', FROZEN_OLD_INSTALLER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _place_standalone_v1(home: pathlib.Path, *, version: str = '0.23.115', bundle_src: pathlib.Path | None = None) -> dict:
+    """Place a verified standalone `pod-install/v1` fixture in an isolated home (no network, no npx)."""
+    old_mod = _load_frozen_installer()
+    src = ROOT / 'kit/lib/pod' if bundle_src is None else bundle_src
+    canonical = home / '.agents/skills/pod'
+    shutil.copytree(src, canonical, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    (canonical / 'VERSION').write_text(version + '\n', encoding='ascii')
+    os.chmod(canonical / 'scripts/pod.py', 0o755)
+    claude_link = home / '.claude/skills/pod'
+    claude_link.parent.mkdir(parents=True, exist_ok=True)
+    claude_link.symlink_to(os.path.relpath(canonical, claude_link.parent), target_is_directory=True)
+    launcher = home / '.local/bin/pod'
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    py = pathlib.Path(getattr(sys, '_base_executable', None) or sys.executable)
+    launcher_bytes = old_mod._launcher_template(py, canonical)
+    launcher.write_bytes(launcher_bytes)
+    os.chmod(launcher, 0o755)
+    digest = old_mod.bundle_digest(canonical)
+    launcher_digest = hashlib.sha256(launcher_bytes).hexdigest()
+    receipt_file = home / '.local/share/pod/install.json'
+    receipt_file.parent.mkdir(parents=True, exist_ok=True)
+    receipt = {
+        'schema': 'pod-install/v1',
+        'status': 'installed',
+        'previous': None,
+        'target': {'version': version, 'digest': digest},
+        'launcher': str(launcher),
+        'launcher_digest': launcher_digest,
+        'updated_at': '2027-01-01T00:00:00+00:00',
+    }
+    receipt_file.write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+    return {
+        'canonical': canonical,
+        'claude_link': claude_link,
+        'launcher': launcher,
+        'receipt': receipt_file,
+        'digest': digest,
+        'launcher_digest': launcher_digest,
+    }
+
+
+def _snapshot_tree(root: pathlib.Path) -> list[tuple[str, str, bytes | str]]:
+    """Capture every path, type and content/link-target under `root` for byte-equality assertions."""
+    rows = []
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs.sort()
+        files.sort()
+        for name in dirs + files:
+            p = pathlib.Path(base) / name
+            rel = p.relative_to(root).as_posix()
+            if p.is_symlink():
+                rows.append((rel, 'link', os.readlink(p)))
+            elif p.is_dir():
+                rows.append((rel, 'dir', b''))
+            else:
+                rows.append((rel, 'file', p.read_bytes()))
+    return sorted(rows)
+
+
+class PodInstallPoD1Tests(unittest.TestCase):
+    """PoD#1: Offline fresh, upgrade, repeat and repair; all observers agree; activation stays off."""
+
+    def test_activation_is_off_and_nothing_in_os_calls_place_or_imports_pod(self):
+        pod_dir = (ROOT / 'kit/lib/pod').resolve()
+        self_file = (ROOT / 'kit/lib/om_pod_install.py').resolve()
+        callers = []
+        pod_importers = []
+        for path in sorted((ROOT / 'kit/lib').rglob('*.py')) + [p for p in sorted((ROOT / 'kit/bin').iterdir()) if p.is_file()]:
+            if '__pycache__' in path.parts or path.resolve().is_relative_to(pod_dir):
+                continue
+            text = path.read_text(encoding='utf-8')
+            if path.suffix != '.py' and not (text.splitlines()[:1] and 'python' in text.splitlines()[0]):
+                continue
+            tree = ast.parse(text, filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import) and any(a.name == 'pod' or a.name.startswith('pod.') for a in node.names):
+                    pod_importers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module == 'pod' or (node.module or '').startswith('pod.')):
+                    pod_importers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+                if path.resolve() != self_file and isinstance(node, ast.Call):
+                    fn = node.func
+                    if isinstance(fn, ast.Attribute) and fn.attr == 'place' and isinstance(fn.value, ast.Name) and 'pod_install' in fn.value.id:
+                        callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+                    elif isinstance(fn, ast.Name) and fn.id == 'place' and 'om_pod_install' in text:
+                        callers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+        self.assertEqual(pod_importers, [], 'OS must not import pod directly: ' + ', '.join(pod_importers))
+        self.assertEqual(callers, [], 'Nothing in OS may call om_pod_install.place() yet: ' + ', '.join(callers))
+
+    def test_fresh_repeat_upgrade_and_repair_offline_and_all_observers_agree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            rel1 = _build_verified_installed_release(root / 'os-rel-1', version='0.6.645')
+            t0 = time.monotonic()
+            res1 = om_pod_install.place(rel1, home=home, env=env)
+            self.assertLess(time.monotonic() - t0, 10.0, 'placement must never deadlock against itself')
+            self.assertEqual(res1['action'], 'installed')
+            self.assertEqual(res1['version'], '0.6.645')
+            self.assertEqual(res1['preferences'], 'created')
+            self.assertEqual(len(res1['files']), 39)
+            self.assertEqual(res1['receipt']['schema'], 'os-pod-install/v1')
+            self.assertEqual(res1['receipt']['managed_by'], 'os')
+            self.assertEqual(res1['receipt']['os_release']['commit'], SAMPLE_COMMIT)
+            self.assertEqual(res1['lock_boundaries']['order'], ('install_lock', 'runtime_lock'))
+
+            # Seed user preferences, routes, approvals and objective job records to verify preservation.
+            cfg_file = home / '.config/pod/config.yaml'
+            custom_cfg = (
+                'schema: pod/v2\n'
+                'routes:\n'
+                '  antigravity/gemini-4-neon/high: enabled\n'
+                '  codex/gpt-6.3-astra/high: enabled\n'
+                'preferred: antigravity/gemini-4-neon/high\n'
+                'pinned: null\n'
+                'merge_authorization: coordinator\n'
+                'profiles:\n'
+                '  review-deep: review codex/gpt-6.3-astra/high antigravity/gemini-4-neon/high\n'
+            )
+            cfg_file.write_text(custom_cfg, encoding='utf-8')
+            job_log = home / '.local/state/pod/objectives/example/issue-9.jsonl'
+            job_log.parent.mkdir(parents=True)
+            job_log.write_text('{"n":0,"kind":"objective","id":"issue-9"}\n', encoding='utf-8')
+
+            # Launcher, real profile read, doctor, inventory, machine version and receipt all agree.
+            launcher = home / '.local/bin/pod'
+            ver = subprocess.run([str(launcher), '--version'], cwd=home, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual((ver.returncode, ver.stdout.strip()), (0, '0.6.645'), ver.stderr)
+
+            cfg = subprocess.run([str(launcher), 'config', '--json'], cwd=home, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(cfg.returncode, 0, cfg.stderr)
+            cfg_data = json.loads(cfg.stdout)
+            self.assertEqual(cfg_data['status'], 'ok')
+            self.assertEqual(cfg_data['preferred'], 'antigravity/gemini-4-neon/high')
+            self.assertEqual(cfg_data['merge_authorization'], 'coordinator')
+
+            with patch.dict(os.environ, env, clear=True), patch.object(om_fallback_drill.c, 'HOME', home):
+                drill = om_fallback_drill._read_pod_config()
+            self.assertEqual(drill.get('status'), 'ok', drill)
+            self.assertEqual(drill.get('preferred'), 'antigravity/gemini-4-neon/high')
+
+            doc_proc = subprocess.run([str(launcher), 'doctor', '--json'], cwd=home, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(doc_proc.returncode, 0, doc_proc.stderr)
+            doc = json.loads(doc_proc.stdout)
+            self.assertEqual(doc['version'], '0.6.645')
+            self.assertEqual(doc['bundle']['digest'], res1['bundle_digest'])
+            self.assertTrue(doc['installation']['healthy'], doc['installation'])
+            self.assertEqual(doc['installation']['managed_by'], 'os')
+            self.assertEqual(doc['installation']['receipt_version'], '0.6.645')
+            self.assertTrue(doc['installation']['runtime_lock'])
+
+            # Inventory, toolchain observe/compare and machine lock agree.
+            self.assertIn('pod', om_inventory.TOOLS)
+            lock_file = root / 'toolchain-lock.json'
+            lock_file.write_text(json.dumps({'schema_version': 1, 'versions': {'pod': '0.23.115'}}), encoding='utf-8')
+            with (patch.object(om_toolchain, 'HOME', home),
+                  patch.object(om_machine_update, 'LOCK', lock_file)):
+                obs = om_toolchain.observe('pod')
+                self.assertEqual(obs['state'], 'present')
+                self.assertEqual(obs['value'], '0.6.645')
+                self.assertEqual(obs['bundle_digest'], res1['bundle_digest'])
+                self.assertEqual(obs['managed_by'], 'os')
+                self.assertTrue(om_machine_update.record_tool_version('pod', obs['value']))
+                self.assertEqual(json.loads(lock_file.read_text())['versions']['pod'], '0.6.645')
+                rows = {r['tool']: r for r in om_toolchain.compare(ROOT / 'kit', installed_kit='0.6.645', observed={'pod': obs})}
+                self.assertEqual(rows['pod']['installed'], '0.6.645')
+                self.assertEqual(rows['pod']['reviewed'], 'managed by OS')
+                self.assertEqual(rows['pod']['verdict'], om_toolchain.CURRENT)
+
+            # Repeat placement is idempotent.
+            rep = om_pod_install.place(rel1, home=home, env=env)
+            self.assertEqual(rep['action'], 'current')
+            self.assertEqual(cfg_file.read_text(encoding='utf-8'), custom_cfg)
+            self.assertEqual(job_log.read_text(encoding='utf-8'), '{"n":0,"kind":"objective","id":"issue-9"}\n')
+
+            # Upgrade to a newer OS release updates version & receipt while preserving preferences and jobs.
+            rel2 = _build_verified_installed_release(root / 'os-rel-2', version='0.6.646', commit='c' * 40, tree='d' * 40)
+            upg = om_pod_install.place(rel2, home=home, env=env)
+            self.assertEqual(upg['action'], 'upgraded')
+            self.assertEqual(upg['version'], '0.6.646')
+            self.assertEqual(upg['previous']['version'], '0.6.645')
+            self.assertEqual(cfg_file.read_text(encoding='utf-8'), custom_cfg)
+            self.assertEqual(job_log.read_text(encoding='utf-8'), '{"n":0,"kind":"objective","id":"issue-9"}\n')
+
+            # Repair damaged owned placement (missing bundle file + missing launcher + missing claude link).
+            (home / '.agents/skills/pod/bundle.py').unlink()
+            (home / '.local/bin/pod').unlink()
+            (home / '.claude/skills/pod').unlink()
+            repaired = om_pod_install.place(rel2, home=home, env=env)
+            self.assertEqual(repaired['action'], 'repaired')
+            self.assertEqual(repaired['version'], '0.6.646')
+            self.assertTrue((home / '.agents/skills/pod/bundle.py').is_file())
+            self.assertTrue((home / '.claude/skills/pod').is_symlink())
+            self.assertTrue((home / '.local/bin/pod').is_file())
+            self.assertEqual(cfg_file.read_text(encoding='utf-8'), custom_cfg)
+
+    def test_upgrade_from_verified_standalone_v1_and_unswitched_path_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            unswitched = root / 'unswitched-home'
+            unswitched.mkdir()
+            old = _place_standalone_v1(unswitched, version='0.23.115')
+            u_env = _scrubbed_env(unswitched)
+            # Ordinary unswitched home still runs original standalone installation.
+            ver = subprocess.run([str(old['launcher']), '--version'], cwd=unswitched, env=u_env, capture_output=True, text=True, timeout=15)
+            self.assertEqual((ver.returncode, ver.stdout.strip()), (0, '0.23.115'), ver.stderr)
+            with patch.object(om_toolchain, 'HOME', unswitched):
+                obs = om_toolchain.observe('pod')
+            self.assertEqual(obs['value'], '0.23.115')
+            self.assertNotIn('managed_by', obs)
+
+            # Upgrading a verified standalone v1 home transitions cleanly to os-pod-install/v1.
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.650')
+            upg = om_pod_install.place(rel, home=unswitched, env=u_env)
+            self.assertEqual(upg['action'], 'upgraded')
+            self.assertEqual(upg['version'], '0.6.650')
+            self.assertEqual(upg['previous'], {'version': '0.23.115', 'digest': old['digest'], 'schema': 'pod-install/v1'})
+            self.assertEqual(upg['receipt']['schema'], 'os-pod-install/v1')
+
+
+class PodInstallPoD2Tests(unittest.TestCase):
+    """PoD#2: Under managed ownership, bootstrap, missing repair, repin and both Pod update entry points refuse."""
+
+    def test_managed_ownership_blocks_bootstrap_missing_repin_and_both_update_entry_points(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.651')
+            om_pod_install.place(rel, home=home, env=env)
+            before = _snapshot_tree(home)
+            pin = json.loads((ROOT / 'kit/templates/toolchain.json').read_text(encoding='utf-8'))
+
+            # 1. Bootstrap & missing-tool repair (`install_pod`, called by `install_pinned` and `apply_missing`) refuse before git/fetch.
+            with (patch.object(om_machine_update, 'HOME', home),
+                  patch.object(om_machine_update, 'run') as mock_run):
+                with self.assertRaisesRegex(ValueError, 'managed by OS.*sudo omctl host update apply'):
+                    om_machine_update.install_pod(pin)
+                mock_run.assert_not_called()
+
+            # Even if skill discovery is absent, missing-tool repair still refuses under managed receipt.
+            shutil.rmtree(home / '.agents/skills/pod')
+            (home / '.claude/skills/pod').unlink()
+            with (patch.object(om_machine_update, 'HOME', home),
+                  patch.object(om_machine_update, 'run') as mock_run):
+                with self.assertRaisesRegex(ValueError, 'managed by OS.*sudo omctl host update apply'):
+                    om_machine_update.install_pod(pin)
+                mock_run.assert_not_called()
+
+            # Repair back via OS to test update entry points and pin inspection.
+            om_pod_install.place(rel, home=home, env=env)
+            before = _snapshot_tree(home)
+
+            # 2. Pin inspection never fetches or repins Pod under managed ownership.
+            with (patch.object(om_toolchain, 'HOME', home),
+                  patch.object(om_toolchain, 'published_pod_pin') as mock_pub,
+                  patch.object(om_toolchain, 'observations', return_value={
+                      tool: (om_toolchain.observe('pod') if tool == 'pod'
+                             else om_toolchain.seen(om_inventory.pin_value(pin, d['pin']) if tool != 'hermes'
+                                                    else om_toolchain.hermes_identity(pin), 'metadata'))
+                      for tool, d in om_inventory.TOOLS.items()
+                  })):
+                observed, newer, older, errors = om_toolchain.inspect_pins(pin)
+                mock_pub.assert_not_called()
+                self.assertFalse(any(p['path'][0] == 'pod' for p in newer + older))
+                self.assertFalse(any(e.startswith('pod:') for e in errors), errors)
+                report = {r['tool']: r for r in om_toolchain.pin_report(pin, observed, newer, older, errors)}
+                self.assertEqual(report['pod']['state'], 'skipped')
+                self.assertIn('managed by OS', report['pod']['reason'])
+
+            # 3. Both Pod update entry points refuse without fetching or modifying anything, pointing to OS.
+            launcher = home / '.local/bin/pod'
+            # Entry point A: `pod update` through launcher (`scripts/pod.py` -> `installer.main(["--update"])`).
+            u1 = subprocess.run([str(launcher), 'update'], cwd=home, env={**env, 'POD_INSTALL_SOURCE': 'http://127.0.0.1:1/nope.tar.gz'},
+                                capture_output=True, text=True, timeout=15)
+            self.assertEqual(u1.returncode, 2, u1.stdout + u1.stderr)
+            self.assertIn('managed by OS', u1.stderr)
+            self.assertIn('sudo omctl host update apply', u1.stderr)
+            self.assertNotIn('install.sh', u1.stderr)
+
+            # Entry point B: `pod.cli.main(["update"])` -> `maintenance.update([])` -> `installer.main(["--update"])`.
+            u2 = subprocess.run(
+                [sys.executable, '-IB', '-c',
+                 'import sys; sys.path.insert(0, sys.argv[1]); from pod import cli; raise SystemExit(cli.main(["update"]))',
+                 str(home / '.agents/skills')],
+                cwd=home, env={**env, 'POD_INSTALL_SOURCE': 'http://127.0.0.1:1/nope.tar.gz'},
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(u2.returncode, 2, u2.stdout + u2.stderr)
+            self.assertIn('managed by OS', u2.stderr)
+            self.assertIn('sudo omctl host update apply', u2.stderr)
+            self.assertNotIn('install.sh', u2.stderr)
+
+            # Entry point C: `scripts/pod.py __install <stage>` refuses under managed ownership too.
+            stage = root / 'stage'
+            shutil.copytree(home / '.agents/skills/pod', stage / 'skills/pod')
+            u3 = subprocess.run([sys.executable, '-I', str(home / '.agents/skills/pod/scripts/pod.py'), '__install', str(stage)],
+                                cwd=home, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(u3.returncode, 2, u3.stdout + u3.stderr)
+            self.assertIn('managed by OS', u3.stderr)
+            self.assertIn('sudo omctl host update apply', u3.stderr)
+            self.assertNotIn('install.sh', u3.stderr)
+            self.assertEqual(_snapshot_tree(home), before)
+
+            # 4. Repair advice on damaged managed placement points to OS, never install.sh.
+            skill_md = home / '.agents/skills/pod/SKILL.md'
+            skill_md.write_bytes(skill_md.read_bytes() + b'\n# damaged\n')
+            doc_tampered = subprocess.run([str(launcher), 'doctor', '--json'], cwd=home, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(doc_tampered.returncode, 0, doc_tampered.stderr)
+            doc_t = json.loads(doc_tampered.stdout)['installation']
+            self.assertFalse(doc_t['healthy'])
+            self.assertIn('sudo omctl host update apply', doc_t['next'])
+            self.assertNotIn('install.sh', doc_t['next'])
+
+            (home / '.agents/skills/pod/errors.py').unlink()
+            doc_bad = subprocess.run([str(launcher), 'doctor', '--json'], cwd=home, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(doc_bad.returncode, 2, doc_bad.stdout + doc_bad.stderr)
+            self.assertIn('sudo omctl host update apply', doc_bad.stdout + doc_bad.stderr)
+            self.assertNotIn('install.sh', doc_bad.stdout + doc_bad.stderr)
+
+
+class PodInstallPoD3Tests(unittest.TestCase):
+    """PoD#3: Reject tampered/incomplete inputs, redirected/foreign paths, and paused old installer under lock."""
+
+    def test_rejects_altered_incomplete_release_inputs_and_cut_archive_form(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+
+            # Cut archive form (RELEASE.json + SHA256SUMS, no release.json/source-manifest.json) is refused.
+            cut_dir = root / 'cut-release'
+            cut_dir.mkdir()
+            (cut_dir / 'RELEASE.json').write_text('{"schema_version":1}\n', encoding='utf-8')
+            (cut_dir / 'SHA256SUMS').write_text('', encoding='utf-8')
+            with self.assertRaises(om_pod_install.PodInstallError):
+                om_pod_install.place(cut_dir, home=home, env=env)
+
+            # Tampered bundle file fails manifest verification.
+            tampered = _build_verified_installed_release(root / 'tampered')
+            (tampered / 'lib/pod/errors.py').write_bytes(b'# tampered\n')
+            with self.assertRaises(om_pod_install.PodInstallError):
+                om_pod_install.place(tampered, home=home, env=env)
+
+            # Incomplete release identity (missing source_commit) fails.
+            incomplete = _build_verified_installed_release(root / 'incomplete', commit='')
+            with self.assertRaises(om_pod_install.PodInstallError):
+                om_pod_install.place(incomplete, home=home, env=env)
+
+            # Wrong mode on scripts/pod.py fails.
+            bad_mode = _build_verified_installed_release(root / 'bad-mode')
+            os.chmod(bad_mode / 'lib/pod/scripts/pod.py', 0o644)
+            with self.assertRaises(om_pod_install.PodInstallError):
+                om_pod_install.place(bad_mode, home=home, env=env)
+
+            # Symlinked release root fails.
+            valid = _build_verified_installed_release(root / 'valid')
+            linked = root / 'linked-rel'
+            linked.symlink_to(valid, target_is_directory=True)
+            with self.assertRaises(om_pod_install.PodInstallError):
+                om_pod_install.place(linked, home=home, env=env)
+            self.assertEqual(_snapshot_tree(home), [])
+
+    def test_rejects_redirected_paths_foreign_files_and_unverified_standalone_repair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rel = _build_verified_installed_release(root / 'rel')
+
+            # Redirected data directory.
+            h1 = root / 'h1'
+            h1.mkdir()
+            outside = root / 'outside'
+            outside.mkdir()
+            (h1 / '.local/share').mkdir(parents=True)
+            (h1 / '.local/share/pod').symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'redirected'):
+                om_pod_install.place(rel, home=h1, env=_scrubbed_env(h1))
+
+            # Unowned canonical directory without receipt.
+            h2 = root / 'h2'
+            (h2 / '.agents/skills/pod').mkdir(parents=True)
+            (h2 / '.agents/skills/pod/SKILL.md').write_text('foreign\n', encoding='utf-8')
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'unowned|foreign'):
+                om_pod_install.place(rel, home=h2, env=_scrubbed_env(h2))
+
+            # Foreign launcher.
+            h3 = root / 'h3'
+            (h3 / '.local/bin').mkdir(parents=True)
+            (h3 / '.local/bin/pod').write_text('#!/bin/sh\necho foreign\n', encoding='utf-8')
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'foreign'):
+                om_pod_install.place(rel, home=h3, env=_scrubbed_env(h3))
+
+            # Foreign extra file inside an owned placement is rejected on repair.
+            h4 = root / 'h4'
+            h4.mkdir()
+            om_pod_install.place(rel, home=h4, env=_scrubbed_env(h4))
+            (h4 / '.agents/skills/pod/foreign.txt').write_text('unowned\n', encoding='utf-8')
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'foreign'):
+                om_pod_install.place(rel, home=h4, env=_scrubbed_env(h4))
+
+            # Damaged standalone v1 placement cannot be repaired as owned.
+            h5 = root / 'h5'
+            h5.mkdir()
+            _place_standalone_v1(h5)
+            (h5 / '.agents/skills/pod/errors.py').write_text('# modified\n', encoding='utf-8')
+            with self.assertRaisesRegex(om_pod_install.PodInstallError, 'only verified owned'):
+                om_pod_install.place(rel, home=h5, env=_scrubbed_env(h5))
+
+    def _run_paused_old_installer(
+        self, home: pathlib.Path, stage: pathlib.Path, bin_dir: pathlib.Path, *, switch_release: pathlib.Path | None,
+    ) -> tuple[subprocess.CompletedProcess, pathlib.Path, list]:
+        """Run actual frozen 27b88a53 installer paused at `Preflight ready`, optionally switching ownership before resume."""
+        npx_marker = home.parent / ('npx-ran-' + home.name)
+        stub_npx = bin_dir / 'npx'
+        stub_npx.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, shutil, sys\n'
+            'pathlib.Path(os.environ["TEST_NPX_MARKER"]).write_text("ran")\n'
+            'args = sys.argv[1:]\n'
+            'src = pathlib.Path(args[args.index("add") + 1]) / "skills/pod"\n'
+            'dst = pathlib.Path(os.environ["HOME"]) / ".agents/skills/pod"\n'
+            'if dst.exists(): shutil.rmtree(dst)\n'
+            'shutil.copytree(src, dst)\n'
+            'cl = pathlib.Path(os.environ["HOME"]) / ".claude/skills/pod"\n'
+            'cl.parent.mkdir(parents=True, exist_ok=True)\n'
+            'if cl.is_symlink(): cl.unlink()\n'
+            'cl.symlink_to(os.path.relpath(dst, cl.parent), target_is_directory=True)\n',
+            encoding='utf-8',
+        )
+        os.chmod(stub_npx, 0o755)
+        stub_node = bin_dir / 'node'
+        stub_node.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+        os.chmod(stub_node, 0o755)
+        env = _scrubbed_env(home, {
+            'PATH': f'{bin_dir}:/usr/bin:/bin',
+            'TEST_NPX_MARKER': str(npx_marker),
+        })
+        driver = (
+            'import importlib.util, pathlib, sys\n'
+            'spec = importlib.util.spec_from_file_location("old_inst", sys.argv[1])\n'
+            'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n'
+            'orig_say = mod._say\n'
+            'def hooked_say(msg):\n'
+            '    orig_say(msg)\n'
+            '    if msg == "Preflight ready":\n'
+            '        print("PAUSED_AFTER_PREFLIGHT", flush=True)\n'
+            '        sys.stdin.readline()\n'
+            'mod._say = hooked_say\n'
+            'raise SystemExit(mod.main([sys.argv[2]]))\n'
+        )
+        proc = subprocess.Popen(
+            [sys.executable, '-IB', '-c', driver, str(FROZEN_OLD_INSTALLER), str(stage)],
+            cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+        )
+        try:
+            seen_pause = False
+            seen_out = b''
+            fd = proc.stdout.fileno()
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([fd], [], [], max(0.05, deadline - time.monotonic()))
+                if not ready:
+                    break
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                seen_out += chunk
+                if b'\nPAUSED_AFTER_PREFLIGHT\n' in b'\n' + seen_out:
+                    seen_pause = True
+                    break
+            if not seen_pause:
+                if proc.poll() is None:
+                    proc.kill()
+                _, err_b = proc.communicate(timeout=5)
+                self.fail('old installer did not reach post-preflight pause: '
+                          + seen_out.decode('utf-8', 'replace') + err_b.decode('utf-8', 'replace'))
+            if switch_release is not None:
+                om_pod_install.place(switch_release, home=home, env=_scrubbed_env(home))
+            before = _snapshot_tree(home)
+            proc.stdin.write(b'RESUME\n')
+            proc.stdin.flush()
+            proc.stdin.close()
+            out_b, err_b = proc.communicate(timeout=30)
+            out = (seen_out + out_b).decode('utf-8', 'replace')
+            err = err_b.decode('utf-8', 'replace')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None and not stream.closed:
+                    stream.close()
+        result = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+        return result, npx_marker, before
+
+    def test_paused_old_installer_red_control_and_os_ownership_refusal_under_lock(self):
+        self.assertEqual(hashlib.sha256(FROZEN_OLD_INSTALLER.read_bytes()).hexdigest(), FROZEN_OLD_INSTALLER_SHA256)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            stage = root / 'old-stage'
+            shutil.copytree(ROOT / 'kit/lib/pod', stage / 'skills/pod', ignore=shutil.ignore_patterns('__pycache__'))
+            (stage / 'skills/pod/installer.py').write_bytes(FROZEN_OLD_INSTALLER.read_bytes())
+            (stage / 'skills/pod/__init__.py').write_text(
+                '"""Pod: bounded local policy helpers."""\nfrom pathlib import Path\nimport re\n'
+                'def _version() -> str:\n    t = Path(__file__).with_name("VERSION").read_text(encoding="ascii").strip()\n'
+                '    return t if re.fullmatch(r"\\d+\\.\\d+\\.\\d+", t) else "unknown"\n__version__ = _version()\n',
+                encoding='utf-8',
+            )
+            (stage / 'skills/pod/VERSION').write_text('0.23.116\n', encoding='ascii')
+
+            # Red control: WITHOUT ownership change, the paused old installer resumes, runs npx, and overwrites.
+            ctrl_home = root / 'ctrl'
+            ctrl_home.mkdir()
+            _place_standalone_v1(ctrl_home, version='0.23.115')
+            ctrl_res, ctrl_npx, _ = self._run_paused_old_installer(ctrl_home, stage, bin_dir, switch_release=None)
+            self.assertEqual(ctrl_res.returncode, 0, ctrl_res.stdout + ctrl_res.stderr)
+            self.assertTrue(ctrl_npx.exists(), 'red control must prove paused old installer overwrites without OS marker')
+            self.assertEqual((ctrl_home / '.agents/skills/pod/VERSION').read_text(encoding='ascii').strip(), '0.23.116')
+
+            # Proof: WITH ownership switched to os-pod-install/v1 while paused after preflight, old installer refuses under its lock.
+            os_home = root / 'os-owned'
+            os_home.mkdir()
+            _place_standalone_v1(os_home, version='0.23.115')
+            rel = _build_verified_installed_release(root / 'os-rel', version='0.6.652')
+            res, os_npx, before = self._run_paused_old_installer(os_home, stage, bin_dir, switch_release=rel)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn('unsupported schema', res.stderr)
+            self.assertFalse(os_npx.exists(), 'npx must never run after OS takes ownership')
+            self.assertEqual(_snapshot_tree(os_home), before)
+
+            # Discovery-absent proof: removing skill directories leaves receipt intact and old installer still refuses.
+            shutil.rmtree(os_home / '.agents/skills/pod')
+            (os_home / '.claude/skills/pod').unlink()
+            before_absent = _snapshot_tree(os_home)
+            env_abs = _scrubbed_env(os_home, {'PATH': f'{bin_dir}:/usr/bin:/bin', 'TEST_NPX_MARKER': str(root / 'npx-abs')})
+            abs_res = subprocess.run(
+                [sys.executable, '-IB', str(FROZEN_OLD_INSTALLER), str(stage)],
+                cwd=os_home, env=env_abs, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(abs_res.returncode, 1, abs_res.stdout + abs_res.stderr)
+            self.assertIn('unsupported schema', abs_res.stderr)
+            self.assertFalse((root / 'npx-abs').exists())
+            self.assertFalse((os_home / '.agents/skills/pod').exists())
+            self.assertEqual(_snapshot_tree(os_home), before_absent)
+
+
+class PodInstallPoD4Tests(unittest.TestCase):
+    """PoD#4 + Conditions 1–3: Defer conflicting replacement, protect before first import, fail closed on uncertainty."""
+
+    def test_defer_on_already_running_old_command_and_managed_command_and_direct_import(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rel1 = _build_verified_installed_release(root / 'rel1', version='0.6.660')
+            rel2 = _build_verified_installed_release(root / 'rel2', version='0.6.661', commit='e' * 40, tree='f' * 40)
+
+            # 1. Already-running old standalone command (no .runtime.lock) -> defer, change nothing, succeed after exit.
+            h_old = root / 'h-old'
+            h_old.mkdir()
+            old = _place_standalone_v1(h_old, version='0.23.115')
+            before_old = _snapshot_tree(h_old)
+            old_cmd = subprocess.Popen(
+                [sys.executable, '-I', '-c', 'import sys; print("READY", flush=True); sys.stdin.readline()', str(old['canonical'] / 'scripts/pod.py')],
+                cwd=h_old, env=_scrubbed_env(h_old), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(old_cmd.stdout.readline().strip(), 'READY')
+                with self.assertRaises(om_pod_install.PodInstallDeferred):
+                    om_pod_install.place(rel1, home=h_old, env=_scrubbed_env(h_old))
+                self.assertEqual(_snapshot_tree(h_old), before_old)
+                self.assertFalse((h_old / '.local/share/pod/.runtime.lock').exists())
+            finally:
+                old_cmd.stdin.write('GO\n')
+                old_cmd.stdin.flush()
+                old_cmd.communicate(timeout=10)
+            upg = om_pod_install.place(rel1, home=h_old, env=_scrubbed_env(h_old))
+            self.assertEqual(upg['action'], 'upgraded')
+
+            # 2. Direct Python import (with NO Pod path in argv!) holds .runtime.lock shared -> defer, succeed after exit.
+            before_dir = _snapshot_tree(h_old)
+            direct = subprocess.Popen(
+                [sys.executable, '-IB', '-c',
+                 'import os, sys; sys.path.insert(0, os.environ["IMPORT_PARENT"]); import pod; print("IMPORTED", flush=True); sys.stdin.readline()'],
+                cwd=root, env=_scrubbed_env(h_old, {'IMPORT_PARENT': str(h_old / '.agents/skills')}),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(direct.stdout.readline().strip(), 'IMPORTED')
+                with self.assertRaises(om_pod_install.PodInstallDeferred):
+                    om_pod_install.place(rel2, home=h_old, env=_scrubbed_env(h_old))
+                self.assertEqual(_snapshot_tree(h_old), before_dir)
+            finally:
+                direct.stdin.write('GO\n')
+                direct.stdin.flush()
+                direct.communicate(timeout=10)
+            upg2 = om_pod_install.place(rel2, home=h_old, env=_scrubbed_env(h_old))
+            self.assertEqual(upg2['action'], 'upgraded')
+            self.assertEqual(upg2['version'], '0.6.661')
+
+            # 3. Held Pod objective log lock -> read-only probe defers without creating files or holding lock.
+            obj_log = h_old / '.local/state/pod/objectives/example/issue-1.jsonl'
+            obj_log.parent.mkdir(parents=True)
+            obj_log.write_text('{"n":0}\n', encoding='utf-8')
+            rel3 = _build_verified_installed_release(root / 'rel3', version='0.6.662', commit='1' * 40, tree='2' * 40)
+            before_obj = _snapshot_tree(h_old)
+            fd = os.open(obj_log, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(om_pod_install.PodInstallDeferred):
+                    om_pod_install.place(rel3, home=h_old, env=_scrubbed_env(h_old))
+                self.assertEqual(_snapshot_tree(h_old), before_obj)
+            finally:
+                os.close(fd)
+            self.assertEqual(om_pod_install.place(rel3, home=h_old, env=_scrubbed_env(h_old))['version'], '0.6.662')
+
+    def test_callers_protected_before_first_import_with_bounded_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            env = _scrubbed_env(home)
+            rel = _build_verified_installed_release(root / 'rel', version='0.6.670')
+            om_pod_install.place(rel, home=home, env=env)
+            rt_lock = home / '.local/share/pod/.runtime.lock'
+
+            # Case A: Exclusive lock held briefly -> launcher and direct-import drill wait, then see post-swap bytes.
+            fd = os.open(rt_lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                launcher_proc = subprocess.Popen(
+                    [str(home / '.local/bin/pod'), '--version'],
+                    cwd=home, env=_scrubbed_env(home, {'POD_RUNTIME_LOCK_WAIT_S': '3.0'}),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                drill_proc = subprocess.Popen(
+                    [sys.executable, '-IB', '-c', om_fallback_drill.POD_DRILL_CONFIG, str(home / '.agents/skills')],
+                    cwd=home, env=_scrubbed_env(home, {'POD_RUNTIME_LOCK_WAIT_S': '3.0'}),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                time.sleep(0.2)
+                self.assertIsNone(launcher_proc.poll(), 'launcher must wait on exclusive .runtime.lock')
+                self.assertIsNone(drill_proc.poll(), 'direct importer must wait before first import')
+                (home / '.agents/skills/pod/VERSION').write_text('0.6.671\n', encoding='ascii')
+            finally:
+                os.close(fd)
+            l_out, l_err = launcher_proc.communicate(timeout=10)
+            d_out, d_err = drill_proc.communicate(timeout=10)
+            self.assertEqual((launcher_proc.returncode, l_out.strip()), (0, '0.6.671'), l_err)
+            self.assertEqual(drill_proc.returncode, 0, d_err)
+            self.assertEqual(json.loads(d_out)['status'], 'ok')
+
+            # Case B: Exclusive lock held past bounded wait -> callers exit cleanly with plain sentence (never hang, never import).
+            fd = os.open(rt_lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                short_env = _scrubbed_env(home, {'POD_RUNTIME_LOCK_WAIT_S': '0.15'})
+                t0 = time.monotonic()
+                l_to = subprocess.run([str(home / '.local/bin/pod'), '--version'], cwd=home, env=short_env,
+                                      capture_output=True, text=True, timeout=5)
+                self.assertLess(time.monotonic() - t0, 3.0)
+                self.assertEqual(l_to.returncode, 2)
+                self.assertIn('Pod is being updated or repaired by OS', l_to.stderr)
+
+                imp_to = subprocess.run(
+                    [sys.executable, '-IB', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import pod', str(home / '.agents/skills')],
+                    cwd=home, env=short_env, capture_output=True, text=True, timeout=5,
+                )
+                self.assertNotEqual(imp_to.returncode, 0)
+                self.assertIn('Pod is being updated or repaired by OS', imp_to.stderr)
+
+                drill_to = subprocess.run(
+                    [sys.executable, '-IB', '-c', om_fallback_drill.POD_DRILL_CONFIG, str(home / '.agents/skills')],
+                    cwd=home, env=short_env, capture_output=True, text=True, timeout=5,
+                )
+                self.assertNotEqual(drill_to.returncode, 0)
+                self.assertIn('Pod is being updated or repaired by OS', drill_to.stderr)
+            finally:
+                os.close(fd)
+
+    def test_proc_probe_ignores_non_owner_and_non_pod_unreadable_but_defers_on_owner_pod_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            rel = _build_verified_installed_release(root / 'rel', version='0.6.680')
+            uid = os.geteuid()
+
+            # Build fake /proc with (a) non-Pod owner process `ssh-agent` whose `fd` is unreadable (chmod 000).
+            fake_proc = root / 'proc-ok'
+            p_agent = fake_proc / '424242'
+            (p_agent / 'fd').mkdir(parents=True)
+            (p_agent / 'cmdline').write_bytes(b'/usr/bin/ssh-agent\x00-D\x00')
+            (p_agent / 'comm').write_text('ssh-agent\n', encoding='utf-8')
+            (p_agent / 'maps').write_text('', encoding='utf-8')
+            os.chmod(p_agent / 'fd', 0o000)
+            try:
+                # Zombie owner Pod-candidate (`stat` state Z, empty cmdline, unreadable `fd`) MUST NOT block placement.
+                p_zombie = fake_proc / '424243'
+                (p_zombie / 'fd').mkdir(parents=True)
+                (p_zombie / 'cmdline').write_bytes(b'')
+                (p_zombie / 'comm').write_text('python3\n', encoding='utf-8')
+                (p_zombie / 'stat').write_text('424243 (python3) Z 1 1 1 0 -1\n', encoding='utf-8')
+                os.chmod(p_zombie / 'fd', 0o000)
+                try:
+                    # Non-Pod owner process + zombie Pod-candidate with unreadable fd MUST NOT block placement.
+                    res = om_pod_install.place(rel, home=home, env=_scrubbed_env(home), owner_uid=uid, proc_root=fake_proc)
+                    self.assertEqual(res['action'], 'installed')
+                finally:
+                    os.chmod(p_zombie / 'fd', 0o700)
+
+                # Different-UID process with unreadable cmdline MUST NOT block placement either.
+                rel2 = _build_verified_installed_release(root / 'rel2', version='0.6.681', commit='9' * 40, tree='8' * 40)
+                fake_other = root / 'proc-other'
+                p_other = fake_other / '515151'
+                p_other.mkdir(parents=True)
+                (p_other / 'cmdline').write_bytes(b'secret\x00')
+                os.chmod(p_other / 'cmdline', 0o000)
+                try:
+                    res2 = om_pod_install.place(rel2, home=home, env=_scrubbed_env(home), owner_uid=uid + 99999, proc_root=fake_other)
+                    self.assertEqual(res2['action'], 'upgraded')
+                finally:
+                    os.chmod(p_other / 'cmdline', 0o600)
+
+                # Owner Pod-candidate (`python3`) with unreadable `fd` MUST count as uncertain and change nothing!
+                rel3 = _build_verified_installed_release(root / 'rel3', version='0.6.682', commit='7' * 40, tree='6' * 40)
+                fake_uncertain = root / 'proc-uncertain'
+                p_py = fake_uncertain / '616161'
+                (p_py / 'fd').mkdir(parents=True)
+                (p_py / 'cmdline').write_bytes(b'/usr/bin/python3\x00-c\x00pass\x00')
+                (p_py / 'comm').write_text('python3\n', encoding='utf-8')
+                (p_py / 'stat').write_text('616161 (python3) S 1 1 1 0 -1\n', encoding='utf-8')
+                (p_py / 'maps').write_text('', encoding='utf-8')
+                os.chmod(p_py / 'fd', 0o000)
+                before = _snapshot_tree(home)
+                try:
+                    with self.assertRaisesRegex(om_pod_install.PodInstallDeferred, 'Uncertain handoff'):
+                        om_pod_install.place(rel3, home=home, env=_scrubbed_env(home), owner_uid=uid, proc_root=fake_uncertain)
+                    self.assertEqual(_snapshot_tree(home), before)
+                finally:
+                    os.chmod(p_py / 'fd', 0o700)
+            finally:
+                os.chmod(p_agent / 'fd', 0o700)
+
+
+if __name__ == '__main__':
+    unittest.main()
