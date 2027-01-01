@@ -327,7 +327,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl tasks board step done` | Mark one of j3w1's board steps done. (mutating verb) | `--note <text>`, `--json` | either |
 | `omctl tasks board step drop` | Take one of j3w1's board steps off the board. (mutating verb) | `--note <text>`, `--json` | either |
 | `omctl tasks board step list` | List j3w1's board steps, open ones first. | `--json` | j3w1 |
-| `omctl tasks clean` | Preview or remove surely finished delivered task tabs, folders and local branches. (plan then `apply`) | `--json` | j3w1 |
+| `omctl tasks clean` | Preview or remove finished delivered task tabs, folders and branches. (plan then `apply`) | `--json` | j3w1 |
 | `omctl tasks coordinators resume-all` | Resume every open coordinator that does not sleep in Orca. (mutating verb) | `--dry-run`, `--json` | j3w1 |
 | `omctl tasks list` | Task worktrees for a project. | — | j3w1 |
 | `omctl tasks needs-you` | Open questions, results owed, unknown deliveries and Workboard steps. | `--json` | j3w1 |
@@ -379,7 +379,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Queue a Telegram reply to an owner follow-up sent to this Orca agent. | `omctl tasks reply oq-0123456789abcdef01234567 'Both checks passed.' --json` |
 | Create a task worktree and a new Git branch. | `omctl tasks add example.com OM-0102` |
 | Remove a clean task worktree. Dirty ones are refused. | `omctl tasks remove os help-catalog apply` |
-| Preview or remove surely finished delivered task tabs, folders and local branches. | `omctl tasks clean` |
+| Preview or remove finished delivered task tabs, folders and branches. | `omctl tasks clean` |
 | Preview or start ready issues and control Watch during restart windows. | `omctl tasks start-ready --dry-run` |
 | Preview stopped coordinators (--dry-run) or resume one (--objective ID). | `omctl tasks resume-stopped --dry-run` |
 | Resume every open coordinator that does not sleep in Orca. | `omctl tasks coordinators resume-all --dry-run` |
@@ -1965,7 +1965,7 @@ omctl tasks remove os help-catalog apply
 
 #### tasks clean
 
-Preview or remove surely finished delivered task tabs, folders and local branches.
+Preview or remove finished delivered task tabs, folders and branches.
 
 ```bash
 omctl tasks clean [PROJECT] [OPTIONS] [apply]

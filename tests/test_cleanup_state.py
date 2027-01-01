@@ -364,7 +364,7 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
                         self.on_after_close(h)
                     return 0, json.dumps({'ok': True, 'result': {'closed': True}}), ''
             if cmd[0] == c.pod_bin() or cmd[0].endswith('/pod') or cmd[0] == 'pod':
-                return self.pod_rc, json.dumps({'objectives': list(self.pod_open)}), ''
+                return self.pod_rc, json.dumps({'schema': 'pod-objectives/v1', 'objectives': list(self.pod_open)}), ''
             if cmd[0] == 'sudo' and 'om_cleanup_state.py' in ' '.join(cmd):
                 sub = cmd[cmd.index(next(x for x in cmd if x.endswith('om_cleanup_state.py'))) + 1:]
                 if sub[0] == 'role-reservations':
@@ -387,7 +387,7 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self._stack.enter_context(patch('om_project_contract.enforce', lambda *a, **k: None))
         self._stack.enter_context(patch.object(wt, 'assert_not_role', lambda *a, **k: None))
         self._stack.enter_context(patch.object(wt, '_run_pod_all', side_effect=lambda env=None: (
-            self.pod_rc, json.dumps({'objectives': list(self.pod_open)}))))
+            self.pod_rc, json.dumps({'schema': 'pod-objectives/v1', 'objectives': list(self.pod_open)}))))
         self._stack.enter_context(patch.object(wt, '_run_orca_terminals', side_effect=lambda: {
             'terminals': list(self.terminals), 'totalCount': len(self.terminals),
             'hasMore': False, 'truncated': False,
@@ -399,7 +399,8 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
             'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}))
         if hasattr(wt, '_release_job_holders'):
             self._stack.enter_context(patch.object(wt, '_release_job_holders', lambda *a, **k: []))
-        self._stack.enter_context(patch.dict(os.environ, {'POD_STATE_HOME': '', 'XDG_STATE_HOME': ''}, clear=False))
+        clean_env = {k: v for k, v in os.environ.items() if k not in ('POD_STATE_HOME', 'XDG_STATE_HOME')}
+        self._stack.enter_context(patch.dict(os.environ, clean_env, clear=True))
 
     def _git(self, d: pathlib.Path, *args: str) -> str:
         import subprocess
@@ -606,8 +607,7 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self.assertIn('live Orca', kept['worktree:live-agent'])
         self.assertEqual(self.closed_tabs, [])
 
-    def test_late_tab_and_change_after_preview_and_tab_closed_then_folder_kept(self):
-        # Case 1: Late tab appears between preview and apply -> both tab and folder left alone
+    def test_late_tab_after_preview_leaves_tab_and_folder_alone(self):
         d_late, _, _ = self._make_job('late-tab', 60, with_tab=False)
         def inject_late(_preview):
             self.terminals.append({
@@ -620,10 +620,8 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self.assertEqual(r_late['projects']['demo']['removed'], [])
         self.assertIn('appeared after preview', r_late['projects']['demo']['kept'][0]['reason'])
         self.assertTrue(d_late.exists())
-        self.terminals.clear()
-        self.pres.clear()
 
-        # Case 2: Tab closed, then folder becomes dirty before removal -> reported, no repair, branch kept
+    def test_tab_closed_then_folder_kept_is_reported_without_repair(self):
         d_split, br_split, _ = self._make_job('split-edge', 61, with_tab=True)
         self.on_after_close = lambda _h: (d_split / 'new-untracked.txt').write_text('oops\n', encoding='utf-8')
         r_split = self.tc.run_cleanup(projects=['demo'], apply=True)

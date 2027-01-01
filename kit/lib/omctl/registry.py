@@ -327,7 +327,7 @@ REGISTRY = (
                                  live='worktrees',
                                  list_command='omctl tasks list PROJECT')),
                 handler='omctl.handlers:tasks', apply=True),
-    CommandSpec(('tasks', 'clean'), 'Preview or remove surely finished delivered task tabs, folders and local branches.',
+    CommandSpec(('tasks', 'clean'), 'Preview or remove finished delivered task tabs, folders and branches.',
                 args=(P('PROJECT', 'Registered repository (required with apply).', required=False,
                         live='projects', list_command='omctl projects list'),),
                 handler='omctl.handlers:tasks_clean', json=True, apply=True),
