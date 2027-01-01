@@ -1086,7 +1086,7 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         rel_args = self._rel_args(sha)
         proposed = self.propose('edge.release.install', rel_args, reason='Install verified ce-edge v0.1.4.', client_ref='edge-rel-1')
         row = self.requests.get(proposed['card'])
-        rendered = decisions.confirm_text(row)
+        rendered = decisions.confirm_text(row['decision'])
         self.assertIn('v0.1.4', rendered)
         self.assertIn(EDGE_RELEASE_COMMIT, rendered)
         self.assertIn(sha, rendered)
@@ -1105,8 +1105,8 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
             return 0, b'', b''
         self.admin.runner = runner
 
-        admitted = self.admin.admit_card(row['id'])
-        op = self.store.read(admitted['op']['id'])
+        op_id = self.admin.admit_card(row['id'])
+        op = self.store.read(op_id)
         self.assertEqual(op['state'], 'running')
         govx_argv = next(a for a in recorded_argvs if any('om-govx-' in x for x in a))
         self.assertIn('--property=IPAddressDeny=any', govx_argv)
@@ -1155,8 +1155,8 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         rel_args = self._rel_args(sha)
         row = self.tap(self.shown(self.propose('edge.release.install', rel_args, reason='Install v0.1.4.', client_ref='edge-rel-2')['card']))
         self.admin.runner = lambda argv, timeout=None: (0, data, b'') if any('om-edge-verify-' in a for a in argv) else (0, b'', b'')
-        admitted = self.admin.admit_card(row['id'])
-        op = self.store.read(admitted['op']['id'])
+        op_id = self.admin.admit_card(row['id'])
+        op = self.store.read(op_id)
         cap = caps.get('edge.release.install')
 
         # Mutated args refused by effect_binding.
@@ -1182,15 +1182,16 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
         res_card = self.tap(self.shown(self.propose(
             'admin.resolve', {'op': op['id'], 'outcome': 'failed', 'evidence': 'Verified manual undo on gateway; version 0.1.2.'},
             reason='Lift blocked unknown gateway release install after manual recovery.', client_ref='resolve-edge-1')['card']))
-        resolved = self.admin.admit_card(res_card['id'])
-        self.assertEqual(resolved['op']['state'], 'succeeded')
+        resolved_id = self.admin.admit_card(res_card['id'])
+        self.assertEqual(resolved_id, op['id'])
         self.assertEqual(self.store.read(op['id'])['state'], 'failed')
 
         # Next install now admits and starts cleanly (not waiting on the cleared lock).
         row2 = self.tap(self.shown(self.propose('edge.release.install', rel_args, reason='Retry v0.1.4 after recovery.', client_ref='edge-rel-3')['card']))
-        admitted2 = self.admin.admit_card(row2['id'])
-        self.assertEqual(admitted2['op']['state'], 'running')
-        self.assertNotIn('waiting_on', admitted2)
+        op_id2 = self.admin.admit_card(row2['id'])
+        op2 = self.store.read(op_id2)
+        self.assertEqual(op2['state'], 'running')
+        self.assertNotIn('waiting_on', op2)
 
 
 if __name__ == '__main__':
