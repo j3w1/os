@@ -2349,6 +2349,12 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 self.assertEqual((bad['status'], bad['code']), ('RESTORE', 'recovery_runner_path_mismatch'))
                 self.assertIn(str(installed / 'lib/om_release_lane.py'), bad['recovery_command'] or '')
                 self.assertEqual(lane.load()['status'], 'RESTORE')
+                # Review a4.1/a2.2: _result() falls back to _effective_recovery_command() on recover() errors
+                # such as recovery_transaction_mismatch in the pre-handoff crash window
+                mismatch = lane.recover('f' * 32, kit=snapshot)
+                self.assertEqual((mismatch['status'], mismatch['code']), ('RESTORE', 'recovery_transaction_mismatch'))
+                self.assertIn(str(installed / 'lib/om_release_lane.py'), mismatch['recovery_command'] or '')
+                self.assertNotIn(str(snapshot / 'lib/om_release_lane.py'), mismatch['recovery_command'] or '')
 
                 # 1a. Review a2.2: pre-handoff crash window still emits INSTALLED recovery_command
                 # from reconcile_interrupted() and run_pending_recover() on lock_busy/recovery_incomplete

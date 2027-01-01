@@ -459,10 +459,7 @@ def _retarget_sys_path(old_lib, new_lib):
 
 
 def _result(record=None, code='', recovery=None, recovery_command=None):
-    restore = record.get('restore') if record else None
-    cmd = recovery_command if recovery_command is not None else (
-        restore.get('recovery_command') if isinstance(restore, dict) else None
-    )
+    cmd = recovery_command if recovery_command is not None else _effective_recovery_command(record)
     return {'schema': 1, 'transaction_id': record.get('transaction_id') if record else None,
             'status': record.get('status') if record else 'HOLD', 'code': code,
             'reason': record.get('reason', '') if record else code,
