@@ -677,6 +677,10 @@ def _settle_job_lane_on_failure(job, *, child_exit=None, reason=None):
                     settled = lane.evaluate_and_settle(ldata, tx=matching_tx, child_exit=child_exit)
                     if settled.get('recovery') == 'restore_intent_recorded':
                         pending_recover = settled
+                    elif settled.get('status') == 'HOLD':
+                        hold_reason = settled.get('reason') or 'verdict_held'
+                        _save(job, retry=None,
+                              lane_note=f"Lane settled HOLD ({hold_reason}). Fix the cause and re-run sudo omctl host update apply.")
             else:
                 hold_reason = reason or 'worker_failed'
                 lane.settle_hold(ldata, hold_reason)
@@ -799,7 +803,9 @@ def _check_capabilities(job):
             detail = cap_result.get('message') if reason in ('capabilities_admission_failed', 'capabilities_admission_unreadable') else reason
             print(detail or 'Unified release verdict failed.', file=sys.stderr, flush=True)
             if held:
-                _save(job, state='held', first_failure=(detail or reason or 'verdict_held')[:300])
+                _save(job, state='held', retry=None,
+                      first_failure=(detail or reason or 'verdict_held')[:300],
+                      lane_note=f"Lane settled HOLD ({reason or 'verdict_held'}). Fix the cause and re-run sudo omctl host update apply.")
             return 1
         if passed and tx is not None:
             tx.seat_admission_peer = None

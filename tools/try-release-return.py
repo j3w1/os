@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """Hosted Arch + systemd container trials for OS release hold, flush order, and restore (#168).
 
-GitHub Actions runners only. Never touches a developer or live host.
+GitHub-hosted Actions runners only. Never touches a developer, self-hosted, or live host.
 
 Reusable harness:
 - Outer mode (default): boots a throwaway Arch Linux container with systemd PID 1,
-  installs Python, and runs the requested --case inside the container.
-- Inner mode (--inside-container): sets up a clean v1 kit, managed state, and a real
-  systemd service, then runs each selected case.
+  writes a container-only marker inside it, installs Python, and runs --case inside it.
+- Inner mode (--inside-container): verifies the disposable container marker and refuses
+  any pre-existing installation, then sets up a clean v1 kit, managed state at the real
+  production ledger path, and a real systemd service before running each selected case.
 
 Cases:
-- box4: forced failure -> HOLD (AUTO_RETURN_ENABLED=False), separate flush-ordering
-  verification, and manual restore from the retained v1 copy without relying on the
-  broken v2 candidate command; verifies restored version, managed state, and service.
+- box4:
+  - Production flush-ordering proof (wrapping real om_install._sync_source / _retain_prior
+    and real om_release_lane.restore flushes).
+  - Part A (HOLD proof): forced failure on broken v2 with AUTO_RETURN_ENABLED=False settles
+    HOLD (auto_return_disabled) with no release-sweep-ready.json.
+  - Part B (seeded existing-RESTORE-intent recovery proof): separately seeds a RESTORE
+    intent and executes the retained v1 copy directly via python3 -I without relying on the
+    broken v2 candidate command; verifies restored v1 version, managed ledger integrity,
+    working omctl, and active real systemd service.
 """
 from __future__ import annotations
 
@@ -25,6 +32,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from unittest.mock import patch
@@ -33,9 +41,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 IMAGE = 'archlinux:base'
 TRIAL_HOST = 'os-trial'
 TRIAL_UNIT = 'om-trial-box4.service'
+CONTAINER_MARKER = pathlib.Path('/run/os-release-return-trial-container')
 
 #: A change to one of these runs the container trial on PRs.
 PATHS = frozenset({
+    'kit/lib/om_core.py',
     'kit/lib/om_install.py',
     'kit/lib/om_installed_release.py',
     'kit/lib/om_kit.py',
@@ -56,8 +66,29 @@ def needed(paths) -> bool:
 
 
 def _require_hosted_runner() -> None:
-    if os.environ.get('GITHUB_ACTIONS') != 'true':
-        raise SystemExit('Refused: tools/try-release-return.py runs on GitHub Actions runners only.')
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise SystemExit(
+            'Refused: tools/try-release-return.py runs on GitHub-hosted Actions runners only '
+            '(requires GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted).'
+        )
+
+
+def _require_disposable_container(
+    *,
+    marker: pathlib.Path = CONTAINER_MARKER,
+    dockerenv: pathlib.Path = pathlib.Path('/.dockerenv'),
+    installed: pathlib.Path = pathlib.Path('/usr/local/lib/om'),
+    settings: pathlib.Path = pathlib.Path('/etc/om/settings.toml'),
+) -> None:
+    _require_hosted_runner()
+    if os.geteuid() != 0:
+        raise SystemExit('Refused: --inside-container requires root inside the throwaway container.')
+    if pathlib.Path('/proc/1/comm').read_text(encoding='utf-8').strip() != 'systemd':
+        raise SystemExit('Refused: --inside-container requires systemd as PID 1.')
+    if not dockerenv.exists() or not marker.is_file():
+        raise SystemExit('Refused: --inside-container requires a throwaway trial container marker.')
+    if installed.exists() or installed.is_symlink() or settings.exists() or settings.is_symlink():
+        raise SystemExit('Refused: existing OS installation or settings detected; refusing to overwrite host.')
 
 
 # ---------- Reusable container harness helpers (inner mode) ----------
@@ -172,12 +203,12 @@ def install_kit_tree(
     return dest
 
 
-def install_managed_file(path: pathlib.Path, text: str) -> None:
-    """Write a managed config file and record its digest in /etc/om/install-files.json."""
+def install_managed_file(path: pathlib.Path, text: str, ledger: pathlib.Path) -> None:
+    """Write a managed config file and record its digest in the real production ledger path."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding='utf-8')
     path.chmod(0o644)
-    ledger = pathlib.Path('/etc/om/install-files.json')
+    ledger.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(ledger.read_text(encoding='utf-8')) if ledger.exists() else {}
     data[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
     ledger.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
@@ -204,7 +235,88 @@ def install_trial_service(unit_name: str = TRIAL_UNIT) -> None:
         raise RuntimeError(f'Expected {unit_name} active after start, got {state!r}')
 
 
-# ---------- Case: Box 4 (forced failure -> HOLD, flush order, manual restore) ----------
+def _verify_restore_flush_order(lane, installed_src: pathlib.Path) -> None:
+    """Observe real lane.restore() flush ordering on a disposable swap pair."""
+    with tempfile.TemporaryDirectory(prefix='restore-flush-') as tmp:
+        base = pathlib.Path(tmp)
+        inst_dir = base / 'installed'
+        rb_dir = base / 'rollback'
+        snap_dir = rb_dir / 'kit-99'
+        rb_dir.mkdir(parents=True)
+        install_kit_tree(installed_src, inst_dir, version='0.6.901', commit='b' * 40, link_alias=False)
+        install_kit_tree(installed_src, snap_dir, version='0.6.900', commit='a' * 40, link_alias=False)
+        rec_path = base / 'release-lane.json'
+        tx_id = '9' * 32
+        prior_id = lane.claimed_identity(snap_dir)
+        cand_id = lane.claimed_identity(inst_dir)
+        rec = {
+            'schema': 1, 'transaction_id': tx_id, 'status': 'RESTORE', 'phase': 'RESTORE',
+            'prior': prior_id, 'candidate': cand_id,
+            'highest_attempted_version': '0.6.901', 'interrupted': False,
+            'snapshot': str(snap_dir), 'restorable': True,
+            'snapshot_manifest_sha256': prior_id['manifest_sha256'],
+            'prior_runner_sha256': lane.digest((snap_dir / 'lib/om_release_lane.py').read_bytes()),
+            'prior_recover_capable': True, 'reason': '',
+            'restore': {
+                'state': 'restore_intent_recorded', 'step': 'exchange',
+                'installed_path': str(inst_dir), 'snapshot_path': str(snap_dir),
+                'failed_path': str(snap_dir), 'runner_path': str(snap_dir),
+                'runner_sha256': lane.digest((snap_dir / 'lib/om_release_lane.py').read_bytes()),
+                'runner_manifest_sha256': prior_id['manifest_sha256'],
+                'recovery_command': f'sudo python3 -I {snap_dir}/lib/om_release_lane.py recover --transaction {tx_id}',
+                'prior_inode': lane._inode(snap_dir), 'candidate_inode': lane._inode(inst_dir),
+                'prior_manifest_sha256': prior_id['manifest_sha256'],
+                'failed_manifest_sha256': cand_id['manifest_sha256'],
+                'checks': {}, 'units': [], 'left_as_before': [], 'unit_progress': {},
+            },
+        }
+        trace: list[tuple[str, str]] = []
+        real_exchange = lane._exchange
+        real_fsync = lane._fsync_dir
+        real_checkpoint = lane._checkpoint
+
+        def obs_exchange(left, right):
+            trace.append(('exchange', f'{left}->{right}'))
+            return real_exchange(left, right)
+
+        def obs_fsync(path):
+            trace.append(('fsync_dir', str(path)))
+            return real_fsync(path)
+
+        def obs_checkpoint(record, step):
+            trace.append(('checkpoint', step))
+            return real_checkpoint(record, step)
+
+        with (patch.object(lane, 'INSTALLED', inst_dir),
+              patch.object(lane, 'ROLLBACK', rb_dir),
+              patch.object(lane, 'RECORD', rec_path),
+              patch.object(lane, '_exchange', side_effect=obs_exchange),
+              patch.object(lane, '_fsync_dir', side_effect=obs_fsync),
+              patch.object(lane, '_checkpoint', side_effect=obs_checkpoint)):
+            lane.save(rec)
+            res = lane.restore(rec)
+        assert res['recovery'] == 'restored_unaccepted', f'restore() flush check failed: {res}'
+        ex_i = next(i for i, (ev, _) in enumerate(trace) if ev == 'exchange')
+        inst_parent_fsync = next(
+            (i for i, (ev, arg) in enumerate(trace) if i > ex_i and ev == 'fsync_dir' and arg == str(inst_dir.parent)),
+            None,
+        )
+        snap_parent_fsync = next(
+            (i for i, (ev, arg) in enumerate(trace) if i > ex_i and ev == 'fsync_dir' and arg == str(snap_dir.parent)),
+            None,
+        )
+        handoff_i = next(
+            (i for i, (ev, arg) in enumerate(trace) if i > ex_i and ev == 'checkpoint' and arg == 'handoff'),
+            None,
+        )
+        assert inst_parent_fsync is not None, f'restore() omitted INSTALLED.parent flush: {trace}'
+        assert snap_parent_fsync is not None, f'restore() omitted snapshot.parent flush: {trace}'
+        assert handoff_i is not None and inst_parent_fsync < handoff_i and snap_parent_fsync < handoff_i, (
+            f'restore() must flush both parents before handoff checkpoint: {trace}'
+        )
+
+
+# ---------- Case: Box 4 (production flush order, HOLD proof, seeded RESTORE recovery) ----------
 
 def run_case_box4(work_root: pathlib.Path) -> None:
     """Prove Box 4 of #168 inside a real Arch + systemd PID 1 container."""
@@ -213,10 +325,8 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     rollback = pathlib.Path('/var/lib/om/rollback')
     src_kit = work_root / 'kit'
 
-    # 1. Install clean v1 (0.6.900), managed state, and active real systemd service.
+    # 1. Install clean v1 (0.6.900), managed state at real production om_kit.INSTALL_FILES, and active service.
     install_kit_tree(src_kit, installed, version='0.6.900', commit='a' * 40)
-    managed_conf = pathlib.Path('/etc/om/trial-managed.conf')
-    install_managed_file(managed_conf, 'trial=v1\n')
     install_trial_service(TRIAL_UNIT)
 
     sys.path.insert(0, str(installed / 'lib'))
@@ -228,10 +338,22 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     # Prove both switches are OFF by default on disk.
     assert lane.INSTALL_LANE_ENABLED is False, 'INSTALL_LANE_ENABLED must default False'
     assert lane.AUTO_RETURN_ENABLED is False, 'AUTO_RETURN_ENABLED must default False'
+
+    managed_conf = pathlib.Path('/etc/om/trial-managed.conf')
+    install_managed_file(managed_conf, 'trial=v1\n', om_kit.INSTALL_FILES)
+    assert om_kit.INSTALL_FILES == pathlib.Path('/var/lib/om/install-files.json')
     failures, partial = om_kit.integrity(installed)
     assert (failures, partial) == ([], False), f'v1 integrity failed: {failures}, partial={partial}'
+    # Prove the production managed ledger genuinely participates in integrity().
+    managed_conf.write_text('trial=tampered\n', encoding='utf-8')
+    tampered_failures, _ = om_kit.integrity(installed)
+    assert any('Managed configuration changed: ' + str(managed_conf) in f for f in tampered_failures), (
+        f'Expected managed ledger drift failure, got {tampered_failures}'
+    )
+    managed_conf.write_text('trial=v1\n', encoding='utf-8')
+    assert om_kit.integrity(installed) == ([], False)
 
-    # 2. Separate flush-ordering check + staged atomic swap to broken v2 (0.6.901).
+    # 2. Separate production flush-ordering check via real om_install._sync_source() + _retain_prior().
     tx_id = '4' * 32
     tx = rel.Transaction(
         tx_id, 'dev', '2027-01-02T00:00:00+00:00',
@@ -244,39 +366,80 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     )
     tx.save()
 
-    stage = installed.with_name('.om-stage-box4')
-    install_kit_tree(src_kit, stage, version='0.6.901', commit='b' * 40, break_omctl=True, link_alias=False)
+    with tempfile.TemporaryDirectory(prefix='trial-src-v2-') as src_tmp:
+        src_v2_root = pathlib.Path(src_tmp)
+        shutil.copytree(src_kit, src_v2_root / 'kit', symlinks=False, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        shutil.copytree(work_root / 'docs', src_v2_root / 'docs', symlinks=False)
+        (src_v2_root / 'VERSION').write_text('0.6.901\n', encoding='utf-8')
+        broken_omctl = src_v2_root / 'kit/bin/omctl'
+        broken_omctl.write_text('#!/bin/sh\necho "broken candidate omctl" >&2\nexit 99\n', encoding='utf-8')
+        broken_omctl.chmod(0o755)
 
-    events: list[str] = []
-    with patch.object(lane, 'INSTALL_LANE_ENABLED', True):
-        prepared = lane.prepare(tx)
-        inst.fsync_tree(stage)
-        events.append('fsync_stage')
-        lane.record_candidate(prepared, stage)
-        events.append('journal_candidate')
-        inst.exchange_dirs(stage, installed)
-        events.append('exchange')
-        inst.fsync_directory(installed.parent)
-        events.append('fsync_parent_after_exchange')
-        retired = installed.with_name('.om-old-box4')
-        stage.rename(retired)
-        inst.fsync_directory(installed.parent)
-        events.append('retire_and_fsync')
-        backup = inst._retain_prior(retired, rollback / 'kit-1')
-        events.append('retain_prior')
+        trace: list[tuple[str, str]] = []
+        real_fsync_tree = inst.fsync_tree
+        real_exchange = inst.exchange_dirs
+        real_fsync_dir = inst.fsync_directory
+        real_retain = inst._retain_prior
 
-    expected_order = [
-        'fsync_stage',
-        'journal_candidate',
-        'exchange',
-        'fsync_parent_after_exchange',
-        'retire_and_fsync',
-        'retain_prior',
-    ]
-    assert events == expected_order, f'Flush order mismatch: {events} != {expected_order}'
-    assert backup == rollback / 'kit-1' and backup.is_dir(), f'Expected retained prior at {backup}'
+        def obs_fsync_tree(path):
+            trace.append(('fsync_tree', str(path)))
+            return real_fsync_tree(path)
+
+        def obs_exchange(a, b):
+            trace.append(('exchange_dirs', f'{a}->{b}'))
+            return real_exchange(a, b)
+
+        def obs_fsync_dir(path):
+            trace.append(('fsync_directory', str(path)))
+            return real_fsync_dir(path)
+
+        def obs_retain(retired_p, backup_p):
+            trace.append(('retain_prior', str(backup_p)))
+            return real_retain(retired_p, backup_p)
+
+        with (patch.object(lane, 'INSTALL_LANE_ENABLED', True),
+              patch.object(inst, 'KIT', src_v2_root / 'kit'),
+              patch.object(inst, 'confirm', return_value=None),
+              patch.object(inst, 'release_document',
+                           return_value={'schema_version': 1, 'version': '0.6.901', 'source_commit': 'b' * 40}),
+              patch.object(inst, 'fsync_tree', side_effect=obs_fsync_tree),
+              patch.object(inst, 'exchange_dirs', side_effect=obs_exchange),
+              patch.object(inst, 'fsync_directory', side_effect=obs_fsync_dir),
+              patch.object(inst, '_retain_prior', side_effect=obs_retain)):
+            prepared = lane.prepare(tx)
+
+            def on_before_exchange(stage_p):
+                lane.record_candidate(prepared, stage_p)
+                trace.append(('record_candidate', str(stage_p)))
+
+            backup = inst._sync_source('dev', before_exchange=on_before_exchange)
+
+    fsync_stage_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'fsync_tree'), None)
+    record_cand_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'record_candidate'), None)
+    exchange_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'exchange_dirs'), None)
+    parent_after_ex_i = next(
+        (i for i, (ev, arg) in enumerate(trace) if exchange_i is not None and i > exchange_i
+         and ev == 'fsync_directory' and arg == str(installed.parent)),
+        None,
+    )
+    retain_i = next((i for i, (ev, _) in enumerate(trace) if ev == 'retain_prior'), None)
+    rollback_flush_i = next(
+        (i for i, (ev, arg) in enumerate(trace) if retain_i is not None and i > retain_i
+         and ev == 'fsync_directory' and arg == str(rollback)),
+        None,
+    )
+    assert None not in (fsync_stage_i, record_cand_i, exchange_i, parent_after_ex_i, retain_i, rollback_flush_i), (
+        f'Missing production flush step in _sync_source trace: {trace}'
+    )
+    assert fsync_stage_i < record_cand_i < exchange_i < parent_after_ex_i < retain_i < rollback_flush_i, (
+        f'Production flush order violated in _sync_source trace: {trace}'
+    )
+    assert backup is not None and backup.parent == rollback and backup.is_dir(), f'Expected retained prior in {rollback}, got {backup}'
     assert not list(installed.parent.glob('.om-old-*')), 'Leftover .om-old-* after retention'
     assert (installed / 'VERSION').read_text(encoding='utf-8').strip() == '0.6.901'
+
+    # Also verify real lane.restore() flush ordering separately.
+    _verify_restore_flush_order(lane, src_kit)
 
     # Prove candidate command is unusable and stop the trial service to simulate service failure.
     broken_run = subprocess.run(['/usr/local/bin/omctl', '--version'], capture_output=True, text=True)
@@ -284,7 +447,7 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     subprocess.run(['systemctl', 'stop', TRIAL_UNIT], check=True)
     assert subprocess.run(['systemctl', 'is-active', TRIAL_UNIT], capture_output=True, text=True).stdout.strip() != 'active'
 
-    # 3. Forced failure with real AUTO_RETURN_ENABLED=False settles HOLD (no sweep-ready marker).
+    # 3. Part A (HOLD proof): forced failure with real AUTO_RETURN_ENABLED=False settles HOLD (no sweep-ready marker).
     lane.bind(prepared)
     loaded = lane.load()
     assert loaded is not None
@@ -294,7 +457,8 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     assert lane.load()['highest_attempted_version'] == '0.6.901'
     assert not rel.RECORD.with_name(rel.SWEEP_READY_NAME).exists(), 'release-sweep-ready.json must not exist after HOLD'
 
-    # 4. Manual restore from the retained v1 copy WITHOUT relying on the candidate command.
+    # 4. Part B (seeded existing-RESTORE-intent recovery proof): separately seed a RESTORE intent
+    # and run the retained v1 copy directly via python3 -I without relying on candidate omctl.
     rec = lane.load()
     prior_sha = lane.digest((backup / 'lib/om_release_lane.py').read_bytes())
     rec.update(
@@ -323,7 +487,6 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     )
     lane.save(rec)
 
-    # Execute the retained prior copy directly with python3 -I (zero imports from candidate /usr/local/lib/om).
     recover_proc = subprocess.run(
         [sys.executable, '-I', str(backup / 'lib/om_release_lane.py'), 'recover', '--transaction', tx_id, '--json'],
         capture_output=True,
@@ -337,8 +500,10 @@ def run_case_box4(work_root: pathlib.Path) -> None:
         f'Expected FAILED_RESTORED, got {recover_out} (stderr={recover_proc.stderr})'
     )
 
-    # 5. Verify restored v1 version, integrity, managed state, working command, and active service.
+    # 5. Verify restored v1 version, production managed ledger integrity, working command, and active service.
     assert (installed / 'VERSION').read_text(encoding='utf-8').strip() == '0.6.900'
+    assert om_kit.INSTALL_FILES.is_file(), 'Production managed ledger missing after recovery'
+    assert str(managed_conf) in json.loads(om_kit.INSTALL_FILES.read_text(encoding='utf-8'))
     assert managed_conf.read_text(encoding='utf-8') == 'trial=v1\n'
     failures_after, partial_after = om_kit.integrity(installed)
     assert (failures_after, partial_after) == ([], False), (
@@ -348,7 +513,12 @@ def run_case_box4(work_root: pathlib.Path) -> None:
     assert restored_cmd.returncode == 0, f'Restored omctl failed: {restored_cmd.stderr}'
     svc_state = subprocess.run(['systemctl', 'is-active', TRIAL_UNIT], capture_output=True, text=True).stdout.strip()
     assert svc_state == 'active', f'Expected {TRIAL_UNIT} active after restore, got {svc_state!r}'
-    print('PASS box4: forced failure held (auto_return_disabled), flush ordering verified, manual restore from retained prior succeeded without candidate command.', flush=True)
+    print(
+        'PASS box4: production flush ordering verified (_sync_source + restore); '
+        'Part A forced failure settled HOLD (auto_return_disabled); '
+        'Part B recovery of seeded RESTORE intent from retained prior restored v1, managed ledger integrity, omctl, and active service without candidate command.',
+        flush=True,
+    )
 
 
 CASES = {
@@ -356,7 +526,7 @@ CASES = {
 }
 
 
-# ---------- Outer launcher (GitHub Actions runner -> Arch + systemd container) ----------
+# ---------- Outer launcher (GitHub-hosted Actions runner -> Arch + systemd container) ----------
 
 def run_in_container(cases: list[str]) -> int:
     _require_hosted_runner()
@@ -366,7 +536,13 @@ def run_in_container(cases: list[str]) -> int:
 
     def dexec(cmd: list[str], *, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ['docker', 'exec', '-e', 'GITHUB_ACTIONS=true', container, *cmd],
+            [
+                'docker', 'exec',
+                '-e', 'GITHUB_ACTIONS=true',
+                '-e', 'RUNNER_ENVIRONMENT=github-hosted',
+                container,
+                *cmd,
+            ],
             capture_output=True,
             text=True,
             check=check,
@@ -409,11 +585,15 @@ def run_in_container(cases: list[str]) -> int:
         if pid1 != 'systemd' or systemd_state not in ('running', 'degraded'):
             raise RuntimeError(f'Container did not boot systemd as PID 1 (pid1={pid1!r}, state={systemd_state!r}).')
 
+        dexec(['touch', str(CONTAINER_MARKER)], timeout=30)
         dexec(['pacman', '-Sy', '--noconfirm', '--needed', 'python'], timeout=300)
         for case in cases:
             proc = subprocess.run(
                 [
-                    'docker', 'exec', '-e', 'GITHUB_ACTIONS=true', container,
+                    'docker', 'exec',
+                    '-e', 'GITHUB_ACTIONS=true',
+                    '-e', 'RUNNER_ENVIRONMENT=github-hosted',
+                    container,
                     'python3', '-B', '/work/tools/try-release-return.py', '--inside-container', '--case', case,
                 ],
                 timeout=300,
@@ -432,11 +612,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cases = args.case or list(CASES)
     if args.inside_container:
-        _require_hosted_runner()
-        if os.geteuid() != 0:
-            raise SystemExit('Refused: --inside-container requires root inside the throwaway container.')
-        if pathlib.Path('/proc/1/comm').read_text(encoding='utf-8').strip() != 'systemd':
-            raise SystemExit('Refused: --inside-container requires systemd as PID 1.')
+        _require_disposable_container()
         work_root = pathlib.Path(__file__).resolve().parents[1]
         for case in cases:
             CASES[case](work_root)

@@ -2575,6 +2575,42 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                 self.assertIn('Lane settled HOLD (projects check)', body)
                 self.assertNotIn('--resume-job', body)
 
+                # a1.4: HOLD returned by evaluate_and_settle() in _check_capabilities() also
+                # immediately persists retry=None and lane_note so reloading the job for delayed
+                # _finish() after journal replacement never advertises stale --resume-job
+                job3_id = commit + '-' + '8' * 32
+                job3_log = jobs_dir / (job3_id + '.log')
+                job3_log.write_text('cap hold\n')
+                job3 = {
+                    'id': job3_id, 'kind': 'install', 'commit': commit, 'run': 'run_lead',
+                    'transaction': tx_id, 'log': str(job3_log), 'state': 'running', 'created': 3.0,
+                    'retry': 'sudo omctl host update apply --resume-job ' + job3_id,
+                }
+                lane.save({**lane_rec, 'owner_job_id': job3_id})
+                with (patch.object(om_release, 'RECORD', tx_path),
+                      patch.object(om_release, '_seat_admission_peer', return_value={'pid': 1}),
+                      patch.object(jobs, '_completed_transaction', return_value={'id': tx_id, 'status': 'complete', 'source_commit': commit}),
+                      patch.object(lane, 'evaluate_and_settle',
+                                   return_value={'status': 'HOLD', 'reason': 'auto_return_disabled', 'record': {}}),
+                      patch('om_release.read_release_receipt',
+                            side_effect=lambda p, **k: json.loads(pathlib.Path(p).read_text()) if pathlib.Path(p).is_file() else None),
+                      contextlib.redirect_stderr(io.StringIO())):
+                    self.assertEqual(jobs._check_capabilities(job3), 1)
+                reloaded = json.loads((jobs_dir / (job3_id + '.json')).read_text())
+                self.assertIsNone(reloaded['retry'])
+                self.assertIn('Lane settled HOLD (auto_return_disabled)', reloaded['lane_note'])
+                # Replace release-lane.json before delayed _finish() on the reloaded job
+                lane.save({
+                    'schema': 1, 'transaction_id': '1' * 32, 'owner_job_id': 'other',
+                    'status': 'FORWARD', 'phase': 'FORWARD', 'highest_attempted_version': '5.0.4',
+                    'interrupted': False, 'reason': '', 'restore': None,
+                })
+                with patch('om_admin_fam_pod.send_to_run', return_value={'message': 'm_a14'}) as send:
+                    jobs._finish(reloaded)
+                body3 = send.call_args.args[3]
+                self.assertIn('Lane settled HOLD (auto_return_disabled)', body3)
+                self.assertNotIn('--resume-job', body3)
+
 
 if __name__ == '__main__':
     unittest.main()

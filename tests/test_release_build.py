@@ -1313,6 +1313,82 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
                     done = subprocess.run(['bash', '-c', gate['run']], env=env, capture_output=True)
                     self.assertEqual(done.returncode == 0, (required, result) in {('true', 'success'), ('false', 'skipped')})
 
+    def test_pr_runs_and_requires_the_release_return_trial_only_for_release_return_files_168(self):
+        import runpy
+        trial = runpy.run_path(str(ROOT / 'tools/try-release-return.py'))
+        jobs = self._load_workflow('pr.yml')['jobs']
+        self.assertEqual(jobs['plan']['outputs']['release_return'], '${{ steps.select.outputs.release_return }}')
+        self.assertIn("needs.plan.outputs.release_return == 'true'", jobs['release_return']['if'])
+        self.assertLessEqual(jobs['release_return']['timeout-minutes'], 10)
+        self.assertNotIn('permissions', jobs['release_return'])
+        self.assertIn('release_return', jobs['verify']['needs'])
+        self.assertFalse(trial['needed']({'README.md', 'docs/run/MAINTAIN.md'}))
+        for paths in (None, set(), {'kit/lib/om_release_lane.py'}, {'kit/lib/om_core.py'},
+                      {'kit/lib/om_install.py'}, {'tools/try-release-return.py'}):
+            self.assertTrue(trial['needed'](paths), paths)
+        for path in trial['PATHS']:
+            self.assertTrue((ROOT / path).is_file(), path)
+        gate = jobs['verify']['steps'][0]
+        self.assertEqual(gate['env']['RETURN_REQUIRED'], '${{ needs.plan.outputs.release_return }}')
+        self.assertEqual(gate['env']['RETURN_TRIAL'], '${{ needs.release_return.result }}')
+        for required in ('true', 'false', ''):
+            for result in ('success', 'failure', 'cancelled', 'skipped', ''):
+                with self.subTest(required=required, result=result):
+                    env = dict(PLAN='success', CHECKS='success', REQUIRED='false', TRIAL='skipped',
+                               STOP_REQUIRED='false', STOP_TRIAL='skipped',
+                               RETURN_REQUIRED=required, RETURN_TRIAL=result)
+                    done = subprocess.run(['bash', '-c', gate['run']], env=env, capture_output=True)
+                    self.assertEqual(done.returncode == 0, (required, result) in {('true', 'success'), ('false', 'skipped')})
+
+    def test_release_return_trial_refuses_non_hosted_runners_and_unsafe_inner_hosts_168(self):
+        # 1. Outer launcher refuses outside github-hosted runner (including self-hosted with GITHUB_ACTIONS=true)
+        for env_extra in ({}, {'GITHUB_ACTIONS': 'true'}, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted'}):
+            with self.subTest(outer_env=env_extra):
+                env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), **env_extra}
+                done = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/try-release-return.py'), '--case', 'box4'],
+                                      env=env, capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('Refused:', done.stderr)
+        # 2. Inner mode refuses without the disposable container marker or when an installation already exists
+        env_hosted = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
+                      'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}
+        done_inner = subprocess.run(
+            [sys.executable, '-B', str(ROOT / 'tools/try-release-return.py'), '--inside-container', '--case', 'box4'],
+            env=env_hosted, capture_output=True, text=True,
+        )
+        self.assertNotEqual(done_inner.returncode, 0)
+        self.assertIn('Refused:', done_inner.stderr)
+        # 3. _require_disposable_container() refuses when marker is missing or existing install/settings exist
+        import runpy
+        trial = runpy.run_path(str(ROOT / 'tools/try-release-return.py'))
+        guard = trial['_require_disposable_container']
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            dockerenv = base / '.dockerenv'
+            marker = base / 'marker'
+            existing_inst = base / 'om'
+            existing_settings = base / 'settings.toml'
+            dockerenv.write_text('')
+            with (patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}),
+                  patch('os.geteuid', return_value=0),
+                  patch.object(pathlib.Path, 'read_text', return_value='systemd\n')):
+                # Missing marker -> refused
+                with self.assertRaises(SystemExit) as ctx_marker:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('container marker', str(ctx_marker.exception))
+                # Present marker + existing installed dir -> refused
+                marker.write_text('')
+                existing_inst.mkdir()
+                with self.assertRaises(SystemExit) as ctx_inst:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('existing OS installation', str(ctx_inst.exception))
+                # Present marker + existing settings file -> refused
+                existing_inst.rmdir()
+                existing_settings.write_text('')
+                with self.assertRaises(SystemExit) as ctx_set:
+                    guard(marker=marker, dockerenv=dockerenv, installed=existing_inst, settings=existing_settings)
+                self.assertIn('existing OS installation', str(ctx_set.exception))
+
     def test_the_orca_stop_trial_uses_the_real_stop_settings_and_never_a_real_orca_212(self):
         import runpy
         trial = runpy.run_path(str(ROOT / 'tools/try-orca-stop.py'))
