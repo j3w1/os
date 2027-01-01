@@ -810,6 +810,8 @@ def _public_dispatch(spec, rest, inv, style, dispatch):
     if not has_apply:
         if spec.path == ('tasks', 'roles', 'lead') and any(flag.split('=', 1)[0] == '--agent' for flag in rest):
             return dispatch(spec, rest, inv)
+        if spec.path == ('host', 'hermes') and op['action'] == 'restore' and '--import-prepare' in rest:
+            return dispatch(spec, rest, inv)
         if '--json' not in rest:
             print(plan_only(spec, rest, op, style))
         if spec.path in _SAFE_PLANNERS:

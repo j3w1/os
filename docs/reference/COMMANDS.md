@@ -137,8 +137,6 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | `omctl host limits` | Shared workload slice limits. (plan then `apply`) | — | either |
 | `omctl host orca` | Orca lifecycle, policy, pairing and updates. (plan then `apply`) | `--json`, `--mobile` | either |
 | `omctl host rebuild` | How far this machine is from a finished rebuild, stage by stage. | `--role <role>`, `--json` | either |
-| `omctl host update accept` | Accept the dev kit or restore its exact prior kit. (plan then `apply`) | `--json` | sudo |
-| `omctl host update accept plan` | Inspect dev kit acceptance and the next recovery step. | `--json` | sudo |
 | `omctl host update apply` | Install and reconcile the reviewed OS release. (mutating verb) | `--system`, `--orca`, `--all`, `--missing`, `--only <tools>`, `--yes`, `--activate`, `--pull`, `--no-pull`, `--commit <sha>`, `--tag <v0.6.N>`, `--check-only`, `--detach`, `--resume-job <job>` | sudo |
 | `omctl host update integrity` | Verify installed source and generated configuration. | — | either |
 | `omctl host update pins` | Publish reviewed tool versions. (mutating verb) | — | j3w1 |
@@ -390,8 +388,6 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 - `net status`: `omctl net status`, `omctl net status --json`
 - `host check`: `omctl host check`, `omctl host check --full --edge --auth`
-- `host update accept plan`: `sudo omctl host update accept plan`, `sudo omctl host update accept plan --json`
-- `host update accept`: `sudo omctl host update accept apply`
 - `host update plan`: `omctl host update plan`, `omctl host update plan --system`, `omctl host update plan --orca --json`, `omctl host update plan --all`
 - `host update apply`: `sudo omctl host update apply`, `omctl host update apply --check-only`, `sudo omctl host update apply --system`, `sudo omctl host update apply --orca`, `sudo omctl host update apply --all`, `sudo omctl host update apply --no-pull --commit 0123456789abcdef0123456789abcdef01234567 --yes --detach`
 - `host update status`: `omctl host update status`, `omctl host update status --json`
@@ -501,7 +497,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 Descriptions, action-specific requirements and examples below use the same metadata as terminal help.
 
-[net status](#help-net-status) · [host check](#help-host-check) · [host update accept plan](#help-host-update-accept-plan) · [host update accept](#help-host-update-accept) · [host update plan](#help-host-update-plan) · [host update apply](#help-host-update-apply) · [host update status](#help-host-update-status) · [host update integrity](#help-host-update-integrity) · [host update pins](#help-host-update-pins) · [projects create](#help-projects-create) · [projects list](#help-projects-list) · [projects add](#help-projects-add) · [projects clone](#help-projects-clone) · [projects migrate](#help-projects-migrate) · [projects rename](#help-projects-rename) · [projects unregister](#help-projects-unregister) · [projects check](#help-projects-check) · [projects orca-default](#help-projects-orca-default) · [tasks list](#help-tasks-list) · [tasks roles director](#help-tasks-roles-director) · [tasks roles lead](#help-tasks-roles-lead) · [tasks roles report](#help-tasks-roles-report) · [tasks roles temporary](#help-tasks-roles-temporary) · [tasks board build](#help-tasks-board-build) · [tasks board step add](#help-tasks-board-step-add) · [tasks board step done](#help-tasks-board-step-done) · [tasks board step drop](#help-tasks-board-step-drop) · [tasks board step list](#help-tasks-board-step-list) · [tasks wake](#help-tasks-wake) · [tasks operation request](#help-tasks-operation-request) · [tasks operation show](#help-tasks-operation-show) · [tasks operation capabilities](#help-tasks-operation-capabilities) · [tasks ask](#help-tasks-ask) · [tasks show-request](#help-tasks-show-request) · [tasks result](#help-tasks-result) · [tasks needs-you](#help-tasks-needs-you) · [tasks status](#help-tasks-status) · [tasks afk](#help-tasks-afk) · [tasks resolve-request](#help-tasks-resolve-request) · [tasks retire-request](#help-tasks-retire-request) · [tasks acknowledge-request](#help-tasks-acknowledge-request) · [tasks reply](#help-tasks-reply) · [tasks add](#help-tasks-add) · [tasks remove](#help-tasks-remove) · [tasks clean](#help-tasks-clean) · [tasks start-ready](#help-tasks-start-ready) · [tasks resume-stopped](#help-tasks-resume-stopped) · [tasks coordinators resume-all](#help-tasks-coordinators-resume-all) · [agents status](#help-agents-status) · [agents quota](#help-agents-quota) · [agents list](#help-agents-list) · [agents sessions](#help-agents-sessions) · [agents test](#help-agents-test) · [agents run](#help-agents-run) · [agents stop](#help-agents-stop) · [preview list](#help-preview-list) · [preview plan](#help-preview-plan) · [preview apply](#help-preview-apply) · [preview down](#help-preview-down) · [preview local](#help-preview-local) · [host context](#help-host-context) · [host orca](#help-host-orca) · [host hermes](#help-host-hermes) · [host browser](#help-host-browser) · [host admin](#help-host-admin) · [host limits](#help-host-limits) · [host db](#help-host-db) · [host rebuild](#help-host-rebuild) · [host disk](#help-host-disk) · [link status](#help-link-status) · [link dns](#help-link-dns) · [link access](#help-link-access) · [link preflight](#help-link-preflight) · [secrets configure](#help-secrets-configure) · [secrets status](#help-secrets-status) · [secrets list](#help-secrets-list) · [secrets info](#help-secrets-info) · [secrets get](#help-secrets-get) · [secrets run](#help-secrets-run) · [secrets tree](#help-secrets-tree) · [secrets create](#help-secrets-create) · [secrets set](#help-secrets-set) · [secrets delete](#help-secrets-delete) · [secrets recover](#help-secrets-recover) · [secrets domain](#help-secrets-domain) · [secrets remove](#help-secrets-remove) · [secrets account](#help-secrets-account) · [secrets search](#help-secrets-search) · [secrets show](#help-secrets-show) · [secrets password](#help-secrets-password) · [secrets default](#help-secrets-default) · [secrets proposal](#help-secrets-proposal) · [secrets note](#help-secrets-note) · [secrets import](#help-secrets-import) · [secrets sync](#help-secrets-sync) · [secrets audit](#help-secrets-audit) · [secrets removed](#help-secrets-removed) · [secrets restore](#help-secrets-restore) · [secrets purge](#help-secrets-purge) · [secrets cert](#help-secrets-cert) · [secrets adopt](#help-secrets-adopt) · [secrets backup](#help-secrets-backup) · [secrets password-manager](#help-secrets-password-manager) · [auth check](#help-auth-check) · [auth heal](#help-auth-heal) · [auth status](#help-auth-status) · [auth login](#help-auth-login) · [evidence list](#help-evidence-list) · [evidence view](#help-evidence-view)
+[net status](#help-net-status) · [host check](#help-host-check) · [host update plan](#help-host-update-plan) · [host update apply](#help-host-update-apply) · [host update status](#help-host-update-status) · [host update integrity](#help-host-update-integrity) · [host update pins](#help-host-update-pins) · [projects create](#help-projects-create) · [projects list](#help-projects-list) · [projects add](#help-projects-add) · [projects clone](#help-projects-clone) · [projects migrate](#help-projects-migrate) · [projects rename](#help-projects-rename) · [projects unregister](#help-projects-unregister) · [projects check](#help-projects-check) · [projects orca-default](#help-projects-orca-default) · [tasks list](#help-tasks-list) · [tasks roles director](#help-tasks-roles-director) · [tasks roles lead](#help-tasks-roles-lead) · [tasks roles report](#help-tasks-roles-report) · [tasks roles temporary](#help-tasks-roles-temporary) · [tasks board build](#help-tasks-board-build) · [tasks board step add](#help-tasks-board-step-add) · [tasks board step done](#help-tasks-board-step-done) · [tasks board step drop](#help-tasks-board-step-drop) · [tasks board step list](#help-tasks-board-step-list) · [tasks wake](#help-tasks-wake) · [tasks operation request](#help-tasks-operation-request) · [tasks operation show](#help-tasks-operation-show) · [tasks operation capabilities](#help-tasks-operation-capabilities) · [tasks ask](#help-tasks-ask) · [tasks show-request](#help-tasks-show-request) · [tasks result](#help-tasks-result) · [tasks needs-you](#help-tasks-needs-you) · [tasks status](#help-tasks-status) · [tasks afk](#help-tasks-afk) · [tasks resolve-request](#help-tasks-resolve-request) · [tasks retire-request](#help-tasks-retire-request) · [tasks acknowledge-request](#help-tasks-acknowledge-request) · [tasks reply](#help-tasks-reply) · [tasks add](#help-tasks-add) · [tasks remove](#help-tasks-remove) · [tasks clean](#help-tasks-clean) · [tasks start-ready](#help-tasks-start-ready) · [tasks resume-stopped](#help-tasks-resume-stopped) · [tasks coordinators resume-all](#help-tasks-coordinators-resume-all) · [agents status](#help-agents-status) · [agents quota](#help-agents-quota) · [agents list](#help-agents-list) · [agents sessions](#help-agents-sessions) · [agents test](#help-agents-test) · [agents run](#help-agents-run) · [agents stop](#help-agents-stop) · [preview list](#help-preview-list) · [preview plan](#help-preview-plan) · [preview apply](#help-preview-apply) · [preview down](#help-preview-down) · [preview local](#help-preview-local) · [host context](#help-host-context) · [host orca](#help-host-orca) · [host hermes](#help-host-hermes) · [host browser](#help-host-browser) · [host admin](#help-host-admin) · [host limits](#help-host-limits) · [host db](#help-host-db) · [host rebuild](#help-host-rebuild) · [host disk](#help-host-disk) · [link status](#help-link-status) · [link dns](#help-link-dns) · [link access](#help-link-access) · [link preflight](#help-link-preflight) · [secrets configure](#help-secrets-configure) · [secrets status](#help-secrets-status) · [secrets list](#help-secrets-list) · [secrets info](#help-secrets-info) · [secrets get](#help-secrets-get) · [secrets run](#help-secrets-run) · [secrets tree](#help-secrets-tree) · [secrets create](#help-secrets-create) · [secrets set](#help-secrets-set) · [secrets delete](#help-secrets-delete) · [secrets recover](#help-secrets-recover) · [secrets domain](#help-secrets-domain) · [secrets remove](#help-secrets-remove) · [secrets account](#help-secrets-account) · [secrets search](#help-secrets-search) · [secrets show](#help-secrets-show) · [secrets password](#help-secrets-password) · [secrets default](#help-secrets-default) · [secrets proposal](#help-secrets-proposal) · [secrets note](#help-secrets-note) · [secrets import](#help-secrets-import) · [secrets sync](#help-secrets-sync) · [secrets audit](#help-secrets-audit) · [secrets removed](#help-secrets-removed) · [secrets restore](#help-secrets-restore) · [secrets purge](#help-secrets-purge) · [secrets cert](#help-secrets-cert) · [secrets adopt](#help-secrets-adopt) · [secrets backup](#help-secrets-backup) · [secrets password-manager](#help-secrets-password-manager) · [auth check](#help-auth-check) · [auth heal](#help-auth-heal) · [auth status](#help-auth-status) · [auth login](#help-auth-login) · [evidence list](#help-evidence-list) · [evidence view](#help-evidence-view)
 
 <a id="help-net-status"></a>
 
@@ -562,62 +558,6 @@ omctl host check --full --edge --auth
 ```
 
 **Exit codes:** 0: every row passed or is information; 1: a WARN or DRIFT row; 2: a FAIL row. NOT_TESTED rows and your pending decisions (reboot, tool pins) never change it. --json carries schema_version 2 with a summary and, per row, id, category and remedy.
-
-<a id="help-host-update-accept-plan"></a>
-
-#### host update accept plan
-
-Inspect dev kit acceptance and the next recovery step.
-
-```bash
-sudo omctl host update accept plan [OPTIONS]
-```
-
-**Runs on:** dev
-
-- Needs an owner shell (sudo).
-- Supports --json.
-
-| Option | Meaning |
-|---|---|
-| `--json` | Print the supported machine-readable result. |
-
-**Examples**
-
-```bash
-sudo omctl host update accept plan
-sudo omctl host update accept plan --json
-```
-
-**Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
-
-<a id="help-host-update-accept"></a>
-
-#### host update accept
-
-Accept the dev kit or restore its exact prior kit.
-
-```bash
-sudo omctl host update accept [OPTIONS] [apply]
-```
-
-**Runs on:** dev
-
-- Needs an owner shell (sudo).
-- Prints a plan; end the command with the word apply to change anything.
-- Supports --json.
-
-| Option | Meaning |
-|---|---|
-| `--json` | Print the supported machine-readable result. |
-
-**Examples**
-
-```bash
-sudo omctl host update accept apply
-```
-
-**Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
 
 <a id="help-host-update-plan"></a>
 

@@ -1021,6 +1021,20 @@ def parse_mail_timestamp(value: Any) -> float | None:
     return None
 
 
+STALLED_MAIL_MINUTES = 15
+
+
+def unread_mail_age(messages, now, threshold=STALLED_MAIL_MINUTES):
+    """Oldest age in whole minutes and whether the creation deadline has passed."""
+    dates = (parse_mail_timestamp(m.get('created_at') or m.get('createdAt') or m.get('at'))
+             for m in messages if isinstance(m, dict))
+    oldest = min((t for t in dates if t is not None), default=None)
+    if oldest is None:
+        return None, False
+    age = max(0, now - oldest)
+    return int(age // 60), age >= threshold * 60
+
+
 def preserve_destroy_transport(folder: pathlib.Path) -> bool:
     gone = False
     for entry in ('transport.key', 'transport.json'):

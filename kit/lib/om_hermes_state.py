@@ -195,7 +195,18 @@ def inventory(root: pathlib.Path | None = None) -> dict:
             errors.append(rel + ': unreadable')
             continue
         rows.append({'path': rel, 'class': cls, 'component': why, 'bytes': st.st_size, 'link': stat.S_ISLNK(st.st_mode)})
-    return {'rows': rows, 'errors': errors}
+    # SQLite's copy covers the side files of a database it copies. Any other file of such a name is data.
+    databases = {row['path'] for row in rows if row['class'] == 'db' and not row['link']}
+    kept = []
+    for row in rows:
+        if (row['class'] == 'excluded' and row['component'] == 'runtime side file'
+                and row['path'].endswith(SIDE_FILES) and row['path'].rpartition('-')[0] not in databases):
+            if not row['link'] and not os.access(root / row['path'], os.R_OK):
+                errors.append(row['path'] + ': unreadable')
+                continue
+            row = {**row, 'class': 'supporting', 'component': 'supporting'}
+        kept.append(row)
+    return {'rows': kept, 'errors': errors}
 
 
 # ---------- databases ----------
@@ -1026,7 +1037,20 @@ CAPTURE_TMP = pathlib.Path('/tmp/om-hermes-capture')
 #: The longest path a backup takes, in bytes: a restore puts its folder before it, and Linux ends a path at 4096.
 LONGEST = 3800
 #: The only entries a restore writes below INERT_DIR.
+MAX_INERT_NUMBER = 999_999_999
 INERT_ENTRY = re.compile(r'cron/restored-inert/[1-9][0-9]{0,8}/(jobs\.json|deliveries\.db)')
+
+
+def _next_inert_number(used: set[int]) -> int:
+    """A free folder number in 1..MAX_INERT_NUMBER (what INERT_ENTRY accepts)."""
+    in_range = {n for n in used if 1 <= n <= MAX_INERT_NUMBER}
+    nxt = max(in_range, default=0) + 1
+    if nxt <= MAX_INERT_NUMBER:
+        return nxt
+    free = next((n for n in range(1, MAX_INERT_NUMBER + 1) if n not in in_range), None)
+    if free is None:
+        raise Said('No free folder number remains for old jobs and deliveries')
+    return free
 
 
 def clean(rel) -> bool:
@@ -1090,16 +1114,11 @@ def capture(staging: pathlib.Path, recipient: str, previous: dict) -> dict:
     CAPTURE_TMP.mkdir(mode=0o700)
     members: dict[str, list] = {name: [] for name in PARTS}
     links, failed, components, search = [], [], {}, True
-    captured = {row['path'] for row in inv['rows'] if row['class'] == 'db' and not row['link']}
     try:
         for number, row in enumerate(inv['rows']):
             rel, source = row['path'], HERMES_HOME / row['path']
             if row['class'] == 'excluded':
-                # SQLite's copy covers the side files of a database it copied. Any other file of such a name is data.
-                if (row['component'] != 'runtime side file' or not rel.endswith(SIDE_FILES)
-                        or rel.rpartition('-')[0] in captured):
-                    continue
-                row['component'] = 'supporting'
+                continue
             if row['link']:
                 try:
                     links.append({'path': rel, 'target': os.readlink(source)})
@@ -1418,8 +1437,8 @@ def make_inert(home: pathlib.Path) -> dict:
     jobs, folder = 0, None
     if present:
         root = home / INERT_DIR
-        taken = [int(p.name) for p in root.iterdir() if p.name.isdigit()] if root.is_dir() and not root.is_symlink() else []
-        folder = INERT_DIR + '/' + str(max(taken, default=0) + 1)
+        taken = {int(p.name) for p in root.iterdir() if p.name.isdigit()} if root.is_dir() and not root.is_symlink() else set()
+        folder = INERT_DIR + '/' + str(_next_inert_number(taken))
         (home / folder).mkdir(mode=0o700, parents=True)
         if 'cron/jobs.json' in present and not jobs_file.is_symlink():
             jobs = count_jobs(jobs_file)
@@ -1677,8 +1696,8 @@ def read_copy(payload: pathlib.Path, identity: str, dest: pathlib.Path | None = 
                 con.close()
         probe = search_check(home / SESSION_DB) if SESSION_DB in written else None
         # Old jobs and deliveries end where nothing runs them, in a folder no earlier restore used.
-        used = [int(rel.split('/')[2]) for rel in written if re.match(INERT_DIR + '/[0-9]{1,9}/', rel)]
-        folder, jobs = INERT_DIR + '/' + str(max(used, default=0) + 1) + '/', None
+        used = {int(rel.split('/')[2]) for rel in written if INERT_ENTRY.fullmatch(rel)}
+        folder, jobs = INERT_DIR + '/' + str(_next_inert_number(used)) + '/', None
         empty = hp.INERT_JOBS_TEXT.encode()
         for rel in RESTORED_INERT:
             if rel in written and written[rel][0] != hashlib.sha256(empty).hexdigest():

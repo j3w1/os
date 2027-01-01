@@ -390,12 +390,12 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
 
     def test_promotion_failure_restores_coherent_identity_and_resume_finishes(self):
         self.next_release()
-        rename = pathlib.Path.rename
-        def fail_promotion(path, target):
-            if path.name.startswith('.om-stage-') and target == self.installed:
+        real_exchange = inst.exchange_dirs
+        def fail_promotion(source, target):
+            if source.name.startswith('.om-stage-') and target == self.installed:
                 raise OSError('injected identity promotion failure')
-            return rename(path, target)
-        with patch.object(pathlib.Path, 'rename', fail_promotion), self.assertRaisesRegex(OSError, 'injected'):
+            return real_exchange(source, target)
+        with patch.object(inst, 'exchange_dirs', side_effect=fail_promotion), self.assertRaisesRegex(OSError, 'injected'):
             self.apply()
         self.assertEqual(om_kit.installed_release(), self.before)
         self.assertEqual(om_kit.integrity(), ([], False))
@@ -404,6 +404,37 @@ class IdentityOnlyApplyTests(ReleaseFixture, unittest.TestCase):
         self.assertEqual(self.apply(), 0)
         self.assert_identity()
         self.assertEqual(self.transaction()['resume_of'], failed['id'])
+
+    def test_error_directly_after_exchange_keeps_old_program_and_never_reports_success(self):
+        self.next_release()
+        real_exchange = inst.exchange_dirs
+        exchanged = False
+
+        def wrap_exchange(source, target):
+            nonlocal exchanged
+            result = real_exchange(source, target)
+            if source.name.startswith('.om-stage-') and target == self.installed:
+                exchanged = True
+            return result
+
+        real_fsync = inst.fsync_directory
+
+        def fail_after_exchange(path):
+            if exchanged and path == self.installed.parent:
+                raise OSError('injected failure directly after exchange')
+            return real_fsync(path)
+
+        with patch.object(inst, 'exchange_dirs', side_effect=wrap_exchange), \
+             patch.object(inst, 'fsync_directory', side_effect=fail_after_exchange), \
+             self.assertRaisesRegex(OSError, 'directly after exchange'):
+            self.apply()
+        kept = list(self.installed.parent.glob('.om-stage-*')) + list(self.installed.parent.glob('.om-old-*'))
+        self.assertEqual(len(kept), 1)
+        kept_doc = {k: v for k, v in om_kit.installed_release(kept[0]).items() if k != 'path'}
+        before_doc = {k: v for k, v in self.before.items() if k != 'path'}
+        self.assertEqual(kept_doc, before_doc)
+        failed = self.transaction()
+        self.assertEqual((failed['status'], failed['phase']), ('failed', 'promote-source'))
 
     def test_installed_drift_cannot_be_certified_by_identity_refresh(self):
         self.next_release()

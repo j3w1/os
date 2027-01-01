@@ -2281,10 +2281,18 @@ def _rollback_identity(entry, info):
     return None
 
 
-def _rollback_rows(base, active_since, now, *, role='dev', held_paths=()):
+def _has_prefix(directory: pathlib.Path, prefixes: tuple[str, ...]) -> bool:
+    with os.scandir(directory) as entries:
+        return any(entry.name.startswith(prefixes) for entry in entries)
+
+
+def _rollback_rows(base, active_since, now, *, role='dev', held_paths=(), installed_parent=None):
     from om_release_lane import rollback_dependencies
     _safe_directory(base)
     protected = rollback_dependencies(base)
+    pending_prior = _has_prefix(base, ('.kit-copy-',)) or (
+        installed_parent is not None and _has_prefix(installed_parent, ('.om-old-', '.om-stage-'))
+    )
     edge = role == 'edge'
     groups = {}
     rows = []
@@ -2304,6 +2312,8 @@ def _rollback_rows(base, active_since, now, *, role='dev', held_paths=()):
         last_write = max(created, info.st_mtime_ns)
         if str(entry) in protected or last_write >= active_since:
             row['reason'] = 'Installed transaction or recovery journal dependency.'
+        elif group == 'kit' and pending_prior:
+            row['reason'] = 'Prior kit copy is still pinned pending retention.'
         else:
             row['reason'] = ''
         groups.setdefault(group, []).append((created, entry.name, row))
@@ -2364,7 +2374,9 @@ def prune_rollbacks(tx, installed, base, *, apply=True, before_edge_removal=None
             if not 0 < active_since <= now:
                 raise ValueError('Release transaction time is uncertain.')
             incomplete = [i for i in incomplete if pathlib.Path(i['path']).parent != base or not _absent(pathlib.Path(i['path']))]
-            refresh = lambda: _rollback_rows(base, active_since, now, role=tx.role, held_paths={i['path'] for i in incomplete})
+            refresh = lambda: _rollback_rows(base, active_since, now, role=tx.role,
+                                             held_paths={i['path'] for i in incomplete},
+                                             installed_parent=installed.parent)
             rows = refresh()
             if all(row['reason'] for row in rows):
                 report['kept'] = rows

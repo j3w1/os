@@ -22,21 +22,11 @@ const DOWNLOAD_BEHAVIOR_METHODS = new Set(['Browser.setDownloadBehavior', 'Page.
 
 const FORBIDDEN_MCP_TOOLS = new Set(['browser_run_code_unsafe', 'browser_install', 'browser_close']);
 
-function cdpRefusal(method, params, { defaultContextId, targetContextId } = {}) {
+function cdpRefusal(method, params, { defaultContextId } = {}) {
   if (FORBIDDEN_METHODS.has(method)) return 'forbidden_method';
-  if (DOWNLOAD_BEHAVIOR_METHODS.has(method)) {
-    const p = params || {};
-    if (p.behavior !== 'default') return 'forbidden_download_behavior';
-    if (method === 'Browser.setDownloadBehavior') {
-      if (p.browserContextId !== undefined && (!defaultContextId || p.browserContextId !== defaultContextId)) {
-        return 'forbidden_download_behavior';
-      }
-    } else if (method === 'Page.setDownloadBehavior') {
-      if (!defaultContextId || !targetContextId || targetContextId !== defaultContextId) {
-        return 'forbidden_download_behavior';
-      }
-    }
-  }
+  // Even behavior:"default" on the default context replaces ChromeDownloadManagerDelegate with
+  // DevToolsDownloadManagerDelegate for the browser's lifetime and silently disables "Save page as" (#429).
+  if (DOWNLOAD_BEHAVIOR_METHODS.has(method)) return 'forbidden_download_behavior';
   if (method === 'Target.disposeBrowserContext') {
     const id = (params || {}).browserContextId;
     if (!id || !defaultContextId || id === defaultContextId) return 'forbidden_default_context';
