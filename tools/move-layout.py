@@ -1902,50 +1902,49 @@ def workspace_link(state, carry=False):
         mutate(path, info, fd=fd)
         create_workspace_link(fd, path, info)
 
-def browser_rest(state, *, new_layout=False, check_marker=True, report=False, refuse=False):
+def browser_rest(state, *, new_layout=False, check_marker=True, refuse=False):
     import om_browser_launch as browser
     old_data = Path(state['home']) / '.local/share/ce-browser' if state.get('home') else None
-    if not old_data or not any(row[0] == str(old_data) for row in state.get('moves', ())):
-        return old_data and print('Browser check: no browser profile found (never ran).', flush=True)
-    data = old_data.with_name('om-browser') if new_layout else old_data
-    profile, rollback = data / 'profiles' / state['owner'], data / 'rollback'
+    if not old_data or not any(row[0] == str(old_data) for row in state.get('moves', ())): return old_data and print('Browser check: no browser profile found (never ran).', flush=True)
+    data = old_data.with_name('om-browser') if new_layout else old_data; profile, rollback = data / 'profiles' / state['owner'], data / 'rollback'
     last_v, marker_p, bad, issues = profile / 'Last Version', profile / browser.MARKER, lambda p: os.path.lexists(p) and not stat.S_ISDIR(p.lstat().st_mode), []
     def read_text(p):
         try: raw = move_agents.read(p, state['uid'])[1]; return None if raw is None else (raw, raw.decode('utf-8'))
         except (OSError, ValueError, UnicodeDecodeError): return None
-    if not os.path.lexists(data) or bad(data) or bad(profile.parent) or bad(profile) or bad(profile / 'Default'):
-        issues.append(f'Unsafe or missing browser directory: {data}')
+    if not os.path.lexists(data) or bad(data) or bad(profile.parent) or bad(profile) or bad(profile / 'Default'): issues.append(f'Unsafe or missing browser directory: {data}')
     else:
         try: rb = None if bad(rollback) else (sorted(os.listdir(rollback)) if os.path.lexists(rollback) else [])
         except OSError: rb = None
         if rb is None: issues.append(f'Browser rollback folder is unsafe or unreadable: {rollback}')
-        elif not rb and not any(os.path.lexists(p) for p in (profile / 'Default/Preferences', last_v, marker_p)):
-            return print('Browser check: no browser profile found (never ran).', flush=True)
-        elif partials := [n for n in rb if n.startswith('.partial')]:
-            issues.append(f'Browser rollback folder has .partial entries ({", ".join(partials[:3])}): {rollback}')
-        got_lv = read_text(last_v)
-        m_ver = browser.VERSION.fullmatch(got_lv[1].strip()) if got_lv and len(got_lv[0]) <= 64 else None
+        elif not rb and not any(os.path.lexists(p) for p in (profile / 'Default/Preferences', last_v, marker_p)): return print('Browser check: no browser profile found (never ran).', flush=True)
+        elif partials := [n for n in rb if n.startswith('.partial')]: issues.append(f'Browser rollback folder has .partial entries ({", ".join(partials[:3])}): {rollback}')
+        got_lv = read_text(last_v); m_ver = browser.VERSION.fullmatch(got_lv[1].strip()) if got_lv and len(got_lv[0]) <= 64 else None
         try:
             if m_ver is None: issues.append(f'Browser Last Version is missing or unreadable: {last_v}')
-            elif (inst := browser.chromium_version()) != tuple(int(x) for x in m_ver.groups()):
-                issues.append(f'Installed Chromium ({browser.version_text(inst)}) differs from Last Version ({m_ver.group(0)})')
-        except (browser.Refusal, OSError, ValueError) as exc:
-            issues.append(f'Installed Chromium version is unreadable ({exc})')
+            elif (inst := browser.chromium_version()) != tuple(int(x) for x in m_ver.groups()): issues.append(f'Installed Chromium ({browser.version_text(inst)}) differs from Last Version ({m_ver.group(0)})')
+        except (browser.Refusal, OSError, ValueError) as exc: issues.append(f'Installed Chromium version is unreadable ({exc})')
         if check_marker:
             got_m = read_text(marker_p)
             try: meta = store._decode_strict_json(got_m[0]) if got_m else None
             except ValueError: meta = None
-            if not (isinstance(meta, dict) and meta.get('schema') == 1 and meta.get('kind') == 'ce-browser-profile' and meta.get('profile') == state['owner']):
-                issues.append(f'Browser profile marker is missing or invalid: {marker_p}')
+            if not (isinstance(meta, dict) and meta.get('schema') == 1 and meta.get('kind') == 'ce-browser-profile' and meta.get('profile') == state['owner']): issues.append(f'Browser profile marker is missing or invalid: {marker_p}')
             else:
                 if len(got_m[1]) > 4096: issues.append(f'Browser profile marker exceeds 4096 characters: {marker_p}')
                 if 'restore_generation' in meta: issues.append(f'Browser profile marker has restore_generation: {marker_p}')
+    if issues and refuse: raise ValueError('Browser check refused:\n' + '\n'.join(issues))
+    return issues or None
+def browser_hold(state, *, new_layout=False):
+    unit = 'om-browser.service' if new_layout else 'ce-browser.service'
+    try: issues = list(browser_rest(state, new_layout=new_layout) or ())
+    except Exception as exc: issues = [f'Browser check failed unexpectedly ({type(exc).__name__}: {exc})']
+    if not new_layout and state.get('browser_hold_back'): issues.append(state['browser_hold_back'])
     if not issues: return None
-    if report:
-        msg = f'Browser check warning before start: {"; ".join(issues)}. Hand-made browser copy: /var/lib/os-move/browser-before-*. Next step: leave the browser off (sudo omctl host browser stop apply) and mail the lead.'
-        print(msg, file=sys.stderr, flush=True); return msg
-    if refuse: raise ValueError('Browser check refused:\n' + '\n'.join(issues))
-    return issues
+    known = {u for pair in state.get('units', ()) for u in pair} | set(state.get('enabled', ())) | set(state.get('active', ()))
+    if exists(UNITS / unit) or unit in known:
+        try: control('disable', [unit])
+        except Exception as exc: raise ValueError(f'Could not disable {unit} before lifting start guards ({exc}); guards left in place. Fix the cause and repeat {"--back" if not new_layout else "recovery (--back)"}.') from None
+    msg = f'Browser check warning before start — browser left off and disabled ({unit}): {"; ".join(issues)}. Hand-made browser copy: /var/lib/os-move/browser-before-*. Next step: leave the browser off (sudo omctl host browser stop apply) and mail the lead. Once it fits, switch it on again with: sudo systemctl enable {unit} && sudo omctl host browser start apply'
+    print(msg, file=sys.stderr, flush=True); return msg
 def browser_folders(state, *, undo=False, inspect_only=False):
     """Validate before access. Write only on the stopped original tree, either way."""
     import om_browser_launch as browser
@@ -1977,6 +1976,7 @@ def browser_folders(state, *, undo=False, inspect_only=False):
     if undo and 'profile_temp' in state:
         move_agents.resume_temp({'agent_temp': state['profile_temp']}, home, keep, parent_fd)
         state.pop('profile_temp')
+    if undo: state.pop('browser_hold_back', None)
     odd, reading_pref = [], False
     try:
         if not return_entry(path, state):
@@ -1992,14 +1992,14 @@ def browser_folders(state, *, undo=False, inspect_only=False):
         if undo and len(changed) > om_manage.MAX_MANAGED_BYTES: raise ValueError('written Preferences too large')
     except (ValueError, OSError, RecursionError) as exc:
         if undo:
-            print(f'Left {path} unchanged — check the download and Save As folders before using Chromium.', file=sys.stderr)
-            return
+            state['browser_hold_back'] = 'Chromium Preferences left unchanged on return'
+            print(f'Left {path} unchanged — check the download and Save As folders before using Chromium.', file=sys.stderr); return
         raise ValueError(f'Chromium Preferences exceeds 1 MiB limit: {path}' if reading_pref and 'exceeds maximum inspectable size' in str(exc) else f'Unsafe or unreadable Chromium settings: {path}') from None
     if not undo:
         require(len(raw) <= browser.MAX_PREFERENCES_BYTES and len(changed) <= browser.MAX_PREFERENCES_BYTES, f'Chromium Preferences {"written result " if len(raw) <= browser.MAX_PREFERENCES_BYTES else ""}exceeds 1 MiB limit: {path}')
         require(not odd, f'Chromium Preferences folder is not in plain normal form ({", ".join(odd)}): {path}')
     elif odd:
-        print(f'Left odd folder ({", ".join(odd)}) unchanged in {path} — check the download and Save As folders before using Chromium.', file=sys.stderr, flush=True)
+        state['browser_hold_back'] = f'odd browser download folder ({", ".join(odd)}) left unchanged on return'; print(f'Left odd folder ({", ".join(odd)}) unchanged in {path} — check the download and Save As folders before using Chromium.', file=sys.stderr, flush=True)
     if inspect_only or changed == raw:
         return
     move_agents.write(path, info, raw, changed, on_temp=stage, parent_fd=parent_fd)
@@ -2102,7 +2102,8 @@ def forward(state, proof):
         once(state, 'records-verify', lambda: require(records(state['home'], DATA) == state['records'],
                                                       'Saved record count or content changed.'))
         units = dict(state['units'])
-        once(state, 'enable', lambda: _enable_with_kept([units[u] for u in state['enabled']], state.get('keep_enabled', ())))
+        browser_warn = browser_hold(state, new_layout=True)
+        once(state, 'enable', lambda: _enable_with_kept([units[u] for u in state['enabled'] if not (browser_warn and units[u] == 'om-browser.service')], state.get('keep_enabled', ())))
         to_start = [units[u] for u in state['active']]
         if 'om-hermes.service' in to_start and not exists(Path('/opt/om-hermes/current')):
             to_start.remove('om-hermes.service')
@@ -2115,8 +2116,7 @@ def forward(state, proof):
                 if run('systemctl', 'is-enabled', '--quiet', u, status=True) == 0:
                     requested.append(u)
             to_start.extend(u for u in requested if u not in to_start)
-        browser_warn = browser_rest(state, new_layout=True, report=True)
-        once(state, 'start', lambda: lift_and_start(state, to_start))
+        once(state, 'start', lambda: lift_and_start(state, [u for u in to_start if not (browser_warn and u == 'om-browser.service')]))
     except Exception:
         step = (state.get('last') or ['forward'])[0]
         print(f'Move stopped at {step} (log: {BASE / "steps.log"}); run --back only.',
@@ -2950,11 +2950,11 @@ def finish_back(state, attempted, boot_changed):
             if tmpfiles:
                 checked_dir(TMPFILES)
                 run('systemd-tmpfiles', '--create', *tmpfiles)
-        _enable_with_kept(state['enabled'], state.get('keep_enabled', ()))
+        browser_warn = browser_hold(state)
+        _enable_with_kept([u for u in state['enabled'] if not (browser_warn and u == 'ce-browser.service')], state.get('keep_enabled', ()))
         if 'download_mount' in state and not os.path.ismount(state['download_mount'][0]):
             checked_dir(Path(state['download_mount'][0]), state)
-        browser_warn = browser_rest(state, report=True)
-        lift_and_start(state, state['active'])
+        lift_and_start(state, [u for u in state['active'] if not (browser_warn and u == 'ce-browser.service')])
         if 'download_mount' in state:
             require(os.path.ismount(state['download_mount'][0]), 'Original Downloads mount missing.')
         state['started_boot'] = boot_id()

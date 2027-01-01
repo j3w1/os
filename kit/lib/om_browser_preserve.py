@@ -6,7 +6,7 @@ encrypted to the owner's recovery recipient, and publishes it off this machine o
     sudo omctl host browser backup [DEST]           the plan: what is captured, its size, the browser stop
     sudo omctl host browser backup [DEST] apply     stop the browser gracefully, stream, start it again
 
-Without DEST, the backup goes to the om-browser branch of the configured private state repository.
+Without DEST, the backup goes to the ce-browser branch of the configured private state repository.
 With DEST, it goes to a single file.
 
 The browser unit is stopped (Chromium closes over its pipe and saves the session) so the copy is
@@ -457,7 +457,7 @@ def current_facts() -> dict:
 
 
 def backup_main(dest, do_apply) -> int:
-    """`backup [DEST]`: to the state repository's om-browser branch, or to the file DEST."""
+    """`backup [DEST]`: to the state repository's ce-browser branch, or to the file DEST."""
     settings = state_settings()
     precheck()
     recipient = owner_recipient(settings)
@@ -597,7 +597,7 @@ def restart_browser():
     return True
 
 
-# ---------- backup to the om-browser branch of the state repository ----------
+# ---------- backup to the ce-browser branch of the state repository ----------
 #
 # The owner's decision (#137, coordinator msg_43b4a54dc584): encrypted backups go to the private OM Hermes
 # preservation repository, published the way OM Hermes preserve publishes (deploy key, pinned host key,

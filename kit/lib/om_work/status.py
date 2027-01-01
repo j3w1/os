@@ -1,4 +1,4 @@
-"""Generated OS status status, refreshed by the existing monitor; never an authority.
+"""Generated OS status, refreshed by the existing monitor; never an authority.
 
 Adapted from the former Workboard build.py's GitHub, requests and release gathering.
 Curated rows, step files, screen/process guesses and artifact publishing are excluded.
@@ -2643,7 +2643,7 @@ def read_text(root=ROOT, *, now=None, digest=False):
         age = int(now - stamp)
         return ('' if 0 <= now - stamp <= MAX_AGE else f'STALE — age {age}s; current state unknown.\n') + text
     except (OSError, ValueError, KeyError, TypeError, st.StoreError):
-        return 'OS status status unavailable; no current reading. The existing monitor generates it.'
+        return 'OS status unavailable; no current reading. The existing monitor generates it.'
 
 
 def telegram_text(root=ROOT, *, now=None):

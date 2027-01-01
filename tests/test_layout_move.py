@@ -10533,16 +10533,20 @@ class MoveTests(unittest.TestCase):
     def test_small_forward_post_stop_refuses_with_automatic_undo(self):
         import io
         m = self.move
-        state, old, new = self._a13_profile()
-        state['active'] = ['ce-browser.service']
-        state['units'] = [['ce-browser.service', 'om-browser.service']]
+        state, old, new, events = self._small_browser_fixture('running')
         real_quiesce = m.quiesce
+        real_back = m.back
 
         def stop_then_upgrade(st):
             real_quiesce(st)
             self.chromium_version.return_value = (155, 0, 0, 1)
 
+        def trace_back(*args, **kwargs):
+            events.append(('phase', 'auto-back'))
+            return real_back(*args, **kwargs)
+
         with patch.object(m, 'quiesce', side_effect=stop_then_upgrade), \
+                patch.object(m, 'back', side_effect=trace_back), \
                 patch('sys.stderr', new_callable=io.StringIO) as err, \
                 patch('sys.stdout', new_callable=io.StringIO) as out, \
                 self.assertRaisesRegex(ValueError, 'differs from Last Version'):
@@ -10550,10 +10554,19 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(new.exists())
         self.assertTrue(old.exists())
         self.assertFalse(m.JOURNAL.exists(), 'automatic undo finished despite wrong version')
+        tail = self._small_events_after_last(events, ('phase', 'auto-back'))
+        self.assertIn(('systemctl', 'disable', ['ce-browser.service']), tail)
+        self.assertLess(tail.index(('systemctl', 'disable', ['ce-browser.service'])), tail.index(('guard', 'lift')))
+        enabled = [u for ev in tail if ev[:2] == ('systemctl', 'enable') for u in ev[2]]
+        started = [u for ev in tail if ev[:2] == ('systemctl', 'start') for u in ev[2]]
+        self.assertNotIn('ce-browser.service', enabled)
+        self.assertNotIn('ce-browser.service', started)
         self.assertIn('Browser check warning before start', err.getvalue())
+        self.assertIn('browser left off and disabled (ce-browser.service)', err.getvalue())
         self.assertIn('/var/lib/os-move/browser-before-*', err.getvalue())
         self.assertIn('sudo omctl host browser stop apply', err.getvalue())
         self.assertIn('mail the lead', err.getvalue())
+        self.assertIn('sudo systemctl enable ce-browser.service && sudo omctl host browser start apply', err.getvalue())
         self.assertIn('Summary: Browser check warning before start', out.getvalue())
 
     def test_small_back_preflight_refuses_twice_with_unchanged_journal_then_finishes(self):
@@ -10683,6 +10696,445 @@ class MoveTests(unittest.TestCase):
         self.assertLessEqual(len(lines), 3080)
         self.assertIn(str(self.root / '.local/share/ce-browser/rollback'),
                       self.move.backup_subtree_excludes(self.root))
+
+    def _small_browser_fixture(self, mode='running', *, install_units=False):
+        import os
+        m = self.move
+        state, old, new = self._a13_profile()
+        m.UNITS.mkdir(parents=True, exist_ok=True)
+        os.chmod(m.UNITS, 0o755)
+        other_pairs = [
+            ['ce-browser-display.service', 'om-browser-display.service'],
+            ['ce-browser-session.service', 'om-browser-session.service'],
+            ['ce-browser-controller.socket', 'om-browser-controller.socket'],
+        ]
+        other_old = [a for a, _ in other_pairs]
+        if mode == 'running':
+            state['units'] = [['ce-browser.service', 'om-browser.service'], *other_pairs]
+            state['enabled'] = ['ce-browser.service', *other_old]
+            state['active'] = ['ce-browser.service', *other_old]
+        elif mode == 'only_enabled':
+            state['units'] = [['ce-browser.service', 'om-browser.service'], *other_pairs]
+            state['enabled'] = ['ce-browser.service', *other_old]
+            state['active'] = list(other_old)
+        elif mode == 'neither':
+            state['units'] = list(other_pairs)
+            state['enabled'] = list(other_old)
+            state['active'] = list(other_old)
+            install_units = True
+        else:
+            raise AssertionError(f'Unknown browser fixture mode: {mode}')
+        if install_units:
+            for name in ('ce-browser.service', 'om-browser.service'):
+                unit_file = m.UNITS / name
+                unit_file.write_text('[Unit]\nDescription=test\n')
+                os.chmod(unit_file, 0o644)
+        events = []
+
+        def fake_run(*args, **kwargs):
+            if args and args[0] == 'systemctl' and len(args) >= 2:
+                events.append(('systemctl', args[1], list(args[2:])))
+            return ''
+
+        def fake_guard(st, phase):
+            events.append(('guard', phase))
+
+        self.enterContext(patch.object(m, 'run', side_effect=fake_run))
+        self.enterContext(patch.object(m, 'start_guard', side_effect=fake_guard))
+        return state, old, new, events
+
+    def _small_events_after_last(self, events, marker):
+        idx = max(i for i, ev in enumerate(events) if ev == marker)
+        return events[idx + 1:]
+
+    def _assert_small_browser_outcome(self, tail, *, unit, others, mode, fits, err_text, out_text, reason=None):
+        enabled = [u for ev in tail if ev[:2] == ('systemctl', 'enable') for u in ev[2]]
+        started = [u for ev in tail if ev[:2] == ('systemctl', 'start') for u in ev[2]]
+        disabled = [u for ev in tail if ev[:2] == ('systemctl', 'disable') for u in ev[2]]
+        self.assertIn(('guard', 'lift'), tail)
+        if fits:
+            self.assertEqual(disabled, [])
+            expected_enabled = ([unit] if mode in ('running', 'only_enabled') else []) + others
+            expected_started = ([unit] if mode == 'running' else []) + others
+            self.assertEqual(enabled, expected_enabled)
+            self.assertEqual(started, expected_started)
+            self.assertNotIn('Browser check warning before start', err_text)
+            self.assertNotIn('Summary: Browser check warning before start', out_text)
+        else:
+            disable_ev = ('systemctl', 'disable', [unit])
+            self.assertIn(disable_ev, tail)
+            self.assertLess(tail.index(disable_ev), tail.index(('guard', 'lift')))
+            self.assertEqual(enabled, others)
+            self.assertEqual(started, others)
+            self.assertNotIn(unit, enabled)
+            self.assertNotIn(unit, started)
+            re_enable = f'sudo systemctl enable {unit} && sudo omctl host browser start apply'
+            for text in (err_text, out_text):
+                self.assertIn(f'browser left off and disabled ({unit})', text)
+                self.assertIn(re_enable, text)
+                if reason:
+                    self.assertIn(reason, text)
+            self.assertIn('Summary: Browser check warning before start', out_text)
+
+    def _run_small_fix_forward(self, mode, fits):
+        import io
+        m = self.move
+        state, _, _, events = self._small_browser_fixture(mode)
+        other_new = ['om-browser-display.service', 'om-browser-session.service', 'om-browser-controller.socket']
+        install_patch = (
+            patch.object(m, 'install', side_effect=lambda _proof: setattr(self.chromium_version, 'return_value', (155, 0, 0, 1)))
+            if not fits else patch.object(m, 'install')
+        )
+        with install_patch, patch('sys.stderr', new_callable=io.StringIO) as err, patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.forward(state, {})
+        self.assertEqual(state['last'], ['forward', 'done'])
+        tail = self._small_events_after_last(events, ('guard', 'services'))
+        self._assert_small_browser_outcome(
+            tail, unit='om-browser.service', others=other_new, mode=mode, fits=fits,
+            err_text=err.getvalue(), out_text=out.getvalue(),
+            reason=None if fits else 'differs from Last Version',
+        )
+
+    def test_small_fix_forward_running_fits(self):
+        self._run_small_fix_forward('running', True)
+
+    def test_small_fix_forward_running_mismatch(self):
+        self._run_small_fix_forward('running', False)
+
+    def test_small_fix_forward_only_enabled_fits(self):
+        self._run_small_fix_forward('only_enabled', True)
+
+    def test_small_fix_forward_only_enabled_mismatch(self):
+        self._run_small_fix_forward('only_enabled', False)
+
+    def test_small_fix_forward_neither_fits(self):
+        self._run_small_fix_forward('neither', True)
+
+    def test_small_fix_forward_neither_mismatch(self):
+        self._run_small_fix_forward('neither', False)
+
+    def _run_small_fix_back(self, mode, fits):
+        import io
+        m = self.move
+        state, _, _, events = self._small_browser_fixture(mode)
+        other_old = ['ce-browser-display.service', 'ce-browser-session.service', 'ce-browser-controller.socket']
+        m.forward(state, {})
+        events.clear()
+        if not fits:
+            state['reversing'] = list(state['attempted'])
+            state['last'] = ['back', 'reserved']
+            self.chromium_version.return_value = (155, 0, 0, 1)
+        with patch('sys.stderr', new_callable=io.StringIO) as err, patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        tail = self._small_events_after_last(events, ('guard', 'services'))
+        self._assert_small_browser_outcome(
+            tail, unit='ce-browser.service', others=other_old, mode=mode, fits=fits,
+            err_text=err.getvalue(), out_text=out.getvalue(),
+            reason=None if fits else 'differs from Last Version',
+        )
+
+    def test_small_fix_back_running_fits(self):
+        self._run_small_fix_back('running', True)
+
+    def test_small_fix_back_running_mismatch(self):
+        self._run_small_fix_back('running', False)
+
+    def test_small_fix_back_only_enabled_fits(self):
+        self._run_small_fix_back('only_enabled', True)
+
+    def test_small_fix_back_only_enabled_mismatch(self):
+        self._run_small_fix_back('only_enabled', False)
+
+    def test_small_fix_back_neither_fits(self):
+        self._run_small_fix_back('neither', True)
+
+    def test_small_fix_back_neither_mismatch(self):
+        self._run_small_fix_back('neither', False)
+
+    def _run_small_fix_auto_undo(self, mode, fits):
+        import io
+        m = self.move
+        state, old, new, events = self._small_browser_fixture(mode)
+        other_old = ['ce-browser-display.service', 'ce-browser-session.service', 'ce-browser-controller.socket']
+        real_back = m.back
+        real_quiesce = m.quiesce
+
+        def trace_back(*args, **kwargs):
+            events.append(('phase', 'auto-back'))
+            return real_back(*args, **kwargs)
+
+        def stop_then_upgrade(st):
+            real_quiesce(st)
+            self.chromium_version.return_value = (155, 0, 0, 1)
+
+        if fits:
+            trigger = patch.object(m, 'backup', side_effect=RuntimeError('backup failed'))
+            exc_type, exc_pattern = RuntimeError, 'backup failed'
+        else:
+            trigger = patch.object(m, 'quiesce', side_effect=stop_then_upgrade)
+            exc_type, exc_pattern = ValueError, 'differs from Last Version'
+        with trigger, patch.object(m, 'back', side_effect=trace_back), \
+                patch('sys.stderr', new_callable=io.StringIO) as err, \
+                patch('sys.stdout', new_callable=io.StringIO) as out, \
+                self.assertRaisesRegex(exc_type, exc_pattern):
+            m.forward(state, {})
+        self.assertFalse(new.exists())
+        self.assertTrue(old.exists())
+        self.assertFalse(m.JOURNAL.exists())
+        tail = self._small_events_after_last(events, ('phase', 'auto-back'))
+        self._assert_small_browser_outcome(
+            tail, unit='ce-browser.service', others=other_old, mode=mode, fits=fits,
+            err_text=err.getvalue(), out_text=out.getvalue(),
+            reason=None if fits else 'differs from Last Version',
+        )
+
+    def test_small_fix_auto_undo_running_fits(self):
+        self._run_small_fix_auto_undo('running', True)
+
+    def test_small_fix_auto_undo_running_mismatch(self):
+        self._run_small_fix_auto_undo('running', False)
+
+    def test_small_fix_auto_undo_only_enabled_fits(self):
+        self._run_small_fix_auto_undo('only_enabled', True)
+
+    def test_small_fix_auto_undo_only_enabled_mismatch(self):
+        self._run_small_fix_auto_undo('only_enabled', False)
+
+    def test_small_fix_auto_undo_neither_fits(self):
+        self._run_small_fix_auto_undo('neither', True)
+
+    def test_small_fix_auto_undo_neither_mismatch(self):
+        self._run_small_fix_auto_undo('neither', False)
+
+    def test_small_fix_check_exception_fails_closed_forward(self):
+        import io
+        m = self.move
+        state, _, _, events = self._small_browser_fixture('running')
+        other_new = ['om-browser-display.service', 'om-browser-session.service', 'om-browser-controller.socket']
+        real_rest = m.browser_rest
+
+        def explode_on_new(st, **kw):
+            if kw.get('new_layout'):
+                raise RuntimeError('unexpected forward boom')
+            return real_rest(st, **kw)
+
+        with patch.object(m, 'browser_rest', side_effect=explode_on_new), \
+                patch('sys.stderr', new_callable=io.StringIO) as err, \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.forward(state, {})
+        self.assertEqual(state['last'], ['forward', 'done'])
+        tail = self._small_events_after_last(events, ('guard', 'services'))
+        self._assert_small_browser_outcome(
+            tail, unit='om-browser.service', others=other_new, mode='running', fits=False,
+            err_text=err.getvalue(), out_text=out.getvalue(),
+            reason='Browser check failed unexpectedly (RuntimeError: unexpected forward boom)',
+        )
+
+    def test_small_fix_check_exception_fails_closed_back(self):
+        import io
+        m = self.move
+        state, _, _, events = self._small_browser_fixture('running')
+        other_old = ['ce-browser-display.service', 'ce-browser-session.service', 'ce-browser-controller.socket']
+        m.forward(state, {})
+        events.clear()
+        real_rest = m.browser_rest
+
+        def explode_on_old(st, **kw):
+            if not kw.get('new_layout'):
+                raise RuntimeError('unexpected back boom')
+            return real_rest(st, **kw)
+
+        with patch.object(m, 'browser_rest', side_effect=explode_on_old), \
+                patch('sys.stderr', new_callable=io.StringIO) as err, \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        tail = self._small_events_after_last(events, ('guard', 'services'))
+        self._assert_small_browser_outcome(
+            tail, unit='ce-browser.service', others=other_old, mode='running', fits=False,
+            err_text=err.getvalue(), out_text=out.getvalue(),
+            reason='Browser check failed unexpectedly (RuntimeError: unexpected back boom)',
+        )
+
+    def test_small_fix_disable_failure_keeps_guards_forward(self):
+        m = self.move
+        state, _, _, events = self._small_browser_fixture('running')
+        base_run = m.run.side_effect
+
+        def fail_disable(*args, **kwargs):
+            if args[:3] == ('systemctl', 'disable', 'om-browser.service'):
+                raise OSError('systemctl disable failed')
+            return base_run(*args, **kwargs)
+
+        with patch.object(m, 'run', side_effect=fail_disable), \
+                patch.object(m, 'install', side_effect=lambda _proof: setattr(self.chromium_version, 'return_value', (155, 0, 0, 1))), \
+                self.assertRaisesRegex(ValueError, 'Could not disable om-browser\\.service before lifting start guards.*guards left in place'):
+            m.forward(state, {})
+        tail = self._small_events_after_last(events, ('guard', 'services'))
+        self.assertNotIn(('guard', 'lift'), tail)
+        self.assertFalse(any(ev[:2] == ('systemctl', 'enable') for ev in tail))
+        self.assertFalse(any(ev[:2] == ('systemctl', 'start') for ev in tail))
+        self.assertNotEqual(state.get('last'), ['forward', 'done'])
+
+    def test_small_fix_disable_failure_keeps_guards_and_back_is_repeatable(self):
+        import io
+        import json
+        m = self.move
+        state, _, _, events = self._small_browser_fixture('running')
+        other_old = ['ce-browser-display.service', 'ce-browser-session.service', 'ce-browser-controller.socket']
+        m.forward(state, {})
+        events.clear()
+        state['reversing'] = list(state['attempted'])
+        state['last'] = ['back', 'reserved']
+        self.chromium_version.return_value = (155, 0, 0, 1)
+        base_run = m.run.side_effect
+        should_fail = [True]
+
+        def maybe_fail_disable(*args, **kwargs):
+            if should_fail[0] and args[:3] == ('systemctl', 'disable', 'ce-browser.service'):
+                raise OSError('systemctl disable failed')
+            return base_run(*args, **kwargs)
+
+        with patch.object(m, 'run', side_effect=maybe_fail_disable):
+            with self.assertRaisesRegex(ValueError, 'Could not disable ce-browser\\.service before lifting start guards.*guards left in place.*repeat --back'):
+                m.back(state)
+            tail1 = self._small_events_after_last(events, ('guard', 'services'))
+            self.assertNotIn(('guard', 'lift'), tail1)
+            self.assertFalse(any(ev[:2] == ('systemctl', 'enable') for ev in tail1))
+            self.assertFalse(any(ev[:2] == ('systemctl', 'start') for ev in tail1))
+            should_fail[0] = False
+            events.clear()
+            reloaded = json.loads(m.JOURNAL.read_bytes())
+            with patch('sys.stderr', new_callable=io.StringIO) as err, patch('sys.stdout', new_callable=io.StringIO) as out:
+                m.back(reloaded)
+        self.assertEqual(reloaded['last'], ['back', 'done'])
+        self._assert_small_browser_outcome(
+            events, unit='ce-browser.service', others=other_old, mode='running', fits=False,
+            err_text=err.getvalue(), out_text=out.getvalue(), reason='differs from Last Version',
+        )
+
+    def test_small_fix_interrupted_between_disable_and_lift_then_back(self):
+        import io
+        import json
+        m = self.move
+        state, _, _, events = self._small_browser_fixture('running')
+        other_old = ['ce-browser-display.service', 'ce-browser-session.service', 'ce-browser-controller.socket']
+        m.forward(state, {})
+        events.clear()
+        state['reversing'] = list(state['attempted'])
+        state['last'] = ['back', 'reserved']
+        self.chromium_version.return_value = (155, 0, 0, 1)
+        base_guard = m.start_guard.side_effect
+        interrupt_lift = [True]
+
+        def maybe_interrupt_lift(st, phase):
+            if phase == 'lift' and interrupt_lift[0]:
+                events.append(('guard', 'lift-interrupted'))
+                raise RuntimeError('interrupted before lift')
+            return base_guard(st, phase)
+
+        with patch.object(m, 'start_guard', side_effect=maybe_interrupt_lift):
+            with self.assertRaisesRegex(RuntimeError, 'interrupted before lift'):
+                m.back(state)
+            tail1 = self._small_events_after_last(events, ('guard', 'services'))
+            self.assertIn(('systemctl', 'disable', ['ce-browser.service']), tail1)
+            self.assertFalse(any(ev[:2] == ('systemctl', 'start') for ev in tail1))
+            saved = json.loads(m.JOURNAL.read_bytes())
+            self.assertNotIn('started_boot', saved)
+            interrupt_lift[0] = False
+            events.clear()
+            with patch('sys.stderr', new_callable=io.StringIO) as err, patch('sys.stdout', new_callable=io.StringIO) as out:
+                m.back(saved)
+        self.assertEqual(saved['last'], ['back', 'done'])
+        self._assert_small_browser_outcome(
+            events, unit='ce-browser.service', others=other_old, mode='running', fits=False,
+            err_text=err.getvalue(), out_text=out.getvalue(), reason='differs from Last Version',
+        )
+
+    def test_small_fix_forward_interrupted_between_disable_and_lift_then_back(self):
+        import io
+        import json
+        m = self.move
+        state, _, _, events = self._small_browser_fixture('running')
+        other_old = ['ce-browser-display.service', 'ce-browser-session.service', 'ce-browser-controller.socket']
+        base_guard = m.start_guard.side_effect
+        interrupt_lift = [True]
+
+        def maybe_interrupt_lift(st, phase):
+            if phase == 'lift' and interrupt_lift[0]:
+                events.append(('guard', 'lift-interrupted'))
+                raise RuntimeError('interrupted before forward lift')
+            return base_guard(st, phase)
+
+        with patch.object(m, 'install', side_effect=lambda _proof: setattr(self.chromium_version, 'return_value', (155, 0, 0, 1))), \
+                patch.object(m, 'start_guard', side_effect=maybe_interrupt_lift):
+            with self.assertRaisesRegex(RuntimeError, 'interrupted before forward lift'):
+                m.forward(state, {})
+            tail1 = self._small_events_after_last(events, ('guard', 'services'))
+            self.assertIn(('systemctl', 'disable', ['om-browser.service']), tail1)
+            self.assertFalse(any(ev[:2] == ('systemctl', 'start') for ev in tail1))
+            saved = json.loads(m.JOURNAL.read_bytes())
+            self.assertNotEqual(saved.get('last'), ['forward', 'done'])
+            interrupt_lift[0] = False
+            events.clear()
+            with patch('sys.stderr', new_callable=io.StringIO) as err, patch('sys.stdout', new_callable=io.StringIO) as out:
+                m.back(saved)
+        self.assertEqual(saved['last'], ['back', 'done'])
+        tail2 = self._small_events_after_last(events, ('guard', 'services'))
+        self._assert_small_browser_outcome(
+            tail2, unit='ce-browser.service', others=other_old, mode='running', fits=False,
+            err_text=err.getvalue(), out_text=out.getvalue(), reason='differs from Last Version',
+        )
+
+    def _run_small_fix_return_unchanged_preferences(self, cause):
+        import io
+        import json
+        import os
+        m = self.move
+        state, _, new, events = self._small_browser_fixture('running')
+        other_old = ['ce-browser-display.service', 'ce-browser-session.service', 'ce-browser-controller.socket']
+        m.forward(state, {})
+        if cause == 'unreadable':
+            new.write_bytes(b'{broken')
+            os.chmod(new, 0o600)
+            expected_reason = 'Chromium Preferences left unchanged on return'
+        else:
+            odd_save = self.destination.replace('/om-browser', '/./om-browser') + '/private-test-value'
+            new.write_text(json.dumps({
+                'download': {'default_directory': self.destination + '/ok'},
+                'savefile': {'default_directory': odd_save},
+            }))
+            os.chmod(new, 0o600)
+            expected_reason = 'odd browser download folder (savefile.default_directory) left unchanged on return'
+        with patch.object(m, 'restore', side_effect=RuntimeError('interrupted after browser folders')), \
+                self.assertRaisesRegex(RuntimeError, 'interrupted after browser folders'):
+            m.back(state)
+        saved = json.loads(m.JOURNAL.read_bytes())
+        self.assertIn('back-browser-folders', saved['done'])
+        self.assertEqual(saved.get('browser_hold_back'), expected_reason)
+        if cause == 'odd':
+            self.assertNotIn('private-test-value', m.JOURNAL.read_text())
+        events.clear()
+        with patch.object(m, 'browser_folders', side_effect=AssertionError('browser_folders should not re-run')), \
+                patch('sys.stderr', new_callable=io.StringIO) as err, \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.back(saved)
+        self.assertEqual(saved['last'], ['back', 'done'])
+        tail = self._small_events_after_last(events, ('guard', 'services'))
+        self._assert_small_browser_outcome(
+            tail, unit='ce-browser.service', others=other_old, mode='running', fits=False,
+            err_text=err.getvalue(), out_text=out.getvalue(), reason=expected_reason,
+        )
+        if cause == 'odd':
+            self.assertNotIn('private-test-value', err.getvalue())
+            self.assertNotIn('private-test-value', out.getvalue())
+
+    def test_small_fix_return_unreadable_preferences_holds_browser_across_interruption(self):
+        self._run_small_fix_return_unchanged_preferences('unreadable')
+
+    def test_small_fix_return_odd_folder_holds_browser_across_interruption(self):
+        self._run_small_fix_return_unchanged_preferences('odd')
 
 
 if __name__ == '__main__':

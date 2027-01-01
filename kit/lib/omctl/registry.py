@@ -302,7 +302,7 @@ REGISTRY = (
                 handler='omctl.handlers:work_result', json=True, mutating=True),
     CommandSpec(('tasks', 'needs-you'), 'Open questions, results owed, unknown deliveries and Workboard steps.',
                 handler='omctl.handlers:owner_requests', json=True),
-    CommandSpec(('tasks', 'status'), 'The generated OS status status view, read from its cache.',
+    CommandSpec(('tasks', 'status'), 'The generated OS status view, read from its cache.',
                 handler='omctl.handlers:owner_requests', json=True),
     CommandSpec(('tasks', 'afk'), 'Read or toggle AFK mode; stays on until j3w1 ends it.',
                 args=(P('ACTION', 'status | on | off | select (defaults to status).', choices=('status', 'on', 'off', 'select'), required=False),),
@@ -385,7 +385,7 @@ REGISTRY = (
                 delegate=_m('om_orca'), json=True, root=None, apply=True,
                 warning='stop, restart, activate, pair mobile and updates can END live Orca\n'
                         'sessions. With a running service they require DRAINED. Desktop pairing is read-only; pair --mobile does not restart.'),
-    CommandSpec(('host', 'hermes'), 'OM Hermes: the OM Hermes service, its chat and preservation.',
+    CommandSpec(('host', 'hermes'), 'OM Hermes: the service, its chat and preservation.',
                 args=(P('ACTION', 'status | chat | start | stop | restart | probe | telegram | preserve | restore | recover',
                         choices=('status', 'chat', 'start', 'stop', 'restart', 'telegram', 'preserve', 'restore',
                                  'recover', 'probe')),
@@ -1067,7 +1067,7 @@ ACTION_HELP = {
         'viewer': (True, True, ('--instance <name>', '--json', '--force'), 'The private viewer: its Tailscale Serve mapping and, '
                    'with a private name, its TLS terminator and certificates: status, enable, disable, renew.'),
         'backup': (True, False, ('--instance <name>',), 'Encrypt the profile, session and key store secret to your recovery recipient; '
-                   'publish to the state repository (branch om-browser), or write DEST.'),
+                   'publish to the state repository (branch ce-browser), or write DEST.'),
         'restore': (True, False, ('--instance <name>', '--payload <name>', '--import-prepare', '--import <file>', '--target <where>'),
                     'List published backups; import one re-encrypted on your workstation into scratch (--target live is switched off until #398).'),
     },
@@ -1779,7 +1779,7 @@ ACTION_NOTES = {
                   'it; disable removes only the viewer mapping, in either form, stops the terminator and the renewal, and '
                   'keeps /etc/om/browser-ui.json and the certificates; renew (the daily timer) renews the '
                   'private name\'s certificate when it is due, or with --force.',
-        'backup': 'Needs sudo, also for the plan. Manual only. Without DEST it publishes to the om-browser branch of the '
+        'backup': 'Needs sudo, also for the plan. Manual only. Without DEST it publishes to the ce-browser branch of the '
                   'state repository through Hermes\'s deploy key, keeping room for Hermes\'s own preservation in the '
                   'LFS cap; with DEST it writes one new encrypted file there.',
         'restore': 'Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use '
