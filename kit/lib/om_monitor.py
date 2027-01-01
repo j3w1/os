@@ -1130,7 +1130,7 @@ GITHUB_SEARCH_FAILURE_PHRASES = {
 }
 _RETRYABLE_SEARCH_KINDS = frozenset({'timeout', 'refused', 'graphql_error'})
 _HEX40 = re.compile(r'^[0-9a-f]{40}$')
-_ISSUE_PART_OBJECTIVE = re.compile(r'^issue-([1-9][0-9]*)-')
+_ISSUE_PART_OBJECTIVE = re.compile(r'^issue-([1-9][0-9]*)(?:-|$)')
 
 
 def _clean_standstill_search(raw):
@@ -6730,7 +6730,7 @@ class Monitor:
                 leads[project] = role
             if (role['role'] == 'lead' and role['state'] == 'retired'
                     and not any(role.get(k) for k in ('pending', 'retire_close', 'session_conflict'))
-                    and not any(e.get('project') == project for e in inventory['errors'])
+                    and not any(e.get('project') in (None, project) for e in inventory['errors'])
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 retired.add(project)
             if (role['role'] == 'lead' and role['state'] == 'running'
@@ -6857,6 +6857,8 @@ class Monitor:
         except Exception:
             for project, lead in leads.items():
                 result.setdefault(project, (lead['run'] if project in proved else None, {}, source))
+            for project in retired & known:
+                result.setdefault(project, (None, {}, source))
         return result
 
     def standstill_watch(self, native, watch, save, letter, now, gone, done, *, deadline):

@@ -5204,13 +5204,41 @@ class WatchStandstillTests(WatchCase):
         self.assertIn('missing lead', notices[0].lower())
         self.assertIn('standstill:fixture:complete', self.record()['seen'])
 
+    def test_retired_lead_with_unreadable_pod_clears_nothing_and_keeps_alarm(self):
+        self.watch(0)
+        self.roles[1]['state'] = 'retired'
+        self.roles[1]['exit_proof'] = {'kind': 'exited'}
+        with patch.object(self.orca, 'pod_objectives', side_effect=OSError('pod unreadable')):
+            self.watch(3600)
+        self.assertFalse(self.notices())
+        notices = self.notices('run_director')
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('pod unknown', notices[0].lower())
+        self.assertIn('standstill:fixture:complete', self.record()['seen'])
+
     def test_issue_part_objective_name_counts_as_somebody_on_that_issue(self):
-        self.orca.objectives[0] = dataclasses.replace(self.job, objective='issue-21-part1', pr=None)
-        self.logs[0] = dict(self.logs[0], objective='issue-21-part1',
+        for name in ('issue-21-part1', 'issue-21'):
+            with self.subTest(name=name):
+                self.outcome.reset_mock()
+                mon.watch_change(self.store, lambda w: (w['seen'].clear(), w['rows'].clear()))
+                self.search['nodes'].clear()
+                self.search['issueCount'] = 0
+                self.orca.objectives = [dataclasses.replace(self.job, objective=name, pr=None)]
+                self.logs[:] = [dict(self.logs[0], objective=name, closed=False, state='open',
+                                     source=dict(kind='text', text='Part 1 of #21'))]
+                self.item(21)
+                self.watch(0)
+                self.assertFalse(self.notices())
+
+    def test_closed_issue_part_objective_never_covers_issue(self):
+        self.orca.objectives.clear()
+        self.logs[0] = dict(self.logs[0], objective='issue-21-part1', closed=True, state='closed',
                             source=dict(kind='text', text='Part 1 of #21'))
         self.item(21)
         self.watch(0)
-        self.assertFalse(self.notices())
+        notices = self.notices()
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn('Nobody on it — issue #21', notices[0])
 
     def test_issue_prefix_objective_never_covers_longer_issue_number(self):
         self.orca.objectives[0] = dataclasses.replace(self.job, objective='issue-4', pr=None)
