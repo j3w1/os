@@ -1527,7 +1527,22 @@ def _invalidated_unknown_settle(row):
             and verified_answer_evidence(row, allow_invalidated=True))
 
 
+def _coordinator_orphan(row):
+    if (not is_orphaned_answer(row) or type(row.get('epoch')) is not int or not ordinary_asked_card(row)
+            or not _eligible_orphan_ordinary(row, row.get('epoch')) or row['delivery'].get('attempted_at')
+            or row['delivery'].get('mail') or row['source'].get('role_seat')):
+        return False
+    from ce_core import HOME
+    old, thread = row['source'].get('observed') or {}, row['thread']
+    return (not _role_seat_for_path(old, thread['project']) and thread.get('host') == 'local'
+            and old.get('worktreePath') == str(HOME / 'worktrees' / thread['project'] / thread['task'])
+            and thread.get('terminal') == old.get('handle') and thread.get('incarnation') == old.get('incarnationId')
+            and bool(RUN_ID.fullmatch(row['source'].get('answer_run') or '')))
+
+
 def delivery_due(row, now):
+    if _coordinator_orphan(row) and now >= row['delivery'].get('next_check_at', 0):
+        return True
     if card_notice_run(row, now):
         return True
     followup = row['card'].get('followup') or {}
@@ -3894,6 +3909,9 @@ def verify_sender(who, native, *, check_pane=True, recorded=None):
             if outage or code in _ABSENT_TERMINAL_CODES:
                 raise RecipientUnreadable(f'Terminal read returned {code}.', retryable=outage)
             raise RecipientUnreadable('Terminal read returned no identity row.', retryable=_reply_runtime(reply) is not None)
+        from ce_roles_thin import _is_operator_close_pane
+        if _is_operator_close_pane(row, who['handle']):
+            raise RecipientUnreadable('The recorded terminal closed.', retryable=False)
         missing = [key for key in _SENDER_IDENTITY_FIELDS if not isinstance(row.get(key), str) or not row[key]]
         if missing:
             agrees = all(row[key] == recorded.get(key) for key in _SENDER_IDENTITY_FIELDS if key not in missing)
@@ -3922,7 +3940,7 @@ def _valid_orphan_proof(proof):
             and isinstance(proof.get('terminal'), str) and HANDLE.fullmatch(proof['terminal']) is not None
             and isinstance(proof.get('incarnation'), str) and bool(proof['incarnation'])
             and isinstance(proof.get('orca_runtime'), str) and bool(proof['orca_runtime'])
-            and proof.get('show_code') in _ABSENT_TERMINAL_CODES
+            and proof.get('show_code') in (*_ABSENT_TERMINAL_CODES, 'operator_close')
             and proof.get('inventory_absent') is True
             and type(proof.get('verified_at')) in (int, float) and math.isfinite(proof['verified_at']))
 
@@ -3942,6 +3960,8 @@ def prove_sender_terminal_gone(native, recorded, *, now=None):
     complete local terminal list is unavailable, truncated, missing runtimeId, or inconsistent.
     """
     import subprocess
+    from ce_hermes_broker import Refusal as BrokerRefusal
+    from ce_peer import Refusal as PeerRefusal
     from ce_admin_fam_pod import _reply_runtime, inventory_handles
 
     if not isinstance(recorded, dict) or recorded.get('executionHostId') != 'local':
@@ -3951,16 +3971,25 @@ def prove_sender_terminal_gone(native, recorded, *, now=None):
     if (not isinstance(handle, str) or not HANDLE.fullmatch(handle)
             or not isinstance(incarnation, str) or not incarnation):
         return None
+    read_errors = (OSError, ValueError, subprocess.TimeoutExpired, BrokerRefusal, PeerRefusal)
     try:
         shown = native.orca('terminal', 'show', '--terminal', handle)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except read_errors:
         return None
-    if (not isinstance(shown, dict) or shown.get('ok') is not False
-            or shown.get('outage') is True or shown.get('code') not in _ABSENT_TERMINAL_CODES):
+    from ce_roles_thin import _is_operator_close_pane
+    if not isinstance(shown, dict) or shown.get('outage') is True:
+        return None
+    code = shown.get('code')
+    if shown.get('ok') is True and isinstance(shown.get('result'), dict):
+        pane = shown['result'].get('terminal')
+        if not _is_operator_close_pane(pane, handle) or pane.get('incarnationId') != incarnation:
+            return None
+        code = 'operator_close'
+    elif shown.get('ok') is not False or code not in _ABSENT_TERMINAL_CODES:
         return None
     try:
         listed = native.orca('terminal', 'list', '--environment', 'local', '--limit', '1000')
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except read_errors:
         return None
     if not isinstance(listed, dict) or listed.get('ok') is not True:
         return None
@@ -3983,7 +4012,7 @@ def prove_sender_terminal_gone(native, recorded, *, now=None):
         'terminal': handle,
         'incarnation': incarnation,
         'orca_runtime': list_runtime,
-        'show_code': shown['code'],
+        'show_code': code,
         'inventory_absent': True,
         'verified_at': time.time() if now is None else now,
     }
@@ -4917,7 +4946,8 @@ class Service:
         if req['op'] == 'owner.ack':
             c.checked_keys(req, {'v', 'op', 'id', 'retry_id', 'sender'})
             row = self.requests.get(req['id'])
-            if (row['source'].get('kind') != 'orca' or not same_sender(row['source'].get('observed', {}), sender)
+            if (row['source'].get('kind') != 'orca' or not same_sender(
+                    row['delivery'].get('successor') or row['source'].get('observed', {}), sender)
                     or not row['delivery'].get('attempted_at')
                     or row['delivery']['retry_id'] != req['retry_id'] or row['state'] not in ('unknown', 'answered', 'delivered')):
                 raise Refused('The acknowledgment does not name this sender\'s exact attempted answer delivery.')
@@ -5811,6 +5841,8 @@ class Service:
             row = self.requests.get(ident)
             if row['state'] not in ('answered', 'unknown'):
                 return row
+            if _coordinator_orphan(row):
+                return self._resume_card(row)
             if row['delivery'].get('final'):
                 if (row['state'] == 'unknown' and not is_orphaned_answer(row)
                         and row['delivery'].get('send_refused') == 'run_not_found'
@@ -6047,6 +6079,7 @@ class Service:
         def settle(current):
             if current['state'] in SETTLED:
                 return
+            current['delivery'].pop('successor', None)
             invalidated = current['delivery'].get('invalidated')
             live_epoch = self.admin.state().get('epoch')
             stale_epoch = (type(live_epoch) is int and type(current.get('epoch')) is int
@@ -6291,7 +6324,7 @@ class Service:
         """Re-verify right before send that target_run is still held by this exact live terminal and generation."""
         if type(expected_generation) is not int or expected_generation < 0:
             raise Refused('The sender terminal current Run generation could not be verified; nothing sent.')
-        verify_sender({'handle': live['handle']}, native, check_pane=False, recorded=live)
+        current = verify_sender({'handle': live['handle']}, native, check_pane=False, recorded=live)
         cur_run, cur_row = answer_run_detail(native, live['handle'])
         shown = native.orca('orchestration', 'run-show', '--id', target_run)
         shown_run = (shown.get('result') or {}).get('run') if isinstance(shown, dict) and shown.get('ok') is True and isinstance(shown.get('result'), dict) else None
@@ -6309,6 +6342,7 @@ class Service:
         if (type(shown_gen) is not int or type(cur_gen) is not int
                 or shown_gen != expected_generation or cur_gen != expected_generation):
             raise Refused('The sender terminal Run binding generation changed before send; nothing sent.')
+        return current, cur_row, shown_run, shown.get('_meta')
 
     def _carry_terminal_pending_runs(self, live, old_run, new_run, *, project, task, role_seat, epoch, exclude):
         """Carry other pending cards of this verified terminal+seat over to its new Run (keeping source immutable)."""
@@ -6350,12 +6384,83 @@ class Service:
             except (FileNotFoundError, Refused):
                 pass
 
-    def _mail(self, row, *, payload=None, verify_post_intent=False):
+    def _resume_card(self, row):
+        """Called under the delivery lock. A recorded owner wait identifies a job even on a shared Run."""
+        import subprocess
+        from ce_hermes_broker import Refusal as BrokerRefusal
+        from ce_peer import Refusal as PeerRefusal
+        import ce_coordinator_launch as launch
+        import ce_pod_reads as pod
+        from ce_admin_fam_git import repo_of
+
+        state, now = self.admin.state(), self.requests.clock()
+        if (not _coordinator_orphan(row) or not self.admin.ready() or self.admin.store.foreign()
+                or state.get('mode') != 'normal' or row.get('epoch') != state.get('epoch')):
+            return row
+        old, run = row['source']['observed'], row['source']['answer_run']
+        project = row['thread']['project']
+        path = pathlib.Path(old['worktreePath'])
+        native = self._native(project)
+        retry = now + (60 if now - row['answered_at'] < 86400 else 3600)
+        self.requests.update(row['id'], lambda r: r['delivery'].update(next_check_at=retry) if r == row else None)
+        expected = (row.get('pod_card') or {}).get('objective')
+        typed = ((row.get('afk') or {}).get('pod') or {}).get('objective')
+        if typed and expected and typed != expected:
+            return row
+        expected = expected or typed
+
+        proof_errors = (OSError, ValueError, KeyError, TypeError, AttributeError, launch.Refused,
+                        BrokerRefusal, PeerRefusal, subprocess.TimeoutExpired, st.StoreError)
+
+        def job():
+            rows = native.pod_objectives(timeout=15)
+            if not isinstance(rows, list) or any(r.problem or r.waits is None for r in rows):
+                return None
+            matches = [(r, w) for r in rows for w in r.waits if w.type == 'owner' and w.value == row['id']]
+            if not matches and not expected:
+                return None if any(r.run == run or r.worktree == str(path) for r in rows) else False
+            if not matches and not any(r.objective == expected and pod._in(r, repo_of(project)) for r in rows):
+                closed = native.pod_objective(expected, timeout=15, local=True)
+                if (closed and closed.get('objective') == expected and closed.get('run') == run
+                        and closed.get('state') in ('closed', 'dropped')):
+                    return False
+            if len(matches) != 1:
+                return None
+            match, wait = matches[0]
+            if (wait.objective == match.objective and 0 < wait.at <= now and match.run == run
+                    and pod._in(match, repo_of(project)) and (not expected or match.objective == expected)
+                    and pathlib.Path(match.worktree).parent == path.parent):
+                return match.objective
+            return None
+
+        try:
+            objective = job()
+            if objective is None or not (proof := prove_sender_terminal_gone(native, old, now=now)):
+                return row
+            if objective is False:
+                return self.requests.settle(row['id'], 'superseded', final=True, detail='Job closed. Answer no longer needed.')
+            if not 0 <= now - row['answered_at'] < 86400:
+                return row
+            caller = launch._orca_caller(native, proof['orca_runtime'])
+            holder, handle, _ = launch._read_open_coordinator_run(
+                run, native=lambda *args: caller(*(a for a in args if a != '--full')))
+            if holder.get('id') != run or holder.get('legacy') != 0 or handle == old['handle']:
+                return row
+            live = verify_sender({'handle': handle}, native, check_pane=False)
+            if live['worktreePath'] != str(path) or not live['tabId'] or not live['leafId']:
+                return row
+            self._verify_run_pane_and_generation(live, holder)
+        except proof_errors:
+            return row
+
+        return self._mail(row, successor=(live, holder, objective, job, proof_errors, proof['orca_runtime']))
+
+    def _mail(self, row, *, payload=None, verify_post_intent=False, successor=None):
         """Direct root -> Run delivery for owner answers and confirm card outcomes (replaces Path B in R3)."""
         from ce_admin_fam_pod import OUTAGE, _sha, send_to_run
         native = self._native(row['thread']['project'])
         row = self.requests.get(row['id'])
-        if row['state'] in SETTLED or row['delivery'].get('final'):
+        if row['state'] in SETTLED or (not _coordinator_orphan(row) if successor else row['delivery'].get('final')):
             return row
         source, rid = row['source'].get('observed'), row['delivery']['retry_id']
         if not isinstance(source, dict) or not source.get('handle'):
@@ -6443,18 +6548,25 @@ class Service:
                                         detail='completed receipt has no mailbox message' if (saved and saved.get('missing_mail'))
                                         else 'mail receipt binding is unproved')
         ordinary = _eligible_orphan_ordinary(row, self.admin.state().get('epoch'))
-        sender = {'handle': source['handle']}
+        proof_errors = (SeatMismatch, SenderChanged, Refused)
+        recipient = source
+        if successor:
+            recipient, holder, objective, job, proof_errors, runtime = successor
+        sender = {'handle': recipient['handle']}
         rebound_from = None
-        recovered_send = verify_post_intent or bool(row['delivery'].get('prior_failed_mails'))
+        recovered_send = bool(successor) or verify_post_intent or bool(row['delivery'].get('prior_failed_mails'))
         try:
             try:
-                live = verify_sender(sender, native, check_pane=False, recorded=source)
+                live = verify_sender(sender, native, check_pane=False, recorded=recipient)
             except RecipientUnreadable as error:
                 if not ordinary or not error.retryable:
                     raise
-                live = verify_sender(sender, native, check_pane=False, recorded=source)
-            run, run_row = answer_run_detail(native, source['handle'])
+                live = verify_sender(sender, native, check_pane=False, recorded=recipient)
+            run, run_row = answer_run_detail(native, recipient['handle'])
             recorded_run = row['source'].get('answer_run')
+            if successor and (run != recorded_run or not run_row
+                              or run_row.get('consumer_generation') != holder['consumer_generation']):
+                return row
             if run is None:
                 raise Refused('The asking Run could not be resolved from the recorded sender (sender terminal has no current Run); nothing sent.')
             if recorded_run is not None and recorded_run != run:
@@ -6464,6 +6576,8 @@ class Service:
             elif recovered_send:
                 self._verify_run_pane_and_generation(live, run_row)
                 self._confirm_live_run_binding(live, native, run, run_row.get('consumer_generation'))
+        except (proof_errors if successor else ()):
+            return row
         except SenderChanged:
             preserve = (initial and not followup and row.get('kind') == 'question' and row.get('decision') is None
                         and not row.get('answer_in_tab') and row.get('answer') is not None
@@ -6479,7 +6593,7 @@ class Service:
                     and not is_ship_confirm(row) and not row.get('answer_in_tab') and row.get('answer') is not None):
                 proof = prove_sender_terminal_gone(native, source, now=self.requests.clock())
                 if proof is not None:
-                    return self.requests.mark_orphaned(row['id'], proof)
+                    return self._resume_card(self.requests.mark_orphaned(row['id'], proof))
             if ordinary and isinstance(error, RecipientUnreadable):
                 raise
             return self.requests.settle(row['id'], row['state'], detail=str(error))
@@ -6491,6 +6605,11 @@ class Service:
             return self.requests.get(row['id'])
 
         def intent(current):
+            if successor:
+                if current != row or not _coordinator_orphan(current):
+                    raise Refused('The answer changed during handover.')
+                current['delivery'].update(final=False, successor=live)
+                current['delivery'].pop('detail', None)
             cur_state = self.admin.state()
             if (current['state'] not in ('answered', 'unknown') or current['delivery'].get('invalidated')
                     or tapped_first() or question_holds() or current['delivery'].get('final') or cur_state.get('mode') != 'normal'
@@ -6509,8 +6628,9 @@ class Service:
             self.requests.update(row['id'], intent)
         except Refused:
             return self.requests.get(row['id'])
-        state = self.admin.state()
-        if state.get('mode') != 'normal' or row.get('epoch') is not None and row['epoch'] != state.get('epoch'):
+        if not successor:
+            state = self.admin.state()
+        if not successor and (state.get('mode') != 'normal' or row.get('epoch') is not None and row['epoch'] != state.get('epoch')):
             def not_sent(current):
                 current.update(state='superseded')
                 current['delivery'].pop('attempted_at', None)
@@ -6522,14 +6642,40 @@ class Service:
             # so re-verify the live terminal holder and consumer_generation immediately before send_to_run
             # (after durable intent and admin state checks) to narrow the race window as tightly as Orca allows.
             try:
-                self._confirm_live_run_binding(live, native, run, run_row.get('consumer_generation'))
-            except (SeatMismatch, SenderChanged, Refused) as error:
+                if successor:
+                    state = self.admin.state()
+                    if state.get('mode') != 'normal' or state.get('epoch') != row.get('epoch'):
+                        raise Refused('Administration changed during handover.')
+                    proof = prove_sender_terminal_gone(native, row['source']['observed'])
+                    if not proof or proof['orca_runtime'] != runtime or job() != objective:
+                        raise Refused('The coordinator handover changed before delivery.')
+                binding = self._confirm_live_run_binding(live, native, run, run_row.get('consumer_generation'))
+                if successor:
+                    from ce_coordinator_launch import _CLOSED_RUN_STATES
+                    current, active, shown, observed = binding
+                    if current != recipient or (observed or {}).get('runtimeId') != runtime:
+                        raise Refused('The successor pane or runtime changed.')
+                    if any(str(r.get(k)).strip().lower() in _CLOSED_RUN_STATES for r in (active, shown) for k in ('state', 'status')):
+                        raise Refused('The successor Run closed before delivery.')
+                    self._verify_run_pane_and_generation(current, active)
+                    self._verify_run_pane_and_generation(current, shown)
+                with self.admin.store.lock():
+                    latest = self.requests._read(row['id'], strict=True)
+                    state = self.admin.state()
+                    tapped = tapped_first()
+                    must_abort = (tapped or state.get('mode') != 'normal' or latest['state'] in SETTLED
+                                  or row.get('epoch') is not None and row['epoch'] != state.get('epoch')
+                                  or latest['delivery'].get('invalidated') or latest['delivery'].get('final'))
+                if successor and not 0 <= self.admin.wall() - row['answered_at'] < 86400:
+                    raise Refused('Answer outside the one-day handover window.')
+            except proof_errors as error:
                 def rollback_unsent(current):
                     if current['delivery'].get('receipt') is not None:
                         return
                     cdel = current['delivery']
                     cdel.pop('attempted_at', None)
                     cdel.pop('mail', None)
+                    cdel.pop('successor', None)
                     cdel.pop('rebound_run', None)
                     cdel.pop('rebound_from_run', None)
                     if current['state'] in SETTLED:
@@ -6543,6 +6689,8 @@ class Service:
                         cur_state = self.admin.state()
                     except Exception:
                         current['state'] = 'answered'
+                        if successor:
+                            cdel['final'] = True
                         cdel['detail'] = 'Control state unreadable during pre-send rollback; nothing sent.'
                         return
                     if (cur_state.get('mode') != 'normal'
@@ -6550,7 +6698,10 @@ class Service:
                         current.update(state='superseded')
                         cdel.update(final=True, detail='administration changed before send; nothing sent')
                         return
-                    if isinstance(error, SeatMismatch):
+                    if successor:
+                        current['state'] = 'answered'
+                        cdel.update(final=True, detail='Coordinator handover unproved. Nothing sent.')
+                    elif isinstance(error, SeatMismatch):
                         current['state'] = 'answered'
                         cdel.update(final=True, send_refused=error.code, detail=text(str(error), 400))
                     elif isinstance(error, SenderChanged):
@@ -6565,19 +6716,6 @@ class Service:
                         current['state'] = 'answered'
                         cdel['detail'] = text(str(error), 400)
                 return self.requests.update(row['id'], rollback_unsent)
-            # Recheck current request and control state together under the store lock (control after read)
-            # so a concurrent Stop or close cannot slip between them before transport send.
-            with self.admin.store.lock():
-                latest = self.requests._read(row['id'], strict=True)
-                state = self.admin.state()
-                tapped = tapped_first()
-                must_abort = (
-                    tapped or state.get('mode') != 'normal'
-                    or (row.get('epoch') is not None and row['epoch'] != state.get('epoch'))
-                    or latest['state'] in SETTLED
-                    or bool(latest['delivery'].get('invalidated'))
-                    or bool(latest['delivery'].get('final'))
-                )
             if must_abort:
                 def abort_before_send(current):
                     if current['delivery'].get('receipt') is not None:
@@ -6585,6 +6723,7 @@ class Service:
                     cdel = current['delivery']
                     cdel.pop('attempted_at', None)
                     cdel.pop('mail', None)
+                    cdel.pop('successor', None)
                     cdel.pop('rebound_run', None)
                     cdel.pop('rebound_from_run', None)
                     if current['state'] in SETTLED:

@@ -1674,6 +1674,13 @@ explicit owner words, leaving the prior pane untouched; on success, it closes th
 starts one replacement pane on the named route on the same objective and Run, verifies the live receipt containing route,
 `lead_route_switch` reason, reserved tier, lead Run, and owner evidence, and delivers `pod resume` plus
 `pod record --decision` in the continuation prompt (unless `--no-prompt` is passed).
+Record each pending owner card with `pod record --wait owner:REQUEST` on the job that asked.
+On a switch, the result and resume prompt list those IDs, including the other jobs in a
+`--whole-seat` switch. A restarted coordinator sees them again when it resumes. Read Run mail
+for the answer before acting. An ID alone grants no approval. For a whole-seat switch, verified text
+jobs count as Standard when comparing jobs. The holder keeps its reserved tier. Restore unreadable
+Pod source and retry `--whole-seat`. If Standard and Complex jobs share the Run, finish the jobs
+of one tier before switching the rest.
 A step of the seat's own chain needs no approval. `--words` given there may be general ("run all work at full speed")
 and are recorded as said; general words that say anything more are refused, so leave them out. For a route outside the
 chain they must name this coordinator and the route. Never reword them. A refusal, a condition, or
@@ -2496,13 +2503,25 @@ sweep sends the running Director one alert per card (`final-refused-answer:REQUE
 When delivery proves the recorded sender terminal is permanently absent from Orca's complete local
 terminal census (`terminal show` absence and a complete local `terminal list` both carrying the same
 Orca `runtimeId`, never on a missing, unreadable or incomplete census and never for a live sender),
-delivery stops retrying and marks the answer **orphaned** (`delivery.final = true`, `delivery.orphaned`
+delivery marks the answer **orphaned** (`delivery.final = true`, `delivery.orphaned`
 holding the census exit proof). A frozen `unknown` send attempt whose Orca `request-show` receipt
 positively proves no message was sent can enter the same orphaned lifecycle; uncertain delivery stays
 fenced. Watch tracks orphaned alerts separately (`orphaned-answer:REQUEST`), reports an orphaned answer
 once (`orphaned answer REQUEST`) and then stays quiet; ending the orphaned answer immediately stops all
 alerts and clears any pending retry.
-An orphaned ordinary answered card (including photo-only answers) can be ended in two ways, both of
+An operator close counts only for the exact handle and incarnation, disconnected, unwritable and
+orphaned, with the same complete census proof of absence. The relay rechecks unsent ordinary answers
+when the coordinator changes tabs. Exactly one open job in the original repository must name the card
+in its owner wait, on the original Run. The new holder must be in the original seat's worktree.
+A verified answer less than a day old can follow it. This gives a late reply a full day from the answer
+while leaving older instructions for manual review. A card bound to a closed job needs no mail.
+For an unbound card, automatic retirement requires a complete list showing no open job on the
+original Run or in its folder. The folder name alone cannot identify the asking job. A prior send
+with no receipt stays on its original reconciliation path. Only the recipient acknowledges delivery.
+Sign-ins, phone starts, confirmations, follow-ups, session-bound answers and standing roles keep
+their existing rules.
+
+Two manual options remain for orphaned ordinary answers (including photo-only answers), both of
 which bind standing roles to their fenced provider process, fail closed on a missing or unreadable Orca
 census, and never retire a live sender:
 - A verified successor seat for the same role (`director` or repository `lead`, proven by `source.role_seat`
