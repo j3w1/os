@@ -18309,10 +18309,8 @@ class ApprovedRouteSwitchWording1285Tests(unittest.TestCase):
 
     def test_exact_words_of_dec_24_are_kept_as_said(self):
         self.assertEqual(launch._normalize_owner_words(self.WORDS), self.WORDS)
-        for words in ('no limits until Friday, run it', 'no limits on refusing, run'):
-            with self.subTest(accepted=words):
-                self.assertEqual(launch._normalize_owner_words(words), words)
-        for words in ('no', 'no, run it later',
+        for words in ('no', 'no, run it later', 'no limits until Friday, run it',
+                      'no limits on refusing, run',
                       'do not run. no limitations. only claude quota pool is up'):
             with self.subTest(words=words):
                 self.assertIsNone(launch._normalize_owner_words(words))
@@ -22306,11 +22304,16 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
             'no way',
             'no changes',
             'no more switches',
+            'no more agy use',
             'stop',
             'stop it',
             'stop the switch',
             'stop the coordinator switch',
             'stop using agy',
+            'stop using the phone to run things',
+            'stop using codex, use agy, no wait, don\'t',
+            'stop using codex, use codex',
+            'stop using agy, switch to antigravity',
             'cancel',
             'cancel that',
             'cancel the route switch',
