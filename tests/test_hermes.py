@@ -2259,6 +2259,51 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(st.seed(self.templates, self.release)['seeded'], [])
         self.assertEqual((self.home / 'SOUL.md').read_text(), 'mine\n')
 
+    def test_seed_does_not_create_workspace_agents_link(self):
+        res = st.seed(self.templates, self.release)
+        link = st.WORKSPACE / 'AGENTS.md'
+        self.assertFalse(os.path.lexists(link))
+        self.assertNotIn('workspace/AGENTS.md', res['seeded'])
+        self.assertEqual(res['removed'], [])
+        self.assertEqual(res['kept'], [])
+
+    def test_seed_removes_exact_os_workspace_agents_link(self):
+        st.AUTHORITY.write_text('authority rules\n')
+        st.WORKSPACE.mkdir(parents=True, exist_ok=True)
+        link = st.WORKSPACE / 'AGENTS.md'
+        for target in (str(st.AUTHORITY), '/etc/ce-devbox/AGENTS.md'):
+            with self.subTest(target=target):
+                link.symlink_to(target)
+                res = st.seed(self.templates, self.release)
+                self.assertFalse(os.path.lexists(link))
+                self.assertEqual(res['removed'], ['workspace/AGENTS.md'])
+                self.assertEqual(res['kept'], [])
+                self.assertTrue(any('workspace/AGENTS.md' in line for line in om_hermes.seed_report(res)))
+        self.assertEqual(st.AUTHORITY.read_text(), 'authority rules\n')
+
+    def test_seed_keeps_and_reports_real_workspace_agents_file(self):
+        st.WORKSPACE.mkdir(parents=True, exist_ok=True)
+        file_path = st.WORKSPACE / 'AGENTS.md'
+        file_path.write_text('owner local rules\n')
+        res = st.seed(self.templates, self.release)
+        self.assertTrue(file_path.is_file() and not file_path.is_symlink())
+        self.assertEqual(file_path.read_text(), 'owner local rules\n')
+        self.assertEqual(res['removed'], [])
+        self.assertEqual(res['kept'], ['workspace/AGENTS.md'])
+        self.assertTrue(any('workspace/AGENTS.md' in line for line in om_hermes.seed_report(res)))
+
+    def test_seed_keeps_and_reports_workspace_agents_link_to_other_target(self):
+        st.WORKSPACE.mkdir(parents=True, exist_ok=True)
+        link = st.WORKSPACE / 'AGENTS.md'
+        other = str(st.WORKSPACE / 'custom.md')
+        link.symlink_to(other)
+        res = st.seed(self.templates, self.release)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), other)
+        self.assertEqual(res['removed'], [])
+        self.assertEqual(res['kept'], ['workspace/AGENTS.md'])
+        self.assertTrue(any('workspace/AGENTS.md' in line for line in om_hermes.seed_report(res)))
+
     def test_an_untouched_upstream_default_persona_is_replaced(self):
         self.home.mkdir(parents=True)
         (self.home / 'SOUL.md').write_text('UPSTREAM DEFAULT\n')

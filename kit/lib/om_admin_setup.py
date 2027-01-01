@@ -596,19 +596,16 @@ def migrate_admin_units(*, unit_dir=None, systemctl=None, state_store=None):
     if run('is-enabled', '--quiet', HERMES_SERVICE)[0] == 0:
         wanted.append((HERMES_BROKER_SOCKET, True))
         check_installed()
-    import om_release
-    defer_now = om_release._in_layout_move()
     changed = []
     for unit, now in wanted:
-        start_now = now and not defer_now
         enabled, _ = run('is-enabled', '--quiet', unit)
-        active = run('is-active', '--quiet', unit)[0] if start_now else 0
+        active = run('is-active', '--quiet', unit)[0] if now else 0
         if enabled == 0 and active == 0:
             continue
-        rc, _ = run('enable', '--now', unit) if start_now else run('enable', unit)
+        rc, _ = run('enable', '--now', unit) if now else run('enable', unit)
         if rc:
             raise ValueError('Could not enable ' + unit + '; retry with sudo omctl host admin setup apply, '
-                             'or sudo systemctl ' + ('enable --now ' if start_now else 'enable ') + unit + '.')
+                             'or sudo systemctl ' + ('enable --now ' if now else 'enable ') + unit + '.')
         changed.append(unit)
     return changed
 
