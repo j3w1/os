@@ -2307,5 +2307,401 @@ class PersonaSeedTests(unittest.TestCase):
         })
         self.assertTrue(all(len(d) == 64 and int(d, 16) >= 0 for d in self.state.PRIOR_SEEDS))
 
+
+class ReadableCopyTests(PreserveRepoCase):
+    """Issue #321: reading copy on branch `readable`, separate from encrypted backup and restore."""
+
+    def setUp(self):
+        super().setUp()
+        self.default_work_root = pr.READABLE_WORK_ROOT
+        self.work_root = self.base / 'run-readable'
+        self.work_root.mkdir(mode=0o700)
+        self.stack.enter_context(patch.object(pr, 'READABLE_WORK_ROOT', self.work_root))
+        self.stack.enter_context(patch.object(pr, 'private', return_value=True))
+
+    def _in_process_export(self, export_dir, _deadline):
+        export_dir.mkdir(mode=0o700, parents=True)
+        return st.readable_export(export_dir, self.home)
+
+    def publish_notes(self, *, backup_branch='main', timeout=pr.READABLE_TOTAL_TIMEOUT):
+        return pr.publish_readable('j3w1/private-state', backup_branch,
+                                   exporter=self._in_process_export, timeout=timeout)
+
+    def readable_files(self):
+        out = self.remote('ls-tree', '-r', 'readable')
+        return {line.split('\t', 1)[1]: line.split()[0] for line in out.splitlines() if '\t' in line}
+
+    def test_readable_notes_published_to_readable_branch_with_sanitized_config(self):
+        main_before = self.remote('rev-parse', 'main').strip()
+        (self.home / 'memories/chinese.md').write_text('Invented note: 笔记内容正常可读。\n', encoding='utf-8')
+        (self.home / 'hooks').mkdir()
+        (self.home / 'hooks/note.md').write_text('Invented hook note.\n')
+        (self.home / 'scripts').mkdir()
+        script = self.home / 'scripts/helper.sh'
+        script.write_text('#!/bin/sh\necho invented\n')
+        script.chmod(0o700)
+        (self.home / 'cron').mkdir()
+        (self.home / 'cron/jobs.json').write_text('{"jobs": []}\n')
+        (self.home / 'user.env').write_text('MY_API_KEY=OM-INVENTED-USERENV\n')
+        (self.home / 'skills/x/.git').mkdir(parents=True)
+        (self.home / 'skills/x/.git/config').write_text('[core]\n')
+        (self.home / 'skills/x/uv.lock').write_text('lockdata\n')
+        (self.home / 'memories/link.md').symlink_to('../SOUL.md')
+        (self.home / 'config.yaml').write_text(
+            'display:\n  skin: dark\nproviders:\n  api_' + 'key: ' + 'sk-' + 'K' * 24 + '\n  base_url: https://example.invalid\n'
+        )
+        res = self.publish_notes()
+        self.assertEqual(res['result'], 'published')
+        self.assertEqual(self.remote('rev-parse', 'main').strip(), main_before, 'main is never touched')
+        files = self.readable_files()
+        for expected in ('README.md', 'SOUL.md', 'memories/MEMORY.md', 'memories/chinese.md',
+                         'skills/om-example/SKILL.md', 'hooks/note.md', 'scripts/helper.sh',
+                         'cron/jobs.json', 'config.yaml.sanitized'):
+            self.assertIn(expected, files)
+        self.assertEqual(files['scripts/helper.sh'], '100755')
+        self.assertEqual(files['SOUL.md'], '100644')
+        for forbidden in ('.env', 'user.env', 'auth.json', 'state.db', 'sessions/saved/a.json',
+                          'skills/x/.git/config', 'skills/x/uv.lock', 'memories/link.md',
+                          'config.yaml', 'manifest.json', '.gitattributes'):
+            self.assertNotIn(forbidden, files)
+        readme = self.remote('show', 'readable:README.md')
+        self.assertIn('Git history', readme)
+        sanitized = self.remote('show', 'readable:config.yaml.sanitized')
+        self.assertIn('skin: dark', sanitized)
+        self.assertIn('base_url: https://example.invalid', sanitized)
+        self.assertNotIn('sk-' + 'K' * 24, sanitized)
+        history = self.remote('log', '-p', 'readable')
+        for sentinel in (*SENTINELS, 'OM-INVENTED-USERENV', 'sk-' + 'K' * 24):
+            self.assertNotIn(sentinel, history)
+        self.assertEqual(list(self.work_root.iterdir()), [], 'working folder removed after publish')
+        tip = self.remote('rev-parse', 'readable').strip()
+        again = self.publish_notes()
+        self.assertEqual((again['result'], again['commit']), ('no-change', tip))
+        self.assertEqual(self.remote('rev-parse', 'readable').strip(), tip)
+        self.assertEqual(list(self.work_root.iterdir()), [], 'working folder removed after no-change')
+
+    def test_password_check_holds_back_flagged_content_paths_errors_non_utf8_and_oversized(self):
+        import om_redact
+        fake_tok = 'ghp_' + 'A' * 36
+        fake_pw = 'pass' + 'word=InventedPass99!'
+        file_tok = 'ghp_' + 'B' * 36
+        dir_tok = 'ghp_' + 'D' * 36
+        (self.home / 'memories/clean.md').write_text('Invented clean reminder.\n')
+        (self.home / 'memories/with-token.md').write_text('leaked ' + fake_tok + '\n')
+        (self.home / 'memories/with-pw.md').write_text(fake_pw + '\n')
+        (self.home / 'memories/with-err.md').write_text('TRIGGER-CHECK-ERROR-321\n')
+        (self.home / 'memories/binary.md').write_bytes(b'\xff\xfe\x00invented-secret')
+        (self.home / ('memories/' + file_tok + '.md')).write_text('clean body but secret file name\n')
+        (self.home / 'memories' / dir_tok).mkdir()
+        (self.home / 'memories' / dir_tok / 'note.md').write_text('clean body inside secret folder name\n')
+        (self.home / 'memories/too-large.md').write_text('x' * 2048 + '\n')
+        real_sanitize = om_redact.sanitize
+
+        def flaky_sanitize(text):
+            if 'TRIGGER-CHECK-ERROR-321' in text:
+                raise RuntimeError('invented check fault')
+            return real_sanitize(text)
+
+        with patch.object(st, 'READABLE_FILE_LIMIT', 1024), \
+                patch.object(om_redact, 'sanitize', side_effect=flaky_sanitize):
+            res = self.publish_notes()
+        self.assertEqual((res['result'], res['not_shown_check']), ('published', 7))
+        files = self.readable_files()
+        self.assertIn('memories/clean.md', files)
+        for held in ('memories/with-token.md', 'memories/with-pw.md', 'memories/with-err.md',
+                     'memories/binary.md', 'memories/' + file_tok + '.md',
+                     'memories/' + dir_tok + '/note.md', 'memories/too-large.md'):
+            self.assertNotIn(held, files)
+        readme = self.remote('show', 'readable:README.md')
+        self.assertIn('Not shown by the check: 7 file(s)', readme)
+        for hidden_name in ('with-token.md', 'with-err.md', 'too-large.md', file_tok, dir_tok):
+            self.assertNotIn(hidden_name, readme)
+        history = self.remote('log', '-p', 'readable')
+        for secret in (fake_tok, fake_pw, file_tok, dir_tok, 'TRIGGER-CHECK-ERROR-321'):
+            self.assertNotIn(secret, history)
+        # When a previously shown note later gains a secret or is deleted, it disappears from the tip.
+        (self.home / 'memories/clean.md').write_text('now has ' + fake_tok + '\n')
+        (self.home / 'SOUL.md').unlink()
+        res2 = self.publish_notes()
+        self.assertEqual(res2['result'], 'published')
+        files2 = self.readable_files()
+        self.assertNotIn('memories/clean.md', files2)
+        self.assertNotIn('SOUL.md', files2)
+        self.assertNotIn(fake_tok, self.remote('log', '-p', 'readable'))
+        # A global failure of the check refuses to publish anything unchecked.
+        tip_before = self.remote('rev-parse', 'readable').strip()
+        with patch.object(om_redact, 'sanitize', side_effect=RuntimeError('total failure')):
+            with self.assertRaisesRegex(pr.Refused, 'password check'):
+                self.publish_notes()
+        self.assertEqual(self.remote('rev-parse', 'readable').strip(), tip_before)
+        self.assertEqual(list(self.work_root.iterdir()), [])
+
+    def test_password_check_runs_on_exact_staged_git_content(self):
+        real_git = pr._readable_git
+        tampered = ('tampered ' + 'ghp_' + 'Z' * 36 + '\n').encode('utf-8')
+
+        def alter_blob(repo, cwd, *args, **kw):
+            p = real_git(repo, cwd, *args, **kw)
+            if args[:2] == ('cat-file', 'blob') and kw.get('binary'):
+                return subprocess.CompletedProcess(p.args, 0, tampered, b'')
+            return p
+
+        with patch.object(pr, '_readable_git', side_effect=alter_blob):
+            with self.assertRaisesRegex(pr.Refused, 'checked bytes'):
+                self.publish_notes()
+        self.assertEqual(self.remote('rev-parse', '--verify', '-q', 'refs/heads/readable').strip(), '')
+        self.assertEqual(list(self.work_root.iterdir()), [])
+
+    def test_not_published_unless_github_confirms_private_directly_before_push(self):
+        for behavior in (lambda _r: False, lambda _r: (_ for _ in ()).throw(pr.Refused('api down'))):
+            with self.subTest(phase='initial'), patch.object(pr, 'private', side_effect=behavior):
+                with self.assertRaises(pr.Refused):
+                    self.publish_notes()
+            self.assertEqual(self.remote('rev-parse', '--verify', '-q', 'refs/heads/readable').strip(), '')
+            self.assertEqual(list(self.work_root.iterdir()), [])
+        for second in (False, RuntimeError('network drop')):
+            calls = iter([True, second])
+
+            def flip(_repo):
+                v = next(calls)
+                if isinstance(v, BaseException):
+                    raise v
+                return v
+
+            with self.subTest(phase='before-push', second=type(second).__name__), \
+                    patch.object(pr, 'private', side_effect=flip):
+                with self.assertRaises(pr.Refused):
+                    self.publish_notes()
+            self.assertEqual(self.remote('rev-parse', '--verify', '-q', 'refs/heads/readable').strip(), '')
+            self.assertEqual(list(self.work_root.iterdir()), [])
+        # Exact call order: private() runs after commit and directly before push.
+        events = []
+        real_git = pr._readable_git
+
+        def trace_git(repo, cwd, *args, **kw):
+            if args and args[0] in ('commit', 'push'):
+                events.append('git:' + args[0])
+            return real_git(repo, cwd, *args, **kw)
+
+        def trace_private(_repo):
+            events.append('private')
+            return True
+
+        with patch.object(pr, '_readable_git', side_effect=trace_git), \
+                patch.object(pr, 'private', side_effect=trace_private):
+            self.assertEqual(self.publish_notes()['result'], 'published')
+        self.assertEqual(events, ['private', 'git:commit', 'private', 'git:push'])
+
+    def test_shipped_skill_files_are_not_shown_and_count_is_reported(self):
+        for src, rel, text in (
+            ('hermes', 'stock-a/SKILL.md', 'Invented shipped skill A\n'),
+            ('hermes', 'stock-a/helper.md', 'Invented shipped helper\n'),
+            ('ce', 'stock-ce/SKILL.md', 'Invented shipped CE skill\n'),
+            ('hermes', 'edited-a/SKILL.md', 'Original shipped text\n'),
+        ):
+            p = self.sources[src] / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+            dest = self.home / 'skills' / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text)
+        (self.home / 'skills/edited-a/SKILL.md').write_text('Owner edited this skill.\n')
+        (self.home / 'skills/custom-one').mkdir(parents=True)
+        (self.home / 'skills/custom-one/SKILL.md').write_text('Owner wrote this skill.\n')
+        (self.home / 'memories/flagged.md').write_text('secret ' + 'ghp_' + 'C' * 36 + '\n')
+        lines = []
+        with patch.object(pr, 'echo', side_effect=lines.append):
+            res = pr.update_readable_copy(self.settings, exporter=self._in_process_export)
+        self.assertIsNotNone(res)
+        self.assertEqual((res['shipped'], res['not_shown_check'], res['not_shown']), (3, 1, 4))
+        self.assertEqual(len(lines), 1)
+        self.assertIn('3 shipped not shown', lines[0])
+        self.assertIn('1 not shown by the check', lines[0])
+        for name in ('stock-a', 'flagged.md', 'custom-one'):
+            self.assertNotIn(name, lines[0])
+        files = self.readable_files()
+        for shipped in ('skills/stock-a/SKILL.md', 'skills/stock-a/helper.md', 'skills/stock-ce/SKILL.md'):
+            self.assertNotIn(shipped, files)
+        self.assertIn('skills/edited-a/SKILL.md', files)
+        self.assertIn('skills/custom-one/SKILL.md', files)
+        readme = self.remote('show', 'readable:README.md')
+        self.assertIn('Shipped files not shown: 3 file(s)', readme)
+        self.assertIn('Not shown: 4 file(s) total', readme)
+        # Root defense-in-depth: even if exporter puts a shipped file in export_dir, root omits and counts it.
+        fake_exp = self.base / 'smuggle-export'
+        (fake_exp / 'files/skills/stock-a').mkdir(parents=True)
+        (fake_exp / 'files/skills/stock-a/SKILL.md').write_text('Invented shipped skill A\n')
+        prepared, counts = pr.prepare_readable_files(
+            fake_exp, {'files': [{'path': 'skills/stock-a/SKILL.md', 'executable': False}], 'shipped': 0, 'skipped': 0}, 'main'
+        )
+        self.assertNotIn('skills/stock-a/SKILL.md', prepared)
+        self.assertEqual(counts['shipped'], 1)
+
+    def test_configured_backup_branch_readable_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'must not be "readable"'):
+            hp.validate_settings({'state_repo': 'j3w1/private-state', 'branch': 'readable'})
+        bad = dict(self.settings, branch='readable')
+        pre = pr.preflight(bad, network=False)
+        self.assertTrue(any('must not be "readable"' in p for p in pre['problems']))
+        with self.assertRaisesRegex(pr.Refused, 'must not be "readable"'):
+            pr.apply(bad, {'remote_head': None})
+        with self.assertRaisesRegex(pr.Refused, 'must not be "readable"'):
+            self.publish_notes(backup_branch='readable')
+        lines = []
+        with patch.object(pr, 'echo', side_effect=lines.append):
+            self.assertIsNone(pr.update_readable_copy(bad, exporter=self._in_process_export))
+        self.assertTrue(any('must not be "readable"' in line for line in lines))
+
+    def test_reading_copy_fault_and_timeout_never_stop_change_or_delay_backup_or_restore(self):
+        import om_hermes_update as upd
+        events = []
+        held = [False]
+
+        @contextlib.contextmanager
+        def track_lock():
+            held[0] = True
+            try:
+                yield
+            finally:
+                held[0] = False
+
+        def record_echo(msg=''):
+            if 'Preserved to' in str(msg) or 'No change since' in str(msg):
+                events.append('backup-reported')
+
+        def broken_readable(settings):
+            events.append('readable-start:lock=' + str(held[0]))
+            raise RuntimeError('invented reading copy fault')
+
+        def in_process_unit(argv_u, **kw):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = st.main([str(a) for a in argv_u[3:]])
+            return rc, out.getvalue(), ''
+
+        with patch.object(upd, 'management', side_effect=track_lock), \
+                patch.object(upd, 'chats', return_value=[]), \
+                patch.object(upd, 'running', return_value={'state': 'inactive'}), \
+                patch.object(upd, 'account', return_value=(os.getuid(), os.getgid())), \
+                patch.object(upd, 'as_hermes', side_effect=in_process_unit), \
+                patch.object(pr, 'echo', side_effect=record_echo), \
+                patch.object(pr, 'update_readable_copy', side_effect=broken_readable):
+            rc = pr.apply(self.settings, {'remote_head': pr.remote_head('j3w1/private-state', 'main')})
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ['backup-reported', 'readable-start:lock=False'])
+        main_commit = self.remote('rev-parse', 'main').strip()
+        records_before = hp.PRESERVATIONS.read_text()
+        # Timeout inside reading copy warns cleanly and never fails.
+        warn_lines = []
+        with patch.object(pr, 'echo', side_effect=warn_lines.append):
+            self.assertIsNone(pr.update_readable_copy(self.settings, exporter=self._in_process_export, timeout=-1))
+        self.assertTrue(any('time limit' in line for line in warn_lines))
+        self.assertEqual(self.remote('rev-parse', '--verify', '-q', 'refs/heads/readable').strip(), '')
+        # Failed backup never runs the reading copy.
+        with patch.object(upd, 'management', side_effect=track_lock), \
+                patch.object(upd, 'chats', return_value=['active-chat']), \
+                patch.object(pr, 'update_readable_copy') as copy_mock:
+            with self.assertRaisesRegex(pr.Refused, 'chat is open'):
+                pr.apply(self.settings, {'remote_head': main_commit})
+        copy_mock.assert_not_called()
+        # Publishing the reading copy never changes main, preservations.jsonl, or restore/recover.
+        self.assertEqual(self.publish_notes()['result'], 'published')
+        readable_commit = self.remote('rev-parse', 'readable').strip()
+        self.assertEqual(self.remote('rev-parse', 'main').strip(), main_commit)
+        self.assertEqual(hp.PRESERVATIONS.read_text(), records_before)
+        found = pr.latest_preservation('j3w1/private-state', 'main')
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0], main_commit)
+        self.assertIsNotNone(pr.preservation_problem('j3w1/private-state', self.bare, readable_commit))
+
+    def test_exception_leaves_no_readable_text_or_git_data(self):
+        marker = 'OM-INVENTED-EXCEPTION-321'
+        (self.home / 'memories/exc.md').write_text(marker + '\n')
+        real_git = pr._readable_git
+
+        def fail_push(repo, cwd, *args, **kw):
+            if args and args[0] == 'push':
+                raise pr.Refused('invented push failure')
+            return real_git(repo, cwd, *args, **kw)
+
+        with patch.object(pr, '_readable_git', side_effect=fail_push):
+            with self.assertRaisesRegex(pr.Refused, 'invented push failure'):
+                self.publish_notes()
+        self.assertEqual(list(self.work_root.iterdir()), [])
+        for root in (self.work_root, hp.PRESERVE):
+            for p in root.rglob('*'):
+                if p.is_file():
+                    self.assertNotIn(marker.encode(), p.read_bytes())
+
+    def test_kill_leaves_no_readable_text_or_git_data(self):
+        # Default working folder lives under /run (memory-only tmpfs, so SIGKILL / power cut leaves nothing on disk).
+        self.assertEqual(self.default_work_root.parts[:2], ('/', 'run'))
+        marker = 'OM-INVENTED-KILL-321'
+        (self.home / 'memories/killed.md').write_text(marker + '\n')
+        script = (
+            'import pathlib, sys, time\n'
+            'from unittest.mock import patch\n'
+            f'sys.path.insert(0, {str(pathlib.Path(pr.__file__).resolve().parent)!r})\n'
+            'import om_hermes_paths as hp, om_hermes_preserve as pr, om_hermes_state as st\n'
+            f'hp.PRESERVE = pathlib.Path({str(hp.PRESERVE)!r})\n'
+            f'pr.KNOWN_HOSTS = pathlib.Path({str(pr.KNOWN_HOSTS)!r})\n'
+            f'pr.READABLE_WORK_ROOT = pathlib.Path({str(self.work_root)!r})\n'
+            f'home = pathlib.Path({str(self.home)!r})\n'
+            'st.SKILL_SOURCES.clear()\n'
+            'real_git = pr._readable_git\n'
+            'def pause_before_push(repo, cwd, *args, **kw):\n'
+            '    if args and args[0] == "push":\n'
+            '        print("READY", flush=True)\n'
+            '        time.sleep(30)\n'
+            '    return real_git(repo, cwd, *args, **kw)\n'
+            'def exp(d, _dl):\n'
+            '    d.mkdir(mode=0o700, parents=True)\n'
+            '    return st.readable_export(d, home)\n'
+            f'url = {("file://" + str(self.bare))!r}\n'
+            'with patch.object(pr, "remote_url", return_value=url), '
+            'patch.object(pr, "private", return_value=True), '
+            'patch.object(pr, "_readable_git", side_effect=pause_before_push):\n'
+            '    pr.publish_readable("j3w1/private-state", "main", exporter=exp)\n'
+        )
+        proc = subprocess.Popen([sys.executable, '-I', '-c', script],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            ready = proc.stdout.readline().strip()
+            self.assertEqual(ready, 'READY', proc.stderr.read())
+            self.assertTrue(list(self.work_root.iterdir()), 'working folder exists while run is active')
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=15)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            proc.stdout.close()
+            proc.stderr.close()
+        self.assertEqual(self.remote('rev-parse', '--verify', '-q', 'refs/heads/readable').strip(), '')
+        self.assertEqual(list(self.work_root.iterdir()), [], 'SIGTERM left working folder or .git behind')
+        for root in (self.work_root, hp.PRESERVE):
+            for p in root.rglob('*'):
+                if p.is_file():
+                    self.assertNotIn(marker.encode(), p.read_bytes())
+
+    def test_leftover_from_previous_run_is_cleared_before_next_run(self):
+        leftover = self.work_root / 'abandoned-run'
+        (leftover / 'work/.git/objects').mkdir(parents=True)
+        (leftover / 'work/SOUL.md').write_text('OM-INVENTED-LEFTOVER-321\n')
+        (leftover / 'work/.git/objects/fake').write_text('OM-INVENTED-LEFTOVER-GIT-321\n')
+        # Even when the next run refuses (repo public), the leftover is cleared before starting.
+        with patch.object(pr, 'private', return_value=False):
+            with self.assertRaises(pr.Refused):
+                self.publish_notes()
+        self.assertFalse(leftover.exists())
+        self.assertEqual(list(self.work_root.iterdir()), [])
+        # Also cleared before a succeeding run.
+        (leftover / 'work/.git').mkdir(parents=True)
+        (leftover / 'work/note.md').write_text('OM-INVENTED-LEFTOVER-2\n')
+        self.assertEqual(self.publish_notes()['result'], 'published')
+        self.assertFalse(leftover.exists())
+        self.assertEqual(list(self.work_root.iterdir()), [])
+
+
 if __name__ == '__main__':
     unittest.main()

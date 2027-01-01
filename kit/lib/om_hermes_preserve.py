@@ -14,15 +14,19 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import json
 import os
 import pathlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -30,7 +34,7 @@ import uuid
 
 import om_hermes_paths as hp
 from om_core import (DEV_HOST, INSTALLED, atomic, iso_now, local_time, preserve_destroy_transport,
-                     preserve_read_transport, preserve_state_settings, read_regular_file, run)
+                     preserve_read_transport, preserve_root_dir, preserve_state_settings, read_regular_file, run)
 from omctl.style import echo
 
 REPO_DIR = hp.PRESERVE / 'repo'
@@ -410,6 +414,8 @@ def preflight(settings, *, network=True) -> dict:
     if settings['lfs_cap_bytes'] is None:
         problems.append('lfs_cap_bytes is not set in /etc/om/hermes.json: set it only after confirming '
                         'the GitHub LFS budget allows no overage. Unknown capacity refuses publication.')
+    if settings.get('branch') == READABLE_BRANCH:
+        problems.append('branch must not be "' + READABLE_BRANCH + '"; that branch is reserved for the reading copy.')
     problems += deploy_key_plan(settings)
     result = {'repo': settings['state_repo'], 'branch': settings['branch'], 'problems': problems,
               'remote_head': None, 'private': None}
@@ -509,6 +515,8 @@ def preserve_main(do_apply) -> int:
 def apply(settings, pre) -> int:
     import om_hermes_update as upd
     repo, branch = settings['state_repo'], settings['branch']
+    if branch == READABLE_BRANCH:
+        raise Refused('branch must not be "' + READABLE_BRANCH + '"; that branch is reserved for the reading copy.')
     with upd.management():
         if upd.chats():
             raise Refused('A Hermes chat is open; end it before preserving.')
@@ -535,9 +543,16 @@ def apply(settings, pre) -> int:
         try:
             with phase('capture', 'unchanged'):
                 result = capture(staging, settings['age_recipient'], capture_previous(repo, head))
-            return publish(repo, branch, head, staging, result, settings)
+            rc = publish(repo, branch, head, staging, result, settings)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+    if rc == 0:
+        sys.stdout.flush()
+        try:
+            update_readable_copy(settings)
+        except Exception as e:  # noqa: BLE001 - a fault in the reading copy never stops or changes a backup
+            echo('  ! Reading copy not published (' + type(e).__name__ + '); the encrypted backup is complete.')
+    return rc
 
 
 def _commit_time(repo, commit) -> str:
@@ -874,6 +889,298 @@ def record(row):
     with open(hp.PRESERVATIONS, 'a') as f:
         f.write(json.dumps(dict(row, at=iso_now().isoformat())) + '\n')
     os.chmod(hp.PRESERVATIONS, 0o600)
+
+
+# ---------- reading copy (branch `readable`, reading only; os#321) ----------
+
+READABLE_BRANCH = hp.READABLE_BRANCH
+READABLE_WORK_ROOT = pathlib.Path('/run/om-hermes-readable')
+READABLE_TOTAL_TIMEOUT = 180
+READABLE_MIN_FREE_BYTES = 32 * 1024 * 1024
+
+
+class _ReadableStopped(BaseException):
+    """Raised on SIGTERM/SIGINT/SIGHUP so the reading copy always removes its working folder."""
+
+
+@contextlib.contextmanager
+def _cleanup_on_signal():
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    for s in saved:
+        signal.signal(s, lambda n, _f: (_ for _ in ()).throw(_ReadableStopped('signal ' + str(n))))
+    try:
+        yield
+    finally:
+        for s, prev in saved.items():
+            signal.signal(s, prev)
+
+
+def _remaining(deadline: float, cap: float = READABLE_TOTAL_TIMEOUT) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise Refused('the reading copy reached its time limit')
+    return min(left, cap)
+
+
+def cleanup_readable_leftovers(work_root: pathlib.Path):
+    """Remove any leftover working folder or file under `work_root` before starting a new run."""
+    for entry in list(work_root.iterdir()):
+        if entry.is_symlink() or not entry.is_dir():
+            entry.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def check_readable_content(rel: str, data: bytes) -> bool:
+    """Strict om_redact.sanitize check on path and exact UTF-8 bytes; any hit or error means not shown."""
+    if not isinstance(rel, str) or not isinstance(data, (bytes, bytearray)):
+        return False
+    try:
+        from om_redact import sanitize
+        p_clean, p_hits = sanitize(rel)
+        text = bytes(data).decode('utf-8')
+        t_clean, t_hits = sanitize(text)
+        return not p_hits and p_clean == rel and not t_hits and t_clean == text
+    except Exception:  # noqa: BLE001 - fail closed: an error of the check means not shown
+        return False
+
+
+def readable_readme(shown: int, shipped: int, not_shown_check: int, backup_branch: str) -> bytes:
+    """Counts-only summary for the reading branch: no timestamps, no omitted file names."""
+    lines = ['# OM Hermes reading copy', '',
+             'This branch holds a copy of OM Hermes notes for reading on GitHub only.',
+             f'Restore never uses this branch; the encrypted backup lives on `{backup_branch}`.',
+             "Deleted or newly held-back files disappear from the newest commit, while older versions stay in this branch's Git history.", '',
+             f'- Shown: {shown} file(s)',
+             f'- Not shown: {shipped + not_shown_check} file(s) total',
+             f'  - Shipped files not shown: {shipped} file(s)',
+             f'  - Not shown by the check: {not_shown_check} file(s)']
+    return ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def _readable_git(repo, cwd, *args, check=True, timeout=60, binary=False, input=None):
+    if args and args[0] in REMOTE_COMMANDS:
+        ensure_known_hosts()
+    cfg = ('-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false',
+           '-c', 'user.name=OM Hermes preservation', '-c', f'user.email=om-hermes@{DEV_HOST}.invalid')
+    try:
+        p = subprocess.run(['git', *cfg, *args], check=False, text=not binary, timeout=timeout,
+                           cwd=str(cwd) if cwd else None, env=git_env(), input=input,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except subprocess.TimeoutExpired:
+        raise Refused('git ' + args[0] + ' timed out') from None
+    if check and p.returncode:
+        raise Refused('git ' + args[0] + ' failed (exit ' + str(p.returncode) + ')')
+    return p
+
+
+def _read_exported(export_dir: pathlib.Path, rel: str, limit: int) -> bytes | None:
+    """Read one exported regular file owned by export_dir's uid without following any symlink."""
+    parts = pathlib.PurePosixPath(rel).parts
+    if not parts:
+        return None
+    flags, handles = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, []
+    try:
+        root_fd = os.open(export_dir, flags)
+        handles.append(root_fd)
+        uid = os.fstat(root_fd).st_uid
+        cur = os.open('files', flags, dir_fd=root_fd)
+        handles.append(cur)
+        for part in parts[:-1]:
+            cur = os.open(part, flags, dir_fd=cur)
+            handles.append(cur)
+        info = os.stat(parts[-1], dir_fd=cur, follow_symlinks=False)
+        data, _problem = read_regular_file(cur, parts[-1], limit)
+        if data is None or info.st_nlink != 1 or info.st_uid != uid:
+            return None
+        return data
+    except OSError:
+        return None
+    finally:
+        for fd in reversed(handles):
+            os.close(fd)
+
+
+def export_readable_as_hermes(export_dir: pathlib.Path, deadline: float) -> dict:
+    import om_hermes_update as upd
+    ids = upd.account()
+    if ids is None:
+        raise Refused('OM Hermes is not installed')
+    export_dir.mkdir(mode=0o700, parents=True)
+    os.chown(export_dir, *ids)
+    try:
+        rc, out, _ = upd.as_hermes(
+            ['/usr/bin/python3', '-I', str(INSTALLED / 'bin/om-assist-state'), 'readable-export', str(export_dir)],
+            extra=['BindPaths=' + str(export_dir), 'PrivateNetwork=yes'], timeout=_remaining(deadline, 120),
+            kind='snapshot')
+    except ValueError:
+        raise Refused('reading copy export timed out or failed') from None
+    try:
+        result = json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise Refused('reading copy export failed (exit ' + str(rc) + ')') from None
+    if rc or not isinstance(result, dict) or result.get('error') or not isinstance(result.get('files'), list):
+        raise Refused('reading copy export failed')
+    return result
+
+
+def prepare_readable_files(export_dir: pathlib.Path, exported: dict, backup_branch: str) -> tuple[dict[str, tuple[bytes, bool]], dict]:
+    """Validate exported files as root, drop shipped and checked-out files, and build README.md."""
+    import om_hermes_state as state
+    shipped = exported.get('shipped') if type(exported.get('shipped')) is int and exported['shipped'] >= 0 else 0
+    not_shown_check = exported.get('skipped') if type(exported.get('skipped')) is int and exported['skipped'] >= 0 else 0
+    files, seen = {}, set()
+    for row in exported.get('files', []):
+        rel = row.get('path') if isinstance(row, dict) else None
+        if (not isinstance(rel, str) or rel in seen or rel == 'README.md'
+                or not (rel == 'config.yaml.sanitized' or state.is_readable_path(rel))):
+            not_shown_check += 1
+            continue
+        seen.add(rel)
+        data = _read_exported(export_dir, rel, state.READABLE_FILE_LIMIT)
+        if data is None:
+            not_shown_check += 1
+            continue
+        if rel.startswith('skills/') and state.provenance(rel, hashlib.sha256(data).hexdigest()) is not None:
+            shipped += 1
+        elif not check_readable_content(rel, data):
+            not_shown_check += 1
+        else:
+            files[rel] = (data, row.get('executable') is True)
+    readme = readable_readme(len(files), shipped, not_shown_check, backup_branch)
+    if not check_readable_content('README.md', readme):
+        raise Refused('the password check did not pass on the reading copy summary')
+    files['README.md'] = (readme, False)
+    return files, {'shown': len(files) - 1, 'shipped': shipped,
+                   'not_shown_check': not_shown_check, 'not_shown': shipped + not_shown_check}
+
+
+def _verify_readable_index(repo: str, repo_dir: pathlib.Path, files: dict[str, tuple[bytes, bool]], deadline: float):
+    """Verify the Git index holds exactly `files` and re-check the exact blob bytes to be committed."""
+    staged = {}
+    for entry in _readable_git(repo, repo_dir, 'ls-files', '-s', '-z', timeout=_remaining(deadline), binary=True).stdout.split(b'\0'):
+        if not entry:
+            continue
+        meta, sep, path_b = entry.partition(b'\t')
+        parts = meta.decode('ascii', errors='replace').split() if sep else []
+        try:
+            path = path_b.decode('utf-8') if sep else ''
+        except UnicodeDecodeError:
+            raise Refused('unexpected Git index entry for the reading copy') from None
+        if len(parts) != 3 or parts[2] != '0' or parts[0] not in ('100644', '100755') or path in staged:
+            raise Refused('unexpected Git index entry for the reading copy')
+        staged[path] = (parts[0], parts[1])
+    if set(staged) != set(files):
+        raise Refused('staged reading copy paths differ from checked files')
+    for rel, (expected, executable) in files.items():
+        mode, oid = staged[rel]
+        blob = _readable_git(repo, repo_dir, 'cat-file', 'blob', oid, timeout=_remaining(deadline), binary=True).stdout
+        if mode != ('100755' if executable else '100644') or blob != expected or not check_readable_content(rel, blob):
+            raise Refused('staged content did not match the checked bytes')
+
+
+def _require_private_for_readable(repo: str, deadline: float):
+    _remaining(deadline)
+    try:
+        ok = private(repo) is True
+    except Exception as e:  # noqa: BLE001 - fail closed on any privacy check error
+        raise Refused('could not confirm repository visibility is private') from e
+    _remaining(deadline)
+    if not ok:
+        raise Refused('repository is not confirmed private by GitHub')
+
+
+def publish_readable(repo: str, backup_branch: str, *, exporter=None, timeout: float = READABLE_TOTAL_TIMEOUT) -> dict:
+    """Export, check and push the reading copy to branch `readable` from a memory-only folder under
+    READABLE_WORK_ROOT. Always clears leftovers first and removes the whole run folder (with .git)."""
+    if backup_branch == READABLE_BRANCH:
+        raise Refused('branch must not be "' + READABLE_BRANCH + '"; that branch is reserved for the reading copy.')
+    deadline = time.monotonic() + timeout
+    work_root = preserve_root_dir(READABLE_WORK_ROOT, refused_cls=Refused)
+    cleanup_readable_leftovers(work_root)
+    fs = os.statvfs(work_root)
+    if fs.f_bavail * fs.f_frsize < READABLE_MIN_FREE_BYTES:
+        raise Refused('not enough free memory space under ' + str(work_root))
+    run_dir = None
+    with _cleanup_on_signal():
+        try:
+            run_dir = work_root / uuid.uuid4().hex[:12]
+            run_dir.mkdir(mode=0o700)
+            export_dir, repo_dir = run_dir / 'export', run_dir / 'work'
+            exported = (exporter or export_readable_as_hermes)(export_dir, deadline)
+            files, counts = prepare_readable_files(export_dir, exported, backup_branch)
+            shutil.rmtree(export_dir, ignore_errors=True)
+            _require_private_for_readable(repo, deadline)
+            repo_dir.mkdir(mode=0o700)
+            _readable_git(repo, repo_dir, 'init', '-q', '-b', READABLE_BRANCH, timeout=_remaining(deadline))
+            _readable_git(repo, repo_dir, 'remote', 'add', 'origin', remote_url(repo), timeout=_remaining(deadline))
+            ls = _readable_git(repo, None, 'ls-remote', remote_url(repo), 'refs/heads/' + READABLE_BRANCH,
+                               timeout=_remaining(deadline, 60))
+            head = ls.stdout.strip().split('\t')[0] if ls.stdout.strip() else ''
+            head = head if re.fullmatch(r'[0-9a-f]{40}', head) else None
+            if head:
+                ref = 'refs/remotes/origin/' + READABLE_BRANCH
+                _readable_git(repo, repo_dir, 'fetch', '-q', '--depth=1', 'origin',
+                              'refs/heads/' + READABLE_BRANCH + ':' + ref, timeout=_remaining(deadline))
+                head = _readable_git(repo, repo_dir, 'rev-parse', ref, timeout=_remaining(deadline)).stdout.strip()
+                _readable_git(repo, repo_dir, 'checkout', '-q', '-B', READABLE_BRANCH, head, timeout=_remaining(deadline))
+                _readable_git(repo, repo_dir, 'rm', '-rfq', '--ignore-unmatch', '.', timeout=_remaining(deadline))
+            for rel, (data, executable) in sorted(files.items()):
+                dest = repo_dir / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                os.chmod(dest, 0o755 if executable else 0o644)
+            _readable_git(repo, repo_dir, 'add', '-f', '-A', timeout=_remaining(deadline))
+            _verify_readable_index(repo, repo_dir, files, deadline)
+            if head and _readable_git(repo, repo_dir, 'diff', '--cached', '--quiet',
+                                      check=False, timeout=_remaining(deadline)).returncode == 0:
+                return dict(counts, result='no-change', branch=READABLE_BRANCH, commit=head)
+            msg = (f"Update OM Hermes reading copy {iso_now().strftime('%Y-%m-%d %H:%M UTC')}\n\n"
+                   f"Shown: {counts['shown']} file(s). Shipped not shown: {counts['shipped']} file(s). "
+                   f"Not shown by the check: {counts['not_shown_check']} file(s).\n"
+                   "Reading copy only; restore never uses this branch.\n")
+            _readable_git(repo, repo_dir, 'commit', '-q', '-F', '-', input=msg, timeout=_remaining(deadline))
+            commit = _readable_git(repo, repo_dir, 'rev-parse', 'HEAD', timeout=_remaining(deadline)).stdout.strip()
+            _require_private_for_readable(repo, deadline)
+            _readable_git(repo, repo_dir, 'push', 'origin', commit + ':refs/heads/' + READABLE_BRANCH,
+                          timeout=_remaining(deadline))
+            return dict(counts, result='published', branch=READABLE_BRANCH, commit=commit)
+        finally:
+            if run_dir is not None:
+                shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def update_readable_copy(settings, *, exporter=None, timeout: float = READABLE_TOTAL_TIMEOUT) -> dict | None:
+    """Run the reading copy after a finished backup; warn on any fault and never raise."""
+    if settings.get('branch') == READABLE_BRANCH:
+        echo('  ! Reading copy skipped: branch must not be "' + READABLE_BRANCH + '".')
+        return None
+    try:
+        hp.PRESERVE.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(hp.PRESERVE / 'readable.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as e:
+        echo('  ! Reading copy not published (' + type(e).__name__ + '); the encrypted backup is complete.')
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            echo('  ! Reading copy already running; skipped. The encrypted backup is complete.')
+            return None
+        res = publish_readable(settings['state_repo'], settings['branch'], exporter=exporter, timeout=timeout)
+        suffix = ' (unchanged)' if res['result'] == 'no-change' else ''
+        echo(f"  Reading copy ({READABLE_BRANCH}): {res['shown']} shown, {res['shipped']} shipped not shown, "
+             f"{res['not_shown_check']} not shown by the check{suffix}.")
+        return res
+    except (Refused, OSError, ValueError) as e:
+        reason = str(e) if isinstance(e, Refused) else type(e).__name__
+        echo('  ! Reading copy not published (' + reason + '); the encrypted backup is complete.')
+        return None
+    finally:
+        os.close(fd)
 
 
 # ---------- restore ----------

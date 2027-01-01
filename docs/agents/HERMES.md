@@ -78,11 +78,11 @@ a sandbox; nothing starts. Each step below is yours, and nothing is scripted wit
    `sudo omctl host hermes telegram apply`.
 
 Optionally, `ssh om-hermes` on your workstation opens the chat on the same host, with no new key, daemon or
-port. In this example, replace `dev-server` with your `machine_name`:
+port. In this example, replace `YOUR-SSH-HOST` with your own SSH host name for the server (the name you pass to `ssh`):
 
 ```text
 Host om-hermes
-  HostName dev-server
+  HostName YOUR-SSH-HOST
   User j3w1
   IdentityFile ~/.ssh/id_ed25519_dev_os
   RequestTTY yes
@@ -924,10 +924,27 @@ sudo omctl host hermes preserve apply
 | OS's guide, `skills/ce-operator/` | Never preserved: it is the installed release's, mounted read-only; a restore keeps its empty mount point, and OS's helper units run without the mount |
 
 **What `preserve apply` does.** It pauses only Hermes for a consistent capture and resumes it
-before uploading. Nothing on GitHub is readable: the four parts are age-encrypted, and the manifest,
+before uploading. Nothing on `main` is readable: the four parts are age-encrypted, and the manifest,
 the commit and the messages name no file, folder, database or link. It commits without force, uploads the encrypted objects and reads them back
 from a fresh clone. An unchanged state makes no commit. Remote edits, a lost push answer, storage
 over the cap and an incomplete capture all stop safely without advancing `main`.
+
+- **Reading copy (`readable` branch).** Only after the encrypted backup is pushed, read back,
+  recorded, reported finished and its management lock released, `preserve apply` updates a
+  reading-only copy of the notes (`SOUL.md`, `memories/`, personal or edited `skills/`, `hooks/`,
+  `scripts/`, `cron/jobs.json` and `config.yaml.sanitized`) on branch `readable` of the same
+  private repository. The backup branch must never be `readable`. A restore never uses the
+  `readable` branch, and any fault or timeout in the reading copy warns and never stops, changes or
+  delays a backup or a restore. Unmodified shipped skill files are not shown; both paths (file and
+  folder names) and exact UTF-8 content are checked with `om_redact.sanitize`, and anything
+  flagged, non-UTF-8, oversized or causing a check error is not shown. The copy ends with one
+  counts-only line (`shown`, `shipped not shown`, `not shown by the check`) and puts no file names
+  in logs or errors. Nothing readable is published unless GitHub confirms directly before the push
+  that the repository is private. Pushes are normal without force: deleted or newly held-back files
+  disappear from the newest commit, while older versions stay in the `readable` branch's Git
+  history. The temporary working folder and its `.git` data live in memory under
+  `/run/om-hermes-readable`, are removed after every run or stop, and any leftover is cleared
+  before the next run starts.
 
 - **What cannot be read stops it.** A file, a folder or a database that is unreadable, busy or damaged, or that a
   restore would refuse, stops the backup before a commit. The message gives the number; the names are in
@@ -981,13 +998,13 @@ the import steps; it decrypts nothing (with `apply` it refuses and prints the sa
 
 ### Restore: decrypt on your workstation, import here
 
-In this example, replace `dev-server` with your `machine_name` and supply the configured backup repository.
+In this example, replace `YOUR-SSH-HOST` with your own SSH host name for the server (the name you pass to `ssh`) and supply the configured backup repository.
 
 ```bash
 sudo omctl host hermes restore --import-prepare                                     # 1. on dev
 pwsh -NoProfile -File .\machines\windows\Export-HermesRestore.ps1 -Repository OWNER/REPO -Revision COMMIT -Recipient age1... `
      -Identity C:\path\hermes-recovery.txt -Out C:\hermes-export -Apply                   # 2. on your workstation
-scp -r C:\hermes-export dev-server:hermes-export                                      # 3. from your workstation
+scp -r C:\hermes-export YOUR-SSH-HOST:hermes-export                                   # 3. from your workstation
 sudo omctl host hermes restore --import ~/hermes-export --target scratch            # 4. preview
 sudo omctl host hermes restore --import ~/hermes-export --target scratch apply      # 5. scratch import
 ```
