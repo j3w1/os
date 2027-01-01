@@ -1152,7 +1152,7 @@ class StagedLiveRestoreTests(ImportFixtureCase):
         self.assertIn('Restored ' + self.revision[:12] + ' into live Hermes', out)
         self.assertIn('Previous Hermes kept', out)
         self.assertIn('sudo omctl host hermes restore --rollback apply', out)
-        self.assertIn('Logins & pairings    5 file(s) preserved unchanged', out)
+        self.assertIn('Logins & pairings    5 file(s) preserved (never printed)', out)
         self.assertIn('Kept as data only    2 store(s) of old jobs and deliveries with 2 job(s); none of them runs', out)
         leaked = out + (hp.PRESERVATIONS.read_text() if hp.PRESERVATIONS.exists() else '')
         for secret in ('OM-SENTINEL', 'SOUL.md', 'MEMORY.md', 'creds.json', 'AGE-SECRET-KEY'):
