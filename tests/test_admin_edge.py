@@ -1167,11 +1167,11 @@ class EdgeReleaseEndToEndCardFlowTests(test_confirm_cards.CardCase):
             self.admin.effect_binding(bad_op, cap)
         self.assertEqual(err.exception.code, 'card_changed')
 
-        # Expired tap refused by effect_binding.
+        # Expired tap before first step starts refused by effect_binding.
         self.now += decisions.CONFIRM_TAP_SECONDS + 10
         with self.assertRaises(adm.Refusal) as err:
-            self.admin.effect_binding(op, cap)
-        self.assertEqual(err.exception.code, 'card_changed')
+            self.admin.effect_binding(dict(op, steps=[]), cap)
+        self.assertEqual(err.exception.code, 'card_stale')
         self.now = time.time()
 
         # Mark op unknown (blocking edge:nginx lock), then lift via admin.resolve card and admit next install cleanly.
