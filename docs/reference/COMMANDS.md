@@ -2593,7 +2593,7 @@ omctl host browser ACTION [TARGET] [OPTIONS] [apply]
 
 > stop and restart close Chromium over its pipe (the session is saved); setup never
 replaces, wipes or re-seeds a profile; backup stops the browser for the copy and starts it
-again; restore --target live apply replaces the profile only after RESTORE-BROWSER.
+again; restore --target scratch verifies an import in a root-only folder (--target live is switched off until #398).
 
 | Argument | Meaning |
 |---|---|
@@ -2618,7 +2618,7 @@ again; restore --target live apply replaces the profile only after RESTORE-BROWS
 
 **ACTION=backup** — Encrypt the profile, session and key store secret to your recovery recipient; publish to the state repository (branch ce-browser), or write DEST. Plan, then apply. Options: `--instance <name>`. Needs sudo, also for the plan. Manual only. Without DEST it publishes to the ce-browser branch of the state repository through Hermes's deploy key, keeping room for Hermes's own preservation in the LFS cap; with DEST it writes one new encrypted file there.
 
-**ACTION=restore** — List published backups; import one re-encrypted on your workstation into scratch, or replace the live profile. Plan, then apply. Options: `--instance <name>`, `--payload <name>`, `--import-prepare`, `--import <file>`, `--target <where>`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-BrowserRestore.ps1 re-encrypts a backup to it on your workstation, and --import FILE --target scratch apply verifies it in a root-only folder; --target live apply needs the browser stopped and asks RESTORE-BROWSER.
+**ACTION=restore** — List published backups; import one re-encrypted on your workstation into scratch (--target live is switched off until #398). Plan, then apply. Options: `--instance <name>`, `--payload <name>`, `--import-prepare`, `--import <file>`, `--target <where>`. Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use transport key, machines/windows/Export-BrowserRestore.ps1 re-encrypts a backup to it on your workstation, and --import FILE --target scratch apply verifies it in a root-only folder; --target live is switched off until #398.
 
 | Option | Meaning |
 |---|---|
@@ -2629,7 +2629,7 @@ again; restore --target live apply replaces the profile only after RESTORE-BROWS
 | `--payload <name>` | With browser or secrets backup restore: the published backup to re-encrypt on your workstation (default: the newest). |
 | `--import-prepare` | With restore: make the one-use transport key for the re-encryption on your workstation; prints only its recipient. |
 | `--import <file>` | With browser or secrets backup restore: the file Export-BrowserRestore.ps1 wrote on your workstation, copied to this machine. |
-| `--target <where>` | With restore --import: scratch (a root-only folder; nothing live changes) or live (the browser stopped; asks RESTORE-BROWSER). |
+| `--target <where>` | With restore --import: scratch (a root-only folder; nothing live changes); live is switched off until #398. |
 
 **Examples**
 

@@ -403,7 +403,8 @@ REGISTRY = (
                 delegate=_m('ce_browser'), json=True, root=None, apply=True,
                 warning='stop and restart close Chromium over its pipe (the session is saved); setup never\n'
                         'replaces, wipes or re-seeds a profile; backup stops the browser for the copy and starts it\n'
-                        'again; restore --target live apply replaces the profile only after RESTORE-BROWSER.'),
+                        'again; restore --target scratch verifies an import in a root-only folder (--target live is '
+                        'switched off until #398).'),
     CommandSpec(('host', 'admin'), 'OS operations: status, setup, controls and native receipts.',
                 args=(P('ACTION', 'status | capabilities | ops | show | setup | stop | resume | resolve | reconcile | '
                         'probe | monitor',
@@ -1067,7 +1068,7 @@ ACTION_HELP = {
         'backup': (True, False, ('--instance <name>',), 'Encrypt the profile, session and key store secret to your recovery recipient; '
                    'publish to the state repository (branch ce-browser), or write DEST.'),
         'restore': (True, False, ('--instance <name>', '--payload <name>', '--import-prepare', '--import <file>', '--target <where>'),
-                    'List published backups; import one re-encrypted on your workstation into scratch, or replace the live profile.'),
+                    'List published backups; import one re-encrypted on your workstation into scratch (--target live is switched off until #398).'),
     },
     ('secrets', 'backup'): {
         'restore': (True, False, ('--payload <name>', '--import-prepare', '--import <file>', '--target <where>'),
@@ -1667,8 +1668,8 @@ OPTION_CONTEXT = {
         '--instance <name>': 'Use the default browser instance (main).',
         '--controller': 'With restart: restart only the controller (the supported recovery when the doctor says its '
                         'display link or X bind is gone); its sockets, Chromium, its pages and the display keep running.',
-        '--target <where>': 'With restore --import: scratch (a root-only folder; nothing live changes) or live '
-                            '(the browser stopped; asks RESTORE-BROWSER).',
+        '--target <where>': 'With restore --import: scratch (a root-only folder; nothing live changes); live is '
+                            'switched off until #398.',
         '--import-prepare': 'With restore: make the one-use transport key for the re-encryption on your workstation; prints only '
                             'its recipient.',
     },
@@ -1780,8 +1781,8 @@ ACTION_NOTES = {
                   'LFS cap; with DEST it writes one new encrypted file there.',
         'restore': 'Needs sudo. The age identity never comes to this machine: --import-prepare makes a one-use '
                    'transport key, machines/windows/Export-BrowserRestore.ps1 re-encrypts a backup to it on your workstation, and --import '
-                   'FILE --target scratch apply verifies it in a root-only folder; --target live apply needs the '
-                   'browser stopped and asks RESTORE-BROWSER.',
+                   'FILE --target scratch apply verifies it in a root-only folder; --target live is switched off '
+                   'until #398.',
     },
     ('host', 'hermes'): {
         'chat': 'Run as j3w1 from an SSH owner shell. Everything after -- goes to the native hermes CLI, '
