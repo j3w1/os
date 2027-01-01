@@ -831,20 +831,18 @@ an audit or a separate approval. A measurement or probe that registers an Orca f
   refs/remotes/origin/TARGET`; `git branch --unset-upstream NAME` if its upstream is that same target; and, only for a
   verified stale lock owned by the acting party—never a foreign, unknown or `Pod job open` lock—`git worktree unlock
   FOLDER` (leave foreign or unknown locks for their owner).
-- `omctl tasks clean [PROJECT] [apply] [--json]` previews or clears clearly finished delivered task folders by hand as
-  the owner account (never as root). Preview is the default; manual `apply` requires a named `PROJECT`, prints the
-  preview first, removes at most 5 folders per run and stops reporting what remains. A folder goes only when all hold:
-  its latest Pod objective ended by delivery with no open Pod objective on that folder, branch, target or pull request
-  and no second worktree for the same pull request; the branch is not head or base of any open pull request; the pull
-  request is merged and its head commit is exact folder `HEAD` (an open issue does not block a merged pull request);
-  `git status` including ignored files is completely empty with no hidden index flags, submodules, Git locks or
-  in-progress Git operations; no live Orca agent, terminal, process or Unix socket uses the folder; and it is not a
-  canonical checkout, `lead`, `director`, `analysts` or reserved role seat. Removal closes only a verified single-pane
-  ended coordinator tab (multi-pane, unverified, live, foreign or late tabs stay along with their folder; if a tab was
-  closed and the folder then stays, it is reported with no repair), removes the folder through `omctl tasks remove`'s
-  path, and deletes only the local branch if it still points at that exact commit. Anything else—including GitHub
-  branches, branches without folders, unmerged PRs, ignored files and submodules—is left alone with its reason; any
-  failed or incomplete Git, GitHub, Pod, Orca or `/proc` read removes nothing.
+- `omctl tasks clean [PROJECT] [--json]` is a read-only report (Part 1 of #438) that lists each registered task folder
+  with its job, merge commit (or head commit), and either `finished: can go` or the plain reason it stays. It closes
+  nothing, removes nothing and deletes no branch. Standing role seats (`lead`, `director`, `analysts` and reserved role
+  paths) are skipped directly. A folder is marked `finished: can go` only when all hold: its latest Pod objective by
+  creation time (`opened`) has this folder as its exact primary worktree and ended by delivery with matching non-conflicting
+  PR/head/target merge intent and no open Pod objective or second worktree (including `objective.folders`) for that PR;
+  its branch is not the repository's default branch, declared target, reserved role branch, or head/base of any open PR;
+  the PR on `github.com` is merged (`merged_at` timestamp) with head matching exact folder `HEAD` (an open issue does
+  not block a merged PR); the `.git` pointer, backlink and common dir match with no Git locks or in-progress ops and
+  `git status` including ignored files is completely empty with no hidden index flags or submodules; no live Orca agent,
+  process/socket, saved extra pane, multi-pane tab, unverified tab or live terminal holds it. Anything unknown or
+  unreadable stays with its reason, preserving partial results on per-folder or per-repo read errors.
 - Start a new task from the reviewed base on main.
 - A lead removes the worktrees, branches, scratch and evidence of its repository's completed work without backups or
   confirmation; this never covers live or open work. The keep list is in

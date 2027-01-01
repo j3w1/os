@@ -1812,8 +1812,10 @@ class _ObjectiveFolder:
             self.opened = at if isinstance(at, str) else ''
 
         if kind == 'objective':
+            if 'folders' in entry and (not isinstance(entry['folders'], list) or any(not isinstance(f, str) or not f.startswith('/') for f in entry['folders'])):
+                raise Problem('pod_log_unreadable', 'Pod objective folders field is malformed.')
             for field in ('id', 'repository', 'worktree', 'branch', 'target', 'run', 'pr',
-                          'delivery', 'seat', 'workspace_kind', 'dropped', 'source'):
+                          'delivery', 'seat', 'workspace_kind', 'dropped', 'source', 'folders'):
                 if field in entry:
                     self.obj[field] = entry[field]
         elif kind == 'criterion':
@@ -1868,8 +1870,12 @@ class _ObjectiveFolder:
                 if entry.get('phase') == 'outcome':
                     slot['outcome_seen'] = True
                     slot['merged'] = entry.get('merged') is True
+                    if isinstance(entry.get('merge_commit'), str):
+                        slot['merge_commit'] = entry['merge_commit']
                 else:
                     slot['effect'] = entry.get('effect')
+                    for k in ('pr', 'head', 'target'):
+                        if k in entry: slot[k] = entry[k]
 
     def finalize(self) -> dict | None:
         if not self.first_seen:
@@ -1924,6 +1930,9 @@ class _ObjectiveFolder:
             'namespace': self.namespace,
             'repository': repo,
             'worktree': wt,
+            'folders': list(self.obj.get('folders') or ()),
+            'merges': [{'pr': s.get('pr'), 'head': s.get('head'), 'target': s.get('target'),
+                        'merge_commit': s.get('merge_commit')} for s in merges if s['outcome_seen'] and s['merged']],
             'branch': branch,
             'target': self.obj.get('target'),
             'run': run_id,

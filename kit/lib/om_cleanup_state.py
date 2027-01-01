@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import stat
 import subprocess
 import sys
 
@@ -243,34 +242,6 @@ def terminal_cwds(*, proc=pathlib.Path('/proc'), owner_uid=None):
     }
 
 
-def folder_procs(target: str, *, proc=None):
-    """Report whether any live process holds an open file, cwd, mmap or Unix socket inside `target`."""
-    import om_retention as ret
-    if not isinstance(target, str) or not target.startswith('/') or '..' in pathlib.Path(target).parts:
-        raise ValueError('Folder process target must be a clean absolute path.')
-    root, (paths, ok, reason) = pathlib.Path(target), ret._proc_open_paths(proc=proc)
-    if not ok:
-        raise ValueError(reason or 'Open-file check (/proc) failed.')
-    try:
-        rst = root.lstat()
-        if stat.S_ISLNK(rst.st_mode) or not stat.S_ISDIR(rst.st_mode):
-            raise ValueError('Folder process target is not a directory.')
-        targets = {os.path.normpath(target), os.path.normpath(str(root.resolve()))}
-        if any(isinstance(p, str) and p.startswith('/') and any(n == t or n.startswith(t + os.sep) for t in targets)
-               for p in paths for n in (os.path.normpath(p.removesuffix(' (deleted)')),)):
-            return {'held': True, 'reason': 'live process in folder'}
-        stack = [root]
-        while stack:
-            with os.scandir(stack.pop()) as ls:
-                for e in ls:
-                    st = e.stat(follow_symlinks=False)
-                    if stat.S_ISSOCK(st.st_mode) or (st.st_dev, st.st_ino) in paths:
-                        return {'held': True, 'reason': 'Unix socket in folder' if stat.S_ISSOCK(st.st_mode) else 'live process holds mapped file in folder'}
-                    if stat.S_ISDIR(st.st_mode): stack.append(pathlib.Path(e.path))
-    except OSError as exc: raise ValueError(f'Cannot inspect folder entries: {exc}') from None
-    return {'held': False, 'reason': ''}
-
-
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     c.require_host(c.HOSTS['dev'], root=True)
@@ -281,7 +252,8 @@ def main(argv=None):
     elif len(argv) == 1 and argv[0] == 'terminal-cwds':
         result = terminal_cwds()
     elif len(argv) == 2 and argv[0] == 'folder-procs':
-        result = folder_procs(argv[1])
+        import om_task_cleanup as tc
+        result = tc.folder_procs(argv[1])
     else:
         raise ValueError('usage: om_cleanup_state.py role-reservations|presentation|terminal-cwds|folder-procs [ARG]')
     print(json.dumps(result, sort_keys=True))

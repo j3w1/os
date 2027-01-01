@@ -568,11 +568,10 @@ round, no more session scratch goes. A reboot empties `/tmp` itself; only the sc
 `omctl host check` warns (`claude-scratch`) when the folder on
 disk passes 20 GiB. OS has no backup or sync of `~/.cache`, so nothing copies the folder elsewhere.
 
-`om-root-hygiene` also runs a preview-only finished-job cleanup check (`om_task_cleanup.hourly_round`) and writes the
-resulting list atomically to `/var/lib/om/task-cleanup-round.json` with mode `0600` (`--root-hygiene --dry-run` skips
-writing that file). The hourly service never removes task tabs, folders or branches in Part 1; actual removal runs only
-by hand via `omctl tasks clean PROJECT apply` as the owner account (at most 5 folders per run; failed or incomplete
-reads of Git, GitHub, Pod, Orca or `/proc` remove nothing).
+`om-root-hygiene` also runs the read-only finished-job cleanup list (`om_task_cleanup.hourly_round`) and writes the
+resulting report atomically to `/var/lib/om/task-cleanup-round.json` with mode `0600` (`--root-hygiene --dry-run`
+skips writing that file). Both the hourly round and `omctl tasks clean [PROJECT] [--json]` are read-only in Part 1:
+they close, remove and delete nothing, reporting each task folder as `finished: can go` or `stays: <reason>`.
 
 The daily user hygiene removes `~/.cache/om/tasks/REPO/TASK` once a week when its task has no worktree and no open
 Pod objective. Before that, the lead that owns the repository may remove the folders of its finished tasks by hand, under the

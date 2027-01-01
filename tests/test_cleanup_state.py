@@ -275,7 +275,7 @@ class TerminalCwdTests(unittest.TestCase):
 
 
 class SmallFinishedJobCleanupTests(unittest.TestCase):
-    """#438 Part 1: small finished-job cleanup (manual owner apply, hourly preview-only)."""
+    """#438 Part 1: read-only finished-job cleanup list and hourly preview round."""
 
     def setUp(self):
         import contextlib
@@ -283,6 +283,7 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         import os
         import subprocess
         import tempfile
+        import om_orca_status_prune as prune
         import om_task_cleanup as tc
         import om_worktree as wt
 
@@ -303,41 +304,45 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self._git(self.repo_root, 'add', 'README.md')
         self._git(self.repo_root, 'commit', '-m', 'init')
 
+        self.repo_meta: dict = {'default_branch': 'main'}
         self.open_prs: list[dict] = []
+        self.open_prs_raw: list | None = None
         self.prs: dict[int, dict] = {}
         self.pod_open: list[dict] = []
         self.pod_rc = 0
         self.terminals: list[dict] = []
         self.terms_extra: dict = {}
+        self.topo_revs: dict[str, int] = {}
+        self.saved_tabs: dict[str, tuple[str, list[str]]] = {}
+        self.saved_revs: dict[str, int] = {'demo': 1}
         self.agents: list[dict] = []
         self.cwds: dict[str, list[dict]] = {}
         self.roles: dict = {'roles': {}, 'branches': {}}
         self.pres: list[dict] = []
         self.folder_procs_map: dict[str, dict] = {}
-        self.closed_tabs: list[str] = []
         self.git_cmds: list[list[str]] = []
         self.gh_fail = False
         self.orca_fail = False
         self.proc_fail = False
-        self.on_before_close = None
-        self.on_after_close = None
 
         real_sub = subprocess.run
-        self._real_sub = real_sub
 
         def fake_run(argv, *, env=None):
             cmd = list(argv)
             if cmd[0] == 'git':
                 self.git_cmds.append(cmd)
                 p = real_sub(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, timeout=30.0)
+                             stderr=subprocess.PIPE, text=True, timeout=30.0, env=env)
                 return p.returncode, p.stdout, p.stderr
             if cmd[0] == 'gh':
                 if self.gh_fail:
                     return 1, '', 'gh error'
                 ep = cmd[-1]
                 if 'pulls?state=open' in ep:
-                    return 0, json.dumps([self.open_prs]), ''
+                    payload = [self.open_prs] if self.open_prs_raw is None else self.open_prs_raw
+                    return 0, json.dumps(payload), ''
+                if ep == 'repos/example-owner/demo':
+                    return 0, json.dumps(self.repo_meta), ''
                 num = int(ep.rsplit('/', 1)[1])
                 return 0, json.dumps(self.prs[num]), ''
             if cmd[0] == 'orca-ide':
@@ -347,22 +352,13 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
                     res = {'terminals': list(self.terminals), 'totalCount': len(self.terminals),
                            'hasMore': False, 'truncated': False,
                            'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
-                           **self.terms_extra}
+                           'topologyRevisions': dict(self.topo_revs), **self.terms_extra}
                     return 0, json.dumps({'ok': True, 'result': res}), ''
                 if cmd[1:3] == ['agent', 'list']:
                     res = {'agents': list(self.agents), 'totalCount': len(self.agents),
                            'hasMore': False, 'truncated': False,
                            'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}
                     return 0, json.dumps({'ok': True, 'result': res}), ''
-                if cmd[1:3] == ['terminal', 'close']:
-                    h = cmd[cmd.index('--terminal') + 1]
-                    if self.on_before_close:
-                        self.on_before_close(h)
-                    self.closed_tabs.append(h)
-                    self.terminals = [t for t in self.terminals if t['handle'] != h]
-                    if self.on_after_close:
-                        self.on_after_close(h)
-                    return 0, json.dumps({'ok': True, 'result': {'closed': True}}), ''
             if cmd[0] == c.pod_bin() or cmd[0].endswith('/pod') or cmd[0] == 'pod':
                 return self.pod_rc, json.dumps({'schema': 'pod-objectives/v1', 'objectives': list(self.pod_open)}), ''
             if cmd[0] == 'sudo' and 'om_cleanup_state.py' in ' '.join(cmd):
@@ -384,19 +380,9 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
         self._stack.enter_context(patch.object(c, 'config', lambda: {'repos': {'demo': {}}}))
         self._stack.enter_context(patch.object(wt, 'config', lambda: {'repos': {'demo': {}}}))
         self._stack.enter_context(patch.object(tc, '_run', side_effect=fake_run))
-        self._stack.enter_context(patch('om_project_contract.enforce', lambda *a, **k: None))
-        self._stack.enter_context(patch.object(wt, 'assert_not_role', lambda *a, **k: None))
-        self._stack.enter_context(patch.object(wt, '_run_pod_all', side_effect=lambda env=None: (
-            self.pod_rc, json.dumps({'schema': 'pod-objectives/v1', 'objectives': list(self.pod_open)}))))
-        self._stack.enter_context(patch.object(wt, '_run_orca_terminals', side_effect=lambda: {
-            'terminals': list(self.terminals), 'totalCount': len(self.terminals),
-            'hasMore': False, 'truncated': False,
-            'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}, **self.terms_extra}))
-        self._stack.enter_context(patch.object(wt, '_run_orca_terminal_cwds', side_effect=lambda: dict(self.cwds)))
-        self._stack.enter_context(patch.object(wt, '_run_orca_agents', side_effect=lambda: {
-            'agents': list(self.agents), 'totalCount': len(self.agents),
-            'hasMore': False, 'truncated': False,
-            'hostScope': {'hostIds': ['local'], 'omittedHostIds': []}}))
+        self._stack.enter_context(patch.object(prune, 'saved_panes', side_effect=lambda *a, **k: {
+            'tabs': dict(self.saved_tabs), 'revisions': dict(self.saved_revs), 'conversations': {},
+        }))
         if hasattr(wt, '_release_job_holders'):
             self._stack.enter_context(patch.object(wt, '_release_job_holders', lambda *a, **k: []))
         clean_env = {k: v for k, v in os.environ.items() if k not in ('POD_STATE_HOME', 'XDG_STATE_HOME')}
@@ -408,325 +394,317 @@ class SmallFinishedJobCleanupTests(unittest.TestCase):
 
     def _make_job(self, name: str, pr: int, *, merged: bool = True, dropped: bool = False,
                   delivery: str | None = None, with_log: bool = True, with_tab: bool = True,
-                  commit_text: str = 'change', at: str = '2026-01-01T00:00:00Z',
-                  pr_sha: str | None = None, branch: str | None = None) -> tuple[pathlib.Path, str, str]:
-        import json
+                  at: str = '2026-01-01T00:00:00Z', pr_sha: str | None = None, branch: str | None = None,
+                  obj_pr: int | None = ..., intent_pr: int | None = ..., intent_head: str | None = ...,
+                  target: str = 'main', intent_target: str | None = ..., folders: list[str] | None = None) -> tuple[pathlib.Path, str, str]:
         br = branch or f'om/{name}'
         dest = self.wt_parent / name
         self._git(self.repo_root, 'worktree', 'add', '-b', br, str(dest), 'main')
-        (dest / f'{name}.txt').write_text(commit_text + '\n', encoding='utf-8')
+        (dest / f'{name}.txt').write_text('change\n', encoding='utf-8')
         self._git(dest, 'add', f'{name}.txt')
         self._git(dest, 'commit', '-m', f'work {name}')
         sha = self._git(dest, 'rev-parse', 'HEAD')
         self.prs[pr] = {
-            'number': pr,
-            'state': 'closed' if merged else 'open',
+            'number': pr, 'state': 'closed' if merged else 'open',
             'merged_at': '2026-01-02T00:00:00Z' if merged else None,
-            'head': {'ref': br, 'sha': pr_sha or sha},
-            'base': {'ref': 'main'},
+            'merge_commit_sha': 'b' * 40 if merged else None,
+            'head': {'ref': br, 'sha': pr_sha or sha}, 'base': {'ref': target},
         }
         if with_log:
-            self._write_pod_log(name, dest, br, pr, merged=merged, dropped=dropped, delivery=delivery, at=at)
+            self._write_pod_log(
+                name, dest, br, pr if obj_pr is ... else obj_pr, merged=merged, dropped=dropped,
+                delivery=delivery, at=at, intent_pr=pr if intent_pr is ... else intent_pr,
+                intent_head=sha if intent_head is ... else intent_head, target=target,
+                intent_target=target if intent_target is ... else intent_target, folders=folders,
+            )
         if with_tab:
-            h = f'term_{name}'
+            h, tid, lid, wid = f'term_{name}', f'tab-{name}', f'leaf-{name}', f'demo::{dest}'
             self.terminals.append({
                 'handle': h, 'executionHostId': 'local', 'connected': False, 'verdict': 'exited',
-                'ptyId': None, 'incarnationId': None, 'writable': False,
-                'tabId': f'tab-{name}', 'leafId': f'leaf-{name}', 'worktreePath': str(dest), 'cwd': str(dest),
+                'ptyId': None, 'incarnationId': None, 'writable': False, 'worktreeId': wid,
+                'tabId': tid, 'leafId': lid, 'worktreePath': str(dest), 'cwd': str(dest),
             })
             self.pres.append({'role': 'coordinator', 'worktree': str(dest), 'terminal': h})
+            self.topo_revs[wid] = 1
+            self.saved_tabs[tid] = (wid, [lid])
         return dest, br, sha
 
     def _write_pod_log(self, obj_id: str, dest: pathlib.Path, branch: str, pr: int | None, *,
                        merged: bool = True, dropped: bool = False, delivery: str | None = None,
-                       at: str = '2026-01-01T00:00:00Z', repo: str = 'example-owner/demo') -> pathlib.Path:
+                       at: str = '2026-01-01T00:00:00Z', last_at: str | None = None,
+                       repo: str = 'example-owner/demo', intent_pr: int | None = None,
+                       intent_head: str | None = None, target: str = 'main',
+                       intent_target: str | None = 'main', folders: list[str] | None = None) -> pathlib.Path:
         import json
         ns_dir = self.home / '.local/state/pod/objectives/example-owner-demo'
         ns_dir.mkdir(parents=True, exist_ok=True)
         p = ns_dir / f'{obj_id}.jsonl'
-        first = {'kind': 'objective', 'id': obj_id, 'repository': repo, 'worktree': str(dest),
-                 'branch': branch, 'target': 'main', 'at': at}
+        first: dict = {'kind': 'objective', 'id': obj_id, 'repository': repo, 'worktree': str(dest),
+                       'branch': branch, 'target': target, 'at': at}
         if pr is not None:
             first['pr'] = pr
         if delivery is not None:
             first['delivery'] = delivery
+        if folders is not None:
+            first['folders'] = list(folders)
         rows = [first]
+        end_at = last_at or at
         if dropped:
-            rows.append({'kind': 'objective', 'dropped': True, 'at': at})
+            rows.append({'kind': 'objective', 'dropped': True, 'at': end_at})
         elif merged:
-            rows.append({'kind': 'effect', 'id': 'e1', 'effect': 'merge', 'at': at})
-            rows.append({'kind': 'effect', 'id': 'e1', 'phase': 'outcome', 'merged': True, 'at': at})
+            intent: dict = {'kind': 'effect', 'id': 'm1', 'phase': 'intent', 'effect': 'merge', 'at': end_at}
+            if intent_pr is not None:
+                intent['pr'] = intent_pr
+            if intent_head is not None:
+                intent['head'] = intent_head
+            if intent_target is not None:
+                intent['target'] = intent_target
+            rows.append(intent)
+            rows.append({'kind': 'effect', 'id': 'm1', 'phase': 'outcome', 'effect': 'merge',
+                         'merged': True, 'merge_commit': 'b' * 40, 'at': end_at})
         p.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
         return p
 
-    def test_apply_clears_delivered_merged_clean_job_tab_folder_and_branch(self):
-        dest, br, sha = self._make_job('issue-10', 10)
-        # Issue staying open does not matter: PR #10 is merged and matches folder HEAD.
-        prev = self.tc.run_cleanup(projects=['demo'], apply=False)
-        self.assertEqual(prev['mode'], 'preview')
-        self.assertEqual([r['kind'] for r in prev['projects']['demo']['would_remove']],
-                         ['tab', 'folder', 'local-branch'])
-        self.assertTrue(dest.exists())
+    def test_list_reports_can_go_and_cli_json_and_changes_nothing(self):
+        import contextlib
+        import io
+        import json
 
-        res = self.tc.run_cleanup(projects=['demo'], apply=True)
-        rep = res['projects']['demo']
-        self.assertEqual(rep['errors'], [])
-        self.assertEqual(rep['kept'], [])
-        self.assertEqual([(r['kind'], r['name']) for r in rep['removed']],
-                         [('tab', 'term_issue-10'), ('folder', 'issue-10'), ('local-branch', br)])
-        self.assertEqual(self.closed_tabs, ['term_issue-10'])
-        self.assertFalse(dest.exists())
-        branches = self._git(self.repo_root, 'branch', '--list', br)
-        self.assertEqual(branches, '')
-        self.assertFalse(any('push' in cmd for cmd in self.git_cmds))
-        self.assertEqual(rep['removed'][1]['commit'], sha)
+        d1, br1, sha1 = self._make_job('issue-10', 10)
+        # Branch-resolved merge intent: objective.pr is None, PR/head/target recorded in merge intent
+        d2, br2, _ = self._make_job('issue-11', 11, obj_pr=None, with_tab=False)
 
-    def test_left_alone_cases_ineligible_jobs_and_roles(self):
-        # 1. No Pod log, dropped Pod objective, delivery='none', and delivered-then-dropped folder
-        d_nolog, _, _ = self._make_job('no-log', 20, with_log=False, with_tab=False)
-        d_drop, _, _ = self._make_job('dropped-job', 21, dropped=True, with_tab=False)
-        d_none, _, _ = self._make_job('nodeliv-job', 22, merged=False, delivery='none', with_tab=False)
-        self.prs[22]['state'], self.prs[22]['merged_at'] = 'closed', '2026-01-02T00:00:00Z'
-        d_reused, br_reused, _ = self._make_job('reused-job', 23, with_tab=False, at='2026-01-01T00:00:00Z')
-        self._write_pod_log('reused-job-2', d_reused, br_reused, 24, dropped=True, at='2026-01-03T00:00:00Z')
-        # 2. Branch is base of another open PR
-        d_base, br_base, _ = self._make_job('stacked-base', 25, with_tab=False)
-        self.open_prs.append({'number': 99, 'state': 'open', 'head': {'ref': 'om/child'}, 'base': {'ref': br_base}})
-        # 3. Unmerged PR & PR head SHA mismatch
-        d_unmerged, _, _ = self._make_job('unmerged-pr', 26, merged=True, with_tab=False)
-        self.prs[26]['merged_at'] = None
-        d_mismatch, _, _ = self._make_job('sha-mismatch', 27, pr_sha='a' * 40, with_tab=False)
-        # 4. Role & analysts folders skipped silently
-        self._git(self.repo_root, 'worktree', 'add', '-b', 'os/demo-lead', str(self.wt_parent / 'lead'), 'main')
-        self._git(self.repo_root, 'worktree', 'add', '-b', 'om/analysts-hold', str(self.wt_parent / 'analysts'), 'main')
+        with patch.object(c, 'require_host', lambda *a, **k: None), \
+                patch.object(c, 'require_owner', lambda *a, **k: None):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = self.tc.main(['demo', '--json'])
+            self.assertEqual(rc, 0)
+            data = json.loads(buf.getvalue())
+            by_f = {it['folder']: it for it in data['projects']['demo']['items']}
+            self.assertEqual(by_f['issue-10']['status'], 'can_go')
+            self.assertEqual(by_f['issue-10']['job'], 'issue-10')
+            self.assertEqual(by_f['issue-10']['merge_commit'], 'b' * 40)
+            self.assertEqual(by_f['issue-10']['commit'], sha1)
+            self.assertEqual(by_f['issue-11']['status'], 'can_go')
+            self.assertEqual(by_f['issue-11']['pr'], 11)
 
-        res = self.tc.run_cleanup(projects=['demo'], apply=True)
-        rep = res['projects']['demo']
-        self.assertEqual(rep['removed'], [])
-        kept = {k['item']: k['reason'] for k in rep['kept']}
-        for item in ('worktree:no-log', 'worktree:dropped-job', 'worktree:nodeliv-job', 'worktree:reused-job'):
-            self.assertIn('not ended by delivery', kept[item])
-        self.assertIn('open PR #99', kept['worktree:stacked-base'])
-        self.assertIn('not merged', kept['worktree:unmerged-pr'])
-        self.assertIn('head differs', kept['worktree:sha-mismatch'])
-        self.assertNotIn('worktree:lead', kept)
-        self.assertNotIn('worktree:analysts', kept)
-        for d in (d_nolog, d_drop, d_none, d_reused, d_base, d_unmerged, d_mismatch):
-            self.assertTrue(d.exists())
+            txt_buf = io.StringIO()
+            with contextlib.redirect_stdout(txt_buf):
+                self.assertEqual(self.tc.main(['demo']), 0)
+            self.assertIn('issue-10 job=issue-10 merge=bbbbbbbbbbbb -> finished: can go', txt_buf.getvalue())
 
-    def test_two_folders_for_one_job_left_alone(self):
-        d1, _, _ = self._make_job('job-a', 30, with_tab=False)
-        d2, br2, _ = self._make_job('job-b', 31, with_log=False, with_tab=False)
-        self._write_pod_log('job-b', d2, br2, 30, merged=True)
-        res = self.tc.run_cleanup(projects=['demo'], apply=True)
-        kept = {k['item']: k['reason'] for k in res['projects']['demo']['kept']}
-        self.assertIn('another worktree also belongs to PR #30', kept['worktree:job-a'])
+            # apply is completely removed from Part 1 CLI
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.tc.main(['demo', 'apply'])
+
         self.assertTrue(d1.exists() and d2.exists())
+        self.assertTrue(self._git(self.repo_root, 'branch', '--list', br1))
+        self.assertTrue(self._git(self.repo_root, 'branch', '--list', br2))
+        self.assertFalse(any(a in cmd for cmd in self.git_cmds for a in ('remove', 'update-ref', 'push')))
+        self.assertTrue(all('--no-optional-locks' in cmd for cmd in self.git_cmds))
 
-    def test_dirty_ignored_hidden_submodule_locks_and_procs_left_alone(self):
-        d_dirty, _, _ = self._make_job('dirty-wt', 40, with_tab=False)
-        (d_dirty / 'dirty-wt.txt').write_text('modified\n', encoding='utf-8')
+    def test_pod_claims_folders_merge_intents_creation_order_and_open_pod(self):
+        # 1. Older delivered objective with newer last_at must NOT outrank newer dropped objective (opened order)
+        d_ord, br_ord, sha_ord = self._make_job('order-wt', 20, with_log=False, with_tab=False)
+        self._write_pod_log('order-old', d_ord, br_ord, 20, merged=True, intent_pr=20, intent_head=sha_ord,
+                            at='2026-01-01T00:00:00Z', last_at='2026-01-10T00:00:00Z')
+        self._write_pod_log('order-new', d_ord, br_ord, 21, dropped=True, at='2026-01-05T00:00:00Z')
 
+        # 2. Secondary objective.folders claim on open objective blocks folder
+        d_sec, _, _ = self._make_job('sec-wt', 22, with_tab=False)
+        self._write_pod_log('other-open', self.wt_parent / 'other-primary', 'om/other', None, merged=False,
+                            at='2026-01-06T00:00:00Z', folders=[str(d_sec)])
+
+        # 3. Delivered objective claiming two existing worktrees via folders -> stays
+        d_two_a, _, _ = self._make_job('two-a', 23, with_tab=False, folders=[str(self.wt_parent / 'two-b')])
+        self._make_job('two-b', 24, with_log=False, with_tab=False)
+
+        # 4. Conflicting merge intent PR and head -> stays
+        self._make_job('bad-pr', 25, with_tab=False, obj_pr=25, intent_pr=26)
+        self._make_job('bad-head', 27, with_tab=False, intent_head='a' * 40)
+
+        # 5. Populated pod_open (pod status --all --json) blocks matching target branch
+        d_open, br_open, _ = self._make_job('open-pod-wt', 28, with_tab=False)
+        self.pod_open.append({
+            'objective': 'stacked-open', 'repository': 'example-owner/demo',
+            'worktree': str(self.wt_parent / 'elsewhere'), 'branch': 'om/child',
+            'run': None, 'pr': None, 'target': br_open, 'opened': '2026-01-04T00:00:00Z', 'unaccepted': [],
+        })
+
+        # 6. Branch is base of open PR
+        _, br_base, _ = self._make_job('base-pr-wt', 29, with_tab=False)
+        self.open_prs.append({'number': 99, 'state': 'open', 'head': {'ref': 'om/c'}, 'base': {'ref': br_base}})
+
+        res = self.tc.list_cleanup(projects=['demo'])
+        by_f = {it['folder']: it for it in res['projects']['demo']['items']}
+        self.assertEqual(by_f['order-wt']['status'], 'stays')
+        self.assertIn('not ended by delivery', by_f['order-wt']['reason'])
+        self.assertIn('still open', by_f['sec-wt']['reason'])
+        self.assertIn('another worktree also belongs to PR #23', by_f['two-a']['reason'])
+        self.assertIn('not primary worktree', by_f['two-b']['reason'])
+        self.assertIn('conflicting PR', by_f['bad-pr']['reason'])
+        self.assertIn('merge intent head differs', by_f['bad-head']['reason'])
+        self.assertIn('open Pod objective stacked-open', by_f['open-pod-wt']['reason'])
+        self.assertIn('open PR #99', by_f['base-pr-wt']['reason'])
+        self.assertTrue(d_ord.exists() and d_sec.exists() and d_two_a.exists() and d_open.exists())
+
+    def test_default_branch_target_branch_and_github_host_validation(self):
+        # Custom repo default branch 'trunk' protects task folder on 'trunk'
+        self.repo_meta = {'default_branch': 'trunk'}
+        self._make_job('trunk-wt', 30, with_tab=False, branch='trunk')
+        # Declared Pod target branch matching folder branch stays
+        self._make_job('target-wt', 31, with_tab=False, branch='om/train-1', target='om/train-1', intent_target='om/train-1')
+        # Invalid merged_at timestamp stays
+        self._make_job('bad-ts', 32, with_tab=False)
+        self.prs[32]['merged_at'] = 'yesterday'
+        res = self.tc.list_cleanup(projects=['demo'])
+        by_f = {it['folder']: it for it in res['projects']['demo']['items']}
+        self.assertIn('protected or default branch (trunk)', by_f['trunk-wt']['reason'])
+        self.assertIn('declared target', by_f['target-wt']['reason'])
+        self.assertIn('not merged', by_f['bad-ts']['reason'])
+
+        # Empty --slurp [] fails closed with zero can_go items
+        self.open_prs_raw = []
+        res_empty = self.tc.list_cleanup(projects=['demo'])
+        self.assertEqual(res_empty['projects']['demo']['items'], [])
+        self.assertTrue(res_empty['projects']['demo']['errors'])
+        self.open_prs_raw = None
+
+        # Non-github.com origin host fails closed
+        self._git(self.repo_root, 'remote', 'set-url', 'origin', 'https://git.example.com/example-owner/demo.git')
+        res_host = self.tc.list_cleanup(projects=['demo'])
+        self.assertEqual(res_host['projects']['demo']['items'], [])
+        self.assertIn('github.com', res_host['projects']['demo']['errors'][0])
+
+    def test_git_env_isolation_backlink_cleanliness_locks_and_folder_procs(self):
+        import os
+        import om_retention as ret
+
+        d_ok, _, _ = self._make_job('clean-env', 40, with_tab=False)
         d_ign, _, _ = self._make_job('ignored-wt', 41, with_tab=False)
         (self.repo_root / '.git/info/exclude').write_text('*.pyc\n__pycache__/\n', encoding='utf-8')
         (d_ign / '__pycache__').mkdir()
         (d_ign / '__pycache__/a.pyc').write_bytes(b'x')
 
-        d_hidden, _, _ = self._make_job('hidden-wt', 42, with_tab=False)
-        self._git(d_hidden, 'update-index', '--assume-unchanged', 'hidden-wt.txt')
+        d_hid, _, _ = self._make_job('hidden-wt', 42, with_tab=False)
+        self._git(d_hid, 'update-index', '--assume-unchanged', 'hidden-wt.txt')
 
         d_sub, _, _ = self._make_job('sub-wt', 43, with_tab=False)
         (d_sub / '.gitmodules').write_text('[submodule "x"]\n\tpath = x\n\turl = https://example.invalid/x.git\n', encoding='utf-8')
         self._git(d_sub, 'add', '.gitmodules')
         self._git(d_sub, 'commit', '-m', 'sub')
-        self.prs[43]['head']['sha'] = self._git(d_sub, 'rev-parse', 'HEAD')
+        sha_sub = self._git(d_sub, 'rev-parse', 'HEAD')
+        self.prs[43]['head']['sha'] = sha_sub
+        self._write_pod_log('sub-wt', d_sub, 'om/sub-wt', 43, merged=True, intent_pr=43, intent_head=sha_sub)
 
         d_lock, _, _ = self._make_job('locked-wt', 44, with_tab=False)
         self._git(self.repo_root, 'worktree', 'lock', '--reason', 'Pod job open', str(d_lock))
 
-        d_rebase, _, _ = self._make_job('rebase-wt', 45, with_tab=False)
-        gd = pathlib.Path((d_rebase / '.git').read_text(encoding='utf-8').strip().removeprefix('gitdir: '))
-        (gd / 'rebase-merge').mkdir()
+        d_bad_bl, br_bl, sha_bl = self._make_job('bad-backlink', 45, with_tab=False)
 
-        d_proc, _, _ = self._make_job('proc-wt', 46, with_tab=False)
-        self.folder_procs_map[str(d_proc)] = {'held': True, 'reason': 'Unix socket in folder'}
+        # Inherited GIT_DIR / GIT_INDEX_FILE pointing elsewhere must be stripped so clean-env still passes
+        with patch.dict(os.environ, {'GIT_DIR': str(self.tmp / 'bogus'), 'GIT_INDEX_FILE': str(self.tmp / 'idx')}):
+            res = self.tc.list_cleanup(projects=['demo'])
+        by_f = {it['folder']: it for it in res['projects']['demo']['items']}
+        self.assertEqual(by_f['clean-env']['status'], 'can_go')
+        self.assertIn('working tree not empty', by_f['ignored-wt']['reason'])
+        self.assertIn('hidden index flag', by_f['hidden-wt']['reason'])
+        self.assertIn('submodule present', by_f['sub-wt']['reason'])
+        self.assertIn('Git worktree locked', by_f['locked-wt']['reason'])
 
-        res = self.tc.run_cleanup(projects=['demo'], apply=True)
-        rep = res['projects']['demo']
-        self.assertEqual(rep['removed'], [])
-        kept = {k['item']: k['reason'] for k in rep['kept']}
-        self.assertIn('working tree not empty', kept['worktree:dirty-wt'])
-        self.assertIn('working tree not empty', kept['worktree:ignored-wt'])
-        self.assertIn('hidden index flag', kept['worktree:hidden-wt'])
-        self.assertIn('submodule present', kept['worktree:sub-wt'])
-        self.assertIn('Git worktree locked', kept['worktree:locked-wt'])
-        self.assertIn('rebase-merge', kept['worktree:rebase-wt'])
-        self.assertIn('Unix socket in folder', kept['worktree:proc-wt'])
+        # Tampered .git backlink in admin dir is rejected by _local_check
+        gd_bl = pathlib.Path((d_bad_bl / '.git').read_text(encoding='utf-8').strip().removeprefix('gitdir: '))
+        (gd_bl / 'gitdir').write_text(str(d_ok / '.git') + '\n', encoding='utf-8')
+        with self.assertRaisesRegex(self.tc.ReadError, 'backlink'):
+            self.tc._local_check(self.repo_root, d_bad_bl, sha_bl, br_bl)
 
-    def test_tabs_live_multipane_unverified_foreign_agent_and_late_left_alone(self):
-        # Resting live tab
-        d_live, _, _ = self._make_job('live-tab', 50, with_tab=True)
-        self.terminals[-1]['connected'] = True
-        self.cwds['term_live-tab'] = [{'pane': 'tab-live-tab:leaf-live-tab', 'cwd': str(d_live)}]
-        # Multi-pane tab (2 panes sharing tabId) -> left alone with its folder
-        d_multi, _, _ = self._make_job('multi-pane', 51, with_tab=True)
-        self.terminals.append({
-            'handle': 'term_multi-pane-2', 'executionHostId': 'local', 'connected': False, 'verdict': 'exited',
-            'ptyId': None, 'incarnationId': None, 'writable': False,
-            'tabId': 'tab-multi-pane', 'leafId': 'leaf-m2', 'worktreePath': str(d_multi), 'cwd': str(d_multi),
-        })
-        self.pres.append({'role': 'coordinator', 'worktree': str(d_multi), 'terminal': 'term_multi-pane-2'})
-        # Unverified exited shell (not in presentation, no launch receipt)
-        d_unver, _, _ = self._make_job('unver-tab', 52, with_tab=False)
-        self.terminals.append({
-            'handle': 'term_unver', 'executionHostId': 'local', 'connected': False, 'verdict': 'exited',
-            'ptyId': None, 'incarnationId': None, 'writable': False,
-            'tabId': 'tab-unver', 'leafId': 'leaf-u', 'worktreePath': str(d_unver), 'cwd': str(d_unver),
-        })
-        # Foreign shell cwd into folder
-        d_foreign, _, _ = self._make_job('foreign-cwd', 53, with_tab=False)
-        self.terminals.append({
-            'handle': 'term_foreign', 'executionHostId': 'local', 'connected': True, 'verdict': None,
-            'ptyId': 'pty-f', 'incarnationId': 'inc-f', 'writable': True,
-            'tabId': 'tab-f', 'leafId': 'leaf-f', 'worktreePath': str(self.repo_root), 'cwd': str(d_foreign),
-        })
-        self.cwds['term_foreign'] = [{'pane': 'tab-f:leaf-f', 'cwd': str(d_foreign)}]
-        # Live Orca agent
-        d_agent, _, _ = self._make_job('live-agent', 54, with_tab=False)
+        # folder_procs constrains to registered task roots, detects open/socket path, fails closed on /proc error
+        with self.assertRaisesRegex(ValueError, 'registered task worktree'):
+            self.tc.folder_procs(str(self.tmp))
+        with patch.object(ret, '_proc_open_paths', return_value=({str(d_ok / 'app.sock')}, True, '')):
+            self.assertTrue(self.tc.folder_procs(str(d_ok))['held'])
+        with patch.object(ret, '_proc_open_paths', return_value=(set(), False, 'PermissionError')):
+            with self.assertRaisesRegex(ValueError, 'PermissionError'):
+                self.tc.folder_procs(str(d_ok))
+
+    def test_orca_saved_extra_pane_writable_multipane_foreign_agent_and_roles(self):
+        # 1. Single terminal row, but saved_panes() has a second hidden leaf -> stays!
+        self._make_job('saved-extra', 50, with_tab=True)
+        wid, leaves = self.saved_tabs['tab-saved-extra']
+        self.saved_tabs['tab-saved-extra'] = (wid, [*leaves, 'leaf-hidden'])
+
+        # 2. Saved tab with NO terminal row -> stays!
+        d_orphan_saved, _, _ = self._make_job('saved-only', 52, with_tab=False)
+        self.saved_tabs['tab-sleeping'] = (f'demo::{d_orphan_saved}', ['leaf-s1'])
+
+        # 3. Live Orca agent -> stays!
+        d_agent, _, _ = self._make_job('live-agent', 53, with_tab=False)
         self.agents.append({'hostId': 'local', 'kind': 'terminal', 'state': 'working',
                             'orcaSessionId': 'sess-1', 'worktreePath': str(d_agent), 'agent': 'claude'})
 
-        res = self.tc.run_cleanup(projects=['demo'], apply=True)
-        rep = res['projects']['demo']
-        self.assertEqual(rep['removed'], [])
-        kept = {k['item']: k['reason'] for k in rep['kept']}
-        self.assertIn('live or foreign', kept['worktree:live-tab'])
-        self.assertIn('multi-pane Orca tab', kept['worktree:multi-pane'])
-        self.assertIn('unverified', kept['worktree:unver-tab'])
-        self.assertIn('live or foreign', kept['worktree:foreign-cwd'])
-        self.assertIn('live Orca', kept['worktree:live-agent'])
-        self.assertEqual(self.closed_tabs, [])
+        # 4. Role & analysts folders skipped directly
+        self._git(self.repo_root, 'worktree', 'add', '-b', 'os/demo-lead', str(self.wt_parent / 'lead'), 'main')
+        self._git(self.repo_root, 'worktree', 'add', '-b', 'om/analysts-hold', str(self.wt_parent / 'analysts'), 'main')
 
-    def test_late_tab_after_preview_leaves_tab_and_folder_alone(self):
-        d_late, _, _ = self._make_job('late-tab', 60, with_tab=False)
-        def inject_late(_preview):
-            self.terminals.append({
-                'handle': 'term_late', 'executionHostId': 'local', 'connected': False, 'verdict': 'exited',
-                'ptyId': None, 'incarnationId': None, 'writable': False,
-                'tabId': 'tab-late', 'leafId': 'leaf-late', 'worktreePath': str(d_late), 'cwd': str(d_late),
-            })
-            self.pres.append({'role': 'coordinator', 'worktree': str(d_late), 'terminal': 'term_late'})
-        r_late = self.tc.run_cleanup(projects=['demo'], apply=True, on_preview=inject_late)
-        self.assertEqual(r_late['projects']['demo']['removed'], [])
-        self.assertIn('appeared after preview', r_late['projects']['demo']['kept'][0]['reason'])
-        self.assertTrue(d_late.exists())
+        res = self.tc.list_cleanup(projects=['demo'])
+        by_f = {it['folder']: it for it in res['projects']['demo']['items']}
+        self.assertIn('saved layout', by_f['saved-extra']['reason'])
+        self.assertIn('saved Orca tab', by_f['saved-only']['reason'])
+        self.assertIn('live Orca', by_f['live-agent']['reason'])
+        self.assertNotIn('lead', by_f)
+        self.assertNotIn('analysts', by_f)
 
-    def test_tab_closed_then_folder_kept_is_reported_without_repair(self):
-        d_split, br_split, _ = self._make_job('split-edge', 61, with_tab=True)
-        self.on_after_close = lambda _h: (d_split / 'new-untracked.txt').write_text('oops\n', encoding='utf-8')
-        r_split = self.tc.run_cleanup(projects=['demo'], apply=True)
-        rep = r_split['projects']['demo']
-        self.assertEqual([(r['kind'], r['name']) for r in rep['removed']], [('tab', 'term_split-edge')])
-        kept = {k['item']: k['reason'] for k in rep['kept']}
-        self.assertIn('tab closed, folder kept:', kept['worktree:split-edge'])
-        self.assertTrue(d_split.exists())
-        self.assertNotEqual(self._git(self.repo_root, 'branch', '--list', br_split), '')
+        # 5. Writable exited presentation handle -> stays!
+        self._make_job('writable-tab', 51, with_tab=True)
+        self.terminals[-1]['writable'] = True
+        res_w = self.tc.list_cleanup(projects=['demo'])
+        by_w = {it['folder']: it for it in res_w['projects']['demo']['items']}
+        self.assertIn('unverified', by_w['writable-tab']['reason'])
 
-    def test_failed_reads_remove_nothing_and_five_folder_cap_stops_cleanly(self):
-        d1, _, _ = self._make_job('ok-1', 70, with_tab=False)
-        for flag in ('gh_fail', 'orca_fail', 'proc_fail'):
-            setattr(self, flag, True)
-            res = self.tc.run_cleanup(projects=['demo'], apply=True)
-            setattr(self, flag, False)
-            self.assertEqual(res['projects']['demo']['removed'], [], msg=flag)
-            self.assertTrue(res['projects']['demo']['errors'], msg=flag)
-            self.assertTrue(d1.exists(), msg=flag)
-
-        # Truncated Orca paging fails closed
-        self.terms_extra = {'hasMore': True}
-        res_trunc = self.tc.run_cleanup(projects=['demo'], apply=True)
-        self.terms_extra = {}
-        self.assertEqual(res_trunc['projects']['demo']['removed'], [])
-        self.assertTrue(res_trunc['projects']['demo']['errors'])
-
-        # 6 eligible folders -> removes 5, stops, lists 1 in left_over
-        extras = [self._make_job(f'ok-{i}', 70 + i, with_tab=False)[0] for i in range(2, 7)]
-        res_cap = self.tc.run_cleanup(projects=['demo'], apply=True)
-        rep = res_cap['projects']['demo']
-        removed_folders = [r['name'] for r in rep['removed'] if r['kind'] == 'folder']
-        self.assertEqual(len(removed_folders), 5)
-        self.assertEqual(len(rep['left_over']), 1)
-        remaining_path = self.wt_parent / rep['left_over'][0]
-        self.assertTrue(remaining_path.exists())
-        self.assertEqual(sum(1 for p in [d1, *extras] if p.exists()), 1)
-
-    def test_owner_only_apply_hourly_0600_round_dry_run_lock_and_folder_procs_socket(self):
+    def test_partial_list_on_error_hourly_0600_dry_run_size_and_docs(self):
         import json
         import os
-        import socket
         import stat
-        import om_retention as ret
 
-        d1, _, _ = self._make_job('hourly-job', 80, with_tab=False)
-        # Apply as root is refused
-        with patch('os.geteuid', return_value=0):
-            with self.assertRaisesRegex(ValueError, 'never as root'):
-                self.tc.run_cleanup(projects=['demo'], apply=True)
-            # Hourly round runs preview-only even as root and writes private 0600 round file
-            round_file = self.tmp / 'task-cleanup-round.json'
-            with patch.object(cs, 'role_snapshot', return_value=self.roles), \
-                    patch.object(cs, 'presentation_records', return_value={'records': list(self.pres)}), \
-                    patch.object(cs, 'terminal_cwds', return_value={'terminals': dict(self.cwds)}), \
-                    patch.object(cs, 'folder_procs', return_value={'held': False, 'reason': ''}), \
-                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())):
-                self.tc.hourly_round(round_path=round_file, now=1700000000.0, write_round=False)
-                self.assertFalse(round_file.exists())
-                rep = self.tc.hourly_round(round_path=round_file, now=1700000000.0, write_round=True)
-            self.assertEqual(rep['mode'], 'preview')
-            self.assertEqual(rep['projects']['demo']['removed'], [])
-            self.assertTrue(d1.exists())
-            self.assertEqual(stat.S_IMODE(round_file.lstat().st_mode), 0o600)
-            saved = json.loads(round_file.read_text(encoding='utf-8'))
-            self.assertEqual(saved['mode'], 'preview')
-            self.assertEqual(len(saved['projects']['demo']['would_remove']), 2)
+        self._make_job('good-wt', 60, with_tab=False)
+        self._make_job('bad-pr-wt', 61, with_tab=False)
+        self.prs[61] = {'number': 61, 'state': 'bogus'}  # malformed PR -> per-folder ReadError
 
-        # Manual apply without PROJECT refuses
-        with patch.object(c, 'require_host', lambda *a, **k: None), \
-                patch.object(c, 'require_owner', lambda *a, **k: None):
-            with self.assertRaisesRegex(ValueError, 'requires a registered PROJECT'):
-                self.tc.main(['apply'])
+        res = self.tc.list_cleanup(projects=['demo'])
+        by_f = {it['folder']: it for it in res['projects']['demo']['items']}
+        self.assertEqual(by_f['good-wt']['status'], 'can_go')
+        self.assertEqual(by_f['bad-pr-wt']['status'], 'stays')
+        self.assertTrue(res['projects']['demo']['errors'])
 
-        # Lock contention raises CleanupBusy
-        lock_file = self.tmp / 'clean.lock'
-        with self.tc.cleanup_lock(lock_file):
-            with self.assertRaises(self.tc.CleanupBusy):
-                with self.tc.cleanup_lock(lock_file):
-                    pass
+        # Hourly round: dry-run skips write, normal writes private 0600 JSON even as root
+        self.prs[61] = {'number': 61, 'state': 'closed', 'merged_at': '2026-01-02T00:00:00Z',
+                        'merge_commit_sha': 'b' * 40, 'head': {'ref': 'om/bad-pr-wt', 'sha': by_f['bad-pr-wt']['commit']}, 'base': {'ref': 'main'}}
+        round_file = self.tmp / 'task-cleanup-round.json'
+        with patch('os.geteuid', return_value=0), \
+                patch.object(cs, 'role_snapshot', return_value=self.roles), \
+                patch.object(cs, 'presentation_records', return_value={'records': list(self.pres)}), \
+                patch.object(cs, 'terminal_cwds', return_value={'terminals': dict(self.cwds)}), \
+                patch.object(self.tc, 'folder_procs', return_value={'held': False, 'reason': ''}), \
+                patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())):
+            self.tc.hourly_round(round_path=round_file, now=1700000000.0, write_round=False)
+            self.assertFalse(round_file.exists())
+            self.tc.hourly_round(round_path=round_file, now=1700000000.0, write_round=True)
+        self.assertEqual(stat.S_IMODE(round_file.lstat().st_mode), 0o600)
+        saved = json.loads(round_file.read_text(encoding='utf-8'))
+        self.assertEqual(saved['mode'], 'list')
+        self.assertEqual(len(saved['projects']['demo']['items']), 2)
 
-        # Real Unix socket detected by cs.folder_procs, and /proc failure fails closed
-        sock_dir = self.tmp / 'sock-wt'
-        sock_dir.mkdir()
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            sock.bind(str(sock_dir / 's.sock'))
-            with patch.object(ret, '_proc_open_paths', return_value=(set(), True, '')):
-                self.assertTrue(cs.folder_procs(str(sock_dir))['held'])
-            with patch.object(ret, '_proc_open_paths', return_value=(set(), False, 'PermissionError')):
-                with self.assertRaisesRegex(ValueError, 'PermissionError'):
-                    cs.folder_procs(str(sock_dir))
-        finally:
-            sock.close()
-
-    def test_module_size_hygiene_and_docs_match_small_scope(self):
+        # Size ceiling, no apply, no hardcoded host/user strings, and docs updated
         root = pathlib.Path(__file__).resolve().parent.parent
         src = (root / 'kit/lib/om_task_cleanup.py').read_text(encoding='utf-8')
-        self.assertLessEqual(len(src.splitlines()), 450)
+        self.assertLessEqual(len(src.splitlines()), 320)
+        self.assertNotIn('take_apply', src)
         for forbidden in (f'/home/{c.OWNER}', *c.WORKSTATIONS):
             self.assertNotIn(forbidden, src)
         for rel in ('docs/agents/ROLES.md', 'docs/run/MAINTAIN.md', 'docs/secure/SECURITY.md', 'docs/reference/COMMANDS.md'):
             self.assertIn('tasks clean', (root / rel).read_text(encoding='utf-8'), msg=rel)
-        self.assertIn('task-cleanup-round.json', (root / 'docs/run/MAINTAIN.md').read_text(encoding='utf-8'))
-        self.assertIn('folder-procs', (root / 'docs/secure/SECURITY.md').read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':
