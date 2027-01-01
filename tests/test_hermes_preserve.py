@@ -119,6 +119,9 @@ class PreserveRepoCase(unittest.TestCase):
         e(patch.object(pr, 'REPO_DIR', base / 'preserve/repo'))
         e(patch.object(pr, 'STAGING', base / 'preserve/staging'))
         e(patch.object(pr, 'KNOWN_HOSTS', base / 'preserve/known_hosts'))
+        self.default_mem_root = pr.MEMORY_SCRATCH_ROOT
+        self.mem_root = base / 'mem-scratch'
+        e(patch.object(pr, 'MEMORY_SCRATCH_ROOT', self.mem_root))
         e(patch.object(pr, 'remote_url', return_value=url))
         e(patch.object(pr, 'lfs_config', side_effect=lambda repo: [w if not w.startswith('lfs.url=') else 'lfs.url=' + url
                                                                    for w in real_lfs(repo)]))
@@ -2751,7 +2754,9 @@ class ReadableCopyTests(PreserveRepoCase):
                                   check=True, capture_output=True, text=True, env=env).stdout.splitlines()
 
         # 1. Real legacy wildcard clone actually fetches readable objects onto disk; migration
-        # refuses while pending/unpublished work exists, then rebuilds clean once disposable.
+        # refuses while pending, stashed, unpublished local commits, or local-only LFS objects exist,
+        # then rebuilds a fresh single-branch checkout once clean and disposable.
+        self.assertEqual(self.default_mem_root.parts[:2], ('/', 'run'))
         shutil.rmtree(pr.REPO_DIR)
         subprocess.run(['git', 'clone', '-q', 'file://' + str(self.bare), str(pr.REPO_DIR)], check=True, env=env)
         subprocess.run(['git', '-C', str(pr.REPO_DIR), 'fetch', '-q', 'origin', '+refs/heads/*:refs/remotes/origin/*'],
@@ -2765,17 +2770,34 @@ class ReadableCopyTests(PreserveRepoCase):
             pr.checkout('j3w1/private-state', 'main')
         self.assertTrue(pr.pending_path().exists())
         pr.pending_path().unlink()
-        # Unpublished local commit on main also blocks automatic rebuild.
+        # Stashed changes block automatic rebuild.
+        (pr.REPO_DIR / 'RESTORE.md').write_text('stashed edit\n')
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), '-c', 'user.name=t', '-c', 'user.email=t@x',
+                        'stash', 'push', '-q'], check=True, env=env)
+        with self.assertRaisesRegex(pr.Refused, 'stashed'):
+            pr.checkout('j3w1/private-state', 'main')
+        subprocess.run(['git', '-C', str(pr.REPO_DIR), 'stash', 'drop', '-q'], check=True, env=env)
+        # Unpublished local commit on main blocks automatic rebuild.
         (pr.REPO_DIR / 'unpushed.txt').write_text('keep me\n')
         subprocess.run(['git', '-C', str(pr.REPO_DIR), 'add', 'unpushed.txt'], check=True, env=env)
         subprocess.run(['git', '-C', str(pr.REPO_DIR), '-c', 'user.name=t', '-c', 'user.email=t@x',
                         'commit', '-qm', 'unpushed'], check=True, env=env)
         with self.assertRaisesRegex(pr.Refused, 'unpublished'):
             pr.checkout('j3w1/private-state', 'main')
-        # Once clean and disposable, migration rebuilds a fresh checkout with zero readable blobs.
         subprocess.run(['git', '-C', str(pr.REPO_DIR), 'reset', '-q', '--hard', 'origin/main'], check=True, env=env)
+        # Local-only LFS object blocks automatic rebuild (and staging dir is cleaned up).
+        stray_oid = 'b' * 64
+        stray_lfs = pr.REPO_DIR / '.git/lfs/objects' / stray_oid[:2] / stray_oid[2:4] / stray_oid
+        stray_lfs.parent.mkdir(parents=True, exist_ok=True)
+        stray_lfs.write_bytes(b'unpublished-lfs-bytes')
+        with self.assertRaisesRegex(pr.Refused, 'local-only LFS'):
+            pr.checkout('j3w1/private-state', 'main')
+        self.assertTrue(stray_lfs.is_file(), 'refused rebuild must keep old checkout intact')
+        self.assertEqual([p for p in pr.REPO_DIR.parent.iterdir() if '.rebuild-' in p.name], [])
+        stray_lfs.unlink()
+        # Once clean and disposable, migration rebuilds a fresh single-branch checkout with zero readable blobs.
         pr.checkout('j3w1/private-state', 'main')
-        self.assertNotIn('refs/remotes/origin/readable', refs(pr.REPO_DIR))
+        self.assertEqual(refs(pr.REPO_DIR), ['refs/remotes/origin/main'])
         self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR), 'rebuilt cache must drop legacy readable blobs')
         self.assertEqual(pr.git('j3w1/private-state', pr.REPO_DIR, 'config', '--local', '--get',
                                 'preserve.filteredBranches').stdout.strip(), 'true')
@@ -2784,11 +2806,11 @@ class ReadableCopyTests(PreserveRepoCase):
         subprocess.run(['git', '-C', str(pr.REPO_DIR), 'symbolic-ref', 'refs/remotes/origin/HEAD',
                         'refs/remotes/origin/main'], check=True, env=env)
         pr.checkout('j3w1/private-state', 'main')
-        self.assertNotIn('refs/remotes/origin/HEAD', refs(pr.REPO_DIR))
-        self.assertIn('refs/remotes/origin/main', refs(pr.REPO_DIR))
+        self.assertEqual(refs(pr.REPO_DIR), ['refs/remotes/origin/main'])
 
-        # 3. Second branches from readable (same-tip alias and descendant) are excluded everywhere,
-        # while genuine backup lanes (e.g. om-browser with LFS payloads) stay included for LFS accounting.
+        # 3. On-disk checkout holds ONLY the single requested branch (never readable, alias, descendant,
+        # or even another lane like om-browser); multi-lane LFS accounting reads other lanes in memory
+        # and removes its temporary memory folder afterwards.
         readable_sha = self.remote('rev-parse', 'readable').strip()
         subprocess.run(['git', '--git-dir', str(self.bare), 'update-ref', 'refs/heads/readable-alias', readable_sha],
                        check=True, env=env)
@@ -2817,14 +2839,16 @@ class ReadableCopyTests(PreserveRepoCase):
         shutil.rmtree(browser_work)
 
         pr.checkout('j3w1/private-state', 'main')
-        got_refs = refs(pr.REPO_DIR)
-        self.assertIn('refs/remotes/origin/main', got_refs)
-        self.assertIn('refs/remotes/origin/om-browser', got_refs)
-        for bad in ('refs/remotes/origin/readable', 'refs/remotes/origin/readable-alias',
-                    'refs/remotes/origin/readable-descendant'):
-            self.assertNotIn(bad, got_refs)
+        self.assertEqual(refs(pr.REPO_DIR), ['refs/remotes/origin/main'])
         self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
+        # Requesting a branch that shares history with readable is refused before touching disk.
+        for bad_branch in ('readable', 'readable-alias', 'readable-descendant'):
+            with self.assertRaises(pr.Refused):
+                pr.checkout('j3w1/private-state', bad_branch)
+        # Multi-lane LFS accounting counts om-browser in memory without adding it to REPO_DIR.
         self.assertIn('a' * 64, pr.pointer_sizes('j3w1/private-state', pr.REPO_DIR))
+        self.assertEqual(refs(pr.REPO_DIR), ['refs/remotes/origin/main'])
+        self.assertEqual(list(self.mem_root.iterdir()), [], 'memory scratch must be empty after LFS accounting')
 
         # Subsequent backup (checkout + publish + readback) keeps both kept and temporary readback stores clean.
         earlier_main = self.remote('rev-parse', 'main').strip()
@@ -2845,6 +2869,7 @@ class ReadableCopyTests(PreserveRepoCase):
 
         with patch.object(pr, 'git', side_effect=spy_git), patch.object(shutil, 'rmtree', side_effect=spy_rmtree):
             self.assertEqual(self.preserve(), 0)
+        self.assertEqual(set(refs(pr.REPO_DIR)), {'refs/heads/main', 'refs/remotes/origin/main'})
         self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
         self.assertTrue(clone_calls and all('--no-tags' in c and '--single-branch' in c for c in clone_calls))
         self.assertTrue(readback_checked, 'readback temporary clone must be inspected before cleanup')
@@ -2863,12 +2888,14 @@ class ReadableCopyTests(PreserveRepoCase):
             finally:
                 shutil.rmtree(clone.parent, ignore_errors=True)
 
-        # Even if refs/heads/readable is deleted on remote, readable-descendant is still excluded.
+        # Even if refs/heads/readable is deleted on remote, readable-descendant is still refused.
         subprocess.run(['git', '--git-dir', str(self.bare), 'update-ref', '-d', 'refs/heads/readable'],
                        check=True, env=env)
+        with self.assertRaisesRegex(pr.Refused, 'shares history'):
+            pr.checkout('j3w1/private-state', 'readable-descendant')
         pr.checkout('j3w1/private-state', 'main')
-        self.assertNotIn('refs/remotes/origin/readable-descendant', refs(pr.REPO_DIR))
         self.assertNotIn(marker.encode(), all_objects(pr.REPO_DIR))
+        self.assertEqual(list(self.mem_root.iterdir()), [], 'memory scratch must be empty after all operations')
 
     def test_case_insensitive_git_names_and_root_total_limit(self):
         self.assertFalse(st.is_readable_path('skills/x/.GIT/config'))
