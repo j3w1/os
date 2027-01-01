@@ -595,6 +595,8 @@ RECOVER_BUTTONS = (
     ('drain_restart', 'Drain and restart Orca'),
     ('reboot', 'Reboot'),
 )
+#: Single-word "afk" prompt button (#183): owner-only tap switches AFK mode on.
+AFK_PREFIX = 'ce2:afk:'
 #: What the controller may ask the owner for. Logins ask no approval (PES #149 OD3).
 AUTH_KINDS = ('code', 'human', 'control')
 #: Requests the owner answers with buttons only, never with a reply: Done/Cancel, and the retired approval, whose
@@ -959,6 +961,15 @@ def native_work_details(update):
     """
     return _work_text(update) in ('work details', 'work overview details', 'show all work', 'all work',
                                   'show all my tasks')
+
+
+def native_afk_prompt(update):
+    """Exact single-word 'afk' (any case, optional surrounding whitespace) from a fresh owner message."""
+    from om_afk import telegram_prompt_word
+    message = update.get('message')
+    if not isinstance(message, dict) or any(key in message for key in PASSED_ON):
+        return False
+    return telegram_prompt_word(message.get('text'))
 
 
 def classify_update(update, owner_id, owned_ids, bot_username=None) -> str:
@@ -3326,22 +3337,25 @@ class Relay:
             elif kind == 'om-command':
                 self.handle_command(update, om_command(update['message'], username))
             elif kind == 'hermes':
-                top_level = self._default_director_text(update, update.get('message'))
-                if not top_level and self._result_reply(update):
-                    pass                  # a fresh eligible reply to an OS bot message went to the Director (#635 / #658)
-                elif not top_level and native_work_question(update):
-                    self.handle_command(update, 'os_work')
-                elif not top_level and native_work_details(update):
-                    self.handle_command(update, 'os_work', details=True)
-                elif not top_level and (status := native_status_question(update)) is not None:
-                    self.handle_command(update, 'os_status', operation_id=status or None)
+                if native_afk_prompt(update):
+                    self._handle_afk_prompt(update)
                 else:
-                    if not top_level or prefix_addressee(
-                            (update.get('message') or {}).get('text')
-                            or _structured_message_text(update.get('message')) or '') == ('director', None):
-                        self._ack_ordinary(update)
-                    if not self._work_reply(update) and not self._prefix_handover(update, closed_prompts=closed_prompts):
-                        self._route(update)
+                    top_level = self._default_director_text(update, update.get('message'))
+                    if not top_level and self._result_reply(update):
+                        pass                  # a fresh eligible reply to an OS bot message went to the Director (#635 / #658)
+                    elif not top_level and native_work_question(update):
+                        self.handle_command(update, 'os_work')
+                    elif not top_level and native_work_details(update):
+                        self.handle_command(update, 'os_work', details=True)
+                    elif not top_level and (status := native_status_question(update)) is not None:
+                        self.handle_command(update, 'os_status', operation_id=status or None)
+                    else:
+                        if not top_level or prefix_addressee(
+                                (update.get('message') or {}).get('text')
+                                or _structured_message_text(update.get('message')) or '') == ('director', None):
+                            self._ack_ordinary(update)
+                        if not self._work_reply(update) and not self._prefix_handover(update, closed_prompts=closed_prompts):
+                            self._route(update)
             else:
                 if self._edit_forward_handover(update):
                     continue
@@ -4318,6 +4332,8 @@ class Relay:
         if isinstance(cq.get('data'), str) and cq['data'].startswith(RECOVER_PREFIX):
             # Root records the recovery proposal before this update is marked handled.
             return self._recover_callback(update)
+        if isinstance(cq.get('data'), str) and cq['data'].startswith(AFK_PREFIX):
+            return self._afk_callback(update)
         self._mark_handled(uid)
         if isinstance(cq.get('data'), str) and cq['data'][:4].lower() == 'ce2:':
             if cq['data'].startswith(AUTH_PREFIX):
@@ -4545,6 +4561,85 @@ class Relay:
             return 'handled'
         self._answer(cq_id, str(reply.get('message') or 'Recovery action refused.')[:180])
         return 'refused'
+
+    def _handle_afk_prompt(self, update: dict) -> str:
+        """Answer the single word 'afk' with one button to switch AFK mode on, without passing it to Hermes."""
+        uid = update['update_id']
+        with self._lock:
+            if uid in self._handled:
+                return 'already handled'
+        msg = update['message']
+        try:
+            self._mark_handled(uid)
+        except OSError as e:
+            self.log('handled.json was not saved before afk prompt: ' + type(e).__name__)
+            return 'refused'
+        markup = {'inline_keyboard': [[{'text': 'Switch AFK mode on', 'callback_data': AFK_PREFIX + 'on'}]]}
+        try:
+            self._send_ce(
+                telegram_card('info', heading='AFK mode', lines=('Tap to switch AFK mode on.',)),
+                markup=markup,
+                reply_to=msg.get('message_id'),
+            )
+        except (ApiError, Unreachable, OSError) as e:
+            self.log('an AFK prompt was not sent: ' + type(e).__name__)
+            return 'send failed'
+        return 'prompted'
+
+    def _afk_callback(self, update: dict) -> str:
+        """Switch AFK mode on from a verified owner tap on OS's own 'Switch AFK mode on' button."""
+        cq = update.get('callback_query') if isinstance(update.get('callback_query'), dict) else {}
+        cq_id = cq.get('id')
+        message = cq.get('message') if isinstance(cq.get('message'), dict) else {}
+        uid = update['update_id']
+        valid = (cq.get('data') == AFK_PREFIX + 'on'
+                 and _id(cq.get('from')) == self.owner
+                 and _owner_chat(message.get('chat'), self.owner)
+                 and type(self._token_bot_id) is int
+                 and _id(message.get('from')) == self._token_bot_id
+                 and 'inline_message_id' not in cq
+                 and not any(k in message for k in PASSED_ON)
+                 and self._thread(message) is None
+                 and type(message.get('message_id')) is int and message['message_id'] > 0
+                 and type(message.get('date')) is int and message['date'] > 0)
+        if not valid:
+            self._answer(cq_id, 'Only the verified owner can switch AFK mode on here.')
+            with contextlib.suppress(OSError):
+                self._mark_handled(uid)
+            return 'refused'
+        reply = self._admission({
+            'v': 1, 'op': 'owner.afk.observe',
+            'update_id': uid, 'at': int(self._clock()), 'words': 'AFK mode on',
+        }, retry=False)
+        if not isinstance(reply, dict) or reply.get('ok') is not True:
+            self._answer(cq_id, 'Could not switch AFK mode on; tap again or send "AFK mode".')
+            with contextlib.suppress(OSError):
+                self._mark_handled(uid)
+            return 'unavailable'
+        try:
+            self._mark_handled(uid)
+        except OSError as e:
+            self.log('handled.json was not saved after afk callback: ' + type(e).__name__)
+        state = reply.get('afk') or {}
+        active = bool(state.get('active'))
+        self._answer(cq_id, 'AFK mode is on.' if active else 'AFK mode is off.')
+        body_html = telegram_card(
+            'done' if active else 'info',
+            heading='AFK mode is on' if active else 'AFK mode is off',
+            lines=('Send "I\'m back" or "AFK off" to end it.' if active else 'AFK mode stayed off.',),
+        )
+        try:
+            self._api('editMessageText', {
+                'chat_id': self.owner,
+                'message_id': message['message_id'],
+                'text': body_html,
+                'parse_mode': 'HTML',
+                'reply_markup': {'inline_keyboard': []},
+                'link_preview_options': {'is_disabled': True},
+            })
+        except (ApiError, Unreachable) as e:
+            self.log('an AFK prompt was not updated: ' + type(e).__name__)
+        return 'handled'
 
     # ----- Ordinary owner questions: root-owned bindings, separate from protected inputs -----
 
