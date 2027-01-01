@@ -1125,7 +1125,7 @@ class DeliveryPolicyTests(unittest.TestCase):
 
 
 class ParallelSuiteTests(unittest.TestCase):
-    """tools/run-tests.py and tools/ci-plan.py: the suite in units and the tests a change needs."""
+    """tools/run-tests.py: the suite in units and the tests a change needs."""
 
     def test_every_module_that_starts_chromium_is_on_the_runners_list(self):
         """A module missing from the list runs outside the gate's browser limit (#1319)."""
@@ -2112,27 +2112,6 @@ class ParallelSuiteTests(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         self.assertEqual(sorted(sum(chunks, [])), sorted(ids))
 
-    def test_a_missing_installed_classifier_never_uses_candidate_guide_rules(self):
-        planner = tool('ci-plan')
-        with patch.object(planner, 'trusted_classifier', side_effect=FileNotFoundError('not installed')):
-            for base in ('HEAD', 'origin/main', 'missing'):
-                self.assertEqual(planner.plan(base), {'tests': 'all', 'modules': ''})
-
-    def test_renaming_an_installed_guide_keeps_its_old_path_in_the_plan(self):
-        planner = tool('ci-plan')
-        with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory)
-            support.git_repo(root, {'docs/run/ADMIN.md': 'the same guide\n'})
-            support.git(root, 'config', 'diff.renames', 'true')
-            base = support.git(root, 'rev-parse', 'HEAD').stdout.strip()
-            support.git(root, 'mv', 'docs/run/ADMIN.md', 'docs/NOTES.md')
-            support.git(root, 'commit', '-qm', 'rename the guide')
-            with patch.object(planner, 'ROOT', root):
-                paths = planner.changed(base, 'HEAD')
-            self.assertEqual(set(paths), {'docs/run/ADMIN.md', 'docs/NOTES.md'})
-            with patch.object(planner, 'trusted_classifier', side_effect=FileNotFoundError('not installed')):
-                self.assertEqual(planner.plan(base), {'tests': 'all', 'modules': ''})
-
     def test_runner_strips_orca_terminal_wrapper_dirs_from_worker_path_without_weakening_guard(self):
         runner = tool('run-tests')
         with tempfile.TemporaryDirectory() as directory:
@@ -2400,18 +2379,6 @@ if name == 'verify-release.py':
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(['render-model-strategy.py', '--check'], calls)
 
-    def test_release_requires_manifest_then_strict_evidence_at_the_selected_base(self):
-        for words, base in (((), 'origin/main'), (('--base', 'last-reviewed-commit'), 'last-reviewed-commit')):
-            with self.subTest(words):
-                result, calls = self.gate('release', *words)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(calls, [['verify-release.py']])
-
-    def test_release_stops_on_either_required_check_failure(self):
-        result, calls = self.gate('release', verify=17)
-        self.assertEqual(result.returncode, 17)
-        self.assertEqual(calls, [['verify-release.py']])
-
     def test_static_and_the_existing_pin_gate_keep_evidence_informational(self):
         for mode in ('static', 'all'):
             with self.subTest(mode):
@@ -2419,13 +2386,6 @@ if name == 'verify-release.py':
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn(['verify-release.py'], calls)
                 self.assertFalse(any('--require' in call for call in calls))
-
-    def test_invalid_release_arguments_fail_before_running_a_check(self):
-        for words in (('--base',), ('--base', ''), ('--unknown', 'ref'), ('--base', 'ref', 'extra')):
-            with self.subTest(words):
-                result, calls = self.gate('release', *words)
-                self.assertEqual(result.returncode, 2)
-                self.assertEqual(calls, [])
 
 
 class WholeSuiteLockTests(unittest.TestCase):
@@ -2440,7 +2400,7 @@ sys.exit(int(os.environ.get('LOCK_EXIT', '0')) if pathlib.Path(__file__).name ==
 """
     NAMES = ('check-syntax', 'check-secrets', 'check-command-guidance', 'render-command-reference',
              'render-capabilities', 'render-workflow', 'render-model-strategy', 'render-inventory', 'gen-theme',
-             'run-tests', 'ci-plan', 'verify-release')
+             'run-tests')
 
     def setUp(self):
         self.root = pathlib.Path(tempfile.mkdtemp())
@@ -2474,9 +2434,8 @@ sys.exit(int(os.environ.get('LOCK_EXIT', '0')) if pathlib.Path(__file__).name ==
     @unittest.skipUnless(shutil.which('flock'), 'flock is not installed')
     def test_selected_and_static_runs_never_wait_for_a_held_lock(self):
         self.held()
-        expected = {'static': 'run-tests.py', 'plan': 'ci-plan.py', 'release': 'verify-release.py',
-                    'tests': 'run-tests.py'}
-        for words in (('static',), ('plan',), ('release',), ('tests', '--only', 'test_docs'),
+        expected = {'static': 'run-tests.py', 'tests': 'run-tests.py'}
+        for words in (('static',), ('tests', '--only', 'test_docs'),
                       ('tests', '--only=test_docs'), ('tests', '--shard', '1/4'), ('tests', '--shard=1/4'),
                       ('tests', '--list')):
             with self.subTest(words):
@@ -2488,13 +2447,10 @@ sys.exit(int(os.environ.get('LOCK_EXIT', '0')) if pathlib.Path(__file__).name ==
                 self.assertEqual(self.calls()[-1][0], expected[words[0]])
                 if words == ('static',):
                     self.assertIn('--check-durations', self.calls()[-1])
-                if words == ('release',):
-                    self.assertEqual([call[0] for call in self.calls()], ['verify-release.py'])
-                    self.assertEqual(self.calls()[-1][1:-2], [])
                 self.assertIsNone(self.calls()[-1][-2])
 
     def static_stubs(self, body):
-        checks = [name for name in self.NAMES if name not in ('run-tests', 'ci-plan', 'verify-release')]
+        checks = [name for name in self.NAMES if name != 'run-tests']
         for number, name in enumerate(checks):
             (self.root / f'tools/{name}.py').write_text(
                 f'import os, pathlib, sys, time\nname, number, count = {name!r}, {number}, {len(checks)}\n' + body)
