@@ -480,6 +480,12 @@ def _sync_source(role, *, identity_only=False, before_exchange=None):
             stage.rename(retired)
             fsync_directory(DEST.parent)
             backup = _retain_prior(retired, ROLLBACK / ('kit-' + str(time.time_ns())))
+            if backup is None and retired.exists():
+                print(
+                    f'⚠ Prior kit copy failed manifest verification and was left at {retired}; '
+                    f'rollback retention will pin prior copies until you inspect and remove {retired}.',
+                    flush=True,
+                )
         else:
             stage.rename(DEST)
             exchanged = True

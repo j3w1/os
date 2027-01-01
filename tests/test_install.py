@@ -3346,6 +3346,27 @@ class AtomicSwapTests(unittest.TestCase):
             with patch.object(inst, 'DEST', dest), patch.object(inst, 'BINDIR', bindir):
                 self.assertEqual(inst.non_symlink_aliases(kit=kit), [str(bindir / 'omctl')])
 
+    def test_unretained_prior_prints_plain_notice_naming_leftover_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            dest, rollback, bindir = base / 'installed', base / 'rollback', base / 'bin'
+            bindir.mkdir()
+            kit1 = self._make_kit(base, 'v1', 'one')
+            kit2 = self._make_kit(base, 'v2', 'two')
+            self._run_sync(kit1, dest, rollback, bindir, '1.0.0')
+            # Corrupt installed manifest so _retain_prior() refuses to move retired copy to rollback
+            (dest / inst.MANIFEST_FILE).write_text('{invalid json\n')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                backup = self._run_sync(kit2, dest, rollback, bindir, '2.0.0')
+            self.assertIsNone(backup)
+            leftovers = list(base.glob('.om-old-*'))
+            self.assertEqual(len(leftovers), 1)
+            text = out.getvalue()
+            self.assertIn(str(leftovers[0]), text)
+            self.assertIn('rollback retention will pin prior copies', text)
+            self.assertIn('inspect and remove', text)
+
 
 if __name__ == '__main__':
     unittest.main()
