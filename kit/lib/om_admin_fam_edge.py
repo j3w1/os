@@ -158,6 +158,7 @@ def _planner(cap_id):
         policy = ctx.get('policy') or {}
         try:
             if cap_id == 'edge.release.install':
+                check_release_target(policy.get('edge'), policy.get('edge_release'))
                 allowed = ctx.get('local_addresses')
                 if allowed is None:
                     allowed = local_ipv4_addresses()

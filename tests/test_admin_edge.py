@@ -601,7 +601,8 @@ class AdmissionFlowTests(AdminCase):
     def test_without_an_edge_in_the_policy_nothing_is_planned_or_recorded(self):
         self.use_policy({})
         for cap_id in edge.ROWS:
-            args = {'id': SMOKE} if cap_id.endswith('remove') else {}
+            args = ({'id': SMOKE} if cap_id.endswith('remove') else
+                    dict(caps.get(cap_id).positive[0]) if cap_id in edge.RELEASE_ROWS else {})
             with self.subTest(cap_id), self.assertRaises(adm.Refusal) as e:
                 self.ask(cap_id, args)
             self.assertEqual(e.exception.code, 'edge_not_configured')
