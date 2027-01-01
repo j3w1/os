@@ -579,9 +579,11 @@ cleanup pass (`om_task_cleanup.hourly_round`), shared with manual `omctl tasks c
 (`~/.local/state/om/task-cleanup.lock`). Preview is the default in `/etc/om/settings.toml` (`[cleanup] enabled = false`);
 setting `[cleanup] enabled = true` switches hourly removal on (bounded to 5 folders, 10 standalone branches and 120 s per
 round). Manual `omctl tasks clean PROJECT apply` prints the preview first and removes for that single repository even
-while the hourly setting is off. Every check is re-read directly before each step (ended coordinator tab, folder, local
-branch, GitHub branch) and logs one line with the commit SHA for each removal; any failed or incomplete read of Git,
-GitHub, Pod, Orca or `/proc` removes nothing. `/var/lib/om/task-cleanup-round.json` records what stayed so Watch mails
+while the hourly setting is off. Every check pins to the live remote default branch OID (fetching missing target objects only, with `--no-write-fetch-head`
+and without updating `FETCH_HEAD` or tracking refs), holds worktrees with locks or in-progress Git operations
+(rebase, merge, cherry-pick, revert, bisect), re-reads directly before each step inside Pod's per-checkout lock for folder
+removal (ended coordinator tab, folder, local branch, GitHub branch), and logs one line with the commit SHA immediately
+after each removal; any failed or incomplete read of Git, GitHub, Pod, Orca or `/proc` removes nothing. `/var/lib/om/task-cleanup-round.json` records what stayed so Watch mails
 each repository's lead once per kept item and reason, and again only when the reason changes. See
 [Completion and evidence-led cleanup](../agents/ROLES.md#completion-and-evidence-led-cleanup) for the exact keep and
 cache rules.

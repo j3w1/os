@@ -242,8 +242,18 @@ def terminal_cwds(*, proc=pathlib.Path('/proc'), owner_uid=None):
     }
 
 
+def _matches_target(raw: str, targets: set[str]) -> bool:
+    if not raw.startswith('/'):
+        return False
+    norm = os.path.normpath(raw.removesuffix(' (deleted)'))
+    return any(norm == t or norm.startswith(t + os.sep) for t in targets)
+
+
 def folder_procs(target: str, *, proc=pathlib.Path('/proc'), exclude_pids=()):
-    """Live non-zombie processes whose cwd, root, exe or open fd points inside `target`."""
+    """Live non-zombie processes holding cwd, root, exe, fd, mmap or Unix socket inside `target`.
+
+    Reuses the fail-closed maps, net/unix and start_time PID-reuse checks from om_retention.
+    """
     if not isinstance(target, str) or not target.startswith('/'):
         raise ValueError('Folder process target must be an absolute path.')
     targets = {os.path.normpath(target)}
@@ -251,9 +261,10 @@ def folder_procs(target: str, *, proc=pathlib.Path('/proc'), exclude_pids=()):
         targets.add(os.path.normpath(str(pathlib.Path(target).resolve())))
     except OSError:
         pass
-    skip, holders = {os.getpid(), *(int(p) for p in exclude_pids)}, []
+    proc_root = pathlib.Path(proc)
+    skip, holders, networks, socket_held = {os.getpid(), *(int(p) for p in exclude_pids)}, [], set(), False
     try:
-        with os.scandir(proc) as listing:
+        with os.scandir(proc_root) as listing:
             entries = [item for item in listing if item.name.isdigit()]
     except OSError as exc:
         raise ValueError('Cannot inspect /proc for folder processes: ' + str(exc)) from None
@@ -261,29 +272,68 @@ def folder_procs(target: str, *, proc=pathlib.Path('/proc'), exclude_pids=()):
         pid = int(item.name)
         if pid in skip:
             continue
+        pdir = pathlib.Path(item.path)
         try:
-            state = pathlib.Path(item.path, 'stat').read_text().rsplit(')', 1)[1].split()[0]
-            if state in ('Z', 'X', 'x'):
+            stamp = (pdir / 'stat').read_text().rsplit(')', 1)[1].split()
+            if not stamp or stamp[0] in ('Z', 'X', 'x'):
                 continue
-            with os.scandir(os.path.join(item.path, 'fd')) as fds:
-                links = [os.path.join(item.path, n) for n in ('cwd', 'root', 'exe')] + [fd.path for fd in fds]
+            start_time = stamp[19] if len(stamp) > 19 else ''
+            if not start_time:
+                raise ValueError('incomplete stat')
+            net_ino = (pdir / 'ns/net').stat().st_ino
+            if net_ino not in networks:
+                sockets = (pdir / 'net/unix').read_text().splitlines()
+                if not sockets or not sockets[0].startswith('Num'):
+                    raise ValueError('incomplete net/unix inventory')
+                for line in sockets[1:]:
+                    fields = line.split(None, 7)
+                    if len(fields) < 7:
+                        raise ValueError('malformed net/unix row')
+                    if len(fields) == 8 and _matches_target(fields[7], targets):
+                        socket_held = True
+                networks.add(net_ino)
+            with os.scandir(pdir / 'fd') as fds:
+                fd_links = [pathlib.Path(fd.path) for fd in fds]
+            matched = False
+            for link in (pdir / 'cwd', pdir / 'root'):
+                if _matches_target(os.readlink(link), targets):
+                    matched = True
+                    break
+            if not matched:
+                for link in (pdir / 'exe', *fd_links):
+                    try:
+                        raw = os.readlink(link)
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    if _matches_target(raw, targets):
+                        matched = True
+                        break
+            if not matched:
+                for line in (pdir / 'maps').read_text().splitlines():
+                    fields = line.split(None, 5)
+                    if len(fields) == 6:
+                        raw_map = fields[5].replace('\\012', '\n')
+                        if _matches_target(raw_map, targets):
+                            matched = True
+                            break
+            after = (pdir / 'stat').read_text().rsplit(')', 1)[1].split()
+            if (after[19] if len(after) > 19 else '') != start_time:
+                raise ValueError('process identity changed during inspection')
+            if matched:
+                holders.append(pid)
         except (FileNotFoundError, ProcessLookupError):
-            continue
-        except (OSError, IndexError) as exc:
-            raise ValueError('Cannot inspect process ' + item.name + ': ' + str(exc)) from None
-        for link in links:
+            # Confirm the process actually exited; otherwise fail closed.
             try:
-                raw = os.readlink(link).removesuffix(' (deleted)')
+                cur = (pdir / 'stat').read_text().rsplit(')', 1)[1].split()
+                if cur and cur[0] not in ('Z', 'X', 'x'):
+                    raise ValueError('Cannot read metadata for live process ' + item.name) from None
             except (FileNotFoundError, ProcessLookupError):
                 continue
             except OSError as exc:
-                raise ValueError('Cannot read link for process ' + item.name + ': ' + str(exc)) from None
-            if raw.startswith('/') and any(
-                (n := os.path.normpath(raw)) == t or n.startswith(t + os.sep) for t in targets
-            ):
-                holders.append(pid)
-                break
-    return {'pids': sorted(holders)}
+                raise ValueError('Cannot confirm exit of process ' + item.name + ': ' + str(exc)) from None
+        except (OSError, ValueError, IndexError) as exc:
+            raise ValueError('Cannot inspect process ' + item.name + ': ' + str(exc)) from None
+    return {'pids': sorted(holders), 'socket_held': socket_held}
 
 
 def main(argv=None):
