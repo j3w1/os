@@ -172,6 +172,11 @@ CONFIRM = {
     'dev.config.replace': (lambda args: True, HOUR, _config_replace_effect),
     'dev.system.maintain': (lambda args: True, HOUR, _system_effect),
     'dev.release.install': (lambda args: True, DAY, _release_install_effect),
+    'edge.release.install': (lambda args: True, HOUR, lambda args: (
+        'Update the gateway to j3w1/ce-edge ' + args['tag']
+        + ' (commit ' + args['commit'][:12] + ', archive SHA-256 ' + args['archive_sha256'][:12] + '…).')),
+    'edge.release.undo': (lambda args: True, HOUR, lambda args: (
+        'Roll back the gateway from j3w1/ce-edge ' + args['tag'] + ' to ' + args['expected_previous'] + '.')),
     # Class 2: starting or retiring a role, and j3w1's per-session route choices. One day.
     'dev.roles.start': (lambda args: True, DAY, lambda args: (
         'Start ' + _role_words(args) + _route_words(args)

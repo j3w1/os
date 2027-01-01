@@ -38,7 +38,7 @@ GH_TOKEN = re.compile(r'(?:gho|ghu|ghp)_[A-Za-z0-9]{36,251}\Z|github_pat_[A-Za-z
 MAX_PLACEMENT = 64 * 1024
 #: Data a launcher staged for one operation (a git bundle), delivered like a credential: root-owned,
 #: per operation, in the store's src/ folder. Bounded by what systemd accepts for one credential.
-STAGED = ('bundle', 'edge_archive')
+STAGED = ('bundle', 'edge-archive')
 MAX_STAGED = 1024 * 1024
 STAGED_OWNER = 0
 # Instructions only: each root entry repeats the full native binding before
@@ -81,7 +81,7 @@ def launcher_binding(op, cap, step):
     unit = step.get('unit')
     match = adm.GOVX_UNIT.fullmatch(unit) if isinstance(unit, str) else None
     staged_extra = (['bundle'] if cap.id == 'git.push' and kind is None
-                    else ['edge_archive'] if cap.id == 'edge.release.install' and kind is None else [])
+                    else ['edge-archive'] if cap.id == 'edge.release.install' and kind is None else [])
     credentials = list(cap.audience) + staged_extra
     if kind is None and cap.profile == 'govx' and step.get('credentials') != credentials:
         # A previous release may have booked the exact original set. Never admit a partial extension.

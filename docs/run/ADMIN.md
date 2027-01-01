@@ -3171,8 +3171,9 @@ question (pod#110) went with its verifier: Pod 0.22 does not ask it.
 
 ## Gateway operations
 
-The optional gateway uses a restricted key and a pinned host. One SSH session carries one
-`ce-edge/v1` request on standard input. The caller sends no remote command.
+The optional gateway uses a restricted key and a pinned host for route and health calls. One SSH
+session carries one `ce-edge/v1` request on standard input, and the three restricted operations
+(`edge.health`, `edge.preview.list`, `edge.preview.remove`) send no remote command.
 The host key and address come from the accepted policy.
 
 | Operation | What the result establishes |
@@ -3188,7 +3189,7 @@ If a connection fails during a change, inspect the list and the live route befor
 The gateway operator handles permanent sites through a separate approval channel.
 
 **Gateway release updates (`edge.release.install` and `edge.release.undo`).**
-- **Setup on the machine (never in the repository):** Add optional `edge_release: {"user": "<owner-login>"}` to `/etc/om/admin.json` (reusing `edge.address` and `edge.host_key`) and register the owner's existing gateway SSH key as a `NATIVE_NONEXPORTABLE` `ssh-key` placement named `gateway-owner-key` in the secrets catalog admitted only for `edge.release.install` and `edge.release.undo` (via `omctl host admin setup` / the machine secrets catalog). Missing configuration or placement refuses cleanly before any copy.
+- **Setup on the machine (never in the repository):** Add optional `edge_release: {"user": "<owner-login>"}` to `/etc/om/admin.json` (reusing `edge.address` and `edge.host_key`) and add the owner's existing gateway SSH key as a `NATIVE_NONEXPORTABLE` `ssh-key` placement named `gateway-owner-key` in the machine's secrets catalog admitted only for `edge.release.install` and `edge.release.undo` (`omctl host admin setup` derives only `gateway-key` and `github-native` and does not provision `gateway-owner-key`). Missing configuration or placement refuses cleanly before any copy.
 - **Two fixed actions and per-update confirmation:** Each install or undo requires its own owner confirmation card (showing versions and the result only — never addresses, host names, or key names). `edge.release.install` requires full `tag` (pre-releases allowed, `>= 0.1.2`), `commit`, `archive_sha256`, `test_hostname`, and `test_target` (checked against this machine's own IPv4 addresses) and allows only strict upward upgrades from installed `>= 0.1.2`. `edge.release.undo` requires `tag`, `commit`, and `expected_previous` and refuses when the gateway reports any other version or lacks the package/state.
 - **Non-interactive sudo, test server, and self-recovery:** Uses `sudo -n` only (never asks for, stores, or passes a password). The caller starts and stops the local HTTP target server for `switch-on.py` on this machine; if it disappears during `switch-on.py`, the detached gateway unit undoes automatically. If the gateway restarts mid-install (`status.json` says `running` while the transient unit is gone), preflight and status readback report `interrupted` (never `running` or free) and refuse a new install until `edge.release.undo` restores the previous version.
 - **Open point:** Verified release folders under `/var/lib/ce-edge/releases/` are kept on the gateway so `edge.release.undo` remains available; pruning older folders is left for a later change.

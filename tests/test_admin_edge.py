@@ -605,7 +605,8 @@ class AdmissionFlowTests(AdminCase):
                     dict(caps.get(cap_id).positive[0]) if cap_id in edge.RELEASE_ROWS else {})
             with self.subTest(cap_id), self.assertRaises(adm.Refusal) as e:
                 self.ask(cap_id, args)
-            self.assertEqual(e.exception.code, 'edge_not_configured')
+            expected = 'confirm_card' if cap_id in edge.RELEASE_ROWS else 'edge_not_configured'
+            self.assertEqual(e.exception.code, expected)
         self.assertEqual(self.store.list(), [])
 
     def test_local_session_setup_error_is_distinct_from_gateway_and_monitor_classifies_both(self):
@@ -1039,13 +1040,20 @@ class EdgeReleaseCoreTests(unittest.TestCase):
             self.assertEqual(dispatched, [])
             self.assertEqual([c[0] for c in transport.calls], ['probe_health', 'preflight'])
 
-    def test_non_upgrade_refused_before_preflight(self):
+    def test_non_upgrade_refused_after_clean_preflight_and_interrupted_wins(self):
         fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
         transport = FakeReleaseTransport(version='0.1.4')
         with self.assertRaises(ex.StepError) as err:
             self._run(transport, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(err.exception.code, 'version')
-        self.assertEqual([c[0] for c in transport.calls], ['probe_health'])
+        self.assertEqual([c[0] for c in transport.calls], ['probe_health', 'preflight'])
+
+        # If gateway restarted after activation (reporting 0.1.4), interrupted preflight wins over non-upgrade.
+        t_int = FakeReleaseTransport(version='0.1.4', preflight_result={'state': 'interrupted'})
+        with self.assertRaises(ex.StepError) as err_i:
+            self._run(t_int, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
+        self.assertEqual(err_i.exception.code, 'interrupted')
+        self.assertTrue(err_i.exception.definite)
 
     def test_busy_before_install_changes_does_not_trigger_undo(self):
         fetch, _, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
@@ -1126,7 +1134,7 @@ class EdgeReleaseCoreTests(unittest.TestCase):
         self.assertEqual([c[0] for c in t_ok.calls],
                          ['probe_health', 'preflight', 'install_release', 'read_status', 'probe_health'])
 
-        # Gateway restarted mid-install: status.json says running while unit is gone -> interrupted.
+        # Gateway restarted mid-install: status.json says running while unit is gone -> interrupted (definite=True so undo is unblocked).
         t_int = FakeReleaseTransport(
             version='0.1.3',
             install_result=OSError('connection reset'),
@@ -1135,8 +1143,21 @@ class EdgeReleaseCoreTests(unittest.TestCase):
         with self.assertRaises(ex.StepError) as err_int:
             self._run(t_int, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
         self.assertEqual(err_int.exception.code, 'interrupted')
-        self.assertFalse(err_int.exception.definite)
+        self.assertTrue(err_int.exception.definite)
         self.assertIn('edge.release.undo', str(err_int.exception))
+
+        # exists, running, and unrecognized states never trigger undo (a1.11 + unknown-state guard).
+        for outcome, expected_code, expected_def in (
+            ({'state': 'exists'}, 'exists', True),
+            ({'state': 'running'}, 'gateway', False),
+            ({'state': 'unrecognized_state'}, 'gateway', False),
+        ):
+            t_no_undo = FakeReleaseTransport(version='0.1.3', install_result=outcome)
+            with self.assertRaises(ex.StepError) as err_nu:
+                self._run(t_no_undo, fetch=fetch, verify=_attestation_ok(digest), digest=digest)
+            self.assertEqual(err_nu.exception.code, expected_code)
+            self.assertEqual(err_nu.exception.definite, expected_def)
+            self.assertEqual([c[0] for c in t_no_undo.calls], ['probe_health', 'preflight', 'install_release'])
 
         # Remote status unreachable after SSH dropped -> unknown (definite=False).
         t_unk = FakeReleaseTransport(
@@ -1174,6 +1195,16 @@ class EdgeReleaseCoreTests(unittest.TestCase):
             edge.run_edge_release_undo(undo_args, t_miss, dispatch=[].append)
         self.assertEqual(err_m.exception.code, 'missing_package')
         self.assertTrue(err_m.exception.definite)
+
+        # Allows recovery of an interrupted pending-only install where edge.health still reports expected_previous.
+        t_pending = FakeReleaseTransport(
+            version='0.1.3',
+            status_result={'state': 'interrupted', 'changed': False,
+                           'before_version': '0.1.3', 'target_version': '0.1.4'},
+        )
+        out_p = edge.run_edge_release_undo(undo_args, t_pending, dispatch=[].append)
+        self.assertEqual(out_p['native']['version'], '0.1.3')
+        self.assertEqual([c[0] for c in t_pending.calls], ['probe_health', 'read_status', 'undo_release', 'probe_health'])
 
     def test_step1_and_step2_isolation_policy_and_credential_guards(self):
         # Older admin.json without edge_release keeps working.
@@ -1222,7 +1253,7 @@ class EdgeReleaseCoreTests(unittest.TestCase):
                 with self.assertRaises(cred.Refused):
                     cred.native_payload(cap_id, 'gateway-owner-key')
 
-        # Step 2 re-verifies staged edge_archive against confirmed archive_sha256 before any SSH call.
+        # Step 2 re-verifies staged edge-archive against confirmed archive_sha256 before any SSH call.
         step2 = {
             'capability': 'edge.release.install',
             'args': self.args,
@@ -1230,11 +1261,189 @@ class EdgeReleaseCoreTests(unittest.TestCase):
                                     allowed_addresses=LOCAL_ADDRS),
         }
         transport = FakeReleaseTransport(version='0.1.3')
-        creds = {'gateway-key': KEY, 'edge_archive': b'tampered-bytes'}
+        creds = {'gateway-key': KEY, 'edge-archive': b'tampered-bytes'}
         with self.assertRaises(ex.StepError) as err_s2:
             edge.edge_release_step(step2, KEY, read_credential=creds.__getitem__, transport=transport)
         self.assertEqual(err_s2.exception.code, 'checksum')
         self.assertEqual(transport.calls, [])
+
+    def test_real_credential_address_parsing_and_staged_delivery(self):
+        # a1.5: edge-archive passes om_admin_credential.parse_address and staged delivery.
+        unit = 'om-govx-0123456789ab-1.service'
+        parsed_unit, parsed_cred = cred.parse_address(f'\0deadbeef/unit/{unit}/edge-archive'.encode())
+        self.assertEqual((parsed_unit, parsed_cred), (unit, 'edge-archive'))
+
+    def test_confirm_card_required_for_release_install_and_undo(self):
+        # a1.1: both rows are listed in om_decisions.CONFIRM and refused without a verified card.
+        import om_decisions as decisions
+        for cap_id, args in (
+            ('edge.release.install', self.args),
+            ('edge.release.undo', {'tag': 'v0.1.4', 'commit': RELEASE_COMMIT, 'expected_previous': '0.1.3'}),
+        ):
+            row = decisions.confirm_row(cap_id, args)
+            self.assertIsNotNone(row, cap_id)
+            self.assertIsNotNone(row[1], cap_id)
+            for forbidden in (EDGE['address'], 'gateway-owner-key', 'gateway-key'):
+                self.assertNotIn(forbidden, row[1])
+            with self.assertRaises(adm.Refusal) as err:
+                adm.Admin(Mock())._admit(caps.get(cap_id), args, {'kind': 'owner', 'peer': 'owner'},
+                                         {'kind': 'owner'}, 'ref-1', card=None)
+            self.assertEqual(err.exception.code, 'confirm_card')
+
+    def test_isolated_step1_argv_and_bundle_provenance_and_body_digest_checks(self):
+        # a1.3: isolated python3 -I bootstrap imports om_admin_fam_edge cleanly (usage exit 2 on bad args).
+        argv = edge.verify_release_argv('v0.1.4', RELEASE_COMMIT, self.default_digest, as_root=False)
+        done = subprocess.run(argv[:-1], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('verify_release_cli', done.stderr)
+
+        # a1.4: default provenance fetches public attestation bundle URL and passes --bundle to gh.
+        fetch_base, data, digest = _fake_github_fetcher(archive_bytes=self.default_archive)
+        att_url = f'https://api.github.com/repos/j3w1/ce-edge/attestations/sha256:{digest}'
+        bundle_payload = json.dumps({'attestations': [{'bundle': {'mediaType': 'application/vnd.dev.sigstore.bundle+json'}}]}).encode()
+
+        def fetch_with_att(url, *, max_bytes, timeout):
+            if url == att_url:
+                return bundle_payload
+            return fetch_base(url, max_bytes=max_bytes, timeout=timeout)
+
+        seen_gh_argv = []
+        def fake_gh_run(argv, **kwargs):
+            seen_gh_argv.append(list(argv))
+            proof = [{'verificationResult': {'statement': {'subject': [{'digest': {'sha256': digest}}]}}}]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(proof).encode(), b'')
+
+        with patch.object(edge.subprocess, 'run', side_effect=fake_gh_run):
+            verified = edge.fetch_and_verify_edge_release(
+                'v0.1.4', RELEASE_COMMIT, expected_sha256=digest,
+                fetch_bytes=fetch_with_att, tmp_dir=str(self.tmp),
+            )
+        self.assertEqual(verified['archive_sha256'], digest)
+        self.assertEqual(len(seen_gh_argv), 1)
+        self.assertIn('--bundle', seen_gh_argv[0])
+
+        # a1.15: malformed or conflicting SHA256 lines in release notes are refused.
+        for bad_body in (f'SHA256 {digest}\nSHA256 {"0" * 64}\n', 'SHA256 not-a-hex\n'):
+            def fetch_bad_body(url, *, max_bytes, timeout, _body=bad_body):
+                raw = fetch_base(url, max_bytes=max_bytes, timeout=timeout)
+                if '/releases/tags/' in url:
+                    doc = json.loads(raw.decode())
+                    doc['body'] = _body
+                    return json.dumps(doc).encode()
+                return raw
+            with self.assertRaises(edge.Refused) as err_b:
+                edge.fetch_and_verify_edge_release(
+                    'v0.1.4', RELEASE_COMMIT, expected_sha256=digest,
+                    fetch_bytes=fetch_bad_body, verify_attestation=_attestation_ok(digest), tmp_dir=str(self.tmp),
+                )
+            self.assertEqual(err_b.exception.code, 'checksum')
+
+    def test_real_remote_scripts_preflight_detached_runner_and_undo_authorization(self):
+        # a1.2, a1.6, a1.7, a1.9, a1.10, a1.12: run the real remote scripts in a disposable temp dir.
+        import fcntl, sys
+        root = self.tmp / 'gw'
+        releases = root / 'releases'
+        state_dir = root / 'release-state'
+        config_dir = root / 'etc'
+        locks_dir = root / 'run'
+        for d in (releases, state_dir, config_dir, locks_dir):
+            d.mkdir(parents=True)
+        route_lock = locks_dir / 'ce-edge.lock'
+        tls_lock = locks_dir / 'tls.lock'
+        route_lock.write_bytes(b'')
+        tls_lock.write_bytes(b'')
+        (config_dir / 'paths.json').write_text(json.dumps({'tls_lock': str(tls_lock)}), encoding='utf-8')
+        fake_systemctl = root / 'systemctl'
+        fake_systemctl.write_text('#!/bin/sh\nexit 3\n', encoding='utf-8')
+        fake_systemctl.chmod(0o755)
+        env = dict(os.environ, OM_EDGE_RELEASES_ROOT=str(releases), OM_EDGE_STATE_DIR=str(state_dir),
+                   OM_EDGE_CONFIG_DIR=str(config_dir), OM_EDGE_ROUTE_LOCK=str(route_lock),
+                   OM_EDGE_SYSTEMCTL=str(fake_systemctl), OM_EDGE_PYTHON=sys.executable)
+
+        # a1.6: held tls_lock causes preflight to report busy even when route lock is free.
+        fd = os.open(tls_lock, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            res = subprocess.run([sys.executable, '-I', '-c', edge._REMOTE_PREFLIGHT_SCRIPT,
+                                  '0.1.4-' + RELEASE_COMMIT[:12], 'ce-edge-release-0.1.4-' + RELEASE_COMMIT[:12] + '.service'],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(json.loads(res.stdout)['state'], 'busy')
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+        # a1.2 + a1.10: real detached runner handles failing switch-on.py and runs undo.py automatically.
+        rel_id = '0.1.4-' + RELEASE_COMMIT[:12]
+        base = releases / rel_id
+        pkg = base / 'ce-edge-0.1.4'
+        (pkg / 'scripts').mkdir(parents=True)
+        (pkg / 'VERSION').write_text('0.1.4\n', encoding='utf-8')
+        (pkg / 'COMMIT').write_text(RELEASE_COMMIT + '\n', encoding='utf-8')
+        (pkg / 'scripts/install.py').write_text('import sys; sys.exit(0)\n', encoding='utf-8')
+        (pkg / 'scripts/check.py').write_text('import sys; sys.exit(0)\n', encoding='utf-8')
+        (pkg / 'scripts/switch-on.py').write_text('import sys; sys.exit(1)\n', encoding='utf-8')
+        (pkg / 'scripts/undo.py').write_text('print("After undo: 0.1.3")\n', encoding='utf-8')
+        sums = '\n'.join(
+            f'{hashlib.sha256((pkg / rel).read_bytes()).hexdigest()}  {rel}'
+            for rel in ('VERSION', 'COMMIT', 'scripts/install.py', 'scripts/check.py', 'scripts/switch-on.py', 'scripts/undo.py')
+        ) + '\n'
+        (pkg / 'SHA256SUMS').write_text(sums, encoding='utf-8')
+
+        run_det = subprocess.run(
+            [sys.executable, '-I', '-c', edge._REMOTE_DETACHED_RUNNER,
+             str(base), str(pkg), '0.1.3', '0.1.4', SMOKE, TEST_TARGET],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15,
+        )
+        self.assertEqual(run_det.returncode, 0, run_det.stderr)
+        st_doc = json.loads((base / 'status.json').read_text('utf-8'))
+        self.assertEqual(st_doc['state'], 'rolled_back')
+        self.assertEqual(st_doc['after_version'], '0.1.3')
+
+        # a1.7: real undo script refuses mismatched expected_previous BEFORE invoking undo.py.
+        (state_dir / 'verified.json').write_text(json.dumps({
+            'id': ['0.1.4', RELEASE_COMMIT],
+            'before': {'files': {'VERSION': [420, '0.1.3\n']}},
+        }), encoding='utf-8')
+        undo_bad = subprocess.run(
+            [sys.executable, '-I', '-c', edge._REMOTE_UNDO_SCRIPT,
+             rel_id, '0.1.4', RELEASE_COMMIT, '0.1.2', 'ce-edge-release-' + rel_id + '.service'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15,
+        )
+        self.assertEqual(undo_bad.returncode, 0, undo_bad.stderr)
+        self.assertEqual(json.loads(undo_bad.stdout), {'ok': False, 'code': 'predecessor_mismatch'})
+
+        # Matching expected_previous succeeds and updates status.json.
+        undo_ok = subprocess.run(
+            [sys.executable, '-I', '-c', edge._REMOTE_UNDO_SCRIPT,
+             rel_id, '0.1.4', RELEASE_COMMIT, '0.1.3', 'ce-edge-release-' + rel_id + '.service'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15,
+        )
+        self.assertEqual(undo_ok.returncode, 0, undo_ok.stderr)
+        self.assertEqual(json.loads(undo_ok.stdout), {'ok': True, 'version': '0.1.3'})
+
+        # a1.9: cross-target interrupted status is detected by preflight even when requesting another tag.
+        (base / 'status.json').write_text(json.dumps({
+            'schema': 1, 'state': 'running', 'stage': 'switch-on', 'changed': True,
+            'before_version': '0.1.3', 'target_version': '0.1.4',
+        }), encoding='utf-8')
+        pre_other = subprocess.run(
+            [sys.executable, '-I', '-c', edge._REMOTE_PREFLIGHT_SCRIPT,
+             '0.1.5-' + OTHER_COMMIT[:12], 'ce-edge-release-0.1.5-' + OTHER_COMMIT[:12] + '.service'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15,
+        )
+        self.assertEqual(pre_other.returncode, 0, pre_other.stderr)
+        self.assertEqual(json.loads(pre_other.stdout)['state'], 'interrupted')
+
+    def test_readback_reconciles_unknown_install_and_undo(self):
+        # a1.8: real READBACK settles succeeded, failed/interrupted, or stays None when running.
+        op_inst = {'capability': 'edge.release.install', 'plan': {'facts': {'version': '0.1.4', 'commit': RELEASE_COMMIT}}}
+        t_ok = FakeReleaseTransport(version='0.1.3', status_result={'state': 'succeeded'})
+        self.assertEqual(edge.readback_edge_release(op_inst, transport=t_ok), 'succeeded')
+        t_int = FakeReleaseTransport(version='0.1.3', status_result={'state': 'interrupted'})
+        self.assertEqual(edge.readback_edge_release(op_inst, transport=t_int), 'failed')
+        t_run = FakeReleaseTransport(version='0.1.3', status_result={'state': 'running'})
+        self.assertIsNone(edge.readback_edge_release(op_inst, transport=t_run))
 
 
 if __name__ == '__main__':

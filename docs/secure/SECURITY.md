@@ -533,11 +533,13 @@ remain admission boundaries. A role label, a board display or copied sender dict
     `gateway-owner-key`.
   - `edge.release.install` splits verification from gateway access into two separate transient
     systemd units: Step 1 runs with `DynamicUser=yes`, `ProtectHome=yes`, zero credentials, and
-    `IPAddressAllow=127.0.0.53` + `IPAddressDeny=<LOCAL_NETWORKS>` (GitHub HTTPS only, no gateway
-    IP and no SSH key) to download the `j3w1/ce-edge` archive and prove that the confirmed
+    `IPAddressAllow=127.0.0.53` + `IPAddressDeny=<LOCAL_NETWORKS>` (`LOCAL_NETWORKS` denies private,
+    loopback, and tailnet ranges while public HTTPS remains open for fixed `github.com`/
+    `api.github.com` release and public attestation bundle URLs; Step 1 has no SSH key even if a
+    policy gateway address sits outside `LOCAL_NETWORKS`). Step 1 proves that the confirmed
     `archive_sha256`, GitHub's asset digest, downloaded bytes, GitHub build attestation
-    (`refs/heads/main`, `cut-release.yml`, no self-hosted runners), and inner `SHA256SUMS`/
-    `VERSION`/`COMMIT` all match before staging `edge_archive` root-owned.
+    (`--bundle`, `refs/heads/main`, `cut-release.yml`, no self-hosted runners), and inner
+    `SHA256SUMS`/`VERSION`/`COMMIT` all match before staging `edge-archive` root-owned.
   - Step 2 (`edge.release.install`) and `edge.release.undo` run in `om-govx` (`DynamicUser=yes`,
     `ProtectHome=yes`, `NoNewPrivileges=yes`) with `IPAddressDeny=any` and
     `IPAddressAllow=<edge.address>` — closing all public and local addresses except the single
