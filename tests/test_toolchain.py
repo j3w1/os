@@ -1,12 +1,20 @@
 """The tool pins and how installed versions are compared against them."""
+import ast
 import contextlib
+import hashlib
 import json
+import os
 import pathlib
+import shutil
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import support
+import importlib.util
 from celive import requires_live
 from support import ROOT
 
@@ -1005,6 +1013,430 @@ class InstalledVersionTests(unittest.TestCase):
             with patch.object(tc, 'capture', side_effect=[(rc, '') for rc in codes]):
                 with self.assertRaises(ValueError):
                     tc.version_order('a' * 40, 'b' * 40, 'oh-my-zsh')
+
+
+#: Frozen Pod 0.23.115 source import (#442, part of #260 stage 1).
+#: Recorded directly from j3w1/pod at commit 27b88a53a33bd16c5dfcfee460bba7592db54d9e (never derived from kit/lib/pod).
+#: Each row is (relative_path, source_mode, dest_mode, sha256, git_blob_sha1) mapping skills/pod/<rel> -> kit/lib/pod/<rel>.
+#: Only VERSION changes type: skills/pod/VERSION (120000 -> ../../VERSION) is materialized as a regular 100644 file
+#: holding the exact root VERSION bytes (blob b92c33529ef0d165fbe25e45d90df647b417e42a).
+POD_IMPORT_REPO = 'https://github.com/j3w1/pod.git'
+POD_IMPORT_COMMIT = '27b88a53a33bd16c5dfcfee460bba7592db54d9e'
+POD_IMPORT_VERSION = '0.23.115'
+POD_IMPORT_DIGEST = '97e4d4abe7db92ff68573ae07f98301ab5aa83f61a55bea4ac0a07aa8bb574c8'
+POD_IMPORT_LICENSE_BLOB = 'c564043ce5df2c440ad5e9bce07deff942b21b27'
+POD_IMPORT_FILES = (
+    ('SKILL.md', '100644', '100644', 'd999ad9b26552c44660e6867c38cdbcbe6136f960f60716b64a4a72ba2b9a084', '21b418a972831bcb2b5810b9b98b3609c33449a3'),
+    ('VERSION', '120000', '100644', '890354a19195c9a92fbb849bb35cd4759edc014b442bac926a1683b2a2ec18f6', 'b92c33529ef0d165fbe25e45d90df647b417e42a'),
+    ('__init__.py', '100644', '100644', '81b3844e176ee711eb233e30c67299bc289122cb636ea0f16fe3d42443c6f408', '169723dabf22a1055223c53a3f4f2cc076b78837'),
+    ('__main__.py', '100644', '100644', '935a1c1166b0c1ea35a82256345000bf2c73ded718d77773bc27a71ecce28f7d', 'eb53e2f31b2f703ad32ef64b8a41faa3e7d18e08'),
+    ('agents/openai.yaml', '100644', '100644', 'c7659af986585ea733cd9bb80f4b7db1a33765827838c3c88bbebd9bfb28ccc2', '1489a294dea8db66c80fcee112beb681a88a9481'),
+    ('bundle.py', '100644', '100644', 'f7ebc7c16433016ec890b8436dfe471df851502189585043acfbd559f916a1fd', '172a36521ef9cf2368caacfed9ada5fcc1ed0f9d'),
+    ('capacity.py', '100644', '100644', '28404077c28f9ab8bc4787f7efafda6093f933dfb88d62e30532cf34b4f1d9a6', '191603b1d1b91f9145a62ddaf89cf18513c27aa6'),
+    ('cleanup.py', '100644', '100644', 'b0442f32f68d1352621aa520f112e91ffe701c6c4a9d65d3715991f061017da9', 'b162b9a00fae48524631ceb829a2fb77488d8a16'),
+    ('cli.py', '100644', '100644', '41e7267786315365a289dbeeb5914d6e364309410d393a103dc5a5f3aac5c11c', '77dfa36b33495829244d0953040c9faf4427e81a'),
+    ('commands.py', '100644', '100644', 'b4dd3720da089cc3a82ecc3280a4f88a36c74b8bb003c440792c43e2d71ece70', 'd7d9c4ae9cb79c513bc90f3848d739e4ac1db2c7'),
+    ('ending.py', '100644', '100644', 'e313653030e356dbe87096872ddba87a26d4586914d5520997b8a3f4564d200a', 'b421d66b9766b0d5184dd7b88285378514a95d0f'),
+    ('errors.py', '100644', '100644', '8d580bab28741047c8e2702a9153f1e13289745635df56ee2da72dcc28e18af4', 'ec28bed47c73772fe586925e93a5125707d4700e'),
+    ('gate.py', '100644', '100644', '2ef3a4623682012ec57bc3e68aadc70afe721118a71da06d6d58ff1f9ae89d16', '79238d25dc0c2c8a6e840dc2841a9615ac794e84'),
+    ('github.py', '100644', '100644', 'b9d0047863a094966428c173c51320bab1373116f3ff58fd4297d1f8fe8ee1bc', 'e082712ec678ce05f30888067e1149428cd9943a'),
+    ('gitio.py', '100644', '100644', '23eb76a11ee5bac7762f9221bea21c318b157d81828aedb8cf24ee332bd82829', '0bda53774cf09ab8946a5083ec51f5e5f3e4bd13'),
+    ('installer.py', '100644', '100644', '92bc38842326d35cda211c7e4f7bb68b785116b638bcdf032936db29fac85e5e', '1d561e585c599760ebd234ae80b459d1f80e3c8e'),
+    ('issue.py', '100644', '100644', '0e44ba07e05bc69cd42bf28438e9c17f9b213ad3588f8c93b41555425297cb48', '29ad9e564dbb8c73bb1e0db6e3acd281c6a328c4'),
+    ('log.py', '100644', '100644', '647bfa667888db51ebb5e0bc4d56bff21cfa9eadc91664d5404449cf13b86a22', '0b48d4911474e8ba5206dec7b86d014b7d567dec'),
+    ('maintenance.py', '100644', '100644', '03c78b785295c9147358b6bbd7e2d7ea1f75a342dd89e5a66d3e8c2e4ade634a', '7acf973e4ed9f3c5be73a2f4349b828a18670ca3'),
+    ('models/__init__.py', '100644', '100644', '3194de32915c1860c84a2cef7ae8e6f289173b69de1da68d7a8dec036d3a52c7', '98e493986220e46b7a7e59d1d0d7f48adf6d183a'),
+    ('models/cli.py', '100644', '100644', '724b939146043859c8b829bba58b08dee69c54c187eabd5c6039d6fda67a3e5a', '8675fd3da1b484209607953a2a6b6c8f29000870'),
+    ('models/edit.py', '100644', '100644', 'adb0c4f56c96a57a5c04641a75a95f3bc34cf1665fd69a2e2bc1f46ddfebf09f', '8a04dd193b7571c4b70589c4fd43e35513ddf041'),
+    ('models/registry.json', '100644', '100644', '7bf394b6f32e69f3d3f8c1539386a62290edbcf4e14d4a31df330c9aba055872', '6008d66e5da181563deb62e9970cb0df49297bdd'),
+    ('models/registry.py', '100644', '100644', '4f37ab229ef6b1fdbcf0a6553ac18772cbfbb7c393e895e95dcb5b97d0aced8e', '44a3008239ac052b7917847ebcd8b6eb69274fde'),
+    ('orca.py', '100644', '100644', '44851286b920d2ce1e5e75d39726c2e15b56ec3feca675447117de1075396bbf', '2f6f829c0a717b95bcd859cc3d9723697d7d3999'),
+    ('overlays.py', '100644', '100644', '33784569249aa9aaace522ec6d809952eb802f5bd86bb9833aa43d6139aa2aa5', '9419205ec4a0e2ca893d23b90c83a29d192260ae'),
+    ('paths.py', '100644', '100644', 'ba432f0801e290700900a96186efb8f41554690422d8021e48b20656539eb305', 'd6e7ecb21261ef6723233a349279c44fefe8711a'),
+    ('project.py', '100644', '100644', '3f0bcef2fbb06415e83507b15f88a7bcea4466f6d64377ca8433fbf0d0c33421', '5b543e307bc495be30e34b6bfc9753d726ff8cbf'),
+    ('proof.py', '100644', '100644', 'd8ca061983bb12edef6126637b2825da10c5fa6d2c37b456588995599a0ca412', '3d9e137e54eb1dc65c8c68bf5707b07491805e26'),
+    ('references/eel-template.md', '100644', '100644', 'c4444caf77f4540250fb01101c9eaed15ac1a79d778617ef0dfa0085d3d05b30', '6098d26e7829e0fb65772b8d936bae3df3246c27'),
+    ('references/pes-template.md', '100644', '100644', 'ab97681336fff530f41907c4ff36d7e4fba64b0bb13ca7e4373b5f41f70d85cc', '22dbd5a555ce44ea30b1be6ca6448fc104ac1357'),
+    ('references/seal-template.md', '100644', '100644', '7b2ddc94485c20ac2dd8c84390d1bed8aeaabc9d59a5c7df7c998efd5770534a', '2ee60f5cd386764a793a1e591c2c620829f4a25a'),
+    ('results.py', '100644', '100644', '625dc55a3fcc46335d0acc2584394ccec738483c582c0eea2bc14602dd30285e', 'a4fa050641bda7a2d8542d00dd9683edf72bbdef'),
+    ('routefile.py', '100644', '100644', 'e5382a82eb9af4f1946654700cf9bb7a114469bec4dcc6088900e824e8b775fa', '3ceb16cacb80f167ba8c07e7175dfc96948a16d3'),
+    ('scripts/pod.py', '100755', '100755', 'd2f0f864a7dc62485d2d823c5b16357e85212973179b60ceca6661ad3ae5ea92', 'c5740885cf00a43dd6a7d122d8e204e53a46363b'),
+    ('skill_validation.py', '100644', '100644', '7ec7d0e1c6aa957816e8b46acf8acaca26315d6608c4b9fe97719c30e15a0020', '2204bac64e89cdf07cdb5f78d1e3b0c6cee62604'),
+    ('state.py', '100644', '100644', '59111ce7176b63779c31a16b362a61a6beace0eb7638cc84f3aea8e8d01e6150', '69a18486e2470443cd0695015b50a95b065bc4b0'),
+    ('verifier.py', '100644', '100644', 'fdab1f4ed48253657124bb445593e615b2d66a3939cc0dd4d0a582e74c30e6ab', '53ddaa37366c8cf9ca76fc5314d81d455c40d7f6'),
+    ('yamlsubset.py', '100644', '100644', '4d957c35ce05e1c5c968928ea87ca6fcb6442c572c5ee9d32b350ca1d78846c2', '3652880243484acd7bbc653acf4be030b5e50f35'),
+)
+
+
+def _verify_imported_pod_tree(root: pathlib.Path, expected_files, expected_digest: str, expected_version: str) -> None:
+    """Compare an imported Pod tree against the frozen manifest without executing or importing it."""
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        root_stat = os.lstat(root)
+    except OSError as exc:
+        raise ValueError(f'Pod import root unavailable: {exc}') from exc
+    if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+        raise ValueError('Pod import root is redirected or not a directory')
+
+    expected = {rel: (dest_mode, sha256, blob) for rel, _, dest_mode, sha256, blob in expected_files}
+    expected_dirs = {
+        parent.as_posix()
+        for rel in expected
+        for parent in pathlib.PurePosixPath(rel).parents
+        if parent.as_posix() != '.'
+    }
+    seen_dirs = set()
+    contents = {}
+    pending = [('', os.open(root, dir_flags))]
+    try:
+        while pending:
+            prefix, fd = pending.pop()
+            try:
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        rel = prefix + entry.name
+                        st = os.lstat(entry.name, dir_fd=fd)
+                        if stat.S_ISLNK(st.st_mode):
+                            raise ValueError(f'redirected entry (symlink): {rel}')
+                        if stat.S_ISDIR(st.st_mode):
+                            if entry.name == '__pycache__':
+                                continue
+                            if rel not in expected_dirs:
+                                raise ValueError(f'extra directory: {rel}')
+                            seen_dirs.add(rel)
+                            pending.append((rel + '/', os.open(entry.name, dir_flags, dir_fd=fd)))
+                            continue
+                        if not stat.S_ISREG(st.st_mode):
+                            raise ValueError(f'non-regular entry: {rel}')
+                        if rel not in expected:
+                            raise ValueError(f'extra file: {rel}')
+                        dest_mode, want_sha256, want_blob = expected[rel]
+                        if st.st_mode & 0o7000 or st.st_mode & 0o002:
+                            raise ValueError(f'unsafe mode on {rel}: {oct(stat.S_IMODE(st.st_mode))}')
+                        if dest_mode == '100755':
+                            if not (st.st_mode & 0o100):
+                                raise ValueError(f'changed mode on {rel}: expected executable')
+                        else:
+                            if st.st_mode & 0o111:
+                                raise ValueError(f'changed mode on {rel}: unexpected executable bit')
+                        ffd = os.open(entry.name, file_flags, dir_fd=fd)
+                        try:
+                            fst = os.fstat(ffd)
+                            if not stat.S_ISREG(fst.st_mode):
+                                raise ValueError(f'redirected file: {rel}')
+                            with os.fdopen(ffd, 'rb', closefd=False) as stream:
+                                data = stream.read()
+                        finally:
+                            os.close(ffd)
+                        got_sha256 = hashlib.sha256(data).hexdigest()
+                        if got_sha256 != want_sha256:
+                            raise ValueError(f'changed content sha256 on {rel}: {got_sha256} != {want_sha256}')
+                        got_blob = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+                        if got_blob != want_blob:
+                            raise ValueError(f'changed git blob on {rel}: {got_blob} != {want_blob}')
+                        contents[rel] = data
+            finally:
+                os.close(fd)
+    finally:
+        for _, fd in pending:
+            os.close(fd)
+
+    missing = sorted(set(expected) - set(contents))
+    if missing:
+        raise ValueError('missing files: ' + ', '.join(missing))
+    missing_dirs = sorted(expected_dirs - seen_dirs)
+    if missing_dirs:
+        raise ValueError('missing directories: ' + ', '.join(missing_dirs))
+    digest = hashlib.sha256()
+    for rel, data in sorted(contents.items()):
+        digest.update(rel.encode() + b'\0' + len(data).to_bytes(8, 'big') + data)
+    if digest.hexdigest() != expected_digest:
+        raise ValueError(f'bundle digest mismatch: {digest.hexdigest()} != {expected_digest}')
+    if contents['VERSION'] != (expected_version + '\n').encode('ascii'):
+        raise ValueError('VERSION bytes do not match frozen version')
+
+
+class PodImportTests(unittest.TestCase):
+    """Mandatory offline proof for #442: exact inactive Pod 0.23.115 copy, attribution, and zero shadowing."""
+
+    def test_imported_pod_matches_frozen_source_pin_and_notice(self):
+        import om_toolchain as tc
+
+        self.assertEqual(len(POD_IMPORT_FILES), 39)
+        self.assertEqual([row[0] for row in POD_IMPORT_FILES], sorted({row[0] for row in POD_IMPORT_FILES}))
+        version_row = next(row for row in POD_IMPORT_FILES if row[0] == 'VERSION')
+        self.assertEqual((version_row[1], version_row[2]), ('120000', '100644'))
+        script_row = next(row for row in POD_IMPORT_FILES if row[0] == 'scripts/pod.py')
+        self.assertEqual((script_row[1], script_row[2]), ('100755', '100755'))
+
+        pin = tc.pins(ROOT / 'kit')['pod']
+        self.assertEqual(pin, {
+            'repo': POD_IMPORT_REPO,
+            'commit': POD_IMPORT_COMMIT,
+            'version': POD_IMPORT_VERSION,
+            'bundle_digest': POD_IMPORT_DIGEST,
+        })
+
+        _verify_imported_pod_tree(ROOT / 'kit/lib/pod', POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+        self.assertFalse((ROOT / 'kit/lib/pod/VERSION').is_symlink())
+        self.assertTrue((ROOT / 'kit/lib/pod/VERSION').is_file())
+
+        notice = (ROOT / 'NOTICE.md').read_text(encoding='utf-8')
+        for phrase in ('j3w1/pod', POD_IMPORT_COMMIT, POD_IMPORT_VERSION, 'kit/lib/pod/', 'MIT license'):
+            self.assertIn(phrase, notice)
+        license_bytes = (ROOT / 'LICENSE').read_bytes()
+        license_blob = hashlib.sha1(b'blob ' + str(len(license_bytes)).encode() + b'\0' + license_bytes).hexdigest()
+        self.assertEqual(license_blob, POD_IMPORT_LICENSE_BLOB)
+
+        if (ROOT / '.git').exists():
+            proc = subprocess.run(
+                ['git', '-C', str(ROOT), 'ls-files', '-s', '-z', '--', 'kit/lib/pod'],
+                capture_output=True, check=True, timeout=15,
+            )
+            tracked = {}
+            for rec in proc.stdout.split(b'\0'):
+                if not rec:
+                    continue
+                meta, path_b = rec.split(b'\t', 1)
+                mode, blob, _stage = meta.decode('ascii').split(' ')
+                rel = path_b.decode('utf-8').removeprefix('kit/lib/pod/')
+                tracked[rel] = (mode, blob)
+            expected_git = {rel: (dest_mode, blob) for rel, _, dest_mode, _, blob in POD_IMPORT_FILES}
+            self.assertEqual(tracked, expected_git)
+
+    def test_imported_pod_comparison_fails_on_extra_missing_changed_mode_or_redirected_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp) / 'pod'
+            shutil.copytree(ROOT / 'kit/lib/pod', base, ignore=shutil.ignore_patterns('__pycache__'))
+            _verify_imported_pod_tree(base, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            def copy_fresh(name):
+                target = pathlib.Path(tmp) / name
+                shutil.copytree(base, target)
+                return target
+
+            # Extra file
+            extra = copy_fresh('extra')
+            (extra / 'NOTES.txt').write_text('extra\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'extra file'):
+                _verify_imported_pod_tree(extra, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            # Missing file
+            missing = copy_fresh('missing')
+            (missing / 'bundle.py').unlink()
+            with self.assertRaisesRegex(ValueError, 'missing files'):
+                _verify_imported_pod_tree(missing, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            # Changed content
+            changed = copy_fresh('changed')
+            (changed / 'bundle.py').write_bytes((changed / 'bundle.py').read_bytes() + b'\n')
+            with self.assertRaisesRegex(ValueError, 'changed content'):
+                _verify_imported_pod_tree(changed, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            # Changed mode (removing execute bit on scripts/pod.py and adding execute bit on cli.py)
+            no_exec = copy_fresh('no_exec')
+            os.chmod(no_exec / 'scripts/pod.py', 0o644)
+            with self.assertRaisesRegex(ValueError, 'changed mode'):
+                _verify_imported_pod_tree(no_exec, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            added_exec = copy_fresh('added_exec')
+            os.chmod(added_exec / 'cli.py', 0o755)
+            with self.assertRaisesRegex(ValueError, 'changed mode'):
+                _verify_imported_pod_tree(added_exec, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            # Redirected file (symlink pointing to identical bytes)
+            outside = pathlib.Path(tmp) / 'outside'
+            outside.mkdir()
+            (outside / 'VERSION').write_bytes((base / 'VERSION').read_bytes())
+            redirected_file = copy_fresh('redirected_file')
+            (redirected_file / 'VERSION').unlink()
+            (redirected_file / 'VERSION').symlink_to(outside / 'VERSION')
+            with self.assertRaisesRegex(ValueError, 'redirected entry'):
+                _verify_imported_pod_tree(redirected_file, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            # Redirected directory (symlink pointing to identical directory contents)
+            shutil.copytree(base / 'models', outside / 'models')
+            redirected_dir = copy_fresh('redirected_dir')
+            shutil.rmtree(redirected_dir / 'models')
+            (redirected_dir / 'models').symlink_to(outside / 'models', target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'redirected entry'):
+                _verify_imported_pod_tree(redirected_dir, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            # Redirected __pycache__ directory
+            redirected_cache = copy_fresh('redirected_cache')
+            (redirected_cache / '__pycache__').symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'redirected entry'):
+                _verify_imported_pod_tree(redirected_cache, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+            # Redirected root directory
+            redirected_root = pathlib.Path(tmp) / 'redirected_root'
+            redirected_root.symlink_to(base, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'redirected'):
+                _verify_imported_pod_tree(redirected_root, POD_IMPORT_FILES, POD_IMPORT_DIGEST, POD_IMPORT_VERSION)
+
+    def test_existing_launcher_profile_question_and_ordinary_imports_reach_installed_pod(self):
+        import om_core
+        import om_fallback_drill
+
+        # Nothing in OS (outside kit/lib/pod itself) imports the copied package.
+        pod_copy_root = (ROOT / 'kit/lib/pod').resolve()
+        os_python_files = [
+            p for p in sorted((ROOT / 'kit/lib').rglob('*.py'))
+            if '__pycache__' not in p.parts and not p.resolve().is_relative_to(pod_copy_root)
+        ] + [p for p in sorted((ROOT / 'kit/bin').iterdir()) if p.is_file()]
+        importers = []
+        for path in os_python_files:
+            text = path.read_text(encoding='utf-8')
+            if path.suffix != '.py' and not (text.splitlines()[:1] and 'python' in text.splitlines()[0]):
+                continue
+            tree = ast.parse(text, filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import) and any(a.name == 'pod' or a.name.startswith('pod.') for a in node.names):
+                    importers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and (
+                    node.module == 'pod' or (node.module or '').startswith('pod.')
+                ):
+                    importers.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+        self.assertEqual(importers, [], 'OS source must not import kit/lib/pod: ' + ', '.join(importers))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp)
+            installed_root = home / '.agents/skills/pod'
+            shutil.copytree(ROOT / 'kit/lib/pod', installed_root, ignore=shutil.ignore_patterns('__pycache__'))
+            # Distinguish the isolated installed Pod from kit/lib/pod via data files only:
+            # 1) distinct VERSION for --version,
+            # 2) installed-only model and shipped default review profile in models/registry.json.
+            (installed_root / 'VERSION').write_text(POD_IMPORT_VERSION + '-installed\n', encoding='ascii')
+            reg_path = installed_root / 'models/registry.json'
+            registry = json.loads(reg_path.read_text(encoding='utf-8'))
+            registry['models'].append({
+                'id': 'installed-sentinel',
+                'name': 'Installed Sentinel',
+                'agent': 'antigravity',
+                'provider': 'Anthropic',
+                'pool': 'agy-claude',
+                'efforts': ['medium'],
+                'wire': 'model-suffix',
+            })
+            registry['defaults']['profiles']['installed-review'] = (
+                'review antigravity/installed-sentinel/medium antigravity/gemini-4-neon/high'
+            )
+            registry['defaults']['default_profiles']['review'] = 'installed-review'
+            reg_path.write_text(json.dumps(registry, indent=2) + '\n', encoding='utf-8')
+
+            config_dir = home / '.config/pod'
+            config_dir.mkdir(parents=True)
+            config_file = config_dir / 'config.yaml'
+            config_file.write_text(
+                'schema: pod/v2\n'
+                'routes:\n'
+                '  antigravity/installed-sentinel/medium: enabled\n'
+                '  antigravity/gemini-4-neon/high: enabled\n'
+                'profiles:\n'
+                '  installed-review: review antigravity/installed-sentinel/medium antigravity/gemini-4-neon/high\n'
+                '  review-fast: review antigravity/gemini-4-neon/high\n',
+                encoding='utf-8',
+            )
+
+            launcher = pathlib.Path(om_core.pod_bin(home))
+            self.assertEqual(launcher, home / '.local/bin/pod')
+            launcher.parent.mkdir(parents=True)
+            installer_spec = importlib.util.spec_from_file_location(
+                'pod_fixture_installer', installed_root / 'installer.py',
+            )
+            self.assertIsNotNone(installer_spec)
+            self.assertIsNotNone(installer_spec.loader)
+            fixture_installer = importlib.util.module_from_spec(installer_spec)
+            installer_spec.loader.exec_module(fixture_installer)
+            self.assertNotIn('pod', sys.modules)
+            launcher_bytes = fixture_installer._launcher_template(fixture_installer._python(), installed_root)
+            self.assertIn(b'# pod-launcher/v1\n', launcher_bytes)
+            launcher.write_bytes(launcher_bytes)
+            os.chmod(launcher, 0o755)
+
+            env = {
+                k: v for k, v in os.environ.items()
+                if not k.startswith(('POD_', 'XDG_')) and k not in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME')
+            }
+            env['HOME'] = str(home)
+            # Deliberately put kit/lib on PYTHONPATH to verify neither the launcher nor the profile drill is shadowed.
+            env['PYTHONPATH'] = str(ROOT / 'kit/lib')
+
+            # 1. Existing launcher (--version and real profile question via `pod config --json`).
+            ver = subprocess.run([str(launcher), '--version'], cwd=home, env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(ver.returncode, 0, ver.stderr)
+            self.assertEqual(ver.stdout.strip(), POD_IMPORT_VERSION + '-installed')
+
+            cfg = subprocess.run([str(launcher), 'config', '--json'], cwd=home, env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(cfg.returncode, 0, cfg.stderr)
+            cfg_data = json.loads(cfg.stdout)
+            self.assertEqual(cfg_data['status'], 'ok')
+            self.assertEqual(cfg_data['path'], str(config_file))
+            self.assertEqual(cfg_data['default_profiles']['review'], 'installed-review')
+            self.assertEqual(
+                cfg_data['profiles']['installed-review'],
+                'review antigravity/installed-sentinel/medium antigravity/gemini-4-neon/high',
+            )
+
+            # 2. Real OS profile question (`om_fallback_drill._read_pod_config`).
+            with patch.dict(os.environ, env, clear=True), patch.object(om_fallback_drill.c, 'HOME', home):
+                drill = om_fallback_drill._read_pod_config()
+            self.assertEqual(drill.get('status'), 'ok', drill)
+            self.assertEqual(drill.get('path'), str(config_file))
+            self.assertEqual(
+                drill['profiles']['installed-review'],
+                {'role': 'review', 'routes': ['antigravity/installed-sentinel/medium', 'antigravity/gemini-4-neon/high']},
+            )
+            self.assertIn('antigravity/installed-sentinel/medium', drill['anthropic_routes'])
+
+            # 3. Ordinary imports reach installed Pod (never kit/lib/pod), and ordinary OS imports do not load pod.
+            no_pod_env = {k: v for k, v in env.items() if k != 'PYTHONPATH'}
+            default_import = subprocess.run(
+                [sys.executable, '-I', '-c', 'import pod'],
+                cwd=home, env=no_pod_env, capture_output=True, text=True, timeout=20,
+            )
+            self.assertNotEqual(default_import.returncode, 0)
+            self.assertIn('ModuleNotFoundError', default_import.stderr)
+
+            installed_import = subprocess.run(
+                [sys.executable, '-IB', '-c',
+                 'import pathlib, sys\n'
+                 'sys.path.insert(0, sys.argv[1])\n'
+                 'import pod\n'
+                 'print(pathlib.Path(pod.__file__).resolve())\n',
+                 str(home / '.agents/skills')],
+                cwd=home, env=env, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(installed_import.returncode, 0, installed_import.stderr)
+            self.assertEqual(
+                pathlib.Path(installed_import.stdout.strip()),
+                (installed_root / '__init__.py').resolve(),
+            )
+
+            layered_env = dict(env, PYTHONPATH=str(home / '.agents/skills') + os.pathsep + str(ROOT / 'kit/lib'))
+            layered_import = subprocess.run(
+                [sys.executable, '-B', '-c',
+                 'import pathlib, pod; print(pathlib.Path(pod.__file__).resolve())'],
+                cwd=home, env=layered_env, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(layered_import.returncode, 0, layered_import.stderr)
+            self.assertEqual(
+                pathlib.Path(layered_import.stdout.strip()),
+                (installed_root / '__init__.py').resolve(),
+            )
+
+            os_imports = subprocess.run(
+                [sys.executable, '-IB', '-c',
+                 'import sys\n'
+                 'sys.path.insert(0, sys.argv[1])\n'
+                 'import om_core, om_toolchain, om_pod_reads, om_fallback_drill, omctl.cli\n'
+                 'print("pod" in sys.modules)\n',
+                 str(ROOT / 'kit/lib')],
+                cwd=home, env=no_pod_env, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(os_imports.returncode, 0, os_imports.stderr)
+            self.assertEqual(os_imports.stdout.strip(), 'False')
 
 
 if __name__ == '__main__':

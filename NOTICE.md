@@ -13,3 +13,7 @@ The [MIT license](LICENSE) covers the original OS work. The following components
 - The separate documentation site uses the docs styles from [`@j3w1/ui` 5.3.0](https://www.npmjs.com/package/@j3w1/ui/v/5.3.0), copyright 2026 j3w1, under MIT. Its HTML includes the full MIT notice and the licenses for the embedded Hack font subsets.
 - Adobe's [Source Code Pro variable upright font](kit/browser/ui/static/fonts/README.md) is bundled unchanged under the [SIL Open Font License 1.1](kit/browser/ui/static/fonts/LICENSE.md).
 - [j3w1 UI Theme Spec](https://github.com/j3w1/theme), version 4.0.0, is included as a [pinned selection](theme.lock.json). This pin records what the site runs today and should never serve as a model for new designs. The [bundled terms](vendor/j3w1-theme/LICENSE.md) cover the machine exports, tokens and schema under MIT and the prose in `agents/` and `exports/theme.compact.md` under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode). The selected files are unchanged.
+
+## Delivery tooling
+
+- [Pod 0.23.115](https://github.com/j3w1/pod/tree/27b88a53a33bd16c5dfcfee460bba7592db54d9e) is copied from `skills/pod/**` in [`j3w1/pod`](https://github.com/j3w1/pod) at commit `27b88a53a33bd16c5dfcfee460bba7592db54d9e` into [`kit/lib/pod/`](kit/lib/pod/) (with the single `VERSION` link materialized as a regular file holding the root `VERSION` bytes). It is copyright 2026 j3w1 under the same [MIT license](LICENSE) as OS.
