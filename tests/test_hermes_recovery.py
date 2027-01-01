@@ -1214,8 +1214,10 @@ class ParserTests(unittest.TestCase):
         spec = registry.by_path(('host', 'hermes'))
         inv = model.Invocation(role='dev')
         with tempfile.TemporaryDirectory() as tmp:
+            import om_hermes as hm
             buf = io.StringIO()
-            with patch.object(hp, 'STATE', pathlib.Path(tmp)), \
+            with patch.object(hm, 'require_host'), \
+                    patch.object(hp, 'STATE', pathlib.Path(tmp)), \
                     patch.object(hp, 'read_settings', return_value={'state_repo': 'j3w1/restore-fixture', 'branch': 'main'}), \
                     patch('sys.stdout', buf):
                 rc = cli.public_dispatch(spec, ['restore', '--import-prepare'], inv)
@@ -1227,7 +1229,8 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(len(keys), 1, out)
             # Preview of --import without apply still shows PLAN ONLY.
             preview_buf = io.StringIO()
-            with patch('sys.stdout', preview_buf), patch.object(pr, 'restore_import', return_value=0):
+            with patch.object(hm, 'require_host'), patch('sys.stdout', preview_buf), \
+                    patch.object(pr, 'restore_import', return_value=0):
                 rc2 = cli.public_dispatch(spec, ['restore', '--import', '/synthetic/export', '--target', 'scratch'], inv)
             self.assertEqual(rc2, 0)
             self.assertIn('PLAN ONLY:', preview_buf.getvalue())
