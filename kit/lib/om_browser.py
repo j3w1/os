@@ -25,6 +25,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import types
 
@@ -651,6 +652,107 @@ def slice_facts() -> dict:
     return {k: values.get(k) for k in props.split(',')}
 
 
+GLYCIN_CONF_DIR = pathlib.Path('/usr/share/glycin-loaders/2+/conf.d')
+
+
+def _read_regular_under(root: pathlib.Path, rel: pathlib.Path, limit: int) -> bytes:
+    """Walk from root component-by-component with O_DIRECTORY|O_NOFOLLOW and read a regular leaf
+    non-blockingly up to limit+1 bytes; raises OSError/PermissionError on symlinks, FIFOs, or errors."""
+    parts = rel.parts
+    if not parts or any(p in ('', '.', '..') for p in parts):
+        raise OSError('invalid relative path')
+    dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = nxt
+        fd = os.open(
+            parts[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC,
+            dir_fd=dir_fd,
+        )
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError('not a regular file')
+            chunks = bytearray()
+            while len(chunks) <= limit:
+                chunk = os.read(fd, limit + 1 - len(chunks))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+            return bytes(chunks)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
+
+
+def file_dialog_icon_loader_status(*, icon_path: pathlib.Path | None = None,
+                                   glycin_conf_dir: pathlib.Path | None = None,
+                                   running: bool = False,
+                                   staged_root: pathlib.Path | None = None) -> dict:
+    """Verify GTK file-dialog ICNS fallback still decodes without glycin after Arch updates (#420).
+    When the browser is running, also verify the staged runtime files match our expected bytes without
+    ever passing a browser-writable file to libgdk_pixbuf as root."""
+    conf_dir = glycin_conf_dir if glycin_conf_dir is not None else GLYCIN_CONF_DIR
+    if conf_dir.is_dir():
+        try:
+            for conf in sorted(conf_dir.glob('*.conf')):
+                for line in conf.read_text(encoding='utf-8', errors='replace').splitlines():
+                    if line.strip().lower() == '[loader:image/x-icns]':
+                        return {'ok': False, 'state': 'glycin-claims-icns',
+                                'detail': f'glycin ({conf.name}) claims image/x-icns; do not use Save as / Open file'}
+        except OSError as exc:
+            return {'ok': None, 'state': 'not-inspectable', 'detail': f'cannot inspect glycin config: {exc}'}
+    if running:
+        root = launch.gtk_theme_root() if staged_root is None else staged_root
+        try:
+            for dest, expected in launch.gtk_staged_files(root).items():
+                if _read_regular_under(root, dest.relative_to(root), len(expected)) != expected:
+                    return {'ok': False, 'state': 'missing-staged',
+                            'detail': 'staged GTK file-dialog icons altered for running browser; do not use Save as / Open file'}
+        except PermissionError:
+            return {'ok': None, 'state': 'not-inspectable',
+                    'detail': f'staged GTK icons in {root} are root-only; run with sudo'}
+        except OSError:
+            return {'ok': False, 'state': 'missing-staged',
+                    'detail': 'staged GTK file-dialog icons missing for running browser; do not use Save as / Open file'}
+    if icon_path is not None and not icon_path.is_file():
+        return {'ok': False, 'state': 'missing-icon',
+                'detail': 'shipped ICNS fallback icon missing; do not use Save as / Open file'}
+    import ctypes
+    try:
+        lib = ctypes.CDLL('libgdk_pixbuf-2.0.so.0')
+    except OSError:
+        return {'ok': None, 'state': 'not-inspectable', 'detail': 'libgdk_pixbuf-2.0.so.0 not available'}
+    lib.gdk_pixbuf_new_from_file.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    lib.gdk_pixbuf_new_from_file.restype = ctypes.c_void_p
+    err = ctypes.c_void_p()
+    with tempfile.TemporaryDirectory() as tmp:
+        probe_path = icon_path
+        if probe_path is None:
+            probe_path = pathlib.Path(tmp) / 'image-missing.png'
+            probe_path.write_bytes(launch.build_icns('status/image-missing.png'))
+        pb = lib.gdk_pixbuf_new_from_file(os.fsencode(probe_path), ctypes.byref(err))
+    if pb:
+        unref = getattr(lib, 'g_object_unref', None)
+        if unref is not None:
+            unref.argtypes = [ctypes.c_void_p]
+            unref.restype = None
+            unref(pb)
+        return {'ok': True, 'state': 'ok', 'detail': 'ICNS fallback icon decodes without glycin'}
+    if err.value:
+        gfree = getattr(lib, 'g_error_free', None)
+        if gfree is not None:
+            gfree.argtypes = [ctypes.c_void_p]
+            gfree.restype = None
+            gfree(err)
+    return {'ok': False, 'state': 'icns-failed',
+            'detail': 'gdk-pixbuf cannot decode ICNS fallback icon; do not use Save as / Open file'}
+
+
 def status_model() -> dict:
     import om_release
     names = unit_names()
@@ -707,6 +809,8 @@ def status_model() -> dict:
         'controller': controller,
         'controller_restarts': om_release.browser_controller_restarts(),
         'x_binds': x_bind_facts(units),
+        'file_dialog_icons': file_dialog_icon_loader_status(
+            running=units.get(paths().BROWSER_UNIT, {}).get('active') == 'active'),
         'agents': agents_status(),
         'preservation': preservation(),
     }
@@ -930,6 +1034,11 @@ def doctor_rows(m=None) -> list:
         {'present': 'the encrypted key store credential exists', 'absent': 'not created yet (' + paths().SETUP + ')'}
         .get(s['credential'], 'root-only; run with sudo'))
     add('FAIL' if s['settings'].startswith('invalid') else 'PASS', 'settings', s['settings'])
+    icons = m.get('file_dialog_icons')
+    if isinstance(icons, dict):
+        st = icons.get('state')
+        add('PASS' if st == 'ok' else 'NOT_TESTED' if st == 'not-inspectable' else 'WARN',
+            'file-dialog-icons', str(icons.get('detail', '')))
     dc = m.get('download_cap')
     if isinstance(dc, dict):
         dc_state = dc.get('state')

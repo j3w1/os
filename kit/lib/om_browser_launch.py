@@ -78,6 +78,91 @@ BUSCTL = Path('/usr/bin/busctl')
 KIT = Path(__file__).resolve().parents[1]
 BUS_CONFIG = KIT / 'templates/om-browser-bus.conf'
 OPENBOX_CONFIG = KIT / 'templates/om-browser-openbox.xml'
+
+# Original 16x16 geometric icon drawings (no third-party artwork), encoded as Apple ICNS (is32 + s8mk)
+# and written under .png names because GTK 3 icon themes and /org/gtk/libgtk/icons/<size>/status/image-missing.png
+# look up .png filenames while gdk-pixbuf2 sniffs content and decodes ICNS in-process via io-icns.c without
+# invoking glycin/bwrap (which fails under RestrictSUIDSGID=yes, #420).
+_ICNS_ICONS: dict[str, tuple[tuple[str, ...], dict[str, tuple[int, int, int, int]]]] = {
+    'status/image-missing.png': (
+        ('................', '.##############.', '.#            #.', '.#  x      x  #.',
+         '.#   x    x   #.', '.#    x  x    #.', '.#     xx     #.', '.#     xx     #.',
+         '.#    x  x    #.', '.#   x    x   #.', '.#  x      x  #.', '.#            #.',
+         '.#            #.', '.##############.', '................', '................'),
+        {'.': (0, 0, 0, 0), '#': (120, 128, 138, 255), ' ': (225, 229, 234, 255), 'x': (150, 158, 168, 255)},
+    ),
+    'places/folder.png': (
+        ('................', '................', '.######.........', '.#ffff#.........',
+         '.#ffff#########.', '.#ffffffffffff#.', '.#ffffffffffff#.', '.#ffffffffffff#.',
+         '.#ffffffffffff#.', '.#ffffffffffff#.', '.#ffffffffffff#.', '.#ffffffffffff#.',
+         '.#ffffffffffff#.', '.##############.', '................', '................'),
+        {'.': (0, 0, 0, 0), '#': (176, 124, 42, 255), 'f': (236, 186, 88, 255)},
+    ),
+    'places/user-home.png': (
+        ('................', '.......##.......', '......####......', '.....##hh##.....',
+         '....##hhhh##....', '...##hhhhhh##...', '..##hhhhhhhh##..', '.##hhhhhhhhhh##.',
+         '..#hhhhhhhhhh#..', '..#hhh####hhh#..', '..#hhh#dd#hhh#..', '..#hhh#dd#hhh#..',
+         '..#hhh#dd#hhh#..', '..############..', '................', '................'),
+        {'.': (0, 0, 0, 0), '#': (68, 96, 132, 255), 'h': (132, 168, 208, 255), 'd': (92, 124, 164, 255)},
+    ),
+    'mimetypes/text-x-generic.png': (
+        ('................', '..#########.....', '..#ppppppp##....', '..#ppppppp#p#...',
+         '..#ppppppp###...', '..#pppppppppp#..', '..#p########p#..', '..#pppppppppp#..',
+         '..#p########p#..', '..#pppppppppp#..', '..#p#####pppp#..', '..#pppppppppp#..',
+         '..#pppppppppp#..', '..############..', '................', '................'),
+        {'.': (0, 0, 0, 0), '#': (112, 120, 132, 255), 'p': (236, 240, 244, 255)},
+    ),
+}
+_GTK_SETTINGS_INI = '[Settings]\ngtk-icon-theme-name=browser-minimal\n'
+_GTK_INDEX_THEME = (
+    '[Icon Theme]\nName=browser-minimal\n'
+    'Comment=Minimal ICNS-backed icon theme for OM Browser GTK file dialogs\n'
+    'Directories=16x16/status,16x16/places,16x16/mimetypes\n\n'
+    '[16x16/status]\nSize=16\nContext=Status\nType=Scalable\n\n'
+    '[16x16/places]\nSize=16\nContext=Places\nType=Scalable\n\n'
+    '[16x16/mimetypes]\nSize=16\nContext=MimeTypes\nType=Scalable\n'
+)
+
+
+def build_icns(name: str = 'status/image-missing.png') -> bytes:
+    """Encode one of OM Browser's original 16x16 geometric icons as Apple ICNS (is32 + s8mk)."""
+    grid, palette = _ICNS_ICONS[name]
+    rgb = bytearray()
+    alpha = bytearray()
+    for row in grid:
+        for ch in row:
+            r, g, b, a = palette[ch]
+            rgb.extend((0, r, g, b))
+            alpha.append(a)
+    c1 = b'is32' + struct.pack('>I', 8 + len(rgb)) + bytes(rgb)
+    c2 = b's8mk' + struct.pack('>I', 8 + len(alpha)) + bytes(alpha)
+    return b'icns' + struct.pack('>I', 8 + len(c1) + len(c2)) + c1 + c2
+
+
+def gtk_theme_root() -> Path:
+    return paths().RUNTIME / 'gtk'
+
+
+def gtk_staged_files(root: Path | None = None) -> dict[Path, bytes]:
+    """Expected staged GTK file-dialog theme files and their exact bytes."""
+    base = gtk_theme_root() if root is None else root
+    theme = base / 'data/icons/browser-minimal'
+    files = {
+        base / 'config/gtk-3.0/settings.ini': _GTK_SETTINGS_INI.encode(),
+        theme / 'index.theme': _GTK_INDEX_THEME.encode(),
+    }
+    for rel in _ICNS_ICONS:
+        files[theme / '16x16' / rel] = build_icns(rel)
+    return files
+
+
+def ensure_gtk_icns_theme(root: Path | None = None) -> Path:
+    """Stage the minimal ICNS-backed GTK 3 icon theme and settings.ini in the browser runtime dir."""
+    base = gtk_theme_root() if root is None else root
+    for dest, data in gtk_staged_files(base).items():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        write_private(dest, data, 0o600)
+    return base
 #: Root-owned launcher settings (setup writes the default). Absent means the default.
 SETTINGS = instances.MAIN.settings
 DEFAULT_SETTINGS = {'schema': 1, 'extension': None, 'native_host': None}
@@ -1469,7 +1554,19 @@ def session_env() -> dict:
 
 
 def chromium_env() -> dict:
-    return session_env()
+    env = session_env()
+    # Prepend our minimal ICNS-backed GTK icon theme and GResource fallback IN FRONT of the normal
+    # XDG search paths (never replacing them, so Chromium MIME types and GTK GSettings schemas stay intact).
+    # Keeps om-browser.service's RestrictSUIDSGID=yes without glycin/bwrap aborting GTK file dialogs (#420).
+    base = gtk_theme_root()
+    overlay = base / 'data/icons/browser-minimal/16x16/status'
+    env['XDG_CONFIG_DIRS'] = str(base / 'config') + ':/etc/xdg'
+    env['XDG_DATA_DIRS'] = str(base / 'data') + ':/usr/local/share:/usr/share'
+    env['G_RESOURCE_OVERLAYS'] = ':'.join(
+        f'/org/gtk/libgtk/icons/{size}/status={overlay}'
+        for size in ('16x16', '24x24', '32x32', '48x48')
+    )
+    return env
 
 
 def chromium_argv(settings) -> list:
@@ -2172,6 +2269,10 @@ async def run_browser(stop: asyncio.Event) -> int:
     flags = labs_experiments()
     if flags:
         log('<4>chrome://flags entries in the profile become switches at this start: ' + ', '.join(flags))
+    try:
+        ensure_gtk_icns_theme()
+    except OSError as error:
+        log('<4>Could not stage GTK file-dialog icons (' + str(error) + '); Save as / Open file may fail.')
     cmd_r, cmd_w = os.pipe2(os.O_CLOEXEC)
     out_r, out_w = os.pipe2(os.O_CLOEXEC)
     cmd_r, cmd_w, out_r, out_w = (_high(fd) for fd in (cmd_r, cmd_w, out_r, out_w))

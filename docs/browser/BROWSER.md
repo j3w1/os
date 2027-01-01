@@ -235,6 +235,11 @@ The browser unit leaves four settings unset on purpose, so Chromium's own sandbo
 installs its own seccomp-BPF filter and needs `chroot` and `unshare`), `MemoryDenyWriteExecute=` (V8
 compiles code) and `PrivateDevices=`/`PrivateIPC=` (shared memory with Xvnc). `NoNewPrivileges=` does
 not stop it: Chromium's namespace sandbox uses unprivileged user namespaces, not the setuid helper.
+`RestrictSUIDSGID=yes` also stays on: `om-browser-launch` stages four original 16×16 ICNS icons
+under `.png` names in the browser's runtime folder (`browser-minimal` theme; GTK 3 looks up `.png` names
+while `gdk-pixbuf2` sniffs the ICNS header and decodes via `io-icns.c`), prepends them in front of
+the standard `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS`, and sets `G_RESOURCE_OVERLAYS`, so GTK 3 Save As
+and Open File dialogs work without invoking glycin's `bwrap --unshare-all` loader (#420).
 
 ## Chinese text and emoji fonts
 
@@ -260,7 +265,7 @@ open tabs; wait for ongoing browser work to finish before restarting.
 | `/etc/om/browser-download-cap.json` | persisted migration activation state for the browser's 2 GB download staging cap (written only when explicit migration/setup commits) | root, 0644 |
 | `/etc/systemd/system/om-browser{,-controller}.service.d/om-download-cap.conf` | managed mount dependency drop-ins (`Requires=` / `After=` / `RequiresMountsFor=`) written when migration commits and preserved across later releases | root, 0644 |
 | `/etc/udev/rules.d/90-om-browser-download-cap.rules` | managed exact-backing-match udev rule setting `queue/discard_max_bytes=0` only for the browser's `downloads.img` (and `.downloads.img.stage`) loop device | root, 0644 |
-| `/run/om-browser` | `cdp.sock`, `vnc.sock`, `bus`, `xauth`, `X11/`, `runtime/` | root:om-browser 2770 |
+| `/run/om-browser` | `cdp.sock`, `vnc.sock`, `bus`, `xauth`, `X11/`, `runtime/`, `gtk/` | root:om-browser 2770 |
 | `/run/om-browser-api` | the controller's own sockets | root, 0755 |
 | `/run/om-browser-api/control.sock` | the controller's API, created by `om-browser-controller.socket` | root, 0666 |
 | `/run/om-browser-api/ui.sock` | the private UI, created by `om-browser-ui.socket`; tailscaled only | root, 0600 |
