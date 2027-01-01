@@ -652,10 +652,10 @@ def slice_facts() -> dict:
     return {k: values.get(k) for k in props.split(',')}
 
 
-GLYCIN_CONF_DIR = Path('/usr/share/glycin-loaders/2+/conf.d')
+GLYCIN_CONF_DIR = pathlib.Path('/usr/share/glycin-loaders/2+/conf.d')
 
 
-def _read_regular_nofollow(path: Path, limit: int) -> bytes:
+def _read_regular_nofollow(path: pathlib.Path, limit: int) -> bytes:
     """Read a regular non-symlink file up to limit+1 bytes; raises OSError/PermissionError on failure."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -667,8 +667,10 @@ def _read_regular_nofollow(path: Path, limit: int) -> bytes:
         os.close(fd)
 
 
-def file_dialog_icon_loader_status(*, icon_path: Path | None = None, glycin_conf_dir: Path | None = None,
-                                   running: bool = False, staged_root: Path | None = None) -> dict:
+def file_dialog_icon_loader_status(*, icon_path: pathlib.Path | None = None,
+                                   glycin_conf_dir: pathlib.Path | None = None,
+                                   running: bool = False,
+                                   staged_root: pathlib.Path | None = None) -> dict:
     """Verify GTK file-dialog ICNS fallback still decodes without glycin after Arch updates (#420).
     When the browser is running, also verify the staged runtime files match our expected bytes without
     ever passing a browser-writable file to libgdk_pixbuf as root."""
@@ -709,7 +711,7 @@ def file_dialog_icon_loader_status(*, icon_path: Path | None = None, glycin_conf
     with tempfile.TemporaryDirectory() as tmp:
         probe_path = icon_path
         if probe_path is None:
-            probe_path = Path(tmp) / 'image-missing.png'
+            probe_path = pathlib.Path(tmp) / 'image-missing.png'
             probe_path.write_bytes(launch.build_icns('status/image-missing.png'))
         pb = lib.gdk_pixbuf_new_from_file(os.fsencode(probe_path), ctypes.byref(err))
     if pb:
