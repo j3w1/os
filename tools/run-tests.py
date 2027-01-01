@@ -13,6 +13,8 @@ crash or an early exit), when a module it was given starts no test, and when its
 caught) or ran without that guard armed in a mocked run. The summary reports the guard's hits; any hit fails the run.
 
 Expected times come from tests/durations.json. An unlisted module counts DEFAULT_SECONDS.
+A module defining setUpClass is split into parts of whole test classes, so one class's setUpClass never runs in two
+parts; a module with a single such class stays one unit.
 
   --shard I/N         run only shard I of N
   --jobs N|auto       parallel processes (default auto: this process's CPUs, times OVERSUBSCRIBE on up to
@@ -25,7 +27,7 @@ Expected times come from tests/durations.json. An unlisted module counts DEFAULT
   --check-durations   fail when a test module has no recorded duration, or a duration names no module
   --list              print the plan: units per shard with their expected seconds
 """
-import argparse, hashlib, json, math, multiprocessing, os, pathlib, re, signal, subprocess, sys, tempfile, time
+import argparse, ast, hashlib, json, math, multiprocessing, os, pathlib, re, signal, subprocess, sys, tempfile, time
 from collections import Counter, defaultdict, deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 
@@ -498,6 +500,23 @@ def recorded() -> dict:
     if not isinstance(data, dict):
         return {}
     return {k: float(v) for k, v in data.items() if MODULE.fullmatch(k) and is_time(v)}
+
+
+def class_split_modules(names) -> set[str]:
+    """Modules defining setUpClass: split only by whole classes so setUpClass never runs in two parts."""
+    whole = set()
+    for name in names:
+        path = TESTS / (name + '.py')
+        try:
+            tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        except (OSError, SyntaxError, UnicodeError):
+            continue
+        if any(isinstance(node, ast.ClassDef)
+               and any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == 'setUpClass'
+                       for item in node.body)
+               for node in tree.body):
+            whole.add(name)
+    return whole
 
 
 def check_durations() -> list[str]:
@@ -1014,8 +1033,9 @@ def main(argv=None) -> int:
             raise SystemExit('Unknown test modules: ' + ', '.join(unknown))
         names = sorted({m.split('.', 1)[0] for m in wanted})
     times = {} if a.record else recorded()
-    planned, listed = (selector_units(selectors, times) if selectors else
-                       plan_units(names, times))
+    classes = set() if a.record else class_split_modules(names)
+    planned, listed = (selector_units(selectors, times, classes) if selectors else
+                       plan_units(names, times, classes=classes))
     mine, loads = (planned, [round(sum(u[2] for u in planned), 1)]) if a.record else shard(planned, index, count)
     if a.list:
         print(f'{len(planned)} units; expected seconds per shard: {loads}')
