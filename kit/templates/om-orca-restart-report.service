@@ -9,6 +9,7 @@ User=root
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
 ExecStart=/usr/bin/python3 -I -c "import sys; sys.path.insert(0, '/usr/local/lib/om/lib'); from om_orca_restart import main; raise SystemExit(main())"
 TimeoutStartSec=15min
+SuccessExitStatus=SIGTERM
 NoNewPrivileges=yes
 PrivateTmp=yes
 UMask=0077

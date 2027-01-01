@@ -2938,6 +2938,21 @@ def analyst_plan_closed(rec):
     return plan_closed(c.HOME / 'evidence', rec['studied_repo'], rec['task_slug'], owner_uid=c.uidgid()[0])
 
 
+def _analyst_record_closed(rec, pod_state_home=None) -> bool:
+    """True only when the persisted Pod objective is readable and it or PLAN.md is closed; unreadable stays False."""
+    old = rec.get('terminal')
+    if not isinstance(old, dict) or not isinstance(old.get('worktreePath'), str):
+        return False
+    try:
+        obj = _verify_persisted_folder_objective_binding(
+            repository='folder-' + rec['analysts_project_id'], obj_id=rec['objective'], worktree=old['worktreePath'],
+            run_id=rec['run'], workspace_selector=rec['workspace_selector'],
+            workspace_instance_id=rec['workspace_instance_id'], pod_state_home=pod_state_home, include_ended=True)
+    except (Refused, KeyError, OSError, ValueError):
+        return False
+    return bool(obj and (obj.get('state') in ('closed', 'dropped') or analyst_plan_closed(rec)))
+
+
 def _analyst_tabs(rec, *others, designers=()):
     """Which tabs of the Analyst's workspace are its own, by its receipt or the conversation Orca saved for the pane.
     The tabs of its `designers` are proved not its own by their files."""
@@ -3809,6 +3824,14 @@ def relink_restored_analysts(*, native=None, status_root=None, proc=pathlib.Path
         seat_label = f"analyst {rec['studied_repo']}/{rec['task_slug']}"
         if seat_label in skip_labels and seat_label in prior_by_label:
             items.append(prior_by_label[seat_label])
+            continue
+        if expected_record is None and scan['ok'] and _analyst_record_closed(rec):
+            item = dict(workspace_instance_id=ws_inst, label=seat_label, old_handle=rec['terminal']['handle'],
+                        status='skipped', code='analyst_seat_closed',
+                        message='Its Pod objective or its plan is closed.', waiting=False, seconds=0.0)
+            items.append(item)
+            if on_item:
+                on_item(item)
             continue
         if deadline is not None and time.monotonic() >= deadline:
             item = dict(workspace_instance_id=ws_inst, label=seat_label, old_handle=rec['terminal']['handle'],
@@ -4861,7 +4884,7 @@ def record_analyst_launch(worktree, route, projection, *, dispatcher_role='direc
                 return _consume_analyst_fence(ws_dir_fd, pending, fence_ticket, fp, binding, process,
                                               route, dispatcher_role, analyst_scope, pod_state_home)
             except RoleProblem as exc:
-                raise Refused('analyst_workspace_invalid', detail=exc.message) from None
+                raise Refused(exc.code or 'analyst_workspace_invalid', detail=exc.message) from None
         retire_attempt = False
         if pending is not None and (recovery is None or pending.get('terminal') != binding):
             active = [name for name in os.listdir(ws_dir_fd) if name.endswith('.analyst')]
