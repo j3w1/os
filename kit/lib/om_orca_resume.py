@@ -559,7 +559,7 @@ def capture_coordinators(native, *, diagnostics=None, reboot=False):
 
 
 def capture(window: dict | None, intent: dict, *, native=None, root=None, lead_settings=None,
-            capture_diagnostics=None) -> str | None:
+            capture_diagnostics=None, terminal_meta=None) -> str | None:
     """Seal a minimal maintenance-window manifest at the authorized stop boundary."""
     if window is None:
         return None
@@ -570,13 +570,16 @@ def capture(window: dict | None, intent: dict, *, native=None, root=None, lead_s
     fd = _directory(root)
     os.close(fd)
     handles = [] if intent.get('agents_survive') is True else (intent.get('live_handles') or [])
-    entries = [
-        {
+    entries = []
+    for handle in handles:
+        meta = (terminal_meta or {}).get(handle)
+        meta = meta if isinstance(meta, dict) else {}
+        entries.append({
             'id': hashlib.sha256(str(handle).encode()).hexdigest()[:24],
             'handle': handle,
             'incarnation': None,
-            'title': str(handle),
-            'worktree': None,
+            'title': meta['title'] if _plain(meta.get('title')) else str(handle),
+            'worktree': meta['worktree'] if _plain(meta.get('worktree')) else None,
             'project': None,
             'kind': 'agent',
             'agent': None,
@@ -593,9 +596,7 @@ def capture(window: dict | None, intent: dict, *, native=None, root=None, lead_s
             'launch': None,
             'send': None,
             'reason': 'manual_resume',
-        }
-        for handle in handles
-    ]
+        })
     for entry in entries:
         evidence = (lead_settings or {}).get(entry['handle'])
         if evidence:
@@ -1112,13 +1113,42 @@ def _boot_role_item(row: dict, *, owed: bool) -> dict:
             **({'message': row.get('message') or '', 'fallback': row.get('command') or ''} if owed else {})}
 
 
+def _unrecovered_manual_tabs(m_root: pathlib.Path, *, claimed_handles: set[str]) -> list[dict]:
+    """Read-only list of unrecovered manual_resume tabs from the latest ready manifest, named by title/worktree."""
+    import om_orca_window
+
+    if not om_orca_window.present(m_root):
+        return []
+    try:
+        manifests = [m for m in sorted(_manifests(m_root), key=_capture_order, reverse=True)
+                     if 'retirement' not in m and m.get('ready')]
+    except (Hold, OSError, ValueError):
+        return []
+    if not manifests:
+        return []
+    tabs = []
+    for entry in manifests[0].get('entries') or ():
+        handle = entry.get('handle')
+        if (not isinstance(handle, str) or handle in claimed_handles
+                or not _manual_hold(entry) or entry.get('disposition') == 'duplicate'
+                or entry.get('hold_reason')):
+            continue
+        title = entry.get('title') if _plain(entry.get('title')) else handle
+        worktree = entry.get('worktree') if _plain(entry.get('worktree')) else None
+        tabs.append({'handle': handle, 'title': title, **({'worktree': worktree} if worktree else {})})
+    return tabs
+
+
 def receipt_summary(receipt: dict) -> dict:
     """A receipt, or a pass's reply, as the summary the report, the message and the manifests read."""
     parts = {key: receipt.get(key) or {} for key in ('analysts', 'coordinators')}
     back, owed = receipt.get('resumed') or (), receipt.get('owed') or ()
-    return dict(parts, ok=not owed and all(part.get('ok', True) for part in parts.values()), roles={
+    out = dict(parts, ok=not owed and all(part.get('ok', True) for part in parts.values()), roles={
         'ok': not owed, 'errors': [], 'items': [*(_boot_role_item(row, owed=False) for row in back),
                                                 *(_boot_role_item(row, owed=True) for row in owed)]})
+    if receipt.get('manual_tabs'):
+        out['manual_tabs'] = list(receipt['manual_tabs'])
+    return out
 
 
 def _window_manifest_state(m_root: pathlib.Path) -> tuple[list[dict], list[dict], bool]:
@@ -1395,6 +1425,9 @@ def resume_boot_owed(store=None, *, admin=None, native=None, retry: bool = False
                         role_items, (*resumed, *owed_rows))]}, **seats}, root=m_root)
             except Exception as exc:
                 summary.update(ok=False, manifest_reconcile={'ok': False, 'updated': 0, 'error': type(exc).__name__})
+            claimed = {h for item in recovery_items(summary) for h in _item_handles(item)}
+            if manual_tabs := _unrecovered_manual_tabs(m_root, claimed_handles=claimed):
+                summary['manual_tabs'] = seats['manual_tabs'] = manual_tabs
             seats['report'] = om_mod.format_seat_recovery_report(summary)
             _effect_check()
             completed = not (incomplete or waiting_seats or any('associated' in row for row in owed_rows))
@@ -1413,7 +1446,7 @@ def resume_boot_owed(store=None, *, admin=None, native=None, retry: bool = False
         # The authority to write is gone. What was settled before that is still named.
         return _reply('fenced', refused.code)
     except ValueError as err:
-        if 'Another operation holds' in str(err):
+        if isinstance(err, c.LockBusy) or 'Another operation holds' in str(err):
             return _reply('busy', 'management_lock_busy')
         raise
 
