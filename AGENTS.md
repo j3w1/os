@@ -30,7 +30,7 @@ change, and run `omctl help COMMAND --json` for any command you will run.
 
 For the private preparation on a shared host, use `--jobs 4` at most for focused checks and `--jobs 2` at most when the full gate holds the lock. Once the repository is public, run checks only on hosted CI.
 
-Work on a task branch based on main. Use a pull request and require the hosted checks and independent review on the proposed change. A passing fixture cannot demonstrate a working installation or a live service.
+Work on a task branch based on main. Use a pull request and require the hosted checks and independent review on the proposed change. Ordinary pull requests leave `SHA256SUMS` alone; Cut release generates a fresh one for each published archive. A passing fixture cannot demonstrate a working installation or a live service.
 
 Commits name only the agents that wrote part of them, and the squash text on `main` keeps these lines:
 - Claude uses its existing `Co-Authored-By:` trailer; Codex uses `Co-authored-by: Codex <noreply@openai.com>`.
