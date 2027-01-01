@@ -1784,27 +1784,37 @@ class ObjectiveDeliveryAndUnacceptedTests(unittest.TestCase):
         import sys
 
         def format_pod0237(entries):
-            bundle = pathlib.Path.home() / '.agents/skills/pod'
-            if not (bundle / '__init__.py').is_file():
-                return None
-            if 'pod' not in sys.modules:
+            bundle = support.ROOT / 'kit/lib/pod'
+            init_py = bundle / '__init__.py'
+            self.assertTrue(init_py.is_file(), f'kit/lib/pod is missing at {bundle}')
+            saved = {k: v for k, v in sys.modules.items() if k == 'pod' or k.startswith('pod.')}
+            for key in list(saved):
+                sys.modules.pop(key, None)
+            try:
                 spec = importlib.util.spec_from_file_location(
-                    'pod', bundle / '__init__.py', submodule_search_locations=[str(bundle)],
+                    'pod', init_py, submodule_search_locations=[str(bundle)],
                 )
+                self.assertIsNotNone(spec)
+                self.assertIsNotNone(spec.loader)
                 mod = importlib.util.module_from_spec(spec)
                 sys.modules['pod'] = mod
                 spec.loader.exec_module(mod)
-            from pod import commands as pod_commands, gitio as pod_gitio, state as pod_state
-            folded = pod_state.fold(entries)
-            root = pathlib.Path('/nonexistent')
-            with (
-                mock.patch.object(pod_gitio, 'commit', return_value='a' * 40),
-                mock.patch.object(pod_commands.log, 'every', return_value=()),
-                mock.patch.object(pod_commands.routefile, 'load', return_value=pod_commands.routefile.Preferences(root)),
-            ):
-                out = pod_commands.view(root, folded, target=root / f'{folded.id}.jsonl', remote=False, gate=False)
-            out['assignment_records'], out['events'] = pod_commands._assignment_records(folded)
-            return out
+                self.assertEqual(pathlib.Path(mod.__file__).resolve().parent, bundle.resolve())
+                from pod import commands as pod_commands, gitio as pod_gitio, state as pod_state
+                folded = pod_state.fold(entries)
+                root = pathlib.Path('/nonexistent')
+                with (
+                    mock.patch.object(pod_gitio, 'commit', return_value='a' * 40),
+                    mock.patch.object(pod_commands.log, 'every', return_value=()),
+                    mock.patch.object(pod_commands.routefile, 'load', return_value=pod_commands.routefile.Preferences(root)),
+                ):
+                    out = pod_commands.view(root, folded, target=root / f'{folded.id}.jsonl', remote=False, gate=False)
+                out['assignment_records'], out['events'] = pod_commands._assignment_records(folded)
+                return out
+            finally:
+                for key in [k for k in sys.modules if k == 'pod' or k.startswith('pod.')]:
+                    sys.modules.pop(key, None)
+                sys.modules.update(saved)
 
         pair = r.Row(
             objective='issue-590', repository='j3w1/os',
@@ -1840,38 +1850,10 @@ class ObjectiveDeliveryAndUnacceptedTests(unittest.TestCase):
         }
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high', 'fallback_tag': None}
 
-        # Real in-memory Pod 0.23.7 formatted envelopes (or exact captured equivalents if Pod bundle absent)
-        live_and_accepted = format_pod0237([obj_entry, a1_entry, a2_entry, a2_accept_entry]) or {
-            'objective': 'issue-590', 'state': 'open', 'target': 'integration', 'branch': 'orca/wt', 'run': 'run_ok', 'pr': None,
-            'assignments': ['a1 implement not read: First', 'a2 review accepted (read, succeeded): Second'],
-            'assignment_records': [
-                {'assignment': 'a1', 'role': 'implement', 'profile': 'build-deep', 'title': 'First', 'void': False,
-                 'requested_route': route, 'effective_route': route,
-                 'events': [{'kind': 'dispatched', 'at': 1795773660, 'detail': 'First'}]},
-                {'assignment': 'a2', 'role': 'review', 'profile': 'review-deep', 'title': 'Second', 'void': False,
-                 'requested_route': route, 'effective_route': route,
-                 'events': [{'kind': 'dispatched', 'at': 1795773720, 'detail': 'Second'},
-                            {'kind': 'accepted', 'at': 1795773780, 'detail': 'read, succeeded'}]},
-            ],
-            'events': [],
-        }
-        live_and_void = format_pod0237([obj_entry, a1_entry, a2_entry, a2_void_entry]) or {
-            'objective': 'issue-590', 'state': 'open', 'target': 'integration', 'branch': 'orca/wt', 'run': 'run_ok', 'pr': None,
-            'assignments': ['a1 implement not read: First', 'a2 review void: Second'],
-            'assignment_records': [
-                {'assignment': 'a1', 'role': 'implement', 'profile': 'build-deep', 'title': 'First', 'void': False,
-                 'requested_route': route, 'effective_route': route,
-                 'events': [{'kind': 'dispatched', 'at': 1795773660, 'detail': 'First'}]},
-                {'assignment': 'a2', 'role': 'review', 'profile': 'review-deep', 'title': 'Second', 'void': True,
-                 'requested_route': route, 'effective_route': None,
-                 'events': [{'kind': 'dispatched', 'at': 1795773720, 'detail': 'Second'}]},
-            ],
-            'events': [],
-        }
-        empty_open = format_pod0237([obj_entry]) or {
-            'objective': 'issue-590', 'state': 'open', 'target': 'integration', 'branch': 'orca/wt', 'run': 'run_ok', 'pr': None,
-            'assignment_records': [], 'events': [],
-        }
+        # Real in-memory kit/lib/pod formatted envelopes (missing package fails; no sample fallback).
+        live_and_accepted = format_pod0237([obj_entry, a1_entry, a2_entry, a2_accept_entry])
+        live_and_void = format_pod0237([obj_entry, a1_entry, a2_entry, a2_void_entry])
+        empty_open = format_pod0237([obj_entry])
 
         # 1. True Pod 0.23.7 active+accepted, active+void, and empty open envelopes pass cleanly
         res_acc = r.assignment_roles_result(pair, live_and_accepted)
@@ -2176,27 +2158,37 @@ class ObjectiveDeliveryAndUnacceptedTests(unittest.TestCase):
         import sys
 
         def format_pod0237(entries):
-            bundle = pathlib.Path.home() / '.agents/skills/pod'
-            if not (bundle / '__init__.py').is_file():
-                return None
-            if 'pod' not in sys.modules:
+            bundle = support.ROOT / 'kit/lib/pod'
+            init_py = bundle / '__init__.py'
+            self.assertTrue(init_py.is_file(), f'kit/lib/pod is missing at {bundle}')
+            saved = {k: v for k, v in sys.modules.items() if k == 'pod' or k.startswith('pod.')}
+            for key in list(saved):
+                sys.modules.pop(key, None)
+            try:
                 spec = importlib.util.spec_from_file_location(
-                    'pod', bundle / '__init__.py', submodule_search_locations=[str(bundle)],
+                    'pod', init_py, submodule_search_locations=[str(bundle)],
                 )
+                self.assertIsNotNone(spec)
+                self.assertIsNotNone(spec.loader)
                 mod = importlib.util.module_from_spec(spec)
                 sys.modules['pod'] = mod
                 spec.loader.exec_module(mod)
-            from pod import commands as pod_commands, gitio as pod_gitio, state as pod_state
-            folded = pod_state.fold(entries)
-            root = pathlib.Path('/nonexistent')
-            with (
-                mock.patch.object(pod_gitio, 'commit', return_value='a' * 40),
-                mock.patch.object(pod_commands.log, 'every', return_value=()),
-                mock.patch.object(pod_commands.routefile, 'load', return_value=pod_commands.routefile.Preferences(root)),
-            ):
-                out = pod_commands.view(root, folded, target=root / f'{folded.id}.jsonl', remote=False, gate=False)
-            out['assignment_records'], out['events'] = pod_commands._assignment_records(folded)
-            return out
+                self.assertEqual(pathlib.Path(mod.__file__).resolve().parent, bundle.resolve())
+                from pod import commands as pod_commands, gitio as pod_gitio, state as pod_state
+                folded = pod_state.fold(entries)
+                root = pathlib.Path('/nonexistent')
+                with (
+                    mock.patch.object(pod_gitio, 'commit', return_value='a' * 40),
+                    mock.patch.object(pod_commands.log, 'every', return_value=()),
+                    mock.patch.object(pod_commands.routefile, 'load', return_value=pod_commands.routefile.Preferences(root)),
+                ):
+                    out = pod_commands.view(root, folded, target=root / f'{folded.id}.jsonl', remote=False, gate=False)
+                out['assignment_records'], out['events'] = pod_commands._assignment_records(folded)
+                return out
+            finally:
+                for key in [k for k in sys.modules if k == 'pod' or k.startswith('pod.')]:
+                    sys.modules.pop(key, None)
+                sys.modules.update(saved)
 
         route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high', 'fallback_tag': None}
         pair = r.Row(
@@ -2242,44 +2234,9 @@ class ObjectiveDeliveryAndUnacceptedTests(unittest.TestCase):
             'assignment': 'a1', 'role': 'implement', 'decision': 'integrated', 'outcome': 'succeeded',
         }
 
-        native_settled = format_pod0237([obj_entry, a1_entry, a2_entry, a2_accept_read]) or {
-            'objective': 'issue-590', 'state': 'open', 'target': 'integration', 'branch': 'orca/wt', 'run': 'run_ok', 'pr': None,
-            'assignments': ['a1 implement not read: First', 'a2 review accepted (read, succeeded): Second'],
-            'assignment_records': [
-                {'assignment': 'a1', 'role': 'implement', 'profile': 'build-deep', 'title': 'First', 'void': False,
-                 'requested_route': route, 'effective_route': route,
-                 'events': [{'kind': 'dispatched', 'at': 1795773660, 'detail': 'First'}]},
-                {'assignment': 'a2', 'role': 'review', 'profile': 'review-deep', 'title': 'Second', 'void': False,
-                 'requested_route': route, 'effective_route': route,
-                 'events': [{'kind': 'dispatched', 'at': 1795773720, 'detail': 'Second'},
-                            {'kind': 'accepted', 'at': 1795773780, 'detail': 'read, succeeded'}]},
-            ],
-            'events': [],
-        }
-        native_nolaunch_accepted = format_pod0237([obj_entry, a1_entry, a2_nolaunch_entry, a2_accept_nolaunch]) or {
-            'objective': 'issue-590', 'state': 'open', 'target': 'integration', 'branch': 'orca/wt', 'run': 'run_ok', 'pr': None,
-            'assignments': ['a1 implement not read: First', 'a2 review accepted (discarded, failed): Second'],
-            'assignment_records': [
-                {'assignment': 'a1', 'role': 'implement', 'profile': 'build-deep', 'title': 'First', 'void': False,
-                 'requested_route': route, 'effective_route': route,
-                 'events': [{'kind': 'dispatched', 'at': 1795773660, 'detail': 'First'}]},
-                {'assignment': 'a2', 'role': 'review', 'profile': 'review-deep', 'title': 'Second', 'void': False,
-                 'requested_route': route, 'effective_route': None,
-                 'events': [{'kind': 'accepted', 'at': 1795773780, 'detail': 'discarded, failed'}]},
-            ],
-            'events': [],
-        }
-        native_impl_integrated = format_pod0237([obj_entry, a1_entry, a1_accept_integrated]) or {
-            'objective': 'issue-590', 'state': 'open', 'target': 'integration', 'branch': 'orca/wt', 'run': 'run_ok', 'pr': None,
-            'assignments': ['a1 implement accepted (integrated, succeeded): First'],
-            'assignment_records': [
-                {'assignment': 'a1', 'role': 'implement', 'profile': 'build-deep', 'title': 'First', 'void': False,
-                 'requested_route': route, 'effective_route': route,
-                 'events': [{'kind': 'dispatched', 'at': 1795773660, 'detail': 'First'},
-                            {'kind': 'accepted', 'at': 1795773780, 'detail': 'integrated, succeeded'}]},
-            ],
-            'events': [],
-        }
+        native_settled = format_pod0237([obj_entry, a1_entry, a2_entry, a2_accept_read])
+        native_nolaunch_accepted = format_pod0237([obj_entry, a1_entry, a2_nolaunch_entry, a2_accept_nolaunch])
+        native_impl_integrated = format_pod0237([obj_entry, a1_entry, a1_accept_integrated])
 
         # 1. Genuine native Pod 0.23.7 settled (with launch), implement/integrated, and no-launch accepted pass cleanly
         for label, row, det, expected_roles, absent_id in (
