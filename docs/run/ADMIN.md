@@ -3390,6 +3390,8 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   Watch reads the least recently checked addresses first across Runs and terminals.
   With less than two seconds left it defers the next read without counting a failure.
   A parked lead receives no standstill mail. Watch sends findings about its open jobs to the Director.
+  A project whose lead finished retiring is no longer checked and its standstill keys and waiting rows are cleared,
+  unless it still has an open Pod job.
   If the terminal list is unavailable, reminders for previously read questions from senders without a Run
   wait for a complete read. Unread mail remains visible.
 - **An idle agent with unread mail.** A running lead, or the coordinator of an objective Pod lists as

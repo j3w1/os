@@ -1130,6 +1130,7 @@ GITHUB_SEARCH_FAILURE_PHRASES = {
 }
 _RETRYABLE_SEARCH_KINDS = frozenset({'timeout', 'refused', 'graphql_error'})
 _HEX40 = re.compile(r'^[0-9a-f]{40}$')
+_ISSUE_PART_OBJECTIVE = re.compile(r'^issue-([1-9][0-9]*)-')
 
 
 def _clean_standstill_search(raw):
@@ -6570,7 +6571,7 @@ class Monitor:
         if (aliases.intersection(logs['problems']) or any(r.problem or r.waits is None
                 or records.get((r.objective, r.run), (True,))[0] for r in rows)):
             return {}, 'Pod logs or waits'
-        owned, errors, by_head, commits = set(), set(), {}, {}
+        owned, owned_part_issues, errors, by_head, commits = set(), set(), set(), {}, {}
         pr_heads = set()
         items = {}
         if github is None:
@@ -6649,6 +6650,8 @@ class Monitor:
         for row in rows:
             _, issue, head, accepted, last = records[row.objective, row.run]
             owned.update((row.pr, issue))
+            if match := _ISSUE_PART_OBJECTIVE.match(row.objective):
+                owned_part_issues.add(int(match.group(1)))
             if now - last < 3600 or row.objective in people:
                 continue
             if row.run:
@@ -6694,6 +6697,8 @@ class Monitor:
                     key = 'pr:' if checks else 'list:pr:'
                     items[key + str(number) + ':' + item['headRefOid']] = f"Nobody on it — PR #{number}"
             else:
+                if number in owned_part_issues:
+                    continue
                 labels = item['labels']
                 names = {label['name'] for label in labels['nodes']}
                 if len(names) != labels['totalCount']:
@@ -6703,17 +6708,19 @@ class Monitor:
                     items[f'list:issue:{number}'] = f'Nobody on it — issue #{number}'
         return items, ', '.join(sorted(errors))
 
-    def _standstill_read(self, native, now, deadline, seen, only=None, *, retried=None, search_failures=None, search_ok=None):
+    def _standstill_read(self, native, now, deadline, seen, only=None, *, retried=None, search_failures=None,
+                         search_ok=None, retired_projects=None):
         from om_core import _open_orca_db_ro
         from om_hermes_broker import canonical_origin_repository
         from om_owner_requests import Requests, effective_state
-        from om_pod_reads import SLUG
+        from om_pod_reads import SLUG, key as pod_key
         from om_release_waits import bound_run_panes
         from om_roles_thin import RUN, RoleRecords, _exact_role_pane, placement
 
         inventory = RoleRecords(self.store).inspect_rows()
         roles = inventory['rows']
         leads = {}
+        retired = set()
         for role in roles:
             run, project = role.get('run'), role.get('project')
             if (role['role'] == 'lead' and role['state'] == 'parked'
@@ -6721,6 +6728,11 @@ class Monitor:
                     and not any(e.get('project') == project for e in inventory['errors'])
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 leads[project] = role
+            if (role['role'] == 'lead' and role['state'] == 'retired'
+                    and not any(role.get(k) for k in ('pending', 'retire_close', 'session_conflict'))
+                    and not any(e.get('project') == project for e in inventory['errors'])
+                    and role.get('worktree') == placement('lead', project)['worktree']):
+                retired.add(project)
             if (role['role'] == 'lead' and role['state'] == 'running'
                     and not any(role.get(k) for k in ('pending', 'exit_proof', 'retire_close', 'session_conflict'))
                     and isinstance(run, str) and RUN.fullmatch(run)
@@ -6728,12 +6740,16 @@ class Monitor:
                     and SLUG.fullmatch(f'{c.OWNER}/{project}')
                     and role.get('worktree') == placement('lead', project)['worktree']):
                 leads[project] = role
-        if only is not None:
-            leads = {p: lead for p, lead in leads.items() if p in only}
         known = {k.split(':')[1] for k in seen if k.startswith('standstill:') and k.endswith((':complete', ':since'))}
         known.update(e['project'] for e in inventory['errors'] if e.get('project'))
         known.update(r['project'] for r in roles if r['role'] == 'lead' and r['state'] == 'running')
-        result = {p: (None, {}, 'missing lead') for p in known - leads.keys()}
+        known.update(r['project'] for r in roles
+                     if r['role'] == 'lead' and r['state'] == 'retired' and r['project'] not in retired)
+        if only is not None:
+            leads = {p: lead for p, lead in leads.items() if p in only}
+            retired = {p for p in retired if p in only}
+            known = {p for p in known if p in only}
+        result = {p: (None, {}, 'missing lead') for p in known - leads.keys() - retired}
         proved = set()
         source = 'Orca'
         try:
@@ -6752,10 +6768,20 @@ class Monitor:
                 raise TimeoutError
             source = 'Pod'
             jobs = native.pod_objectives(timeout=POD_LIST_S)
+            for project in sorted(retired):
+                own = {f'{c.OWNER}/{project}'}
+                repo = canonical_origin_repository(project)
+                if repo:
+                    own.add(repo)
+                own.update(pod_key(slug) for slug in list(own))
+                if any(row.repository in own or pod_key(row.repository) in own for row in jobs):
+                    result[project] = None, {}, 'missing lead'
+                elif retired_projects is not None:
+                    retired_projects.add(project)
             # A Pod repository name alone does not prove a local project (origins can be renamed).
             if only is None:
-                for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known}:
-                    if (project := _resolve_wake_project(slug)) and project not in leads:
+                for slug in {row.repository for row in jobs} - {f'{c.OWNER}/{p}' for p in known | retired}:
+                    if (project := _resolve_wake_project(slug)) and project not in leads and project not in retired:
                         result[project] = None, {}, 'missing lead'
             if not leads:
                 return result
@@ -6892,22 +6918,32 @@ class Monitor:
         retried = set()
         search_failures = {}
         search_ok = set()
+        retired_projects = set()
         readings = self._standstill_read(native, now, deadline, seen, retried=retried,
-                                         search_failures=search_failures, search_ok=search_ok)
+                                         search_failures=search_failures, search_ok=search_ok,
+                                         retired_projects=retired_projects)
         pending = [key for key in watch['rows'] if key.startswith('standstill:')]
         affected = {p for p, r in readings.items() if dict(notices(p, r))}
         affected.update(k.split(':')[1] for k in pending)
         if affected:
             fresh_failures = {}
             fresh_ok = set()
+            fresh_retired = set()
             fresh = self._standstill_read(native, now, deadline, seen, only=affected, retried=retried,
-                                          search_failures=fresh_failures, search_ok=fresh_ok)
+                                          search_failures=fresh_failures, search_ok=fresh_ok,
+                                          retired_projects=fresh_retired)
             if director:
                 try:
                     director = director if director == self.answer_alert_target() else None
                 except (ValueError, OSError, st.StoreError):
                     director = None
-            for p in affected & readings.keys():
+            for p in list(affected & readings.keys()):
+                if p in fresh_retired:
+                    readings.pop(p, None)
+                    search_failures.pop(p, None)
+                    search_ok.discard(p)
+                    retired_projects.add(p)
+                    continue
                 lead, items, prev_problem = readings[p]
                 current_lead, current, problem = fresh.get(p, (None, {}, 'lead binding'))
                 if p in fresh_failures:
@@ -6930,6 +6966,19 @@ class Monitor:
                 # The reread determines health. Only a lead proved on both reads may receive mail.
                 target = lead if current_lead == lead else None
                 readings[p] = target, {k: v for k, v in current.items() if k in items}, problem
+            for p in list(retired_projects & affected):
+                if p not in fresh_retired:
+                    retired_projects.discard(p)
+        for project in sorted(retired_projects):
+            prefix = 'standstill:' + project + ':'
+            for key in [k for k in watch['seen'] if k.startswith(prefix)]:
+                save('seen', key)
+            for key in [k for k in watch['rows'] if k.startswith(prefix)]:
+                save('rows', key)
+            if project in watch.get('standstill_search', {}):
+                save('standstill_search', project)
+        if retired_projects:
+            pending = [key for key in pending if key.split(':')[1] not in retired_projects]
         for project, (_, _, problem) in readings.items():
             prefix = 'standstill:' + project + ':'
             if not problem:
