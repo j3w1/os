@@ -141,10 +141,6 @@ def assert_not_role(repo, dest):
         raise ValueError('kept: ' + roles[str(dest)] + '. Only the owner can explicitly retire this role.')
 
 
-_JOB_RECORD_LIMIT = 4 * 1024 * 1024
-_RELEASE_JOB_TERMINAL_STATES = frozenset({'passed', 'failed', 'interrupted', 'held'})
-
-
 def _path_matches(candidate: str, dest: pathlib.Path) -> bool:
     if not isinstance(candidate, str) or not candidate.startswith('/'):
         return False
@@ -163,62 +159,6 @@ def _path_matches(candidate: str, dest: pathlib.Path) -> bool:
         for cand in cands
         for target in targets
     )
-
-
-def _release_job_holders(dest: pathlib.Path) -> list[str]:
-    import om_pod_reads as pod_reads
-    import om_release_jobs as jobs
-
-    holders: list[str] = []
-    for kind in jobs.KINDS:
-        directory = jobs._directory(kind)
-        if directory.parent.is_symlink() or directory.is_symlink():
-            raise ValueError(f'Release job directory ({kind}) is a symlink; no worktree was removed.')
-        try:
-            with os.scandir(directory) as listing:
-                items = sorted(listing, key=lambda item: item.name)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise ValueError(f'Release job records ({kind}) could not be read ({exc}); no worktree was removed.') from None
-        for item in items:
-            if item.name.startswith('.') or not item.name.endswith('.json'):
-                continue
-            try:
-                fd = os.open(item.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                try:
-                    st = os.fstat(fd)
-                    if not stat.S_ISREG(st.st_mode):
-                        raise ValueError('not a regular file')
-                    if st.st_size > _JOB_RECORD_LIMIT:
-                        raise ValueError('oversized record')
-                except Exception:
-                    os.close(fd)
-                    raise
-                with os.fdopen(fd, 'rb') as stream:
-                    raw = stream.read(_JOB_RECORD_LIMIT + 1)
-                if len(raw) > _JOB_RECORD_LIMIT:
-                    raise ValueError('oversized record')
-                record = pod_reads.loads(raw.decode('utf-8'))
-            except (OSError, UnicodeDecodeError, ValueError):
-                raise ValueError(
-                    f'Release job record {item.name} ({kind}) could not be read; no worktree was removed.'
-                ) from None
-            worktree = record.get('worktree') if isinstance(record, dict) else None
-            known_states = frozenset(jobs.PENDING) | _RELEASE_JOB_TERMINAL_STATES
-            if (not isinstance(record, dict)
-                    or not isinstance(record.get('id'), str) or not record['id']
-                    or record.get('kind') != kind
-                    or not isinstance(record.get('state'), str) or record['state'] not in known_states
-                    or (worktree is not None and (not isinstance(worktree, str) or not worktree.startswith('/')))):
-                raise ValueError(
-                    f'Release job record {item.name} ({kind}) is malformed; no worktree was removed.'
-                )
-            if (record['state'] in jobs.PENDING
-                    and worktree is not None
-                    and _path_matches(worktree, dest)):
-                holders.append(f"release {kind} job {record['id']} ({record['state']})")
-    return holders
 
 
 def _canonical_pod_env(*, pod_state_home: str | None = None, xdg_state_home: str | None = None) -> dict[str, str]:
@@ -648,11 +588,10 @@ def _pod_checkout_locks(dest: pathlib.Path):
 
 def assert_not_in_use(dest: pathlib.Path, *, pod_runner=None, orca_runner=None, cwd_runner=None,
                       agent_runner=None) -> None:
-    """Refuse removal when a release job, open Pod objective or live Orca terminal/agent still holds `dest`."""
+    """Refuse removal when an open Pod objective or live Orca terminal/agent still holds `dest`."""
     holders: list[str] = []
     unreadable: list[str] = []
     for check in (
-        lambda: _release_job_holders(dest),
         lambda: _pod_objective_holders(dest, pod_runner=pod_runner),
         lambda: _orca_terminal_holders(dest, orca_runner=orca_runner, cwd_runner=cwd_runner),
         lambda: _orca_agent_holders(dest, agent_runner=agent_runner),
@@ -1073,7 +1012,7 @@ def _apply_worktree(cmd, project, task, parent, display, no_parent=False):
                 raise ValueError('Dirty/uninspectable worktree; commit or preserve its data first. '
                                  'No force-delete option.')
             assert_not_in_use(dest)
-            # Final mutation-boundary refresh: re-verify release jobs, Pod objectives,
+            # Final mutation-boundary refresh: re-verify Pod objectives,
             # live Orca terminals/cwds and live Orca agents immediately before git worktree remove.
             assert_not_in_use(dest)
             try:

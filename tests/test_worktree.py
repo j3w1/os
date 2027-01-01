@@ -1036,10 +1036,8 @@ class PlainShellEndToEndTests(unittest.TestCase):
 
 
 class WorktreeInUseRefusalTests(unittest.TestCase):
-    """#1193: `tasks remove` (plan and apply) refuses a worktree held by a pending release job,
-    open Pod objective or live Orca terminal/seat, and fails closed when any source is unreadable.
-    Note: real detached `install` receipts write no `worktree` key today; records with a `worktree`
-    exercise an optional field the reader still accepts."""
+    """#1193: `tasks remove` (plan and apply) refuses a worktree held by an open Pod objective
+    or live Orca terminal/seat, and fails closed when any source is unreadable."""
 
     setUp_ = WorktreeSafetyTests.setUp
     git_commands = WorktreeSafetyTests.git_commands
@@ -1050,9 +1048,7 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'XDG_STATE_HOME': str(self.home / '.local/state')}))
         os.environ.pop('POD_STATE_HOME', None)
         self.state = self.home / 'state'
-        self.var = self.home / 'var'
         self.state.mkdir()
-        self.var.mkdir()
         self.pod_reply = (0, json.dumps({'schema': 'pod-objectives/v1', 'objectives': []}))
         self.pod_envs = []
         self.orca_result = {
@@ -1068,27 +1064,9 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
             'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
             'agents': [],
         }
-        for patcher in (
-            patch.object(om_core, 'STATE', self.state),
-            patch.object(om_core, 'VAR', self.var),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def _write_install(self, job_id, state, worktree):
-        import om_release_jobs as jobs
-        import uuid
-
-        commit, suffix = job_id.split('-')
-        jobs._directory('install').mkdir(parents=True, exist_ok=True)
-        # Write the real receipt with an explicit holder path. No unit or archive is needed.
-        with patch.object(jobs, '_snapshot'), patch.object(jobs.os, 'chown'), \
-                patch.object(jobs.core, 'uidgid', return_value=(os.getuid(), os.getgid())), \
-                patch.object(jobs.uuid, 'uuid4', return_value=uuid.UUID(hex=suffix)):
-            job = jobs._queue('install', commit, 'run_lead', worktree=worktree)
-            if state != 'queued':
-                jobs._save(job, state=state, step='install')
-        return jobs._record('install', job['id'])
+        patcher = patch.object(om_core, 'STATE', self.state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _run_remove(self, task: str, *, apply: bool = False):
         m = self.mod
@@ -1152,45 +1130,6 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
                 return m.main(argv), '\n'.join(printed)
             except (Exception, SystemExit) as e:
                 return e, '\n'.join(printed)
-
-    def test_queued_install_job_refuses_plan_and_apply_and_names_job(self):
-        dest = self.wt / 'cut-490'
-        dest.mkdir()
-        job_id = 'a' * 40 + '-' + '1' * 32
-        self._write_install(job_id, 'queued', str(dest))
-        for apply in (False, True):
-            with self.subTest(apply=apply):
-                result, _ = self._run_remove('cut-490', apply=apply)
-                self.assertIsInstance(result, ValueError)
-                self.assertIn(job_id, str(result))
-                self.assertIn('install', str(result))
-                self.assertIn('queued', str(result))
-                self.assertEqual(self.git_commands(), [])
-
-    def test_running_install_job_refuses_plan_and_apply_and_names_job(self):
-        dest = self.wt / 'cut-491'
-        dest.mkdir()
-        job_id = 'b' * 40 + '-' + '2' * 32
-        self._write_install(job_id, 'running', str(dest))
-        for apply in (False, True):
-            with self.subTest(apply=apply):
-                result, _ = self._run_remove('cut-491', apply=apply)
-                self.assertIsInstance(result, ValueError)
-                self.assertIn(job_id, str(result))
-                self.assertIn('install', str(result))
-                self.assertIn('running', str(result))
-                self.assertEqual(self.git_commands(), [])
-
-    def test_running_install_job_with_matching_worktree_refuses(self):
-        dest = self.wt / 'cut-492'
-        dest.mkdir()
-        job_id = 'c' * 40 + '-' + '3' * 32
-        self._write_install(job_id, 'running', str(dest))
-        result, _ = self._run_remove('cut-492', apply=True)
-        self.assertIsInstance(result, ValueError)
-        self.assertIn(job_id, str(result))
-        self.assertIn('install', str(result))
-        self.assertEqual(self.git_commands(), [])
 
     def test_open_pod_objective_with_mismatched_folder_name_refuses_and_names_objective(self):
         dest = self.wt / 'followup-1087'
@@ -1302,81 +1241,15 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         self.assertIn('POD_STATE_HOME is invalid', str(result))
         self.assertEqual(self.git_commands(), [])
 
-    def test_remove_apply_succeeds_with_unwritable_install_dir_and_root_lock_or_plain_install_receipt(self):
-        dest = self.wt / 'free-with-install-lock'
-        dest.mkdir()
-        install_dir = self.var / 'release-jobs' / 'install'
-        install_dir.mkdir(parents=True)
-        # Ordinary detached install receipt omits 'worktree' and must not block removing a finished task worktree.
-        (install_dir / ('a' * 40 + '-1234.json')).write_text(json.dumps({
-            'id': 'a' * 40 + '-1234', 'kind': 'install', 'commit': 'a' * 40, 'run': 'run_install',
-            'state': 'running', 'created': 1790000000.0,
-        }), encoding='utf-8')
-        lock_path = install_dir / 'start.lock'
-        lock_path.write_text('', encoding='utf-8')
-        lock_path.chmod(0o000)
-        install_dir.chmod(0o550)
-        try:
-            result, _ = self._run_remove('free-with-install-lock', apply=True)
-        finally:
-            install_dir.chmod(0o750)
-            lock_path.chmod(0o600)
-        self.assertEqual(result, 0)
-        self.assertTrue(any('remove' in cmd for cmd in self.git_commands()))
-
-    def test_late_queued_install_job_before_apply_boundary_is_caught_by_recheck(self):
-        dest = self.wt / 'race-task'
-        dest.mkdir()
-        job_id = 'f' * 40 + '-' + '6' * 32
-
-        def race_hook(capability, **kw):
-            # Simulate an install job queued after plan() but before git worktree remove executes.
-            self._write_install(job_id, 'queued', str(dest))
-
-        self.enforce = race_hook
-        result, _ = self._run_remove('race-task', apply=True)
-        self.assertIsInstance(result, ValueError)
-        self.assertIn(job_id, str(result))
-        self.assertEqual(self.git_commands(), [])
-
-    def test_non_regular_job_record_fifo_and_malformed_paths_fail_closed(self):
+    def test_live_terminal_with_relative_worktree_path_fails_closed(self):
         dest = self.wt / 'task'
         dest.mkdir()
-        install_dir = self.var / 'release-jobs' / 'install'
-        install_dir.mkdir(parents=True)
-        fifo = install_dir / 'pipe.json'
-        os.mkfifo(fifo)
-        result, _ = self._run_remove('task', apply=True)
-        fifo.unlink()
-        self.assertIsInstance(result, ValueError)
-        self.assertIn('Release job record', str(result))
-        self.assertEqual(self.git_commands(), [])
-
-        # An install may omit the worktree, but a supplied path must be absolute.
-        for index, bad_wt in enumerate(('', 'relative/worktree', 123)):
-            with self.subTest(bad_wt=bad_wt):
-                p = self._write_install('a' * 40 + '-' + f'{index:032x}', 'queued', bad_wt)
-                result, _ = self._run_remove('task', apply=True)
-                p.unlink()
-                self.assertIsInstance(result, ValueError)
-                self.assertIn('malformed', str(result))
-                self.assertEqual(self.git_commands(), [])
-
         # Live terminal with relative worktreePath fails closed.
         self.orca_result = {
             'truncated': False, 'totalCount': 1, 'nextCursor': None,
             'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
             'terminals': [{'handle': 'term_rel', 'connected': True, 'worktreePath': 'relative/path'}],
         }
-        result, _ = self._run_remove('task', apply=True)
-        self.assertIsInstance(result, ValueError)
-        self.assertIn('malformed', str(result))
-        self.assertEqual(self.git_commands(), [])
-
-    def test_unknown_release_job_state_fails_closed(self):
-        dest = self.wt / 'task'
-        dest.mkdir()
-        self._write_install('a' * 40 + '-' + '7' * 32, 'runnning', str(dest))
         result, _ = self._run_remove('task', apply=True)
         self.assertIsInstance(result, ValueError)
         self.assertIn('malformed', str(result))
@@ -1398,15 +1271,28 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         self.assertIn('contradictory disconnected', str(result))
         self.assertEqual(self.git_commands(), [])
 
-    def test_symlink_holder_path_matches_canonical_worktree(self):
+    def test_pod_objective_matching_symlink_alias_refuses(self):
         dest = self.wt / 'sym-target'
         dest.mkdir()
         alias = self.home / 'alias-to-worktree'
         alias.symlink_to(dest)
-        self._write_install('b' * 40 + '-' + '8' * 32, 'queued', str(alias))
+        self.pod_reply = (0, json.dumps({
+            'schema': 'pod-objectives/v1',
+            'objectives': [{
+                'objective': 'issue-sym',
+                'repository': 'j3w1/demo',
+                'worktree': str(alias),
+                'branch': 'om/sym-target',
+                'run': 'run_sym',
+                'pr': None,
+                'target': 'main',
+                'opened': '2026-12-16T10:00:00Z',
+                'unaccepted': [],
+            }],
+        }))
         result, _ = self._run_remove('sym-target', apply=False)
         self.assertIsInstance(result, ValueError)
-        self.assertIn('b' * 40 + '-' + '8' * 32, str(result))
+        self.assertIn('issue-sym', str(result))
         self.assertEqual(self.git_commands(), [])
 
     def test_late_pod_objective_opened_during_orca_read_is_caught_before_git_remove(self):
@@ -1469,22 +1355,9 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         self.assertIn('term_late', str(result))
         self.assertEqual(self.git_commands(), [])
 
-    def test_duplicate_json_keys_in_release_job_and_truncated_disconnected_row_fail_closed(self):
+    def test_truncated_disconnected_terminal_row_fails_closed(self):
         dest = self.wt / 'strict-task'
         dest.mkdir()
-        install_dir = self.var / 'release-jobs' / 'install'
-        install_dir.mkdir(parents=True)
-        dup_path = install_dir / 'dup.json'
-        dup_path.write_text(
-            '{"id":"' + 'a' * 40 + '-' + '1' * 32 + '","kind":"install","state":"queued","state":"passed",'
-            '"worktree":"' + str(dest) + '"}',
-            encoding='utf-8',
-        )
-        result, _ = self._run_remove('strict-task', apply=False)
-        dup_path.unlink()
-        self.assertIsInstance(result, ValueError)
-        self.assertIn('Release job record', str(result))
-
         self.orca_result = {
             'truncated': False, 'totalCount': 1, 'nextCursor': None,
             'hostScope': {'hostIds': ['local'], 'omittedHostIds': []},
@@ -1509,17 +1382,6 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         plan_rc, plan_out = self._run_remove('free-with-restored', apply=False)
         self.assertEqual(plan_rc, 0, plan_out)
         self.assertIn('PLAN:', plan_out)
-
-    def test_unreadable_job_record_fails_closed(self):
-        dest = self.wt / 'task'
-        dest.mkdir()
-        bad_dir = self.var / 'release-jobs' / 'install'
-        bad_dir.mkdir(parents=True)
-        (bad_dir / 'corrupt.json').write_text('{not valid json', encoding='utf-8')
-        result, _ = self._run_remove('task', apply=True)
-        self.assertIsInstance(result, ValueError)
-        self.assertIn('Release job record', str(result))
-        self.assertEqual(self.git_commands(), [])
 
     def test_unreadable_pod_status_or_problem_row_fails_closed(self):
         dest = self.wt / 'task'
@@ -1569,9 +1431,6 @@ class WorktreeInUseRefusalTests(unittest.TestCase):
         dest.mkdir()
         other = self.wt / 'other-task'
         other.mkdir()
-        # Finished release job on this worktree + pending job on another worktree
-        self._write_install('d' * 40 + '-' + '4' * 32, 'passed', str(dest))
-        self._write_install('e' * 40 + '-' + '5' * 32, 'running', str(other))
         # Open Pod objective on another worktree
         self.pod_reply = (0, json.dumps({
             'schema': 'pod-objectives/v1',
