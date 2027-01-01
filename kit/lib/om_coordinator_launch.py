@@ -110,8 +110,11 @@ _OWNER_REFUSAL_RE = re.compile(
 )
 _OWNER_WORDS_REFUSAL_RE = re.compile(
     r"^(?:nope|nah|do\s+not|don['\u2019]?t)\b|"
-    r"^(?:no|never|cancel|stop)(?=$|\s*[.,;:!?]|\s+(?:it|that|this|the\s+(?:switch|change|move|resume)|switch(?:ing)?)\b)|"
-    r"\b(?:do\s+not|don['\u2019]?t|never|not)\s+(?:switch|change|move|run|resume|use)\b",
+    r"^(?:no|never|cancel|stop)(?=$|\s*[.,;:!?]|"
+    r"\s+(?:it|that|this|thanks?|thank\s+you|way|go|deal|need|"
+    r"(?:the|any|all)\s+(?:\w+\s+){0,2}(?:switch(?:es)?|changes?|moves?|resumes?)|switch(?:ing)?)\b)|"
+    r"^never\s+use\b|"
+    r"\b(?:do\s+not|don['\u2019]?t|never|not)\s+(?:switch|change|move|run|resume|use\s+this)\b",
     re.I,
 )
 # Statements of fact that use a refusal or condition word. Each must be a whole clause, so "no limits until Friday",

@@ -22285,6 +22285,7 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
             'stop using codex, use agy',
             'no more codex, switch to agy',
             'never mind codex, use agy',
+            'use agy, do not use codex',
         ):
             with self.subTest(accepted=words):
                 result, closed, created, sent, receipt = self._run(
@@ -22300,11 +22301,16 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
         for bad_words in (
             'no',
             'no, keep codex',
+            'no thanks',
+            'no thank you',
+            'no way',
             'stop',
             'stop it',
             'stop the switch',
+            'stop the coordinator switch',
             'cancel',
             'cancel that',
+            'cancel the route switch',
             "don't switch",
             'never use agy for this',
         ):
