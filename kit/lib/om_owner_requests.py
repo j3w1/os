@@ -2285,29 +2285,43 @@ class Requests:
             change(row)
             return self._save(row) if st.canonical(row) != before else row
 
-    def select_pod_afk(self, ident, *, revision, window_id, selector, epoch, check):
+    def select_pod_afk(self, ident, *, revision, window_id, selector, epoch, check, raise_refused=False):
         """Record a standing seat's selection without transferring the target Run."""
         from om_afk import delegated_window_locked
+
+        def refuse(reason):
+            if raise_refused:
+                raise Refused(reason)
+            return None
 
         self._directory(create=False)
         with self.store.lock():
             try:
                 row = self._read(ident, strict=True)
             except FileNotFoundError:
-                return None
-            if row.get('id') != ident or row.get('revision') != revision:
-                return None
+                return refuse('The Pod card was not found.')
+            if row.get('id') != ident:
+                return refuse('The Pod card was not found.')
+            if row.get('revision') != revision:
+                return refuse('The Pod card revision does not match.')
+            if (row['source'].get('observed') or {}).get('handle') == selector:
+                return refuse('The selecting seat opened this Pod card.')
+            if afk_question_holds(row, self._rows(), now=self.clock()):
+                return refuse('The Pod card was recently touched or has an open question.')
             card = pod_afk_card(row, epoch=epoch, now=self.clock())
-            if (card is None or (row['source'].get('observed') or {}).get('handle') == selector
-                    or afk_question_holds(row, self._rows(), now=self.clock())):
-                return None
+            if card is None:
+                return refuse('The Pod card is not eligible for AFK selection.')
             check(row)
             window = delegated_window_locked(self.store, clock=self.clock)
-            if window is None or window['id'] != window_id:
-                return None
+            if window is None:
+                return refuse('AFK mode is off.')
+            if window['id'] != window_id:
+                return refuse('The AFK window changed.')
             prior = pod_afk_selection(row, card, window)
             if prior is not None:
-                return card if prior['selector'] == selector else None
+                if prior['selector'] == selector:
+                    return card
+                return refuse('Another seat already selected this Pod card.')
             row['afk_selection'] = {'card': card, 'window': window_id, 'selector': selector, 'at': self.clock()}
             self._save(row)
             return card
@@ -4894,9 +4908,8 @@ class Service:
                 raise Refused('Use a distinct verified seat for this Pod card.')
 
         selected = self.requests.select_pod_afk(req['id'], revision=req['revision'], window_id=req['window'],
-                                                selector=sender['handle'], epoch=epoch, check=check)
-        if selected is None:
-            raise Refused('The eligible Pod recommendation, revision or AFK window changed.')
+                                                selector=sender['handle'], epoch=epoch, check=check,
+                                                raise_refused=True)
         return {'ok': True, 'selection': selected}
 
     def _standalone(self, req, who, peer):
