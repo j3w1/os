@@ -22185,7 +22185,9 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
                     )
                 except launch.Refused as error:
                     return error.code, closed, created, sent, None
-                receipt = launch.read_coordinator_launch(launch.coordinator_status_path(wt, result['terminal']['handle']))
+                receipt = json.loads(
+                    launch.coordinator_status_path(wt, result['terminal']['handle']).read_text(encoding='utf-8'),
+                )
             return result, closed, created, sent, receipt
 
     def test_typos_short_forms_and_group_phrases_pass_and_store_exact_words(self):
