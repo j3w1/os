@@ -405,7 +405,7 @@ class PolicyHomeTests(unittest.TestCase):
         self.assertEqual(cells['Repository lead'], '`opus/med` (os, pod), `sonnet/med` (other repositories)')
         self.assertIn('`build-fast` `astra/med` → `neon/med` → `opus/med`',
                       cells['Workers and reviewers'])
-        self.assertIn('`review-fast` `sol/med` → `neon/med` → `sonnet/high`',
+        self.assertIn('`review-fast` `astra/med` → `neon/med` → `sonnet/high`',
                       cells['Workers and reviewers'])
         with patch.dict(om_roles.ROUTES['director'], effort='high'):
             self.assertNotEqual(MODEL_STRATEGY.updated_roles(home, seed), home)
@@ -1161,7 +1161,7 @@ class StandingOrdersTests(unittest.TestCase):
                      'Cap: 1 Delegated round, any size, no send/money/data/security risk. Repeat/risk/Pod refusal → card.'):
             self.assertTrue(any(rule in line for line in rules), rule)
         self.assertNotIn('Different family → same family', card)
-        self.assertIn('- Coordinator: Standard neon>sol>opus med / Complex neon/high>astra/high>opus/high', card)
+        self.assertIn('- Coordinator: Standard neon>astra>opus med / Complex neon/high>astra/high>opus/high', card)
         self.assertIn('Pod profiles (bare opus/sonnet/fable = claude-max)', card)
         self.assertIn('scout: agy-sonnet/high → neon/low → sonnet/med | full', card)
         self.assertIn('scout-deep: helium/high → agy-opus/med → astra/med → opus/med | full', card)
@@ -1176,7 +1176,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertIn('build-deep: astra/high → neon/high → opus/high\n', card)
         self.assertIn('--exclude-agent codex', card)
         self.assertIn(
-            'review-fast: sol/med → neon/med → sonnet/high | refusal sonnet/high → neon/med',
+            'review-fast: astra/med → neon/med → sonnet/high | refusal sonnet/high → neon/med',
             card,
         )
         self.assertIn(
@@ -1208,7 +1208,7 @@ class StandingOrdersTests(unittest.TestCase):
             ('os and pod leads', '`claude/claude-opus-5-6/medium`'),
             ('All other repository leads', '`claude/claude-sonnet-5-6/medium`'),
             ('Analyst', '`claude/claude-opus-5-6/high` → `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high`'),
-            ('Coordinator', '`antigravity/gemini-4-neon/medium` → `codex/gpt-6.2-sol/medium` → `claude/claude-opus-5-6/medium`'),
+            ('Coordinator', '`antigravity/gemini-4-neon/medium` → `codex/gpt-6.3-astra/medium` → `claude/claude-opus-5-6/medium`'),
             ('Coordinator (Complex)', '`antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high`'),
             ('Hermes (OM Hermes)', '`codex/gpt-6.2-sol/low` (no fallback; pinned to Codex subscription)'),
         ]
@@ -1220,7 +1220,7 @@ class StandingOrdersTests(unittest.TestCase):
         expected_seat_lines = [
             '- Director: opus/med',
             '- Leads: opus/med (os, pod) / sonnet/med',
-            '- Coordinator: Standard neon>sol>opus med / Complex neon/high>astra/high>opus/high',
+            '- Coordinator: Standard neon>astra>opus med / Complex neon/high>astra/high>opus/high',
             '- Analyst: opus/high → neon/high → astra/high',
             '- Hermes: sol/low | main full',
             '- Owner: opt in | main full',
@@ -1484,7 +1484,7 @@ class StandingOrdersTests(unittest.TestCase):
             'build-deep': [astra + 'high', neon + 'high', opus + 'high'],
             'ui-light': [agy_opus + 'medium', sonnet + 'medium', astra + 'medium', helium + 'high'],
             'ui-design': [astra + 'high', opus + 'high', agy_opus + 'high', neon + 'high'],
-            'review-fast': [sol + 'medium', neon + 'medium', sonnet + 'high', 'on-refusal', sonnet + 'high', neon + 'medium'],
+            'review-fast': [astra + 'medium', neon + 'medium', sonnet + 'high', 'on-refusal', sonnet + 'high', neon + 'medium'],
             'review-deep': [astra + 'high', neon + 'high', opus + 'high', 'on-refusal', opus + 'high', neon + 'high'],
             'challenger': [astra + 'high', neon + 'high', opus + 'high'],
         }
@@ -1541,7 +1541,7 @@ class StandingOrdersTests(unittest.TestCase):
         )
         self.assertEqual(
             seed['profiles']['review-fast'],
-            'review codex/gpt-6.2-sol/medium antigravity/gemini-4-neon/medium '
+            'review codex/gpt-6.3-astra/medium antigravity/gemini-4-neon/medium '
             'claude/claude-sonnet-5-6/high on-refusal claude/claude-sonnet-5-6/high '
             'antigravity/gemini-4-neon/medium',
         )
@@ -2651,7 +2651,7 @@ class WorkflowSectionTests(unittest.TestCase):
             'Coordinator': route(*DEFAULT_ROUTES['coordinator']),
             'Workers and reviewers': '<br>'.join((
                 'implement: ' + profile(profiles['defaults']['implement']),
-                'review: GPT-6.2 Sol · medium → Gemini 4 Neon · medium → Claude Sonnet 5.6 · high',
+                'review: GPT-6.3 Astra · medium → Gemini 4 Neon · medium → Claude Sonnet 5.6 · high',
                 'on refusal: Claude Sonnet 5.6 · high → Gemini 4 Neon · medium',
                 'investigate: ' + profile(profiles['defaults']['investigate']),
                 'UI: ' + profile('ui-design'),

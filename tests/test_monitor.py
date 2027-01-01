@@ -18745,7 +18745,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
 
         now = 1770000000.0
         wt = '/home/j3w1/worktrees/os/issue-1086'
-        codex_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        codex_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         neon_route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
         opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
 
@@ -18782,7 +18782,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
             "  Learn more: https://help.openai.com/en/articles/20001326\n"
             "  Apply for Daybreak: https://chatgpt.com/admin/status-and-access\n"
             "› Ask Codex to do anything\n"
-            f"  gpt-6.2-sol medium · {codex_session_id} · 5h 90% left · weekly 40% left\n"
+            f"  gpt-6.3-astra medium · {codex_session_id} · 5h 90% left · weekly 40% left\n"
         )
         rollout_tmp = tempfile.TemporaryDirectory()
         self.addCleanup(rollout_tmp.cleanup)

@@ -2071,11 +2071,14 @@ class WatchRestartStoppedTests(unittest.TestCase):
     def test_watch_relaunch_keeps_profile_route_and_replaces_off_profile_effort(self):
         from om_roles_thin import COORDINATOR_DEFAULT_ROUTES
 
-        sol, neon, _ = COORDINATOR_DEFAULT_ROUTES
+        neon, astra, _ = COORDINATOR_DEFAULT_ROUTES
+        neon_high = dict(neon, effort='high')
         for issue, recorded, expected in (
             (1027, neon, neon),
-            (1028, dict(sol, effort='xhigh'), sol),
-            (1083, dict(sol, effort='high'), dict(sol, effort='high')),
+            (1028, dict(neon, effort='xhigh'), neon),
+            (1083, dict(neon, effort='high'), neon_high),
+            (1084, astra, neon_high),
+            (1085, launch._CoordinatorRecoveryRoute(astra, reserved_tier='standard'), astra),
         ):
             with self.subTest(recorded=recorded):
                 objective = f'issue-{issue}'
@@ -4079,8 +4082,8 @@ class WatchRestartStoppedTests(unittest.TestCase):
         codex_bin.parent.mkdir(parents=True)
         codex_bin.write_bytes(b'\x7fELF' + b'\x00' * 32)
         codex_bin.chmod(0o755)
-        # Astra high is a Complex step today, Astra medium was one until #1288 and Astra low never was.
-        cases = (('low', 'standard'), ('medium', 'standard'), ('high', 'standard'), ('low', 'complex'), ('medium', 'complex'))
+        # Astra high is a Complex step today, Astra medium is now Standard (and retired Complex), and Astra low never was.
+        cases = (('low', 'standard'), ('high', 'standard'), ('low', 'complex'), ('medium', 'complex'))
         for number, (effort, reserved) in enumerate(cases, 1130):
             route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': effort}
             objective, run = f'issue-{number}', f'run_coord{number}'

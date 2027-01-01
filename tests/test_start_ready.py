@@ -1264,7 +1264,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'issue': 896,
             'goal': 'Deliver #896',
             'terminal': {'handle': 'term_coord-896', 'incarnationId': 'inc_896'},
-            'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+            'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
         }
         launcher = MagicMock(
             return_value=default_launch if launcher_return is None else launcher_return,
@@ -1307,7 +1307,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
             'state': state,
             'boot_id': 'boot-1',
             'started_at': 1796547900.0,
-            'route': {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+            'route': {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
             'terminal_handle': handle or f'term_coord-{issue_num}',
             'incarnation_id': inc,
             'lead_run': self.lead_run,
@@ -2916,7 +2916,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
         launcher.assert_not_called()
 
     def test_start_ready_falls_back_to_neon_and_opus_and_refuses_when_none_eligible(self):
-        codex_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        codex_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
 
         # 1. Neon paused -> starts on Sol med (step 2) bound to issue #896 with verified receipt.
@@ -4331,7 +4331,7 @@ class StartReadyGuardedExecTests(unittest.TestCase):
 
     def test_a1_4_prepared_pane_paused_route_or_conflicting_priority_never_reports_proved_empty(self):
         ts = 1_796_788_800.0
-        sol_route = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        sol_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
         path = self._write_record(961, state='unknown')
         record = json.loads(path.read_text())
         pathlib.Path(record['worktree']).mkdir(parents=True, exist_ok=True)

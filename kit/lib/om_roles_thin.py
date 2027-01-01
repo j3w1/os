@@ -93,9 +93,10 @@ COORDINATOR_ROUTES_BY_TIER = {
     ),
 }
 # Steps that older records still name. They stay readable; a resume picks a current step of the same tier.
+NAMED_STANDARD_SOL_ROUTE = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
 RETIRED_COORDINATOR_ROUTES_BY_TIER = {
     'standard': (
-        {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+        NAMED_STANDARD_SOL_ROUTE,
         {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'},
     ),
     'complex': (
@@ -105,6 +106,11 @@ RETIRED_COORDINATOR_ROUTES_BY_TIER = {
     ),
 }
 COORDINATOR_COMPLEX_LABEL = 'deep'
+
+
+def is_named_standard_sol(route):
+    """Return True when `route` is the legacy Standard Sol Medium step kept usable by name (#393)."""
+    return isinstance(route, dict) and dict(route) == NAMED_STANDARD_SOL_ROUTE
 
 
 def coordinator_route_tiers(route, *, recorded=False):

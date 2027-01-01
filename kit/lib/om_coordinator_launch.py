@@ -280,7 +280,7 @@ REFUSAL_HINTS = {
     'coordinator_launch_unproved': 'Start a direct Coordinator with `--worktree WT` so the launcher owns the newly created Orca pane and its single-use handoff.',
     'coordinator_quota_unreadable': 'Provider quota could not be verified; refusing to guess availability.',
     'coordinator_no_eligible_route': 'No step in the reserved coordinator fallback chain is currently eligible '
-    '(Standard: Neon med -> Sol med -> Opus med; Complex: Neon high -> Astra high -> Opus high).',
+    '(Standard: Neon med -> Astra med -> Opus med; Complex: Neon high -> Astra high -> Opus high).',
     'coordinator_active': 'An active or booting coordinator is already present in this worktree; refusing to displace it or create a duplicate pane.',
     'coordinator_tabs_unseen': 'This worktree has a tab that Watch has not looked at, so Watch started no coordinator.',
     'coordinator_old_tab_open': 'An old coordinator tab in this worktree could not be closed, so no second one was opened.',
@@ -10120,7 +10120,7 @@ def select_coordinator_recovery_route(recorded_route, *, reserved_tier=None, ref
                                       now=None, pod_config_reader=None,
                                       quota_reader=None, claude_reader=None):
     """Keep an eligible recorded step or select another step of its reserved tier."""
-    from om_roles_thin import coordinator_route_tier
+    from om_roles_thin import coordinator_route_tier, is_named_standard_sol
 
     route_tier = coordinator_route_tier(recorded_route)
     tier = (
@@ -10136,8 +10136,7 @@ def select_coordinator_recovery_route(recorded_route, *, reserved_tier=None, ref
             (route_tier is not None and route_tier == tier)
             or (valid_coordinator_route(recorded_route) and tier in ('standard', 'complex')
                 and (_route_approved_out_of_chain(recorded_route)
-                     or (tier == 'standard'
-                         and dict(recorded_route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'})))
+                     or (tier == 'standard' and is_named_standard_sol(recorded_route))))
         )
     )
     if allow_kept:
@@ -11172,7 +11171,7 @@ def start_guarded_coordinator(worktree, route, *, issue_number, lead_run=None, t
                               wait_ms=COORDINATOR_RESUME_WAIT_MS, send_prompt=True, native=None, prepare_only=False,
                               skips=(), exception_card=None, lock_held=False, seen=()):
     """Start a fresh coordinator on a permanent fallback-chain route in `worktree`, verify live receipt, and deliver `Deliver #N` bound to `--issue`."""
-    from om_roles_thin import agent_executable, coordinator_route_tier
+    from om_roles_thin import agent_executable, coordinator_route_tier, is_named_standard_sol
 
     wt = _normalize_coordinator_worktree(os.fspath(worktree) if isinstance(worktree, os.PathLike) else worktree)
     if wt is None:
@@ -11182,7 +11181,7 @@ def start_guarded_coordinator(worktree, route, *, issue_number, lead_run=None, t
         raise Refused('reserved_role_worktree', detail=reserved_detail)
     if type(issue_number) is not int or not (1 <= issue_number <= 9_999_999):
         raise Refused('coordinator_launch_unproved', detail='Invalid issue number.')
-    named_sol_standard = dict(route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'} if isinstance(route, dict) else False
+    named_sol_standard = is_named_standard_sol(route)
     if not valid_coordinator_route(route) or (coordinator_route_tier(route) is None and not named_sol_standard):
         raise Refused(
             'coordinator_launch_unproved',
@@ -11349,7 +11348,7 @@ def start_guarded_coordinator(worktree, route, *, issue_number, lead_run=None, t
 def prepare_watch_restart_pane(worktree, route, *, objective, run_id=None,
                                reserved_tier=None, wait_ms=COORDINATOR_RESUME_WAIT_MS, native=None, seen=()):
     """Owner-unit half of Watch dead-coordinator restart: verify no live pane under lock, launch permanent-chain pane, wait for tui-idle."""
-    from om_roles_thin import agent_executable, coordinator_route_tier
+    from om_roles_thin import agent_executable, coordinator_route_tier, is_named_standard_sol
 
     wt = _normalize_coordinator_worktree(os.fspath(worktree) if isinstance(worktree, os.PathLike) else worktree)
     if wt is None:
@@ -11368,10 +11367,7 @@ def prepare_watch_restart_pane(worktree, route, *, objective, run_id=None,
             'coordinator_launch_unproved',
             detail='Watch restart requires a valid coordinator route.',
         )
-    named_sol_standard = (
-        dict(route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
-        and effective_reserved in (None, 'standard')
-    )
+    named_sol_standard = is_named_standard_sol(route) and effective_reserved in (None, 'standard')
     if route_tier is None and not named_sol_standard:
         stored_prev = _latest_stored_coordinator_receipt_route(wt)
         approved_kept = (
@@ -16460,7 +16456,7 @@ def start(args):
             print(json.dumps(result, sort_keys=True))
             return 0 if result['confirmed'] else HELD
         if target_worktree is not None:
-            from om_roles_thin import coordinator_route_tier
+            from om_roles_thin import coordinator_route_tier, is_named_standard_sol
 
             with _coordinator_worktree_lock(worktree):
                 existing_run_id = _worktree_open_objective_run(worktree, include_unbound=True, check_tier=True)
@@ -16473,10 +16469,7 @@ def start(args):
                     selection = select_coordinator_launch_route(tier=tier)
                     route = selection['selected']
                 if issue_number is not None:
-                    named_sol_standard = (
-                        tier == 'standard'
-                        and dict(route) == {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
-                    )
+                    named_sol_standard = tier == 'standard' and is_named_standard_sol(route)
                     if coordinator_route_tier(route) != tier and not named_sol_standard:
                         raise Refused('coordinator_launch_unproved',
                                       detail=f'The explicit route must belong to the issue’s {tier.title()} tier.')
