@@ -22304,5 +22304,112 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
                 self.assertFalse(launch._validate_owner_words_for_switch(f'switch #999 {word} to neon medium', route, worktree))
 
 
+class OwnerWordsFreeForm414Tests(unittest.TestCase):
+    """Regression tests for #414: lead names --route; --words stores owner's phrasing as typed."""
+
+    def _run(self, *, words, route='codex/gpt-6.3-astra/medium', old_idle=True, lead_verifier=None):
+        import om_core as c
+        import om_quota_handoff as qh
+        import om_roles_thin as roles_thin
+
+        base = LeadOrderedCoordinatorRouteSwitch1095Tests()
+        now = 1_797_300_000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wt, status_root, bins, old_term, old = base._setup_env(root, old_tier='standard')
+            with patch.object(c, 'HOME', root), patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(launch, 'boot_id', return_value='boot-1095'):
+                launch.write_coordinator_launch(
+                    launch.coordinator_status_path(wt, old_term['handle']), old['terminal'], old['process'],
+                    old['parent'], old['route'], old['placement'], old['pty'], old['executable'], exception_card=None,
+                )
+            native, closed, created, sent, _ = base._make_harness(
+                wt, old_term, bins, old_idle=old_idle, new_agent=route.split('/')[0],
+            )
+            with patch.object(c, 'HOME', root), \
+                    patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
+                    patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
+                    patch.object(launch, 'boot_id', return_value='boot-1095'), \
+                    patch.object(launch, '_is_registered_repo', return_value=True), \
+                    patch.object(launch, '_preflight_coordinator_agy'), \
+                    patch.object(qh, 'POD_CONFIG_DEFAULT', pathlib.Path(base._pod_config()['path'])), \
+                    patch.object(launch, 'codex_runtime_paths', return_value=()), \
+                    patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
+                try:
+                    result = launch.resume_coordinator(
+                        wt, route=route, words=words, native=native,
+                        pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
+                                                     'coordinator_refusals': []},
+                        pod_config_reader=base._pod_config,
+                        quota_reader=lambda: BatchA5CoordinatorLaunchRegressionTests._healthy_quota(now),
+                        claude_reader=lambda: None,
+                        lead_verifier=lead_verifier or (lambda _p: 'run_lead_dev'),
+                        now=now,
+                    )
+                except launch.Refused as error:
+                    return error.code, closed, created, sent, None
+            receipt = launch.read_coordinator_launch(launch.coordinator_status_path(wt, result['terminal']['handle']))
+            return result, closed, created, sent, receipt
+
+    def test_typos_short_forms_and_group_phrases_pass_and_store_exact_words(self):
+        cases = (
+            ('cooridnator … astra med', 'codex/gpt-6.3-astra/medium'),
+            ('resume those cooridnators in agy', 'antigravity/gemini-4-neon/high'),
+            ('all coordinators on agy', 'antigravity/gemini-4-neon/high'),
+            ('switch #1095 and #999 to agy', 'antigravity/gemini-4-neon/high'),
+        )
+        for words, route in cases:
+            with self.subTest(words=words, route=route):
+                result, closed, created, sent, receipt = self._run(words=words, route=route)
+                self.assertIsInstance(result, dict, f'Expected switch success, got refusal: {result!r}')
+                self.assertTrue(result['ok'])
+                self.assertEqual(result['route_switch']['owner_words'], words)
+                self.assertEqual(receipt['route_switch']['owner_words'], words)
+                self.assertEqual((len(closed), len(created)), (1, 1))
+                self.assertTrue(any('pod record --decision' in text and words in text for _, text in sent))
+
+    def test_refusals_bad_words_disabled_route_busy_seat_and_non_lead_stay_refused(self):
+        fake_secret = 'use astra med ' + 'gh' + 'p_' + 'A' * 36
+        for bad_words in (
+            '',
+            '   ',
+            'a' * (launch.COORDINATOR_OWNER_WORDS_MAX + 1),
+            fake_secret,
+            'no',
+            'do not switch',
+            "don't switch",
+            'cancel',
+            'switch #999 to astra med',
+            'switch issue-999 to astra med',
+            'switch issue 999 to astra med',
+        ):
+            with self.subTest(bad_words=bad_words[:40]):
+                code, closed, created, sent, _ = self._run(words=bad_words)
+                self.assertEqual(code, 'coordinator_owner_evidence_invalid')
+                self.assertEqual((closed, created, sent), ([], [], []))
+
+        code, closed, created, sent, _ = self._run(
+            words='resume those cooridnators in agy', route='codex/gpt-6.2-sol/xhigh',
+        )
+        self.assertEqual(code, 'coordinator_route_disabled')
+        self.assertEqual((closed, created, sent), ([], [], []))
+
+        code, closed, created, sent, _ = self._run(
+            words='resume those cooridnators in agy', old_idle=False,
+        )
+        self.assertEqual(code, 'coordinator_active')
+        self.assertEqual((closed, created, sent), ([], [], []))
+
+        def not_lead(_project):
+            raise launch.Refused('coordinator_lead_required', detail='Only the live repository lead may switch.')
+
+        code, closed, created, sent, _ = self._run(
+            words='resume those cooridnators in agy', lead_verifier=not_lead,
+        )
+        self.assertEqual(code, 'coordinator_lead_required')
+        self.assertEqual((closed, created, sent), ([], [], []))
+
+
 if __name__ == '__main__':
     unittest.main()
