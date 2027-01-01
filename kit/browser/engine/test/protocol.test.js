@@ -8,7 +8,7 @@ const path = require('node:path');
 const { EngineProcess, startWorld, initParams, tmpdir, modules, until } = require('./support/harness');
 const { FakeBrowser, DEFAULT_CONTEXT } = require('./support/fake-cdp');
 
-const NEVER = ['Browser.close', 'Browser.crash', 'Browser.crashGpuProcess', 'Target.disposeBrowserContext'];
+const NEVER = ['Browser.close', 'Browser.crash', 'Browser.crashGpuProcess'];
 
 describe('JSON-RPC framing', () => {
   // Started here, not while the file loads: a run that selects other tests never reaches after() to end it.
@@ -49,7 +49,7 @@ describe('JSON-RPC framing', () => {
 });
 
 describe('lifecycle against a fake pipe browser', () => {
-  test('init attaches, reports versions and arms download events only as default', async () => {
+  test('init attaches, reports versions and arms download events via a temporary context', async () => {
     const w = await startWorld();
     try {
       assert.equal(w.initResult.browser_version, '154.0.8037.97');
@@ -57,8 +57,14 @@ describe('lifecycle against a fake pipe browser', () => {
       assert.match(w.initResult.playwright_core, /^1\.64\./);
       const behaviors = w.fake.sent('Browser.setDownloadBehavior').map(m => m.params);
       assert.ok(behaviors.length >= 1);
-      for (const b of behaviors) assert.equal(b.behavior, 'default');
+      for (const b of behaviors) {
+        assert.equal(b.behavior, 'deny');
+        assert.ok(b.browserContextId && b.browserContextId !== DEFAULT_CONTEXT, 'never touches the default context');
+      }
       assert.ok(behaviors.some(b => b.eventsEnabled === true));
+      const disposed = w.fake.sent('Target.disposeBrowserContext').map(m => m.params.browserContextId);
+      assert.ok(disposed.includes(behaviors[0].browserContextId), 'temporary context is disposed after arming');
+      assert.ok(!disposed.includes(DEFAULT_CONTEXT), 'default context is never disposed');
       const st = await w.engine.call('engine.status');
       assert.equal(st.state, 'connected');
       assert.deepEqual(st.targets, [{ target_id: 'PAGE0000000000000000000000000001', type: 'page', url: 'http://127.0.0.1:9/', title: 'home' }]);
@@ -75,12 +81,38 @@ describe('lifecycle against a fake pipe browser', () => {
     assert.deepEqual(await w.engine.call('engine.shutdown'), { ok: true });
     assert.equal((await w.engine.waitExit()).code, 0);
     for (const m of NEVER) assert.equal(w.fake.sent(m).length, 0, m);
+    for (const m of w.fake.sent('Target.disposeBrowserContext')) {
+      assert.ok(m.params.browserContextId && m.params.browserContextId !== DEFAULT_CONTEXT, 'default context is never disposed');
+    }
     assert.equal(w.fake.sessions.size, 0, 'every session the engine or Playwright opened is detached');
     assert.equal(w.fake.root.autoAttach, null, 'root auto-attach is off');
     assert.ok(w.fake.targets.has('PAGE0000000000000000000000000001'), 'the page is still there');
-    const last = w.fake.sent('Browser.setDownloadBehavior').pop().params;
-    assert.deepEqual(last, { behavior: 'default', eventsEnabled: false });
+    for (const m of w.fake.sent('Browser.setDownloadBehavior')) {
+      assert.ok(m.params.browserContextId && m.params.browserContextId !== DEFAULT_CONTEXT, 'shutdown never touches the default context');
+    }
     await w.close();
+  });
+
+  test('init fails loudly and disposes the temporary context if download-event arming fails', async () => {
+    const dir = tmpdir('armfail');
+    const fake = new FakeBrowser({ utilsBundle: modules().utilsBundle });
+    fake.hooks['Browser.setDownloadBehavior'] = () => { throw new Error('download events unsupported'); };
+    const endpoint = await fake.start(path.join(dir, 'cdp.sock'));
+    const engine = new EngineProcess();
+    try {
+      const reply = await engine.rpc('engine.init', initParams(dir, endpoint));
+      assert.ok(reply.error, 'init must fail loudly instead of silently losing download events');
+      const created = fake.sent('Target.createBrowserContext');
+      const disposed = fake.sent('Target.disposeBrowserContext');
+      assert.equal(created.length, 1);
+      assert.equal(disposed.length, 1);
+      assert.ok(disposed[0].params.browserContextId && disposed[0].params.browserContextId !== DEFAULT_CONTEXT);
+    } finally {
+      engine.child.stdin.end();
+      await engine.waitExit().catch(() => engine.kill());
+      await fake.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('closing stdin (controller gone) also only disconnects', async () => {

@@ -496,13 +496,16 @@ Clients connect with `ws+unix:///run/om-browser/cdp.sock:/devtools/browser` (Pla
 form). Messages cross unchanged; a binary message or a NUL byte ends that client, never the browser.
 
 Because the pipe is one connection for Chromium's whole life, Chromium never cleans up after a client
-that goes away: its sessions stay attached, auto-attach with `waitForDebuggerOnStart` keeps new
-targets paused, and download overrides stay. When a client disconnects, the launcher therefore detaches
+that goes away: its sessions stay attached and auto-attach with `waitForDebuggerOnStart` keeps new
+targets paused. When a client disconnects, the launcher therefore detaches
 every session that client held (on the browser session, which answers even while a JavaScript dialog
-blocks a page), turns auto-attach and target discovery off, resets download behaviour and request
+blocks a page), turns auto-attach and target discovery off, disables request
 interception, and disposes the browser contexts the client created. Only then is the next client
-accepted. Pages in the default context stay open. The launcher holds no session of its own, and an
-answer to one of its own commands is never passed to a client, however late it arrives.
+accepted. Pages in the default context stay open. The launcher does not send `Browser.setDownloadBehavior`
+on the default context (even `{behavior: "default"}` permanently replaces Chromium's `DownloadManagerDelegate`
+and silently disables "Save page as"); a raw CDP client that sends `Browser.setDownloadBehavior` on the
+default context itself leaves "Save page as" disabled until the browser restarts. The launcher holds no
+session of its own, and an answer to one of its own commands is never passed to a client, however late it arrives.
 
 ## The controller
 
@@ -1404,8 +1407,10 @@ so a link out of those folders is refused, and keys, credentials and environment
 copy, taken through a descriptor opened without following links, in
 `~/Downloads/om-browser/.ce-uploads/session-<random>` (the engine's Playwright session has it as its only
 root); copies go when their session ends and at every controller start. Downloads are tracked by the
-engine; `browser_downloads verify` hashes only files inside `~/Downloads/om-browser`, and lists show a
-download's origin, never its URL (it can carry a token).
+engine by arming CDP download events through a temporary disposable browser context at start so the
+default profile keeps Chromium's `ChromeDownloadManagerDelegate` (keeping "Save page as" working while
+`file://*` stays blocked); `browser_downloads verify` hashes only files inside `~/Downloads/om-browser`,
+and lists show a download's origin, never its URL (it can carry a token).
 
 Set `include_attribution` to `true` on `browser_downloads` list or wait to include the `frame_id`
 Chromium reported when it started that GUID. Recovered partial files, progress-only records, and

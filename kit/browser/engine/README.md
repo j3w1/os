@@ -102,15 +102,22 @@ Notes:
   Service-worker logs are captured from the worker's first instruction: a dedicated session
   auto-attaches to service workers with `waitForDebuggerOnStart`, enables `Runtime` and `Log`, then
   releases the worker. The ring keeps 1000 entries per extension.
-- **Downloads.** The engine sets `Browser.setDownloadBehavior {behavior:"default",
-  eventsEnabled:true}` on its own session, so Chromium keeps saving into the profile's download
-  folder. For every disposable browser context created through `Target.createBrowserContext`, the
-  engine immediately sets `Browser.setDownloadBehavior {behavior:"deny", browserContextId,
+- **Downloads.** Calling `Browser.setDownloadBehavior` on the default browser context (even with
+  `behavior:"default"`) permanently replaces `ChromeDownloadManagerDelegate` with
+  `DevToolsDownloadManagerDelegate`, which does not override `ChooseSavePath` and silently disables
+  "Save page as" (#429). At `engine.init`, the engine therefore creates a temporary disposable
+  browser context, sends `Browser.setDownloadBehavior {behavior:"deny", browserContextId,
+  eventsEnabled:true}` on its control session (arming `BrowserHandler`'s handler-wide download
+  events for the default profile without touching its `DownloadManagerDelegate`), and immediately
+  disposes that temporary context; if arming fails, `engine.init` fails loudly at start instead of
+  silently losing downloads. Chromium keeps saving default-profile downloads into the profile's
+  download folder. For every disposable browser context created through `Target.createBrowserContext`,
+  the engine immediately sets `Browser.setDownloadBehavior {behavior:"deny", browserContextId,
   eventsEnabled:true}` on its control session (keeping default-profile download events subscribed
   and attempting to dispose the context if that fails) before returning the context id. Caller
-  `cdp.send` resets (`Browser.setDownloadBehavior` and `Page.setDownloadBehavior` with
-  `behavior:"default"`) are restricted to the default profile, keeping the caller CDP allowlist
-  unchanged while stopping attachment navigations in isolated contexts before they reach GTK's
+  `cdp.send` calls to `Browser.setDownloadBehavior` and `Page.setDownloadBehavior` are all refused
+  (`forbidden_download_behavior`), keeping the default profile's `DownloadManagerDelegate` intact
+  while stopping attachment navigations in isolated contexts before they reach GTK's
   download UI (which previously aborted Chromium via glycin's `bwrap --unshare-all` loader because
   `om-browser.service` sets `RestrictSUIDSGID=yes`: systemd 263 answers `openat2(2)` with `ENOSYS`
   under `RestrictSUIDSGID=yes`, which Arch's `bubblewrap` 0.13.1 built with `-D assume_kernel=6.18.0`
@@ -223,8 +230,8 @@ fillable type, as `page.fill_secret` does.
 
 `cdp.send` refuses, without sending the refused command: `Browser.close`, `Browser.crash`,
 `Browser.crashGpuProcess` (`forbidden_method`); `Browser.setDownloadBehavior` and
-`Page.setDownloadBehavior` with any behavior other than `default`, or with `default` targeting any
-browser context other than the default profile (`forbidden_download_behavior`);
+`Page.setDownloadBehavior` (`forbidden_download_behavior`, including `behavior:"default"`, which
+would replace the default profile's `DownloadManagerDelegate` and break "Save page as");
 `Target.createTarget` targeting any non-default `browserContextId` whose download denial has not
 been confirmed by the engine (`forbidden_download_behavior`);
 `Target.disposeBrowserContext` of the default context or without a context id
@@ -238,8 +245,9 @@ been confirmed by the engine (`forbidden_download_behavior`);
 Chromium sees the launcher's pipe as one connection for its whole life, so it never cleans up after
 a client. Before attaching, the engine therefore resets what an earlier client may have left on the
 pipe: the root auto-attach (which otherwise hides every existing page from the next client), stale
-sessions, target discovery and any download override. On shutdown it detaches every session it
-and Playwright opened and turns their auto-attach off before disconnecting. Sessions are detached
+sessions and target discovery. On shutdown it detaches every session it
+and Playwright opened (which also clears the control session's download events) and turns their
+auto-attach off before disconnecting. Sessions are detached
 with a browser-side `Target.detachFromTarget`, which answers even while a dialog blocks the page.
 
 A killed engine cannot clean up. Until the next engine starts, its sessions stay attached, and a
