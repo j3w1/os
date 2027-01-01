@@ -2459,6 +2459,166 @@ elif mode == 'mapped-root':
                             gh_args(self.gh, args)
                         self.assertEqual(str(caught.exception), OPAQUE)
 
+    def test_pod_gate_commit_status_writes(self):
+        import io
+        from om_privacy_gh import OPAQUE, gh_args, Refused
+        self.configure()
+
+        def close_fds(argv):
+            for arg in argv:
+                if '/proc/self/fd/' in arg:
+                    os.close(int(arg.rsplit('/', 1)[1]))
+
+        sha = '0123456789abcdef' * 2 + '01234567'
+        endpoint = f'repos/j3w1/os/statuses/{sha}'
+        desc_140 = 'x' * 140
+        desc_141 = 'x' * 141
+        status_json = self.root / 'pod-gate-status.json'
+        status_json.write_text(json.dumps({
+            'state': 'success',
+            'context': 'Pod gate',
+            'description': 'All checks passed',
+        }))
+        desc_file = self.root / 'pod-gate-desc.txt'
+        desc_file.write_text('All checks passed')
+
+        with patch.dict(os.environ, self.env):
+            # 1. Valid POST repos/j3w1/<name>/statuses/<40 hex> shapes pass on public repos.
+            for args in (
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description=All checks passed'],
+                ['api', endpoint, '-f', 'state=failure', '-f', 'context=Pod gate', '-f', f'description={desc_140}'],
+                ['api', '/' + endpoint, '-F', 'state=success', '-F', 'context=Pod gate', '-F', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-H', 'Accept: application/vnd.github+json', '--silent'],
+                ['api', '-X', 'POST', 'repos/j3w1/my.repo_1-2/statuses/' + sha, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description='],
+            ):
+                with self.subTest(ok=args):
+                    out = gh_args(self.gh, args)
+                    self.assertTrue(out)
+                    close_fds(out)
+
+            # Valid --input file, --input -, and -F description=@file pass and pin exact inspected bytes.
+            for args in (
+                ['api', '-X', 'POST', endpoint, '--input', str(status_json)],
+                ['api', endpoint, '--input', '-'],
+            ):
+                payload = json.dumps({'state': 'success', 'context': 'Pod gate', 'description': 'All checks passed'})
+                with self.subTest(input_ok=args), patch('sys.stdin', io.TextIOWrapper(io.BytesIO(payload.encode()))):
+                    out = gh_args(self.gh, args)
+                    pinned = pathlib.Path(out[-1].split('=', 1)[1])
+                    self.assertEqual(json.loads(pinned.read_text())['context'], 'Pod gate')
+                    close_fds(out)
+
+            out = gh_args(self.gh, ['api', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-F', f'description=@{desc_file}'])
+            desc_file.write_text('MauveMoon')
+            pinned_arg = [a for a in out if a.startswith('--field=description=@/proc/self/fd/')][0]
+            self.assertEqual(pathlib.Path(pinned_arg.split('=@', 1)[1]).read_text(), 'All checks passed')
+            close_fds(out)
+            desc_file.write_text('All checks passed')
+
+            # 2. Word check still reads description on public repos (raw -f, -F, -F @file, --input, \u-escaped) and never prints it.
+            bad_desc_file = self.root / 'pod-gate-bad-desc.txt'
+            bad_desc_file.write_text('Failed on MauveMoon')
+            bad_json = self.root / 'pod-gate-bad.json'
+            bad_json.write_text(json.dumps({'state': 'failure', 'context': 'Pod gate', 'description': 'Blocked MauveMoon'}))
+            escaped_json = self.root / 'pod-gate-escaped.json'
+            escaped_json.write_text(r'{"state": "failure", "context": "Pod gate", "description": "Blocked Mauve\u004doon"}')
+            for args in (
+                ['api', '-X', 'POST', endpoint, '-f', 'state=failure', '-f', 'context=Pod gate', '-f', 'description=Blocked MauveMoon'],
+                ['api', '-X', 'POST', endpoint, '-F', 'state=failure', '-F', 'context=Pod gate', '-F', 'description=Blocked MauveMoon'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=failure', '-f', 'context=Pod gate', '-F', f'description=@{bad_desc_file}'],
+                ['api', '-X', 'POST', endpoint, '--input', str(bad_json)],
+                ['api', '-X', 'POST', endpoint, '--input', str(escaped_json)],
+            ):
+                with self.subTest(word_check=args):
+                    with self.assertRaises(Refused) as caught:
+                        gh_args(self.gh, args)
+                    self.assertIn('rule 2', str(caught.exception))
+                    self.assertNotIn('MauveMoon', str(caught.exception))
+
+            # 3. Refused on BOTH public and private repos: other fields, contexts, states, description > 140,
+            #    other owners, other methods, other paths, duplicate fields/methods, mixed --input, bad headers/flags.
+            extra_field_json = self.root / 'pod-gate-extra.json'
+            extra_field_json.write_text(json.dumps({'state': 'success', 'context': 'Pod gate', 'target_url': 'https://example.com'}))
+            bad_ctx_json = self.root / 'pod-gate-bad-ctx.json'
+            bad_ctx_json.write_text(json.dumps({'state': 'success', 'context': 'Other check', 'description': 'ok'}))
+            bad_state_json = self.root / 'pod-gate-bad-state.json'
+            bad_state_json.write_text(json.dumps({'state': 'pending', 'context': 'Pod gate', 'description': 'ok'}))
+            long_json = self.root / 'pod-gate-long.json'
+            long_json.write_text(json.dumps({'state': 'success', 'context': 'Pod gate', 'description': desc_141}))
+            non_str_json = self.root / 'pod-gate-nonstr.json'
+            non_str_json.write_text(json.dumps({'state': 'success', 'context': 'Pod gate', 'description': 123}))
+            dup_json = self.root / 'pod-gate-dup.json'
+            dup_json.write_text('{"state": "success", "context": "Other", "context": "Pod gate"}')
+            long_desc_file = self.root / 'pod-gate-long.txt'
+            long_desc_file.write_text(desc_141)
+
+            refused_cases = (
+                # Other fields
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'target_url=https://example.com'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'extra=1'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description[]=ok'],
+                ['api', '-X', 'POST', endpoint, '--input', str(extra_field_json)],
+                # Other context / missing context
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=ci/test', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '--input', str(bad_ctx_json)],
+                # Other state / missing state
+                ['api', '-X', 'POST', endpoint, '-f', 'state=pending', '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=error', '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '-f', 'context=Pod gate', '-f', 'description=ok'],
+                ['api', '-X', 'POST', endpoint, '--input', str(bad_state_json)],
+                # Description over 140 chars or non-string
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', f'description={desc_141}'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-F', f'description=@{long_desc_file}'],
+                ['api', '-X', 'POST', endpoint, '--input', str(long_json)],
+                ['api', '-X', 'POST', endpoint, '--input', str(non_str_json)],
+                # Duplicate fields, duplicate method, mixed --input + -f, bad header
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'context=other'],
+                ['api', '-X', 'POST', endpoint, '--input', str(dup_json)],
+                ['api', '-X', 'DELETE', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', endpoint, '--input', str(status_json), '-f', 'state=success'],
+                ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-H', 'X-HTTP-Method-Override: DELETE'],
+                # Other owner
+                ['api', '-X', 'POST', f'repos/demo/os/statuses/{sha}', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'repos/J3W1/os/statuses/{sha}', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'repos/{{owner}}/{{repo}}/statuses/{sha}', '-f', 'state=success', '-f', 'context=Pod gate'],
+                # Other method
+                ['api', '-X', 'PUT', endpoint, '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'PATCH', endpoint, '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'DELETE', endpoint],
+                # Other path (bad sha length, uppercase hex, ref name, query string, trailing slash, dot repo, check-runs)
+                ['api', '-X', 'POST', f'repos/j3w1/os/statuses/{sha[:-1]}', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'repos/j3w1/os/statuses/{sha}0', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'repos/j3w1/os/statuses/{sha.upper()}', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', 'repos/j3w1/os/statuses/main', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'{endpoint}?state=success', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'{endpoint}/', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'{endpoint}/extra', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'repos/j3w1/./statuses/{sha}', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', f'repos/j3w1/../statuses/{sha}', '-f', 'state=success', '-f', 'context=Pod gate'],
+                ['api', '-X', 'POST', 'repos/j3w1/os/check-runs', '-f', 'name=Pod gate', '-f', f'head_sha={sha}'],
+            )
+            for visibility in ('public', 'private'):
+                with patch.dict(os.environ, VISIBILITY=visibility):
+                    for args in refused_cases:
+                        with self.subTest(visibility=visibility, refused=args):
+                            with self.assertRaises(Refused) as caught:
+                                gh_args(self.gh, args)
+                            self.assertEqual(str(caught.exception), OPAQUE)
+
+            # 4. Private repo under j3w1 allows valid Pod gate mark (including --input - pinned to memfd).
+            with patch.dict(os.environ, VISIBILITY='private'):
+                priv_args = ['api', '-X', 'POST', endpoint, '-f', 'state=success', '-f', 'context=Pod gate', '-f', 'description=MauveMoon']
+                self.assertEqual(gh_args(self.gh, priv_args), priv_args)
+                priv_payload = json.dumps({'state': 'success', 'context': 'Pod gate', 'description': 'MauveMoon'})
+                with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(priv_payload.encode()))):
+                    out = gh_args(self.gh, ['api', '-X', 'POST', endpoint, '--input', '-'])
+                    pinned = pathlib.Path(out[-1].split('=', 1)[1])
+                    self.assertEqual(json.loads(pinned.read_text())['description'], 'MauveMoon')
+                    close_fds(out)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1242,6 +1242,10 @@ Use `--repo OWNER/REPO`, `--title` and `--body` or `--notes` as appropriate.
 keep the inspected bytes in memory until the CLI reads them. Public REST writes
 are limited to explicit issue, pull request, comment, review and release fields.
 `PATCH repos/OWNER/REPO` may change only `pull_request_creation_policy`, alone.
+`POST repos/j3w1/<name>/statuses/<40 hex>` is also permitted (on both public and
+private repositories) only with `context` set to `Pod gate`, `state` set to
+`success` or `failure`, and an optional `description` of at most 140 characters
+(checked by the word list on public repositories).
 Repository protection `PUT` writes (`interaction-limits`, `actions/permissions`,
 `actions/permissions/workflow`, `actions/permissions/fork-pr-contributor-approval`)
 and `POST`/`PUT` `rulesets` writes with `--input` are also permitted with fixed
