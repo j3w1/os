@@ -4,7 +4,7 @@ Default scope: none
 
 - Director: opus/med
 - Leads: opus/med (os, pod) / sonnet/med
-- Coordinator: Standard neon>sol>opus med / Complex neon/high>astra/high>opus/high
+- Coordinator: Standard neon>astra>opus med / Complex neon/high>astra/high>opus/high
 - Analyst: opus/high → neon/high → astra/high
 - Hermes: sol/low | main full
 - Owner: opt in | main full
@@ -19,7 +19,7 @@ Pod profiles (bare opus/sonnet/fable = claude-max)
 - build-deep: astra/high → neon/high → opus/high
 - ui-light: agy-opus/med → sonnet/med → astra/med → helium/high
 - ui-design: astra/high → opus/high → agy-opus/high → neon/high
-- review-fast: sol/med → neon/med → sonnet/high | refusal sonnet/high → neon/med
+- review-fast: astra/med → neon/med → sonnet/high | refusal sonnet/high → neon/med
 - review-deep: astra/high → neon/high → opus/high | refusal opus/high → neon/high
 - challenger: astra/high → neon/high → opus/high
 
