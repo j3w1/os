@@ -81,7 +81,7 @@ ROUTES = {
 SMALL_REPO_LEAD_ROUTE = {'agent': 'claude', 'model': 'claude-sonnet-5-6', 'effort': 'medium'}
 COORDINATOR_DEFAULT_ROUTES = (
     {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
-    {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+    {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
     {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'},
 )
 COORDINATOR_ROUTES_BY_TIER = {
@@ -94,7 +94,10 @@ COORDINATOR_ROUTES_BY_TIER = {
 }
 # Steps that older records still name. They stay readable; a resume picks a current step of the same tier.
 RETIRED_COORDINATOR_ROUTES_BY_TIER = {
-    'standard': ({'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'},),
+    'standard': (
+        {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'},
+        {'agent': 'claude', 'model': 'claude-opus-5-5', 'effort': 'medium'},
+    ),
     'complex': (
         {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'high'},
         {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
@@ -104,10 +107,16 @@ RETIRED_COORDINATOR_ROUTES_BY_TIER = {
 COORDINATOR_COMPLEX_LABEL = 'deep'
 
 
+def coordinator_route_tiers(route, *, recorded=False):
+    """Return every tier that names `route`, including retired steps when reading an older record."""
+    tables = (COORDINATOR_ROUTES_BY_TIER, *((RETIRED_COORDINATOR_ROUTES_BY_TIER,) if recorded else ()))
+    return tuple(dict.fromkeys(tier for table in tables for tier, chain in table.items() if route in chain))
+
+
 def coordinator_route_tier(route, *, recorded=False):
     """Classify an eligible launch route, including the retired steps when reading an older record."""
-    tables = (COORDINATOR_ROUTES_BY_TIER, *((RETIRED_COORDINATOR_ROUTES_BY_TIER,) if recorded else ()))
-    return next((tier for table in tables for tier, chain in table.items() if route in chain), None)
+    tiers = coordinator_route_tiers(route, recorded=recorded)
+    return tiers[0] if tiers else None
 
 
 def coordinator_issue_tier(issue):

@@ -22279,5 +22279,112 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
         self.assertEqual((closed, created, sent), ([], [], []))
 
 
+class AstraMediumRoutingTests(unittest.TestCase):
+    """Regression tests for #393: Astra Medium for Standard coordinators and review-fast seed."""
+
+    def test_standard_chain_and_review_fast_seed_use_astra_medium(self):
+        import om_roles_thin as roles
+
+        self.assertEqual(
+            roles.COORDINATOR_DEFAULT_ROUTES,
+            (
+                {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'},
+                {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'},
+                {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'},
+            ),
+        )
+        self.assertEqual(
+            roles.COORDINATOR_ROUTES_BY_TIER['complex'],
+            (
+                {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'high'},
+                {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'},
+                {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'},
+            ),
+        )
+        seed = json.loads((pathlib.Path(__file__).resolve().parents[1] / 'kit/templates/pod-profiles.json').read_text())
+        self.assertEqual(
+            seed['profiles']['review-fast'],
+            'review codex/gpt-6.3-astra/medium antigravity/gemini-4-neon/medium claude/claude-sonnet-5-6/high '
+            'on-refusal claude/claude-sonnet-5-6/high antigravity/gemini-4-neon/medium',
+        )
+        self.assertNotIn('codex/gpt-6.2-sol/medium', seed['required_routes'])
+        self.assertIn('codex/gpt-6.3-astra/medium', seed['required_routes'])
+
+    def test_recorded_tiers_preserve_legacy_sol_medium_and_complex_astra_medium(self):
+        import om_roles_thin as roles
+        import om_start_ready as sr
+
+        astra_med = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        sol_med = {'agent': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'medium'}
+        neon_med = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
+
+        self.assertEqual(roles.coordinator_route_tier(astra_med), 'standard')
+        self.assertEqual(roles.coordinator_route_tiers(astra_med), ('standard',))
+        self.assertEqual(roles.coordinator_route_tiers(astra_med, recorded=True), ('standard', 'complex'))
+        self.assertIsNone(roles.coordinator_route_tier(sol_med))
+        self.assertEqual(roles.coordinator_route_tiers(sol_med, recorded=True), ('standard',))
+        self.assertEqual(roles.coordinator_route_tiers(neon_med, recorded=True), ('standard',))
+
+        self.assertTrue(sr._is_permanent_coordinator_route(astra_med, recorded_tier='complex'))
+        self.assertTrue(sr._is_permanent_coordinator_route(sol_med, recorded_tier='standard'))
+        self.assertFalse(sr._is_permanent_coordinator_route(sol_med, recorded_tier='complex'))
+
+        base_record = {
+            'schema': launch.COORDINATOR_RECORD_SCHEMA,
+            'role': 'coordinator',
+            'placement': ['os', 'issue-393'],
+            'terminal': {'handle': 'term_393', 'incarnationId': 'inc_1', 'ptyId': 'pty_1', 'worktreePath': '/wt'},
+            'pty': {'fd': 1, 'name': '/dev/pts/1'},
+            'parent': {'pid': 10, 'start_ticks': 100},
+            'process': {'pid': 20, 'start_ticks': 200},
+            'executable': '/usr/bin/codex',
+            'boot_id': 'boot-1',
+            'nonce': 'a' * 32,
+            'exception_card': None,
+        }
+        complex_astra = dict(base_record, route=astra_med, tier='complex')
+        standard_sol = dict(base_record, route=sol_med, tier='standard')
+        forged_neon = dict(base_record, route=neon_med, tier='complex')
+        self.assertTrue(launch._valid_coordinator_record(complex_astra))
+        self.assertTrue(launch._valid_coordinator_record(standard_sol))
+        self.assertFalse(launch._valid_coordinator_record(forged_neon))
+
+        recovered_complex = launch._receipt_recovery_route(complex_astra)
+        self.assertEqual(launch._route_reserved_tier(recovered_complex), 'complex')
+        self.assertFalse(launch._route_approved_out_of_chain(recovered_complex))
+        self.assertEqual(launch._coordinator_reserved_tier({'receipt': complex_astra}, astra_med), 'complex')
+
+        recovered_sol = launch._receipt_recovery_route(standard_sol)
+        self.assertEqual(launch._route_reserved_tier(recovered_sol), 'standard')
+        self.assertFalse(launch._route_approved_out_of_chain(recovered_sol))
+
+        # Approved out-of-chain Astra Medium on a Complex seat stays approved when `tier` is omitted.
+        approved_complex_astra = dict(base_record, route=astra_med, reserved_tier='complex')
+        recovered_approved = launch._receipt_recovery_route(approved_complex_astra)
+        self.assertEqual(launch._route_reserved_tier(recovered_approved), 'complex')
+        self.assertTrue(launch._route_approved_out_of_chain(recovered_approved))
+
+        # Retired Complex Astra Medium receipt with reserved_tier='complex' and tier='complex' is not out-of-chain.
+        retired_complex_astra = dict(base_record, route=astra_med, tier='complex', reserved_tier='complex')
+        recovered_retired = launch._receipt_recovery_route(retired_complex_astra)
+        self.assertEqual(launch._route_reserved_tier(recovered_retired), 'complex')
+        self.assertFalse(launch._route_approved_out_of_chain(recovered_retired))
+
+        handoff_base = {
+            'schema': launch.COORDINATOR_HANDOFF_SCHEMA,
+            'role': 'coordinator',
+            'ticket': 'b' * 32,
+            'terminal': base_record['terminal'],
+            'placement': base_record['placement'],
+            'executable': '/usr/bin/codex',
+            'title': 'Coordinator',
+            'boot_id': 'boot-1',
+            'exception_card': None,
+        }
+        self.assertTrue(launch._valid_coordinator_handoff(dict(handoff_base, route=astra_med, step_tier='complex')))
+        self.assertTrue(launch._valid_coordinator_handoff(dict(handoff_base, route=sol_med, step_tier='standard')))
+        self.assertFalse(launch._valid_coordinator_handoff(dict(handoff_base, route=neon_med, step_tier='complex')))
+
+
 if __name__ == '__main__':
     unittest.main()

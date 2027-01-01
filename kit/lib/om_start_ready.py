@@ -262,10 +262,10 @@ def _issue_url_matches(url: Any, repo: str, number: int) -> bool:
 
 def _is_permanent_coordinator_route(route: Any, *, recorded_tier=None) -> bool:
     """Match a current route, or a retired route of the proved reserved tier."""
-    from om_roles_thin import coordinator_route_tier
+    from om_roles_thin import coordinator_route_tier, coordinator_route_tiers
 
     return (coordinator_route_tier(route) is not None
-            or (recorded_tier is not None and coordinator_route_tier(route, recorded=True) == recorded_tier))
+            or (recorded_tier is not None and recorded_tier in coordinator_route_tiers(route, recorded=True)))
 
 
 def _default_codex_route() -> dict[str, str]:
@@ -2979,7 +2979,7 @@ def _check_prepared_route(env, route, config, *, reserved_tier=None):
     import om_coordinator_launch as launch
     import om_quota_handoff as qh
     from om_orca_names import short_model
-    from om_roles_thin import coordinator_route_tier
+    from om_roles_thin import coordinator_route_tier, coordinator_route_tiers
 
     now = env.current_time()
     holds = qh.parse_pod_config_holds(config, now=now)
@@ -2990,13 +2990,14 @@ def _check_prepared_route(env, route, config, *, reserved_tier=None):
     if held.intersection(qh._coordinator_hold_targets(route)):
         raise StartReadyRefused('prepared_route_held', 'The prepared coordinator route is paused or draining.')
     route_tier = coordinator_route_tier(route)
-    if route_tier is None or (reserved_tier in ('standard', 'complex') and route_tier != reserved_tier):
+    outside_reserved = route_tier is None or (reserved_tier in ('standard', 'complex') and route_tier != reserved_tier)
+    if outside_reserved:
         parsed_routes = pod_reads.routes(config)
         if parsed_routes is None or not parsed_routes.has(route['agent'], route['model'], route['effort']):
             raise StartReadyRefused('prepared_route_held', 'The prepared coordinator route is disabled in Pod config.')
     if route['agent'] != 'claude' and not (
-            route_tier is None and route['agent'] == 'codex'
-            and coordinator_route_tier(route, recorded=True) == 'complex'):
+            outside_reserved and route['agent'] == 'codex'
+            and 'complex' in coordinator_route_tiers(route, recorded=True)):
         return
     quota = launch._read_coordinator_quota(quota_reader=env.quota_reader, now=now)
     claude_reading = None
@@ -3068,7 +3069,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
     import om_agents
     import om_coordinator_launch as launch
     from om_orca_names import ORCA_SNAPSHOT_LIMIT
-    from om_roles_thin import RecordError, coordinator_route_tier, read_status_file
+    from om_roles_thin import RecordError, coordinator_route_tiers, read_status_file
 
     env = env if env is not None else StartReadyEnv(owner_uid=c.uidgid()[0], watch_reservation=True)
     fail = {'ok': False, 'code': 'watch_launch_unconfirmed'}
@@ -3094,7 +3095,7 @@ def submit_watch_start(issue, lead_run, binding, receipt_digest, *, env=None, na
                     or record.get('boot_id') != env.current_boot_id()
                     or record.get('terminal') != binding or binding['worktreePath'] != str(path)
                     or record.get('worktree') != str(path)
-                    or coordinator_route_tier(route, recorded=True) != recorded_tier):
+                    or recorded_tier not in coordinator_route_tiers(route, recorded=True)):
                 attempt.response = dict(fail)
                 return attempt.response
             terminal = launch._local_call(native, 'terminal', 'show', '--terminal', handle, timeout=5).get('terminal')

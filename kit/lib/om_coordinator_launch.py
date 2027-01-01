@@ -5464,7 +5464,7 @@ def _valid_coordinator_run(value) -> bool:
 
 def _valid_coordinator_record(record):
     from om_owner_requests import IDENT
-    from om_roles_thin import coordinator_route_tier
+    from om_roles_thin import coordinator_route_tiers
 
     if not isinstance(record, dict):
         return False
@@ -5474,8 +5474,7 @@ def _valid_coordinator_record(record):
         allowed_optional = {'tier', 'route_switch', 'reserved_tier', 'provider_session', 'objective', 'run', 'lead_run'}
         if not keys.issubset(record.keys()) or not (set(record.keys()) - keys).issubset(allowed_optional):
             return False
-        if 'tier' in record and (record['tier'] not in ('standard', 'complex')
-                                 or record['tier'] != coordinator_route_tier(record.get('route'), recorded=True)):
+        if 'tier' in record and record['tier'] not in coordinator_route_tiers(record.get('route'), recorded=True):
             return False
         if 'route_switch' in record and not _valid_coordinator_route_switch(record['route_switch']):
             return False
@@ -5959,7 +5958,7 @@ def write_coordinator_launch(path, binding, process, parent, route, placement, p
         'exception_card': exception_card,
     }
     # step_tier: a restart in place keeps the tier of a step that has left the chain since (#1288).
-    if tier := coordinator_route_tier(route) or step_tier:
+    if tier := (step_tier or coordinator_route_tier(route)):
         record['tier'] = tier
     if route_switch is not None:
         record['route_switch'] = dict(route_switch) if isinstance(route_switch, dict) else route_switch
@@ -6027,7 +6026,7 @@ def update_coordinator_launch_metadata(worktree, binding, *, provider_session=No
 
 def _valid_coordinator_handoff(record):
     from om_owner_requests import IDENT
-    from om_roles_thin import coordinator_route_tier
+    from om_roles_thin import coordinator_route_tiers
 
     if (not isinstance(record, dict)
             or not _COORDINATOR_HANDOFF_KEYS.issubset(record.keys())
@@ -6043,9 +6042,7 @@ def _valid_coordinator_handoff(record):
             return False
         if 'route_switch' in record and record['reserved_tier'] != record['route_switch']['reserved_tier']:
             return False
-    if 'step_tier' in record and (
-            record['step_tier'] not in ('standard', 'complex')
-            or record['step_tier'] != coordinator_route_tier(record['route'], recorded=True)):
+    if 'step_tier' in record and record['step_tier'] not in coordinator_route_tiers(record['route'], recorded=True):
         return False
     if 'resume_session' in record and (
             not isinstance(record['resume_session'], str)
@@ -10376,7 +10373,12 @@ def _worktree_coordinator_panes(worktree, *, native=None, run_id=None, run_holde
 
 
 def _receipt_recovery_route(record, *, objective=None, run=None):
-    from om_roles_thin import COORDINATOR_DEFAULT_ROUTES, COORDINATOR_ROUTES_BY_TIER, coordinator_route_tier
+    from om_roles_thin import (
+        COORDINATOR_DEFAULT_ROUTES,
+        COORDINATOR_ROUTES_BY_TIER,
+        coordinator_route_tier,
+        coordinator_route_tiers,
+    )
 
     route = record['route']
     if objective is not None and (
@@ -10401,7 +10403,7 @@ def _receipt_recovery_route(record, *, objective=None, run=None):
         return _CoordinatorRecoveryRoute(
             route, reserved_tier=rec_tier,
             approved_out_of_chain=(approval_in_scope and record.get('tier') != rec_tier
-                                   and (in_use or route_tier != rec_tier)),
+                                   and (in_use or rec_tier not in coordinator_route_tiers(route, recorded=True))),
         )
     if record.get('tier') in ('standard', 'complex'):
         return _CoordinatorRecoveryRoute(route, reserved_tier=record['tier'])
