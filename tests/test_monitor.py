@@ -18741,11 +18741,13 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
                 self.assertFalse(wait_calls[0]['bounded_read'])
 
     def test_coordinator_content_refusal_sweep_and_mixed_hops_1086(self):
+        import om_coordinator_launch as launch
         import om_quota_handoff as qh
 
         now = 1770000000.0
         wt = '/home/j3w1/worktrees/os/issue-1086'
         codex_route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'medium'}
+        codex_route_std = launch._CoordinatorRecoveryRoute(codex_route, reserved_tier='standard')
         neon_route = {'agent': 'antigravity', 'model': 'gemini-4-neon', 'effort': 'medium'}
         opus_route = {'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'medium'}
 
@@ -18850,7 +18852,7 @@ class WatchReadyNativeBoundaryTests(unittest.TestCase):
         sol_pane = {
             'terminal': {'handle': 'term_sol_1', 'worktreePath': wt, 'agentIdentity': 'codex', 'preview': codex_banner[:300]},
             'screen_text': codex_banner,
-            'agent': 'codex', 'route': codex_route, 'reserved_tier': 'standard', 'idle': True, 'booting': False, 'is_holder': True,
+            'agent': 'codex', 'route': codex_route_std, 'idle': True, 'booting': False, 'is_holder': True,
         }
         out1 = qh.sweep_coordinator_quota_fallbacks(
             relay_admin, records, quota_snapshot=_snap(),

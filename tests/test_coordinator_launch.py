@@ -22154,7 +22154,8 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
                 wt, old_term, bins, old_idle=old_idle, new_agent=route.split('/')[0],
             )
             pod_cfg = dict(base._pod_config())
-            pod_cfg['enabled'] = [*pod_cfg['enabled'], 'codex/gpt-6.3-astra/medium']
+            if 'codex/gpt-6.3-astra/medium' not in pod_cfg['enabled']:
+                pod_cfg['enabled'] = [*pod_cfg['enabled'], 'codex/gpt-6.3-astra/medium']
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
@@ -22393,13 +22394,13 @@ class AstraMediumRoutingTests(unittest.TestCase):
 
         handoff_base = {
             'schema': launch.COORDINATOR_HANDOFF_SCHEMA,
-            'role': 'coordinator',
             'ticket': 'b' * 32,
+            'boot_id': 'boot-1',
+            'expires_at': 2_000_000_000.0,
+            'worktree': '/wt',
             'terminal': base_record['terminal'],
-            'placement': base_record['placement'],
             'executable': '/usr/bin/codex',
             'title': 'Coordinator',
-            'boot_id': 'boot-1',
             'exception_card': None,
         }
         self.assertTrue(launch._valid_coordinator_handoff(dict(handoff_base, route=astra_med, step_tier='complex')))
@@ -22411,6 +22412,8 @@ class AstraMediumRoutingTests(unittest.TestCase):
         pod_cfg = {
             'path': str(om_quota_handoff.POD_CONFIG_DEFAULT),
             'status': 'ok',
+            'preferred': None,
+            'pinned': None,
             'enabled': [
                 'antigravity/gemini-4-neon/high',
                 'codex/gpt-6.3-astra/high',
@@ -22420,14 +22423,20 @@ class AstraMediumRoutingTests(unittest.TestCase):
                 'claude/claude-opus-5-6/medium',
             ],
             'paused_agents': [],
+            'paused_meta': {},
             'soft_drained_agents': [],
+            'role_holds': [],
         }
-        pool_ok = {'state': 'ok', 'available': True, 'updated_at': 1000.0, 'weekly': {'used_percent': 20}}
+        pool_ok = {
+            'state': 'ok', 'available': True, 'stale': False, 'updated_at': 1000.0,
+            'weekly': {'used_percent': 20.0, 'remaining_percent': 80.0, 'resets_at': 4600.0},
+            'session': {'used_percent': 10.0, 'remaining_percent': 90.0, 'resets_at': 4600.0},
+        }
         quota = {
             'ok': True,
             'pools': {
                 'agy-gemini': dict(pool_ok),
-                'codex': dict(pool_ok),
+                'codex': dict(pool_ok, extra_usage={'enabled': True, 'unlimited': False, 'balance': 10.0}),
                 'claude-max': dict(pool_ok),
             },
         }
@@ -22463,6 +22472,8 @@ class AstraMediumRoutingTests(unittest.TestCase):
         pod_cfg = {
             'path': str(om_quota_handoff.POD_CONFIG_DEFAULT),
             'status': 'ok',
+            'preferred': None,
+            'pinned': None,
             'enabled': [
                 'antigravity/gemini-4-neon/medium',
                 'codex/gpt-6.3-astra/medium',
@@ -22470,14 +22481,20 @@ class AstraMediumRoutingTests(unittest.TestCase):
                 'claude/claude-opus-5-6/medium',
             ],
             'paused_agents': [],
+            'paused_meta': {},
             'soft_drained_agents': [],
+            'role_holds': [],
         }
-        pool_ok = {'state': 'ok', 'available': True, 'updated_at': 1000.0, 'weekly': {'used_percent': 20}}
+        pool_ok = {
+            'state': 'ok', 'available': True, 'stale': False, 'updated_at': 1000.0,
+            'weekly': {'used_percent': 20.0, 'remaining_percent': 80.0, 'resets_at': 4600.0},
+            'session': {'used_percent': 10.0, 'remaining_percent': 90.0, 'resets_at': 4600.0},
+        }
         quota = {
             'ok': True,
             'pools': {
                 'agy-gemini': dict(pool_ok),
-                'codex': dict(pool_ok),
+                'codex': dict(pool_ok, extra_usage={'enabled': True, 'unlimited': False, 'balance': 10.0}),
                 'claude-max': dict(pool_ok),
             },
         }

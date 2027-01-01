@@ -1511,8 +1511,9 @@ launcher.
 The issue's `deep` label selects the Complex coordinator tier. Standard follows
 1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.3-astra/medium` → 3rd `claude/claude-opus-5-6/medium`.
 Complex follows `antigravity/gemini-4-neon/high` → `codex/gpt-6.3-astra/high` → `claude/claude-opus-5-6/high`.
-For Standard work and `review-fast`, #393 (Astra Medium routing) sets Astra medium in place of Sol medium while
-keeping legacy `gpt-6.2-sol/medium` and older Complex `gpt-6.3-astra/medium` records readable with their stored tier.
+The earlier “no 4th no cards no astra no terra, just set these fallbacks” instruction originally described Standard;
+#393 (Astra Medium routing) updates new Standard choices and `review-fast` to Astra medium while keeping
+legacy `gpt-6.2-sol/medium` and older Complex `gpt-6.3-astra/medium` records readable with their stored tier.
 For Complex work, j3w1 named Astra at step 2 in #1241 (Coordinator tier routing)
 and raised it to high in #1288 (Accepted model tables).
 See the [coordinator model routes](../agents/MODEL-STRATEGY.md#seats-and-worker-routes).

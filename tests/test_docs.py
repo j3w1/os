@@ -1681,7 +1681,7 @@ class StandingOrdersTests(unittest.TestCase):
         self.assertNotIn('security-review-exception', strategy)
         admin = ' '.join((ROOT / 'docs/run/ADMIN.md').read_text().split())
         self.assertIn('**Quota rule.** For quota, OS never moves a lead or the Director to another provider', ' '.join((ROOT / 'docs/agents/ROLES.md').read_text().split()))
-        self.assertIn('1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.2-sol/medium` → 3rd `claude/claude-opus-5-6/medium`.', admin)
+        self.assertIn('1st `antigravity/gemini-4-neon/medium` → 2nd `codex/gpt-6.3-astra/medium` → 3rd `claude/claude-opus-5-6/medium`.', admin)
         self.assertIn('no 4th no cards no astra no terra, just set these fallbacks', admin)
         self.assertIn('om-coordinator-launch resume --worktree WT', admin)
         self.assertIn('For per-seat browser access, see `/etc/om/PROFILES.md`.', strategy)
