@@ -131,8 +131,24 @@ def _find_save_dialog(env) -> list[str]:
     return [line.strip() for line in res.stdout.splitlines() if line.strip()]
 
 
+def _wait_for_display(display: str, proc: subprocess.Popen, timeout: float = 10.0) -> None:
+    sock = pathlib.Path('/tmp/.X11-unix') / f'X{display.lstrip(":")}'
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f'Xvfb exited early (rc={proc.returncode})')
+        if sock.exists():
+            return
+        time.sleep(0.05)
+    raise RuntimeError(f'Timed out waiting for Xvfb display {display} socket {sock}')
+
+
 class _PipeCDP:
     """Minimal synchronous CDP client over Chromium's --remote-debugging-pipe (fds 3 & 4)."""
+
+    STARTUP_TIMEOUT = 45.0
+    DEFAULT_TIMEOUT = 15.0
+    STDERR_TAIL_BYTES = 4096
 
     def __init__(self, argv, env):
         cmd_r, cmd_w = os.pipe()
@@ -153,7 +169,7 @@ class _PipeCDP:
         self.proc = subprocess.Popen(
             argv, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            close_fds=False, preexec_fn=_preexec,
+            bufsize=0, close_fds=False, preexec_fn=_preexec,
         )
         os.close(cmd_r)
         os.close(out_w)
@@ -165,8 +181,29 @@ class _PipeCDP:
         self._pending: dict[int, dict] = {}
         self.events: list[dict] = []
         self._closed = False
+        self._ready = False
+        self._stderr_lock = threading.Lock()
+        self._stderr_tail = bytearray()
+        self._stderr_reader = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._stderr_reader.start()
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
+
+    def _drain_stderr(self):
+        stream = self.proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                chunk = stream.read(self.STDERR_TAIL_BYTES)
+                if not chunk:
+                    break
+                with self._stderr_lock:
+                    self._stderr_tail.extend(chunk)
+                    if len(self._stderr_tail) > self.STDERR_TAIL_BYTES:
+                        del self._stderr_tail[:-self.STDERR_TAIL_BYTES]
+        except OSError:
+            pass
 
     def _read_loop(self):
         buf = bytearray()
@@ -196,18 +233,36 @@ class _PipeCDP:
                 self._closed = True
                 self._cond.notify_all()
 
-    def _stderr_snippet(self) -> str:
-        try:
-            self.proc.poll()
-            if self.proc.stderr:
-                data = self.proc.stderr.read(4096)
-                if data:
-                    return data.decode('utf-8', errors='replace').strip()
-        except Exception:
-            pass
-        return ''
+    def _exit_code(self, wait: float = 0.0):
+        rc = self.proc.poll()
+        if rc is None and wait > 0:
+            try:
+                rc = self.proc.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                rc = self.proc.poll()
+        return rc
 
-    def send(self, method: str, params: dict | None = None, *, session_id: str | None = None, timeout: float = 15.0) -> dict:
+    def _stderr_snippet(self, *, wait_eof: float = 0.0) -> str:
+        if wait_eof > 0 and self._stderr_reader.is_alive():
+            self._stderr_reader.join(timeout=wait_eof)
+        with self._stderr_lock:
+            data = bytes(self._stderr_tail)
+        return data.decode('utf-8', errors='replace').strip()
+
+    def wait_ready(self, timeout: float = STARTUP_TIMEOUT) -> dict:
+        """Wait for Chromium's debugging pipe to answer Browser.getVersion within one bounded startup limit."""
+        result = self.send('Browser.getVersion', timeout=timeout)
+        self._ready = True
+        return result
+
+    def send(
+        self,
+        method: str,
+        params: dict | None = None,
+        *,
+        session_id: str | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> dict:
         with self._cond:
             self._next_id += 1
             msg_id = self._next_id
@@ -218,26 +273,43 @@ class _PipeCDP:
         try:
             os.write(self._wfd, data)
         except OSError as exc:
+            rc = self._exit_code(wait=0.2)
+            snippet = self._stderr_snippet(wait_eof=0.2)
+            detail = f'\n{snippet}' if snippet else ''
             raise RuntimeError(
-                f'CDP write failed for {method} (rc={self.proc.poll()}): {exc}\n{self._stderr_snippet()}'
+                f'CDP write failed for {method} (rc={rc}): {exc}{detail}'
             ) from exc
         deadline = time.monotonic() + timeout
+        timed_out = False
+        exited_at = None
         with self._cond:
             while msg_id not in self._pending and not self._closed:
+                if self.proc.poll() is not None:
+                    if exited_at is None:
+                        exited_at = time.monotonic()
+                    elif time.monotonic() - exited_at >= 0.25:
+                        break
                 rem = deadline - time.monotonic()
                 if rem <= 0:
-                    raise RuntimeError(f'CDP timeout waiting for {method}')
-                self._cond.wait(rem)
-            if msg_id not in self._pending:
+                    timed_out = True
+                    break
+                self._cond.wait(min(rem, 0.05 if exited_at is not None else 0.25))
+            reply = self._pending.pop(msg_id, None)
+        if reply is None:
+            rc = self._exit_code(wait=0.2 if (self._closed or not timed_out) else 0.0)
+            snippet = self._stderr_snippet(wait_eof=0.2 if (rc is not None or self._closed) else 0.0)
+            detail = f'\n{snippet}' if snippet else ''
+            if timed_out and rc is None and not self._closed:
                 raise RuntimeError(
-                    f'CDP pipe closed while waiting for {method} (rc={self.proc.poll()})\n{self._stderr_snippet()}'
+                    f'CDP timeout waiting for {method} after {timeout:.1f}s (rc={rc}){detail}'
                 )
-            reply = self._pending.pop(msg_id)
+            reason = 'Chromium exited' if rc is not None else 'CDP pipe closed'
+            raise RuntimeError(f'{reason} while waiting for {method} (rc={rc}){detail}')
         if 'error' in reply:
             raise RuntimeError(f'CDP error for {method}: {reply["error"]}')
         return reply.get('result', {})
 
-    def wait_event(self, predicate, timeout: float = 15.0) -> dict:
+    def wait_event(self, predicate, timeout: float = DEFAULT_TIMEOUT) -> dict:
         deadline = time.monotonic() + timeout
         with self._cond:
             while True:
@@ -245,20 +317,37 @@ class _PipeCDP:
                     if predicate(ev):
                         return ev
                 rem = deadline - time.monotonic()
-                if self._closed or rem <= 0:
-                    raise RuntimeError('Timed out waiting for expected CDP event')
-                self._cond.wait(rem)
+                if self._closed or self.proc.poll() is not None or rem <= 0:
+                    break
+                self._cond.wait(min(rem, 0.25))
+        rc = self.proc.poll()
+        snippet = self._stderr_snippet(wait_eof=0.2 if (rc is not None or self._closed) else 0.0)
+        detail = f'\n{snippet}' if snippet else ''
+        raise RuntimeError(f'Timed out waiting for expected CDP event (rc={rc}){detail}')
 
     def close(self):
+        closed_cleanly = False
+        if self._ready and self.proc.poll() is None and not self._closed:
+            try:
+                self.send('Browser.close', timeout=5.0)
+                closed_cleanly = True
+            except Exception:
+                pass
+        if not closed_cleanly and self.proc.poll() is None:
+            self.proc.terminate()
         try:
-            self.send('Browser.close', timeout=5.0)
-        except Exception:
-            pass
-        try:
-            self.proc.wait(timeout=10)
+            self.proc.wait(timeout=10 if closed_cleanly else 2)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait(timeout=5)
+        for thread in (self._reader, self._stderr_reader):
+            if thread.is_alive():
+                thread.join(timeout=1.0)
+        if self.proc.stderr is not None:
+            try:
+                self.proc.stderr.close()
+            except OSError:
+                pass
         for fd in (self._wfd, self._rfd):
             try:
                 os.close(fd)
@@ -329,7 +418,7 @@ def _prove_save_page_as() -> int:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         wm = None
         try:
-            time.sleep(0.5)
+            _wait_for_display(':99', xvfb)
             xenv = dict(os.environ, DISPLAY=':99')
             wm = subprocess.Popen(['openbox'], env=xenv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(0.5)
@@ -364,7 +453,7 @@ def _prove_save_page_as() -> int:
                 ]
                 cdp = _PipeCDP(argv, xenv)
                 try:
-                    cdp.send('Browser.getVersion')
+                    cdp.wait_ready()
                     page_id = None
                     deadline = time.monotonic() + 15.0
                     while time.monotonic() < deadline:

@@ -3101,5 +3101,108 @@ class WindowPlacementTests(unittest.TestCase):
                 self.assertNotIn('--window-size=1600,1000', argv)
             self.assertEqual(pref.read_text(), original)
 
+
+class PipeCDPReadinessTests(unittest.TestCase):
+    """tools/try-browser-file-dialog.py _PipeCDP startup readiness, fast dead-browser failure, and stderr tails (#461)."""
+
+    def setUp(self):
+        self.trial = support.tool('try-browser-file-dialog')
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+
+    def _spawn(self, name, body):
+        script = pathlib.Path(self.td.name) / name
+        script.write_text(body, encoding='utf-8')
+        cdp = self.trial._PipeCDP([sys.executable, '-I', str(script)], dict(os.environ))
+        self.addCleanup(cdp.close)
+        return cdp
+
+    def test_wait_ready_handles_slow_startup_and_keeps_command_timeout(self):
+        import inspect
+        cls = self.trial._PipeCDP
+        self.assertEqual(cls.STARTUP_TIMEOUT, 45.0)
+        self.assertEqual(cls.DEFAULT_TIMEOUT, 15.0)
+        self.assertEqual(inspect.signature(cls.send).parameters['timeout'].default, 15.0)
+        cdp = self._spawn('slow_ready.py', (
+            'import json, os, sys, time\n'
+            'time.sleep(0.25)\n'
+            'buf = bytearray()\n'
+            'while True:\n'
+            '    chunk = os.read(3, 4096)\n'
+            '    if not chunk:\n'
+            '        break\n'
+            '    buf.extend(chunk)\n'
+            '    while (nul := buf.find(0)) >= 0:\n'
+            '        msg = json.loads(bytes(buf[:nul]).decode("utf-8"))\n'
+            '        del buf[:nul + 1]\n'
+            '        method = msg.get("method")\n'
+            '        result = {"product": "FakeChrome"} if method == "Browser.getVersion" else {"targetInfos": []}\n'
+            '        os.write(4, json.dumps({"id": msg["id"], "result": result}).encode("utf-8") + b"\\0")\n'
+            '        if method == "Browser.close":\n'
+            '            sys.exit(0)\n'
+        ))
+        self.assertEqual(cdp.wait_ready(timeout=2.0), {'product': 'FakeChrome'})
+        self.assertEqual(cdp.send('Target.getTargets', timeout=1.0), {'targetInfos': []})
+
+    def test_wait_ready_timeout_includes_last_stderr_without_blocking(self):
+        cdp = self._spawn('hung_startup.py', (
+            'import sys, time\n'
+            'sys.stderr.write("slow startup marker from chromium\\n")\n'
+            'sys.stderr.flush()\n'
+            'time.sleep(30)\n'
+        ))
+        started = time.monotonic()
+        with self.assertRaises(RuntimeError) as caught:
+            cdp.wait_ready(timeout=0.5)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 2.5)
+        text = str(caught.exception)
+        self.assertIn('CDP timeout waiting for Browser.getVersion', text)
+        self.assertIn('rc=None', text)
+        self.assertIn('slow startup marker from chromium', text)
+
+    def test_dead_browser_fails_fast_without_waiting_for_startup_limit(self):
+        cdp = self._spawn('dead_browser.py', (
+            'import sys\n'
+            'sys.stderr.write("fatal crash before cdp ready\\n")\n'
+            'sys.stderr.flush()\n'
+            'sys.exit(23)\n'
+        ))
+        started = time.monotonic()
+        with self.assertRaises(RuntimeError) as caught:
+            cdp.wait_ready(timeout=30.0)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 3.0)
+        text = str(caught.exception)
+        self.assertIn('rc=23', text)
+        self.assertIn('fatal crash before cdp ready', text)
+
+    def test_later_command_timeout_keeps_stderr_and_fails(self):
+        cdp = self._spawn('stall_after_ready.py', (
+            'import json, os, sys, time\n'
+            'buf = bytearray()\n'
+            'while True:\n'
+            '    chunk = os.read(3, 4096)\n'
+            '    if not chunk:\n'
+            '        break\n'
+            '    buf.extend(chunk)\n'
+            '    while (nul := buf.find(0)) >= 0:\n'
+            '        msg = json.loads(bytes(buf[:nul]).decode("utf-8"))\n'
+            '        del buf[:nul + 1]\n'
+            '        if msg.get("method") == "Browser.getVersion":\n'
+            '            os.write(4, json.dumps({"id": msg["id"], "result": {"product": "FakeChrome"}}).encode("utf-8") + b"\\0")\n'
+            '        else:\n'
+            '            sys.stderr.write("stalled after startup\\n")\n'
+            '            sys.stderr.flush()\n'
+            '            time.sleep(30)\n'
+        ))
+        self.assertEqual(cdp.wait_ready(timeout=2.0), {'product': 'FakeChrome'})
+        with self.assertRaises(RuntimeError) as caught:
+            cdp.send('Target.getTargets', timeout=0.5)
+        text = str(caught.exception)
+        self.assertIn('CDP timeout waiting for Target.getTargets', text)
+        self.assertIn('stalled after startup', text)
+
+
 if __name__ == '__main__':
     unittest.main()
