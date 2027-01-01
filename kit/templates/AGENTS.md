@@ -60,6 +60,7 @@ Interrupt j3w1 only for a real decision, a significant incident or a requested r
 Every issue and PR body starts with `## ELI5`: docs/agents/ROLES.md#records-questions-and-results.
 ## Pod
 The installed `pod` skill is the whole procedure.
+Read AI quotas only with `omctl agents quota` (add `--json` for machines).
 Follow merge_authorization in `pod config --json`: person = j3w1's words (`pod record --authorize --words`), coordinator = self-authorize a reviewed, green merge.
 Public repos (`gh repo view --json visibility`): hosted CI runs every test and check, none run on this host (no quick or debug run). Locally only generators that write files to commit. Private: own rules.
 ## Docs

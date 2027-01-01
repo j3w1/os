@@ -1,0 +1,624 @@
+"""Tests for `omctl agents quota` (issue #419 part 1)."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import pathlib
+import subprocess
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+import support  # noqa: F401 - must precede kit imports
+
+import om_core as c
+import om_orca_quota as oq
+from omctl import cli as omctl_cli
+from omctl import registry as omctl_registry
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+NOW = 1799000000.0  # 2027-01-04 02:13:20 +08:00 (Mon)
+NOW_MS = int(NOW * 1000)
+
+
+def _fresh_orca_payload(
+    *,
+    now_ms: int = NOW_MS,
+    claude_age_s: int = 12,
+    codex_age_s: int = 18,
+    agy_age_s: int = 5,
+    include_sensitive: bool = False,
+) -> dict:
+    # China resets:
+    # - same day: +3h -> 05:13
+    # - within 7 days: +2d 5h -> Wed 07:13
+    # - beyond 7 days: +8d -> Jan 12 (weekly max horizon is 8 days; use +7d for 7-day boundary -> Jan 11)
+    same_day_reset_ms = now_ms + 3 * 3600 * 1000
+    wed_reset_ms = now_ms + (2 * 86400 + 5 * 3600) * 1000
+    thu_reset_ms = now_ms + (3 * 86400 + 6 * 3600) * 1000
+    fri_reset_ms = now_ms + (4 * 86400 + 4 * 3600) * 1000
+    sat_reset_ms = now_ms + (5 * 86400 + 2 * 3600) * 1000
+
+    claude = {
+        'status': 'ok',
+        'updatedAt': now_ms - claude_age_s * 1000,
+        'weekly': {
+            'usedPercent': 14,
+            'windowMinutes': 10080,
+            'resetsAt': wed_reset_ms,
+        },
+        'session': {
+            'usedPercent': 25,
+            'windowMinutes': 300,
+            'resetsAt': same_day_reset_ms,
+        },
+    }
+    codex = {
+        'status': 'ok',
+        'updatedAt': now_ms - codex_age_s * 1000,
+        'weekly': {
+            'usedPercent': 20,
+            'windowMinutes': 10080,
+            'resetsAt': thu_reset_ms,
+        },
+        'session': {
+            'usedPercent': 55,
+            'windowMinutes': 300,
+            'resetsAt': same_day_reset_ms,
+        },
+    }
+    antigravity = {
+        'status': 'ok',
+        'updatedAt': now_ms - agy_age_s * 1000,
+        'buckets': [
+            {
+                'group': 'Gemini Models',
+                'usedPercent': 38,
+                'windowMinutes': 10080,
+                'resetsAt': fri_reset_ms,
+            },
+            {
+                'group': 'Gemini Models',
+                'usedPercent': 0,
+                'windowMinutes': 300,
+                'resetsAt': same_day_reset_ms,
+            },
+            {
+                'group': 'Claude and GPT models',
+                'usedPercent': 100,
+                'windowMinutes': 10080,
+                'resetsAt': sat_reset_ms,
+            },
+            {
+                'group': 'Claude and GPT models',
+                'usedPercent': 99.5,
+                'windowMinutes': 300,
+                'resetsAt': same_day_reset_ms,
+            },
+        ],
+    }
+
+    if include_sensitive:
+        claude['email'] = 'claude-secret@example.com'
+        claude['accountName'] = 'Private Claude Owner'
+        claude['accessToken'] = 'sk-ant-secret-token-12345'
+        claude['weekly']['resetDescription'] = 'owner@example.com Wed 07:13'
+        codex['email'] = 'codex-secret@example.com'
+        codex['error'] = 'Bearer ghp_secret_token_999'
+        antigravity['email'] = 'agy-secret@example.org'
+
+    result = {
+        'rateLimits': {
+            'claude': claude,
+            'codex': codex,
+            'antigravity': antigravity,
+        },
+    }
+    if include_sensitive:
+        result['accounts'] = [
+            {
+                'id': 'acct_secret_999',
+                'provider': 'claude',
+                'email': 'top-level-secret@example.com',
+                'name': 'Secret Account Name',
+                'token': 'tok_super_secret_xyz',
+            },
+        ]
+    return {'ok': True, 'result': result}
+
+
+def _pod_config_payload(*, paused: list[str] = (), paused_meta: dict | None = None) -> dict:
+    meta = dict(paused_meta or {})
+    for target in paused:
+        meta.setdefault(target, {'agent': target, 'reason': 'quota pause', 'until': None, 'ttl': None})
+    return {
+        'path': str(c.HOME / '.config/pod/config.yaml'),
+        'status': 'ok',
+        'paused_agents': list(paused),
+        'paused_meta': meta,
+        'soft_drained_agents': [],
+        'soft_drained_meta': {},
+    }
+
+
+class TestAgentsQuotaCommand(unittest.TestCase):
+    def test_each_pool_shows_weekly_and_five_hour_apart_with_china_reset_age_and_pause(self):
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: _fresh_orca_payload(),
+            agy_runner=lambda: {'ok': False, 'code': 'unused'},
+            pod_config_reader=lambda: _pod_config_payload(paused=['codex', 'agy-claude']),
+        )
+        self.assertEqual(report['schema'], oq.VIEW_SCHEMA)
+        self.assertTrue(report['ok'])
+        self.assertTrue(report['pod_holds_ok'])
+        self.assertEqual(list(report['pools'].keys()), list(oq.POOLS))
+
+        cl = report['pools']['claude-max']
+        self.assertEqual(cl['state'], 'ok')
+        self.assertFalse(cl['stale'])
+        self.assertEqual(cl['age'], '12s')
+        self.assertFalse(cl['paused'])
+        self.assertEqual(cl['pause_state'], 'not_paused')
+        self.assertEqual(cl['weekly']['status'], 'ok')
+        self.assertEqual(cl['weekly']['remaining_percent'], 86.0)
+        self.assertEqual(cl['weekly']['reset_china'], 'Wed 07:13')
+        self.assertEqual(cl['five_hour']['status'], 'ok')
+        self.assertEqual(cl['five_hour']['remaining_percent'], 75.0)
+        self.assertEqual(cl['five_hour']['reset_china'], '05:13')
+
+        cx = report['pools']['codex']
+        self.assertEqual(cx['state'], 'ok')
+        self.assertTrue(cx['paused'])
+        self.assertEqual(cx['pause_state'], 'paused')
+        self.assertEqual(cx['weekly']['remaining_percent'], 80.0)
+        self.assertEqual(cx['weekly']['reset_china'], 'Thu 08:13')
+        self.assertEqual(cx['five_hour']['remaining_percent'], 45.0)
+        self.assertEqual(cx['five_hour']['reset_china'], '05:13')
+
+        ag = report['pools']['agy-gemini']
+        self.assertEqual(ag['state'], 'ok')
+        self.assertFalse(ag['paused'])
+        self.assertEqual(ag['weekly']['remaining_percent'], 62.0)
+        self.assertEqual(ag['weekly']['reset_china'], 'Fri 06:13')
+        self.assertEqual(ag['five_hour']['remaining_percent'], 100.0)
+
+        ac = report['pools']['agy-claude']
+        self.assertEqual(ac['state'], 'ok')
+        self.assertTrue(ac['paused'])
+        self.assertEqual(ac['weekly']['remaining_percent'], 0.0)
+        self.assertEqual(ac['five_hour']['remaining_percent'], 0.5)
+
+        text = oq.format_quota_report(report)
+        lines = text.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertIn('claude-max', lines[0])
+        self.assertIn('weekly: 86% left (resets Wed 07:13)', lines[0])
+        self.assertIn('5h: 75% left (resets 05:13)', lines[0])
+        self.assertIn('age: 12s', lines[0])
+        self.assertIn('paused: no', lines[0])
+        self.assertIn('codex', lines[1])
+        self.assertIn('paused: yes', lines[1])
+        self.assertIn('agy-gemini', lines[2])
+        self.assertIn('agy-claude', lines[3])
+        self.assertIn('0% left', lines[3])
+        self.assertIn('0.5% left', lines[3])
+
+    def test_old_reading_stays_unknown_never_zero_or_full(self):
+        payload = _fresh_orca_payload(claude_age_s=1200, codex_age_s=15, agy_age_s=10)
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: payload,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        cl = report['pools']['claude-max']
+        self.assertEqual(cl['state'], 'stale')
+        self.assertTrue(cl['stale'])
+        self.assertEqual(cl['age'], '20m')
+        self.assertEqual(cl['weekly']['status'], 'UNKNOWN')
+        self.assertIsNone(cl['weekly']['remaining_percent'])
+        self.assertEqual(cl['weekly']['reset_china'], 'UNKNOWN')
+        self.assertEqual(cl['five_hour']['status'], 'UNKNOWN')
+        self.assertIsNone(cl['five_hour']['remaining_percent'])
+
+        text = oq.format_quota_report(report)
+        cl_line = text.splitlines()[0]
+        self.assertIn('weekly: UNKNOWN (stale)', cl_line)
+        self.assertIn('5h: UNKNOWN', cl_line)
+        self.assertIn('age: 20m (stale)', cl_line)
+        self.assertNotIn('0% left', cl_line)
+        self.assertNotIn('100% left', cl_line)
+
+    def test_missing_reading_and_missing_session_stay_unknown_never_zero_or_full(self):
+        payload = _fresh_orca_payload()
+        del payload['result']['rateLimits']['codex']
+        payload['result']['rateLimits']['claude']['session'] = None
+        payload['result']['rateLimits']['antigravity']['buckets'] = [
+            b for b in payload['result']['rateLimits']['antigravity']['buckets']
+            if b['group'] != 'Claude and GPT models'
+        ]
+
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: payload,
+            agy_runner=lambda: {'ok': False, 'code': 'agy_error'},
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        # claude-max: weekly known, 5h missing -> UNKNOWN
+        cl = report['pools']['claude-max']
+        self.assertEqual(cl['weekly']['status'], 'ok')
+        self.assertEqual(cl['five_hour']['status'], 'UNKNOWN')
+        self.assertIsNone(cl['five_hour']['remaining_percent'])
+
+        # codex: missing provider -> UNKNOWN, never 0 or 100
+        cx = report['pools']['codex']
+        self.assertEqual(cx['state'], 'UNKNOWN')
+        self.assertEqual(cx['age'], 'UNKNOWN')
+        self.assertEqual(cx['weekly']['status'], 'UNKNOWN')
+        self.assertIsNone(cx['weekly']['remaining_percent'])
+        self.assertEqual(cx['five_hour']['status'], 'UNKNOWN')
+        self.assertIsNone(cx['five_hour']['remaining_percent'])
+
+        # agy-claude: missing bucket and agy fallback failed -> UNKNOWN
+        ac = report['pools']['agy-claude']
+        self.assertEqual(ac['state'], 'UNKNOWN')
+        self.assertEqual(ac['weekly']['status'], 'UNKNOWN')
+        self.assertIsNone(ac['weekly']['remaining_percent'])
+
+        text = oq.format_quota_report(report)
+        cx_line = text.splitlines()[1]
+        self.assertIn('weekly: UNKNOWN', cx_line)
+        self.assertIn('5h: UNKNOWN', cx_line)
+        self.assertIn('age: UNKNOWN', cx_line)
+        self.assertNotIn('0% left', cx_line)
+        self.assertNotIn('100% left', cx_line)
+
+    def test_total_orca_failure_and_unreadable_pod_stay_unknown(self):
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: {'ok': False, 'code': 'timeout'},
+            pod_config_reader=lambda: None,
+        )
+        self.assertFalse(report['ok'])
+        self.assertFalse(report['pod_holds_ok'])
+        for pool in oq.POOLS:
+            p = report['pools'][pool]
+            self.assertEqual(p['state'], 'UNKNOWN')
+            self.assertIsNone(p['paused'])
+            self.assertEqual(p['pause_state'], 'UNKNOWN')
+            self.assertEqual(p['weekly']['status'], 'UNKNOWN')
+            self.assertIsNone(p['weekly']['remaining_percent'])
+            self.assertEqual(p['five_hour']['status'], 'UNKNOWN')
+            self.assertIsNone(p['five_hour']['remaining_percent'])
+
+        text = oq.format_quota_report(report)
+        for line in text.splitlines():
+            self.assertIn('weekly: UNKNOWN', line)
+            self.assertIn('5h: UNKNOWN', line)
+            self.assertIn('paused: UNKNOWN', line)
+
+    def test_agent_level_pauses_apply_to_matching_pools(self):
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: _fresh_orca_payload(),
+            pod_config_reader=lambda: _pod_config_payload(paused=['claude', 'antigravity']),
+        )
+        self.assertTrue(report['pools']['claude-max']['paused'])
+        self.assertFalse(report['pools']['codex']['paused'])
+        self.assertTrue(report['pools']['agy-gemini']['paused'])
+        self.assertTrue(report['pools']['agy-claude']['paused'])
+
+    def test_emails_account_names_and_tokens_never_reach_text_or_json_output(self):
+        sensitive_pod = _pod_config_payload(
+            paused=['codex'],
+            paused_meta={
+                'codex': {
+                    'agent': 'codex',
+                    'reason': 'paused by leaked-pod-email@example.com with token tok_pod_secret',
+                    'until': None,
+                    'ttl': None,
+                },
+            },
+        )
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: _fresh_orca_payload(include_sensitive=True),
+            pod_config_reader=lambda: sensitive_pod,
+        )
+        json_out = json.dumps(report, sort_keys=True)
+        text_out = oq.format_quota_report(report)
+        forbidden = (
+            'claude-secret@example.com',
+            'codex-secret@example.com',
+            'agy-secret@example.org',
+            'top-level-secret@example.com',
+            'owner@example.com',
+            'leaked-pod-email@example.com',
+            'Private Claude Owner',
+            'Secret Account Name',
+            'acct_secret_999',
+            'sk-ant-secret-token-12345',
+            'ghp_secret_token_999',
+            'tok_super_secret_xyz',
+            'tok_pod_secret',
+        )
+        for secret in forbidden:
+            self.assertNotIn(secret, json_out)
+            self.assertNotIn(secret, text_out)
+
+    def test_omctl_agents_quota_works_without_sudo_across_agent_sessions(self):
+        spec = next(s for s in omctl_registry.REGISTRY if s.path == ('agents', 'quota'))
+        self.assertIs(spec.root, False)
+        self.assertTrue(spec.json)
+
+        session_envs = (
+            {'CLAUDECODE': '1', 'ORCA_TERMINAL_HANDLE': 'term-claude'},
+            {'CODEX_CI': '1', 'ORCA_TERMINAL_HANDLE': 'term-codex'},
+            {'ANTIGRAVITY_AGENT': '1', 'ORCA_TERMINAL_HANDLE': 'term-agy'},
+        )
+        for extra_env in session_envs:
+            with self.subTest(session=sorted(extra_env)):
+                with (
+                    mock.patch.dict(os.environ, extra_env, clear=False),
+                    mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
+                    mock.patch.object(oq.c, 'require_owner', return_value=None),
+                    mock.patch.object(oq.time, 'time', return_value=NOW),
+                    mock.patch.object(oq, 'local_orca_account_list', return_value=_fresh_orca_payload()) as m_orca,
+                    mock.patch.object(oq, 'local_pod_config', return_value=_pod_config_payload(paused=['agy-claude'])) as m_pod,
+                    mock.patch.object(oq, '_default_orca_read', side_effect=AssertionError('must not use root runner')),
+                ):
+                    buf_text = io.StringIO()
+                    with redirect_stdout(buf_text):
+                        rc = omctl_cli.run(['agents', 'quota'])
+                    self.assertEqual(rc, 0)
+                    self.assertIn('claude-max', buf_text.getvalue())
+                    self.assertIn('weekly: 86% left (resets Wed 07:13)', buf_text.getvalue())
+                    self.assertIn('agy-claude', buf_text.getvalue())
+
+                    buf_json = io.StringIO()
+                    with redirect_stdout(buf_json):
+                        rc_json = omctl_cli.run(['agents', 'quota', '--json'])
+                    self.assertEqual(rc_json, 0)
+                    parsed = json.loads(buf_json.getvalue())
+                    self.assertEqual(parsed['schema'], oq.VIEW_SCHEMA)
+                    self.assertTrue(parsed['ok'])
+                    self.assertEqual(parsed['pools']['claude-max']['state'], 'ok')
+                    self.assertEqual(parsed['pools']['claude-max']['weekly']['remaining_percent'], 86.0)
+                    self.assertTrue(parsed['pools']['agy-claude']['paused'])
+                    self.assertEqual(m_orca.call_count, 2)
+                    self.assertEqual(m_pod.call_count, 2)
+
+    def test_format_helpers_cover_china_dates_and_ages(self):
+        self.assertEqual(oq._format_china_reset(NOW + 3600, NOW), '03:13')
+        self.assertEqual(oq._format_china_reset(NOW + 2 * 86400, NOW), 'Wed 02:13')
+        self.assertEqual(oq._format_china_reset(NOW + 10 * 86400, NOW), 'Jan 14')
+        self.assertEqual(oq._format_china_reset(None, NOW), 'UNKNOWN')
+        self.assertEqual(oq._format_age(42.0), '42s')
+        self.assertEqual(oq._format_age(900.0), '15m')
+        self.assertEqual(oq._format_age(7500.0), '2h 5m')
+        self.assertEqual(oq._format_age(90000.0), '1d 1h')
+        self.assertEqual(oq._format_age(None), 'UNKNOWN')
+        self.assertEqual(oq._format_age(-120.0), 'UNKNOWN')
+
+    def test_raw_error_text_from_orca_agy_or_pod_never_reaches_output(self):
+        orca_err = subprocess.CompletedProcess(
+            args=['orca-ide'],
+            returncode=1,
+            stdout=json.dumps({
+                'ok': False,
+                'error': {
+                    'code': 'raw/path/orca-err@example.com',
+                    'message': 'orca failed for orca-msg@example.com at /home/j3w1/private/orca.json',
+                },
+            }).encode('utf-8'),
+            stderr=b'stderr orca-stderr@example.com /home/j3w1/.config/orca/secret',
+        )
+        pod_err = subprocess.CompletedProcess(
+            args=['pod'],
+            returncode=1,
+            stdout=b'pod stdout pod-out@example.com /home/j3w1/.config/pod/secret',
+            stderr=b'pod stderr pod-err@example.com /home/j3w1/.local/share/pod/secret',
+        )
+        agy_err = subprocess.CompletedProcess(
+            args=['agy'],
+            returncode=1,
+            stdout=b'agy stdout agy-out@example.com /home/j3w1/.config/agy/secret',
+            stderr=b'agy stderr agy-err@example.com /home/j3w1/.local/share/agy/secret',
+        )
+
+        def _fake_run(argv, **kwargs):
+            cmd = str(argv[0])
+            if cmd == 'orca-ide':
+                return orca_err
+            if cmd.endswith('/agy') or cmd == 'agy':
+                return agy_err
+            return pod_err
+
+        with (
+            mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
+            mock.patch.object(oq.subprocess, 'run', side_effect=_fake_run),
+        ):
+            report = oq.read_quota_report(now=NOW)
+        json_out = json.dumps(report, sort_keys=True)
+        text_out = oq.format_quota_report(report)
+        leaked = (
+            'orca-err@example.com',
+            'orca-msg@example.com',
+            'orca-stderr@example.com',
+            'pod-out@example.com',
+            'pod-err@example.com',
+            'agy-out@example.com',
+            'agy-err@example.com',
+            '/home/j3w1/',
+            'private/orca.json',
+        )
+        for item in leaked:
+            self.assertNotIn(item, json_out)
+            self.assertNotIn(item, text_out)
+
+    def test_hanging_pool_reader_ends_unknown_while_other_pools_and_pauses_still_show(self):
+        partial_orca = _fresh_orca_payload()
+        partial_orca['result']['rateLimits']['antigravity']['buckets'] = []
+        observed_timeouts: dict[str, float] = {}
+
+        def _fake_run(argv, **kwargs):
+            cmd = str(argv[0])
+            timeout = kwargs.get('timeout')
+            if cmd == 'orca-ide':
+                observed_timeouts['orca'] = timeout
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=0,
+                    stdout=json.dumps(partial_orca).encode('utf-8'), stderr=b'',
+                )
+            if cmd.endswith('/agy') or cmd == 'agy':
+                observed_timeouts['agy'] = timeout
+                raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
+            observed_timeouts['pod'] = timeout
+            return subprocess.CompletedProcess(
+                args=argv, returncode=0,
+                stdout=json.dumps(_pod_config_payload(paused=['codex'])).encode('utf-8'), stderr=b'',
+            )
+
+        with (
+            mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
+            mock.patch.object(oq.subprocess, 'run', side_effect=_fake_run),
+        ):
+            report = oq.read_quota_report(now=NOW)
+
+        self.assertEqual(observed_timeouts['orca'], oq.QUOTA_CMD_ORCA_TIMEOUT_S)
+        self.assertEqual(observed_timeouts['agy'], oq.QUOTA_CMD_AGY_TIMEOUT_S)
+        self.assertEqual(observed_timeouts['pod'], oq.QUOTA_CMD_POD_TIMEOUT_S)
+
+        # claude-max and codex still show fresh readings and Pod pauses
+        self.assertEqual(report['pools']['claude-max']['state'], 'ok')
+        self.assertEqual(report['pools']['claude-max']['weekly']['remaining_percent'], 86.0)
+        self.assertFalse(report['pools']['claude-max']['paused'])
+        self.assertEqual(report['pools']['codex']['state'], 'ok')
+        self.assertEqual(report['pools']['codex']['weekly']['remaining_percent'], 80.0)
+        self.assertTrue(report['pools']['codex']['paused'])
+
+        # hanging AGY pools end as UNKNOWN (never 0 or 100)
+        for pool in ('agy-gemini', 'agy-claude'):
+            self.assertEqual(report['pools'][pool]['state'], 'UNKNOWN')
+            self.assertEqual(report['pools'][pool]['weekly']['status'], 'UNKNOWN')
+            self.assertIsNone(report['pools'][pool]['weekly']['remaining_percent'])
+
+        # hanging Pod reader leaves pauses UNKNOWN while all 4 quota pools still show
+        def _hanging_pod(argv, **kwargs):
+            cmd = str(argv[0])
+            if cmd == 'orca-ide':
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=0,
+                    stdout=json.dumps(_fresh_orca_payload()).encode('utf-8'), stderr=b'',
+                )
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs.get('timeout'))
+
+        with (
+            mock.patch.object(os, 'geteuid', return_value=os.getuid() or 1001),
+            mock.patch.object(oq.subprocess, 'run', side_effect=_hanging_pod),
+        ):
+            report_pod_hang = oq.read_quota_report(now=NOW)
+
+        self.assertFalse(report_pod_hang['pod_holds_ok'])
+        for pool in oq.POOLS:
+            self.assertEqual(report_pod_hang['pools'][pool]['state'], 'ok')
+            self.assertIsNone(report_pod_hang['pools'][pool]['paused'])
+            self.assertEqual(report_pod_hang['pools'][pool]['pause_state'], 'UNKNOWN')
+
+    def test_root_invocation_refused_in_cli_and_confined_in_report_reader(self):
+        # a1.1: CLI refuses root (exit 3) without running read_quota_report or local_pod_config
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(os, 'geteuid', return_value=0),
+            mock.patch.object(oq, 'read_quota_report', side_effect=AssertionError('must not read as root')),
+            redirect_stderr(err_buf),
+        ):
+            rc = oq.main([])
+        self.assertEqual(rc, 3)
+        self.assertIn('not root', err_buf.getvalue())
+
+        # a1.1: local_pod_config refuses root directly without spawning pod
+        with (
+            mock.patch.object(os, 'geteuid', return_value=0),
+            mock.patch.object(oq.subprocess, 'run', side_effect=AssertionError('must not exec pod as root')),
+        ):
+            with self.assertRaises(PermissionError):
+                oq.local_pod_config()
+
+        # a1.1: read_quota_report as euid 0 routes Pod reads through Native.eligible_routes, never local_pod_config
+        import om_admin_fam_pod
+
+        fake_native = mock.Mock()
+        fake_native.eligible_routes.return_value = _pod_config_payload(paused=['codex'])
+        with (
+            mock.patch.object(os, 'geteuid', return_value=0),
+            mock.patch.object(oq, '_default_orca_read', return_value=_fresh_orca_payload()),
+            mock.patch.object(oq, 'local_pod_config', side_effect=AssertionError('must not call local_pod_config as root')),
+            mock.patch.object(om_admin_fam_pod, 'Native', return_value=fake_native) as m_native,
+        ):
+            report = oq.read_quota_report(now=NOW)
+        m_native.assert_called_once_with(om_admin_fam_pod.RELAY_PROJECT)
+        fake_native.eligible_routes.assert_called_once_with(
+            timeout=oq.QUOTA_CMD_POD_TIMEOUT_S,
+            bounded_read=True,
+        )
+        self.assertTrue(report['pod_holds_ok'])
+        self.assertTrue(report['pools']['codex']['paused'])
+
+    def test_fresh_provider_error_is_not_misclassified_as_stale(self):
+        # a1.2: a 5s-old provider error (e.g. rate_limited) stays UNKNOWN, not stale
+        payload = _fresh_orca_payload(claude_age_s=5)
+        payload['result']['rateLimits']['claude']['status'] = 'rate_limited'
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: payload,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        cl = report['pools']['claude-max']
+        self.assertEqual(cl['state'], 'UNKNOWN')
+        self.assertFalse(cl['stale'])
+        self.assertEqual(cl['age'], '5s')
+        self.assertEqual(cl['weekly']['status'], 'UNKNOWN')
+        self.assertIsNone(cl['weekly']['remaining_percent'])
+
+        cl_line = oq.format_quota_report(report).splitlines()[0]
+        self.assertIn('weekly: UNKNOWN', cl_line)
+        self.assertNotIn('(stale)', cl_line)
+        self.assertIn('age: 5s', cl_line)
+
+    def test_fresh_reading_with_missing_weekly_preserves_valid_five_hour_limit(self):
+        # a1.3: weekly missing on a fresh reading must not blank out a valid 5-hour session window
+        payload = _fresh_orca_payload()
+        payload['result']['rateLimits']['claude']['weekly'] = None
+        payload['result']['rateLimits']['codex']['weekly'] = None
+        report = oq.read_quota_report(
+            now=NOW,
+            runner=lambda: payload,
+            pod_config_reader=lambda: _pod_config_payload(),
+        )
+        cl = report['pools']['claude-max']
+        self.assertEqual(cl['weekly']['status'], 'UNKNOWN')
+        self.assertIsNone(cl['weekly']['remaining_percent'])
+        self.assertEqual(cl['five_hour']['status'], 'ok')
+        self.assertEqual(cl['five_hour']['remaining_percent'], 75.0)
+        self.assertEqual(cl['five_hour']['reset_china'], '05:13')
+
+        cx = report['pools']['codex']
+        self.assertEqual(cx['weekly']['status'], 'UNKNOWN')
+        self.assertEqual(cx['five_hour']['status'], 'ok')
+        self.assertEqual(cx['five_hour']['remaining_percent'], 45.0)
+
+        text = oq.format_quota_report(report)
+        self.assertIn('weekly: UNKNOWN  5h: 75% left (resets 05:13)', text.splitlines()[0])
+        self.assertIn('weekly: UNKNOWN  5h: 45% left (resets 05:13)', text.splitlines()[1])
+
+    def test_agents_main_guide_directs_quota_reads_to_omctl_agents_quota(self):
+        guide = (ROOT / 'kit/templates/AGENTS.md').read_text(encoding='utf-8')
+        self.assertIn('Read AI quotas only with `omctl agents quota`', guide)
+
+
+if __name__ == '__main__':
+    unittest.main()
