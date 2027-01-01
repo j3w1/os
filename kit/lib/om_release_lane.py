@@ -191,8 +191,10 @@ def rollback_dependencies(base):
         if not isinstance(snapshot, str) or snapshot != str(_snapshot(record, base=base)):
             raise Unreadable('unresolved_lane_snapshot')
         if restore is not None or record['status'] == 'RESTORE':
-            if not isinstance(restore, dict) or any(
-                    restore.get(key) != snapshot for key in ('snapshot_path', 'failed_path', 'runner_path')):
+            if (not isinstance(restore, dict)
+                    or restore.get('snapshot_path') != snapshot
+                    or restore.get('failed_path') != snapshot
+                    or restore.get('runner_path') not in (snapshot, str(INSTALLED))):
                 raise Unreadable('unresolved_lane_restore')
         protected.add(snapshot)
     return protected
@@ -437,6 +439,20 @@ def _expected_runner_path(record, step=None):
     return restore_info.get('runner_path')
 
 
+def _effective_recovery_command(record):
+    """Return the recovery command for the current side of the exchange, even before handoff checkpoint."""
+    restore_info = record.get('restore') if isinstance(record, dict) else None
+    if not isinstance(restore_info, dict):
+        return None
+    if record.get('status') == 'RESTORE':
+        try:
+            if recovery_step(record) == 'restored_unaccepted':
+                return _recovery_command(_expected_runner_path(record, 'restored_unaccepted'), record['transaction_id'])
+        except Exception:
+            pass
+    return restore_info.get('recovery_command')
+
+
 def _retarget_sys_path(old_lib, new_lib):
     old_str, new_str = str(old_lib), str(new_lib)
     sys.path[:] = [new_str if entry == old_str else entry for entry in sys.path]
@@ -539,7 +555,7 @@ def reconcile_interrupted(notify=None):
                       'reason': f'interrupted_{prior_phase}_unsaved: {error}',
                       'hold_clear': UNREADABLE_CLEAR_GUIDE}
     elif state == 'good' and data['status'] == 'RESTORE':
-        report = {**data, 'recovery_command': (data.get('restore') or {}).get('recovery_command')}
+        report = {**data, 'recovery_command': _effective_recovery_command(data)}
     elif state == 'good' and (data['status'] == 'HOLD' or data.get('interrupted')):
         report = data
     elif left := _leftover_old_dirs(INSTALLED.parent):
@@ -1052,6 +1068,8 @@ def _finish_restored(record, *, observed=False):
         if not observed and recovery_step(record) != 'restored_unaccepted':
             raise Unreadable('restored_identity')
         record['restore']['state'] = 'restored_unaccepted'
+        record['restore']['runner_path'] = str(INSTALLED)
+        record['restore']['recovery_command'] = _recovery_command(INSTALLED, record['transaction_id'])
         _checkpoint(record, 'aliases')
         _aliases(record)
         _restart_units(record)
@@ -1128,7 +1146,8 @@ def run_pending_recover(result):
     updated = load() or record
     if updated.get('status') == 'RESTORE':
         code = 'lock_busy' if (done is not None and 'lock_busy' in (done.stdout or '')) else 'recovery_incomplete'
-        return _result(updated, code, recovery='restore_intent_recorded')
+        return _result(updated, code, recovery='restore_intent_recorded',
+                       recovery_command=_effective_recovery_command(updated))
     return _result(updated)
 
 

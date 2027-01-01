@@ -2350,14 +2350,18 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                 self.assertIn(str(installed / 'lib/om_release_lane.py'), bad['recovery_command'] or '')
                 self.assertEqual(lane.load()['status'], 'RESTORE')
 
-                # 1b. Also verify recovery_step accepts runner_path == INSTALLED after handoff checkpoint
-                rec_after_handoff = lane.load()
-                rec_after_handoff['restore']['state'] = 'restored_unaccepted'
-                rec_after_handoff['restore']['runner_path'] = str(installed)
-                lane.save(rec_after_handoff)
-                self.assertEqual(lane.recovery_step(lane.load()), 'restored_unaccepted')
+                # 1a. Review a2.2: pre-handoff crash window still emits INSTALLED recovery_command
+                # from reconcile_interrupted() and run_pending_recover() on lock_busy/recovery_incomplete
+                interrupted = lane.reconcile_interrupted()
+                self.assertIn(str(installed / 'lib/om_release_lane.py'), interrupted['recovery_command'] or '')
+                with patch.object(lane, '_invoke_prior_recover',
+                                  return_value=SimpleNamespace(returncode=1, stdout='lock_busy', stderr='')):
+                    busy = lane.run_pending_recover({'recovery': 'restore_intent_recorded', 'record': lane.load()})
+                self.assertEqual((busy['status'], busy['code']), ('RESTORE', 'lock_busy'))
+                self.assertIn(str(installed / 'lib/om_release_lane.py'), busy['recovery_command'] or '')
 
-                # 2. run_pending_recover invokes INSTALLED (not snapshot) when step is restored_unaccepted
+                # 1b. Review a2.2: direct resume via _finish_restored() updates runner_path & recovery_command
+                # even when journal still had pre-handoff snapshot runner_path
                 called_with = []
                 def _capture_invoke(runner_kit, tid):
                     called_with.append((runner_kit, tid))
@@ -2367,7 +2371,23 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
                     done = lane.run_pending_recover({'recovery': 'restore_intent_recorded', 'record': lane.load()})
                 self.assertEqual(called_with, [(installed, tx_id)])
                 self.assertEqual(done['status'], 'FAILED_RESTORED')
-                self.assertEqual(lane.load()['status'], 'FAILED_RESTORED')
+                settled = lane.load()
+                self.assertEqual(settled['status'], 'FAILED_RESTORED')
+                self.assertEqual(settled['restore']['runner_path'], str(installed))
+                self.assertIn(str(installed / 'lib/om_release_lane.py'), settled['restore']['recovery_command'])
+
+                # 2. Review a2.1: rollback_dependencies() accepts runner_path == INSTALLED on both live
+                # settled record and archived release-lane-<tx_id>.json, while rejecting foreign runner_path
+                self.assertEqual(lane.rollback_dependencies(base=base / 'rollback'), {str(snapshot)})
+                # Also verify recovery_step accepts runner_path == INSTALLED on post-handoff RESTORE
+                post_handoff = dict(settled, status='RESTORE', phase='RESTORE')
+                lane.save(post_handoff)
+                self.assertEqual(lane.recovery_step(lane.load()), 'restored_unaccepted')
+                self.assertEqual(lane.rollback_dependencies(base=base / 'rollback'), {str(snapshot)})
+                foreign = dict(post_handoff, restore={**post_handoff['restore'], 'runner_path': str(base / 'foreign')})
+                lane.save(foreign)
+                with self.assertRaisesRegex(lane.Unreadable, 'unresolved_lane_restore'):
+                    lane.rollback_dependencies(base=base / 'rollback')
 
 
 if __name__ == '__main__':
