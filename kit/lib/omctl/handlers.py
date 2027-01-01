@@ -140,6 +140,11 @@ def agents(spec, rest, inv) -> int:
     return om_agent.main([spec.path[-1], *rest])
 
 
+def agents_quota(spec, rest, inv) -> int:
+    import om_orca_quota
+    return om_orca_quota.main(rest)
+
+
 def preview(spec, rest, inv) -> int:
     import om_preview
     return om_preview.deploy_main([spec.path[-1], *rest])

@@ -72,6 +72,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Command | Purpose | Options | Runs as |
 |---|---|---|---|
 | `omctl agents list` | Running workers and live ADMIN agents. | — | either |
+| `omctl agents quota` | AI plan quotas and Pod pauses for every pool. | `--json` | j3w1 |
 | `omctl agents run` | Start a restricted coding agent: NNP=1, one project, no sudo. | — | j3w1 |
 | `omctl agents sessions` | ADMIN agent session audit records. | — | either |
 | `omctl agents status` | What this execution context is and what it may do. | `--json`, `--pid <number>`, `--check-sudo` | either |
@@ -83,6 +84,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 | Task | Command |
 |---|---|
 | What this execution context is and what it may do. | `omctl agents status --json` |
+| AI plan quotas and Pod pauses for every pool. | `omctl agents quota` |
 | Running workers and live ADMIN agents. | `omctl agents list` |
 | ADMIN agent session audit records. | `omctl agents sessions` |
 | Bounded runtime boundary test for a worker. | `omctl agents test os` |
@@ -432,6 +434,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 - `tasks resume-stopped`: `omctl tasks resume-stopped --dry-run`, `omctl tasks resume-stopped --objective issue-894`
 - `tasks coordinators resume-all`: `omctl tasks coordinators resume-all --dry-run`, `omctl tasks coordinators resume-all`
 - `agents status`: `omctl agents status --json`
+- `agents quota`: `omctl agents quota`, `omctl agents quota --json`
 - `agents list`: `omctl agents list`
 - `agents sessions`: `omctl agents sessions`
 - `agents test`: `omctl agents test os`, `omctl agents test os apply`
@@ -495,7 +498,7 @@ From the owner’s SSH session with sudo, mail the command name, exit status and
 
 Descriptions, action-specific requirements and examples below use the same metadata as terminal help.
 
-[net status](#help-net-status) · [host check](#help-host-check) · [host update accept plan](#help-host-update-accept-plan) · [host update accept](#help-host-update-accept) · [host update plan](#help-host-update-plan) · [host update apply](#help-host-update-apply) · [host update status](#help-host-update-status) · [host update integrity](#help-host-update-integrity) · [host update pins](#help-host-update-pins) · [projects create](#help-projects-create) · [projects list](#help-projects-list) · [projects add](#help-projects-add) · [projects clone](#help-projects-clone) · [projects migrate](#help-projects-migrate) · [projects rename](#help-projects-rename) · [projects unregister](#help-projects-unregister) · [projects check](#help-projects-check) · [projects orca-default](#help-projects-orca-default) · [tasks list](#help-tasks-list) · [tasks roles director](#help-tasks-roles-director) · [tasks roles lead](#help-tasks-roles-lead) · [tasks roles report](#help-tasks-roles-report) · [tasks roles temporary](#help-tasks-roles-temporary) · [tasks board build](#help-tasks-board-build) · [tasks board step add](#help-tasks-board-step-add) · [tasks board step done](#help-tasks-board-step-done) · [tasks board step drop](#help-tasks-board-step-drop) · [tasks board step list](#help-tasks-board-step-list) · [tasks wake](#help-tasks-wake) · [tasks operation request](#help-tasks-operation-request) · [tasks operation show](#help-tasks-operation-show) · [tasks operation capabilities](#help-tasks-operation-capabilities) · [tasks ask](#help-tasks-ask) · [tasks show-request](#help-tasks-show-request) · [tasks result](#help-tasks-result) · [tasks needs-you](#help-tasks-needs-you) · [tasks status](#help-tasks-status) · [tasks afk](#help-tasks-afk) · [tasks resolve-request](#help-tasks-resolve-request) · [tasks retire-request](#help-tasks-retire-request) · [tasks acknowledge-request](#help-tasks-acknowledge-request) · [tasks reply](#help-tasks-reply) · [tasks add](#help-tasks-add) · [tasks remove](#help-tasks-remove) · [tasks start-ready](#help-tasks-start-ready) · [tasks resume-stopped](#help-tasks-resume-stopped) · [tasks coordinators resume-all](#help-tasks-coordinators-resume-all) · [agents status](#help-agents-status) · [agents list](#help-agents-list) · [agents sessions](#help-agents-sessions) · [agents test](#help-agents-test) · [agents run](#help-agents-run) · [agents stop](#help-agents-stop) · [preview list](#help-preview-list) · [preview plan](#help-preview-plan) · [preview apply](#help-preview-apply) · [preview down](#help-preview-down) · [preview local](#help-preview-local) · [host context](#help-host-context) · [host orca](#help-host-orca) · [host hermes](#help-host-hermes) · [host browser](#help-host-browser) · [host admin](#help-host-admin) · [host limits](#help-host-limits) · [host db](#help-host-db) · [host rebuild](#help-host-rebuild) · [host disk](#help-host-disk) · [link status](#help-link-status) · [link dns](#help-link-dns) · [link access](#help-link-access) · [link preflight](#help-link-preflight) · [secrets configure](#help-secrets-configure) · [secrets status](#help-secrets-status) · [secrets list](#help-secrets-list) · [secrets info](#help-secrets-info) · [secrets get](#help-secrets-get) · [secrets run](#help-secrets-run) · [secrets tree](#help-secrets-tree) · [secrets create](#help-secrets-create) · [secrets set](#help-secrets-set) · [secrets delete](#help-secrets-delete) · [secrets recover](#help-secrets-recover) · [secrets domain](#help-secrets-domain) · [secrets remove](#help-secrets-remove) · [secrets account](#help-secrets-account) · [secrets search](#help-secrets-search) · [secrets show](#help-secrets-show) · [secrets password](#help-secrets-password) · [secrets default](#help-secrets-default) · [secrets proposal](#help-secrets-proposal) · [secrets note](#help-secrets-note) · [secrets import](#help-secrets-import) · [secrets sync](#help-secrets-sync) · [secrets audit](#help-secrets-audit) · [secrets removed](#help-secrets-removed) · [secrets restore](#help-secrets-restore) · [secrets purge](#help-secrets-purge) · [secrets cert](#help-secrets-cert) · [secrets adopt](#help-secrets-adopt) · [secrets backup](#help-secrets-backup) · [secrets password-manager](#help-secrets-password-manager) · [auth check](#help-auth-check) · [auth heal](#help-auth-heal) · [auth status](#help-auth-status) · [auth login](#help-auth-login) · [evidence list](#help-evidence-list) · [evidence view](#help-evidence-view)
+[net status](#help-net-status) · [host check](#help-host-check) · [host update accept plan](#help-host-update-accept-plan) · [host update accept](#help-host-update-accept) · [host update plan](#help-host-update-plan) · [host update apply](#help-host-update-apply) · [host update status](#help-host-update-status) · [host update integrity](#help-host-update-integrity) · [host update pins](#help-host-update-pins) · [projects create](#help-projects-create) · [projects list](#help-projects-list) · [projects add](#help-projects-add) · [projects clone](#help-projects-clone) · [projects migrate](#help-projects-migrate) · [projects rename](#help-projects-rename) · [projects unregister](#help-projects-unregister) · [projects check](#help-projects-check) · [projects orca-default](#help-projects-orca-default) · [tasks list](#help-tasks-list) · [tasks roles director](#help-tasks-roles-director) · [tasks roles lead](#help-tasks-roles-lead) · [tasks roles report](#help-tasks-roles-report) · [tasks roles temporary](#help-tasks-roles-temporary) · [tasks board build](#help-tasks-board-build) · [tasks board step add](#help-tasks-board-step-add) · [tasks board step done](#help-tasks-board-step-done) · [tasks board step drop](#help-tasks-board-step-drop) · [tasks board step list](#help-tasks-board-step-list) · [tasks wake](#help-tasks-wake) · [tasks operation request](#help-tasks-operation-request) · [tasks operation show](#help-tasks-operation-show) · [tasks operation capabilities](#help-tasks-operation-capabilities) · [tasks ask](#help-tasks-ask) · [tasks show-request](#help-tasks-show-request) · [tasks result](#help-tasks-result) · [tasks needs-you](#help-tasks-needs-you) · [tasks status](#help-tasks-status) · [tasks afk](#help-tasks-afk) · [tasks resolve-request](#help-tasks-resolve-request) · [tasks retire-request](#help-tasks-retire-request) · [tasks acknowledge-request](#help-tasks-acknowledge-request) · [tasks reply](#help-tasks-reply) · [tasks add](#help-tasks-add) · [tasks remove](#help-tasks-remove) · [tasks start-ready](#help-tasks-start-ready) · [tasks resume-stopped](#help-tasks-resume-stopped) · [tasks coordinators resume-all](#help-tasks-coordinators-resume-all) · [agents status](#help-agents-status) · [agents quota](#help-agents-quota) · [agents list](#help-agents-list) · [agents sessions](#help-agents-sessions) · [agents test](#help-agents-test) · [agents run](#help-agents-run) · [agents stop](#help-agents-stop) · [preview list](#help-preview-list) · [preview plan](#help-preview-plan) · [preview apply](#help-preview-apply) · [preview down](#help-preview-down) · [preview local](#help-preview-local) · [host context](#help-host-context) · [host orca](#help-host-orca) · [host hermes](#help-host-hermes) · [host browser](#help-host-browser) · [host admin](#help-host-admin) · [host limits](#help-host-limits) · [host db](#help-host-db) · [host rebuild](#help-host-rebuild) · [host disk](#help-host-disk) · [link status](#help-link-status) · [link dns](#help-link-dns) · [link access](#help-link-access) · [link preflight](#help-link-preflight) · [secrets configure](#help-secrets-configure) · [secrets status](#help-secrets-status) · [secrets list](#help-secrets-list) · [secrets info](#help-secrets-info) · [secrets get](#help-secrets-get) · [secrets run](#help-secrets-run) · [secrets tree](#help-secrets-tree) · [secrets create](#help-secrets-create) · [secrets set](#help-secrets-set) · [secrets delete](#help-secrets-delete) · [secrets recover](#help-secrets-recover) · [secrets domain](#help-secrets-domain) · [secrets remove](#help-secrets-remove) · [secrets account](#help-secrets-account) · [secrets search](#help-secrets-search) · [secrets show](#help-secrets-show) · [secrets password](#help-secrets-password) · [secrets default](#help-secrets-default) · [secrets proposal](#help-secrets-proposal) · [secrets note](#help-secrets-note) · [secrets import](#help-secrets-import) · [secrets sync](#help-secrets-sync) · [secrets audit](#help-secrets-audit) · [secrets removed](#help-secrets-removed) · [secrets restore](#help-secrets-restore) · [secrets purge](#help-secrets-purge) · [secrets cert](#help-secrets-cert) · [secrets adopt](#help-secrets-adopt) · [secrets backup](#help-secrets-backup) · [secrets password-manager](#help-secrets-password-manager) · [auth check](#help-auth-check) · [auth heal](#help-auth-heal) · [auth status](#help-auth-status) · [auth login](#help-auth-login) · [evidence list](#help-evidence-list) · [evidence view](#help-evidence-view)
 
 <a id="help-net-status"></a>
 
@@ -2149,6 +2152,34 @@ omctl agents status [OPTIONS]
 
 ```bash
 omctl agents status --json
+```
+
+**Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
+
+<a id="help-agents-quota"></a>
+
+#### agents quota
+
+AI plan quotas and Pod pauses for every pool.
+
+```bash
+omctl agents quota [OPTIONS]
+```
+
+**Runs on:** dev
+
+- Runs as j3w1, never as root.
+- Supports --json.
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print the supported machine-readable result. |
+
+**Examples**
+
+```bash
+omctl agents quota
+omctl agents quota --json
 ```
 
 **Exit codes:** 0: successful read, plan, or action; 1: warning/partial when reported; 2: usage or operation error; 3: explicit refusal; 130: interrupted.
