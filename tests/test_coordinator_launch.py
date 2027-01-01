@@ -22161,13 +22161,15 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
             native, closed, created, sent, _ = base._make_harness(
                 wt, old_term, bins, old_idle=old_idle, new_agent=route.split('/')[0],
             )
+            pod_cfg = dict(base._pod_config())
+            pod_cfg['enabled'] = [*pod_cfg['enabled'], 'codex/gpt-6.3-astra/medium']
             with patch.object(c, 'HOME', root), \
                     patch.object(c, 'uidgid', return_value=(os.getuid(), os.getgid())), \
                     patch.object(roles_thin, 'CLAUDE_STATUS_DIR', status_root), \
                     patch.object(launch, 'boot_id', return_value='boot-1095'), \
                     patch.object(launch, '_is_registered_repo', return_value=True), \
                     patch.object(launch, '_preflight_coordinator_agy'), \
-                    patch.object(qh, 'POD_CONFIG_DEFAULT', pathlib.Path(base._pod_config()['path'])), \
+                    patch.object(qh, 'POD_CONFIG_DEFAULT', pathlib.Path(pod_cfg['path'])), \
                     patch.object(launch, 'codex_runtime_paths', return_value=()), \
                     patch('om_roles_thin.agent_executable', side_effect=lambda a: bins[a]):
                 try:
@@ -22175,7 +22177,7 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
                         wt, route=route, words=words, native=native,
                         pod_status_reader=lambda _: {'objective': 'issue-1095', 'state': 'open', 'run': 'run_1095',
                                                      'coordinator_refusals': []},
-                        pod_config_reader=base._pod_config,
+                        pod_config_reader=lambda: pod_cfg,
                         quota_reader=lambda: BatchA5CoordinatorLaunchRegressionTests._healthy_quota(now),
                         claude_reader=lambda: None,
                         lead_verifier=lead_verifier or (lambda _p: 'run_lead_dev'),
@@ -22183,7 +22185,7 @@ class OwnerWordsFreeForm414Tests(unittest.TestCase):
                     )
                 except launch.Refused as error:
                     return error.code, closed, created, sent, None
-            receipt = launch.read_coordinator_launch(launch.coordinator_status_path(wt, result['terminal']['handle']))
+                receipt = launch.read_coordinator_launch(launch.coordinator_status_path(wt, result['terminal']['handle']))
             return result, closed, created, sent, receipt
 
     def test_typos_short_forms_and_group_phrases_pass_and_store_exact_words(self):
