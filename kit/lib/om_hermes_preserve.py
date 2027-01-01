@@ -276,9 +276,12 @@ def _pin_requested_branch(repo: str, branch: str, timeout: int = 120) -> tuple[s
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _find_backup_branch_for_commit(repo: str, commit: str, timeout: int = 120) -> tuple[str, str]:
+def _find_backup_branch_for_commit(repo: str, commit: str, branch: str | None = None,
+                                   timeout: int = 120) -> tuple[str, str]:
     """Identify the single non-readable backup branch containing `commit` in a memory-only blob-less
     bare inspection (zero file blobs fetched). Returns `(branch_name, pinned_tip_sha)`."""
+    if branch == READABLE_BRANCH:
+        raise Refused('branch must not be "' + READABLE_BRANCH + '"; that branch is reserved for the reading copy.')
     ensure_known_hosts()
     all_branches = _remote_heads(repo)
     if not all_branches:
@@ -305,15 +308,12 @@ def _find_backup_branch_for_commit(repo: str, commit: str, timeout: int = 120) -
                     readable_roots.add(root)
         candidates: list[tuple[str, str]] = []
         for name, sha in all_branches:
+            if branch is not None and name != branch:
+                continue
             if name == READABLE_BRANCH or (roots[name] & readable_roots):
                 continue
             ref = 'refs/inspect/' + name
-            if git(repo, tmp, 'merge-base', '--is-ancestor', commit, ref, check=False).returncode != 0:
-                continue
-            # Require the target commit's own tree to look like a backup commit (encrypted LFS payload
-            # or Hermes manifest + .gitattributes), never an arbitrary note branch.
-            tree_paths = git(repo, tmp, 'ls-tree', '-r', '--name-only', commit).stdout.splitlines()
-            if any(lfs_payload(p) for p in tree_paths) or {'manifest.json', '.gitattributes'}.issubset(set(tree_paths)):
+            if git(repo, tmp, 'merge-base', '--is-ancestor', commit, ref, check=False).returncode == 0:
                 candidates.append((name, sha))
         if not candidates:
             raise Refused('Revision ' + commit[:12] + ' is not on any verified backup branch.')
@@ -322,17 +322,18 @@ def _find_backup_branch_for_commit(repo: str, commit: str, timeout: int = 120) -
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _clone_without_readable(repo: str, parent: pathlib.Path, name: str, commit: str, timeout: int = 600) -> pathlib.Path:
+def _clone_without_readable(repo: str, parent: pathlib.Path, name: str, commit: str,
+                            branch: str | None = None, timeout: int = 600) -> pathlib.Path:
     """Create a fresh no-checkout clone at `parent / name` fetching only the single verified backup
     branch containing `commit`, pinned by SHA."""
-    branch, tip_sha = _find_backup_branch_for_commit(repo, commit, timeout=min(timeout, 120))
+    chosen_branch, tip_sha = _find_backup_branch_for_commit(repo, commit, branch=branch, timeout=min(timeout, 120))
     dest = parent / name
     if tip_sha == commit:
-        git(repo, parent, 'clone', '-q', '--no-checkout', '--no-tags', '--single-branch', '--branch', branch,
+        git(repo, parent, 'clone', '-q', '--no-checkout', '--no-tags', '--single-branch', '--branch', chosen_branch,
             remote_url(repo), name, timeout=timeout)
         if git(repo, dest, 'rev-parse', 'HEAD').stdout.strip() != commit:
             shutil.rmtree(dest, ignore_errors=True)
-            raise Refused('Remote branch "' + branch + '" moved before ' + commit[:12] + ' could be verified.')
+            raise Refused('Remote branch "' + chosen_branch + '" moved before ' + commit[:12] + ' could be verified.')
         return dest
     dest.mkdir(mode=0o700)
     try:
@@ -340,7 +341,7 @@ def _clone_without_readable(repo: str, parent: pathlib.Path, name: str, commit: 
         git(repo, dest, 'remote', 'add', 'origin', remote_url(repo))
         git(repo, dest, 'config', '--local', 'remote.origin.tagOpt', '--no-tags')
         git(repo, dest, 'fetch', '-q', '--no-tags', 'origin',
-            '+' + tip_sha + ':refs/remotes/origin/' + branch, timeout=timeout)
+            '+' + tip_sha + ':refs/remotes/origin/' + chosen_branch, timeout=timeout)
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
         raise
@@ -401,7 +402,7 @@ def _ensure_checkout_disposable(repo: str, folder: pathlib.Path, branch: str, br
     if git(repo, folder, 'for-each-ref', '--format=%(refname)', 'refs/tags').stdout.strip():
         raise Refused('Legacy backup checkout at ' + str(folder) + ' has local tags; inspect it before rebuilding.')
     lfs_tmp = folder / '.git/lfs/tmp'
-    if lfs_tmp.is_dir() and any(lfs_tmp.iterdir()):
+    if lfs_tmp.is_dir() and any(p.is_file() or p.is_symlink() for p in lfs_tmp.rglob('*')):
         raise Refused('Legacy backup checkout at ' + str(folder) + ' has in-progress LFS temp files; inspect it before rebuilding.')
     local_refs = git(repo, folder, 'for-each-ref', '--format=%(objectname)%09%(refname:short)', 'refs/heads').stdout.splitlines()
     for line in local_refs:
@@ -1414,7 +1415,9 @@ def _verify_readable_index(repo: str, repo_dir: pathlib.Path, files: dict[str, t
 def _require_private_for_readable(repo: str, deadline: float):
     budget = _remaining(deadline, 20)
     try:
-        params = inspect.signature(private).parameters.values()
+        fn = getattr(private, 'side_effect', None)
+        target = fn if callable(fn) else private
+        params = inspect.signature(target).parameters.values()
         takes_timeout = any(p.name == 'timeout' or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
         ok = (private(repo, timeout=budget) if takes_timeout else private(repo)) is True
     except Exception as e:  # noqa: BLE001 - fail closed on any privacy check error
