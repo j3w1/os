@@ -407,6 +407,7 @@ class LaneTests(unittest.TestCase):
                         before_installed, before_snapshot = lane._inode(self.installed), lane._inode(self.snapshot)
                         fail_dir = self.installed.parent if which == 'installed' else self.snapshot.parent
                         swapped = False
+                        injected = False
                         real_fsync = lane._fsync_dir
 
                         def wrap_exchange(left, right):
@@ -415,18 +416,52 @@ class LaneTests(unittest.TestCase):
                             swapped = True
 
                         def fail_post_swap_flush(path):
+                            nonlocal injected
                             if swapped and pathlib.Path(path) == fail_dir:
+                                injected = True
                                 raise OSError(errno.EIO, 'flush failed')
                             return real_fsync(path)
 
+                        self.handoff.reset_mock()
                         with patch.object(lane, '_exchange', side_effect=wrap_exchange), \
                              patch.object(om_install, 'fsync_directory', side_effect=OSError(errno.EIO, 'flush failed')), \
                              patch.object(lane, '_fsync_dir', side_effect=fail_post_swap_flush), \
                              patch.object(lane, 'acceptance', return_value=self.failed_checks()):
                             result = lane.accept('apply')
+                        self.assertTrue(injected)
+                        self.handoff.assert_not_called()
                         self.assertEqual((result['status'], result['code']), ('FAILED', 'restore_failed'))
                         self.assertEqual(lane._inode(self.installed), before_snapshot)
                         self.assertEqual(lane._inode(self.snapshot), before_installed)
+
+    def test_rollback_dependencies_propagates_archive_scan_error(self):
+        self.forward()
+        real_scandir = os.scandir
+
+        def fail_scan(path='.'):
+            if pathlib.Path(path) == self.rollback:
+                raise OSError(errno.EIO, 'archive scan failed')
+            return real_scandir(path)
+
+        with patch.object(os, 'scandir', side_effect=fail_scan):
+            with self.assertRaises(OSError):
+                lane.rollback_dependencies(self.rollback)
+
+    def test_identity_propagates_scan_error_via_shared_verify_kit_manifest(self):
+        import om_install
+        self.forward()
+        with patch.object(om_install, 'verify_kit_manifest', side_effect=OSError(errno.EIO, 'walk failed')) as verify:
+            with self.assertRaises(OSError):
+                lane.identity(self.installed)
+        verify.assert_called_once_with(self.installed)
+
+    def test_identity_rejects_group_writable_empty_non_cache_directory(self):
+        self.forward()
+        empty_dir = self.installed / 'empty_extra'
+        empty_dir.mkdir()
+        os.chmod(empty_dir, 0o775)
+        with self.assertRaisesRegex(lane.Unreadable, 'unsafe_kit'):
+            lane.identity(self.installed)
 
     def test_settled_replay_all_outcomes_never_reads_checks_or_swaps(self):
         record = self.forward()

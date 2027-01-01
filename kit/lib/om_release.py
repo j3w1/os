@@ -763,7 +763,7 @@ def _docker_retirement_complete():
             and managed_retire_diff(inst.RETIRED_DOCKER_DAEMON, None) == 'forget')
 
 
-def config_changes(role) -> list:
+def config_changes(role, *, ledger=None) -> list:
     """GENERATED_CONFIG changes, judged against the drift ledger without writing."""
     import om_manage
     out = []
@@ -777,13 +777,14 @@ def config_changes(role) -> list:
     detail = {'conflict': 'hand-edited; REPLACE will be asked at a terminal',
               'not_tested': 'not inspectable from this context; plan in an owner shell to see it'}
     for path, text in generated_documents(role).items():
-        verdict = managed_diff(path, text)
+        verdict = managed_diff(path, text, ledger=ledger)
         if verdict != 'unchanged':
             out.append(Change(GENERATED_CONFIG, path, verdict, detail.get(verdict, '')))
-    try:
-        ledger = json.loads(om_manage.STATE.read_text()) if om_manage.STATE.exists() else {}
-    except (OSError, ValueError):
-        ledger = None
+    if ledger is None:
+        try:
+            ledger = json.loads(om_manage.STATE.read_text()) if om_manage.STATE.exists() else {}
+        except (OSError, ValueError):
+            ledger = None
     if isinstance(ledger, dict) and ledger:
         active = active_managed_paths(role, ledger=ledger)
         retire_detail = {
@@ -2982,7 +2983,72 @@ def migrate_cert_window_guard(*, run=None, effect=None):
         return 'warning', 'certificate window guard: ' + type(e).__name__
 
 
-def retired_preflight(check=None, migrate=None, *, effect=None):
+STAGING_RESERVE_BYTES = 32 * 1024 * 1024
+JOURNAL_RESERVE_BYTES = 8 * 1024 * 1024
+
+
+def _tree_bytes(root: pathlib.Path) -> int:
+    total = 0
+    for current, dirs, files in os.walk(root, onerror=inst._raise_walk_error, followlinks=False):
+        dirs[:] = [d for d in dirs if d != '__pycache__']
+        cur = pathlib.Path(current)
+        for name_ in files:
+            info = (cur / name_).lstat()
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total
+
+
+def _existing_ancestor(path: pathlib.Path) -> pathlib.Path:
+    cur = pathlib.Path(path)
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    return cur
+
+
+def _leftover_stages(parent: pathlib.Path) -> list[str]:
+    found = []
+    try:
+        with os.scandir(parent) as entries:
+            for entry in sorted(entries, key=lambda e: e.name):
+                if entry.name.startswith('.om-stage-') and entry.is_dir(follow_symlinks=False):
+                    try:
+                        mib = max(1, (_tree_bytes(pathlib.Path(entry.path)) + 1024 * 1024 - 1) // (1024 * 1024))
+                        found.append(f'{entry.name} (~{mib} MiB)')
+                    except OSError:
+                        found.append(entry.name)
+    except OSError:
+        return []
+    return found
+
+
+def _check_peak_space(kit: pathlib.Path, dest: pathlib.Path, rollback: pathlib.Path,
+                      record: pathlib.Path) -> tuple[dict, list[str]]:
+    kit_bytes = _tree_bytes(kit)
+    dest_anchor, rb_anchor, rec_anchor = _existing_ancestor(dest.parent), _existing_ancestor(rollback), _existing_ancestor(record.parent)
+    dest_dev, rb_dev, rec_dev = os.stat(dest_anchor).st_dev, os.stat(rb_anchor).st_dev, os.stat(rec_anchor).st_dev
+    peaks = {dest_dev: (dest_anchor, int(kit_bytes * 1.5) + STAGING_RESERVE_BYTES)}
+    if rb_dev != dest_dev:
+        dest_bytes = _tree_bytes(dest) if dest.is_dir() else 0
+        peaks[rb_dev] = (rb_anchor, dest_bytes + STAGING_RESERVE_BYTES)
+    peaks.setdefault(rec_dev, (rec_anchor, JOURNAL_RESERVE_BYTES))
+    space, refusals = {}, []
+    for dev, (anchor, need) in peaks.items():
+        st = os.statvfs(anchor)
+        avail = st.f_frsize * st.f_bavail
+        space[str(anchor)] = {'device': dev, 'need_bytes': need, 'available_bytes': avail}
+        if avail < need:
+            need_mib = max(1, (need + 1024 * 1024 - 1) // (1024 * 1024))
+            extra = ''
+            if dev == dest_dev:
+                left = _leftover_stages(dest.parent)
+                if left:
+                    extra = ' Leftover staging folders found: ' + ', '.join(left[:4]) + '.'
+            refusals.append(f'Not enough free disk space on {anchor} (need {need_mib} MiB, have {avail // (1024 * 1024)} MiB); free space there and try again.{extra}')
+    return space, refusals
+
+
+def retired_preflight(check=None, migrate=None, *, effect=None, read_only=False):
     """Readers no longer accept the 3.x administrator keys (4.1.0), so none may remain when this release
     installs: the idempotent migration removes them first, and an install that still finds one refuses
     and names it, changing nothing."""
@@ -2992,7 +3058,11 @@ def retired_preflight(check=None, migrate=None, *, effect=None):
     keys = check()
     if not keys:
         _migration_effect(effect, known=isinstance(keys, list), changed=not isinstance(keys, list), count=0)
+        if read_only and not isinstance(keys, list):
+            raise ValueError('Could not verify retired 3.x settings; run sudo omctl host admin setup apply and try again.')
         return
+    if read_only:
+        raise ValueError('Retired 3.x settings remain (' + '; '.join(keys)[:200] + '); run sudo omctl host admin setup apply before installing.')
     if effect is not None and migrate is None:
         migrate_admin(effect=effect)
     else:
@@ -3001,6 +3071,195 @@ def retired_preflight(check=None, migrate=None, *, effect=None):
     if left:
         raise ValueError('Retired 3.x settings remain (' + '; '.join(left)[:300] + '); nothing was installed. '
                          'Run sudo omctl host admin setup apply, which removes them, then install again.')
+
+
+def _note_permission_gap(label: str, refusal: str, errors: list[str], unverified: list[str]) -> None:
+    if os.geteuid() == 0:
+        errors.append(refusal)
+    else:
+        unverified.append(label)
+
+
+def _read_managed_ledger(errors: list[str], unverified: list[str]) -> tuple[dict, bool]:
+    import om_manage
+    try:
+        parsed = json.loads(om_manage.STATE.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}, True
+    except PermissionError:
+        _note_permission_gap(
+            'Managed file ledger',
+            'Could not read managed file ledger (permission denied); fix permissions before installing.',
+            errors, unverified,
+        )
+        return {}, False
+    except (OSError, ValueError, UnicodeError) as error:
+        errors.append(f'Could not read managed file ledger ({error}); fix it before installing.')
+        return {}, False
+    if not isinstance(parsed, dict):
+        errors.append('Managed file ledger has an unexpected format; repair it before installing.')
+        return {}, False
+    return parsed, True
+
+
+def _note_unreadable_managed(path, errors: list[str], unverified: list[str]) -> None:
+    p = pathlib.Path(path)
+    err = None
+    try:
+        os.lstat(p)
+        p.read_bytes()
+    except FileNotFoundError:
+        try:
+            os.stat(p.parent)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            err = error
+    except OSError as error:
+        err = error
+    detail = f' ({err})' if err else ''
+    msg = f'Could not inspect managed file {path}{detail}; fix unreadable managed files before installing.'
+    if isinstance(err, PermissionError):
+        _note_permission_gap(f'Managed file {path}', msg, errors, unverified)
+    else:
+        errors.append(msg)
+
+
+def _check_retired_managed(retired: dict, edits: list[str], errors: list[str], unverified: list[str]) -> None:
+    import om_manage
+    for path, known_hashes in sorted(retired.items()):
+        try:
+            info, raw = om_manage.read_regular_stable(
+                path, max_bytes=om_manage.MAX_MANAGED_BYTES, require_single_link=True,
+            )
+        except PermissionError:
+            _note_permission_gap(
+                f'Managed file {path}',
+                f'Could not inspect retired managed file {path} (permission denied); fix permissions before installing.',
+                errors, unverified,
+            )
+        except (OSError, ValueError) as error:
+            errors.append(f'Could not inspect retired managed file {path} ({error}); fix unreadable managed files before installing.')
+        else:
+            if info is not None and hashlib.sha256(raw).hexdigest() not in known_hashes and path not in edits:
+                edits.append(path)
+
+
+def _preflight_hand_edits(role: str) -> tuple[list[str], list[str], list[str]]:
+    import om_manage
+    edits, errors, unverified, changes = [], [], [], []
+    ledger, ledger_ok = _read_managed_ledger(errors, unverified)
+    try:
+        aliases = inst.non_symlink_aliases(kit=KIT)
+    except (OSError, ValueError) as error:
+        aliases = []
+        errors.append(f'Could not inspect command alias path ({error}); fix permissions before installing.')
+    if ledger_ok:
+        try:
+            changes = config_changes(role, ledger=ledger)
+        except (OSError, ValueError, UnicodeError) as error:
+            errors.append(f'Could not inspect managed configuration files ({error}); fix unreadable files before installing.')
+        for c in changes:
+            if getattr(c, 'action', None) == 'not_tested':
+                _note_unreadable_managed(c.subject, errors, unverified)
+    edits = om_manage.hand_edit_conflicts(changes, aliases)
+    if ledger_ok:
+        try:
+            targets, retired = _replace_targets(role, ledger)
+        except (OSError, ValueError, UnicodeError) as error:
+            targets, retired = {}, {}
+            errors.append(f'Could not inspect managed writer targets ({error}); fix unreadable managed files before installing.')
+        for path, text in targets.items():
+            try:
+                verdict = managed_diff(path, text, ledger=ledger)
+            except (OSError, ValueError, UnicodeError) as error:
+                errors.append(f'Could not inspect managed file {path} ({error}); fix unreadable managed files before installing.')
+                continue
+            if verdict in ('conflict', 'unmanaged') and path not in edits:
+                edits.append(path)
+            elif verdict == 'not_tested':
+                _note_unreadable_managed(path, errors, unverified)
+        _check_retired_managed(retired, edits, errors, unverified)
+    return edits, errors, unverified
+
+
+def preflight_apply(role, *, scope=frozenset(), candidate_layout=None, check=False) -> dict:
+    """Read-only check before any install change: layout, peak space per disk, hand edits, migrations and conflicts."""
+    refusals, conflicts, unverified, space = [], [], [], {}
+    if candidate_layout is not None and candidate_layout != INSTALL_LAYOUT:
+        refusals.append(f'Release layout {candidate_layout!r} does not match this host layout {INSTALL_LAYOUT!r}; use a matching migration release instead.')
+    try:
+        space, space_refusals = _check_peak_space(KIT, inst.DEST, inst.ROLLBACK, RECORD)
+        refusals.extend(space_refusals)
+    except OSError as error:
+        refusals.append(f'Could not read free disk space ({error.strerror or type(error).__name__}); check disk health and retry.')
+    hand_edits, edit_errors, edit_unverified = _preflight_hand_edits(role)
+    refusals.extend(edit_errors)
+    unverified.extend(edit_unverified)
+    if hand_edits:
+        refusals.append('Hand-edited managed files block an automatic install (' + ', '.join(hand_edits[:4]) + '); review and reconcile them interactively before installing.')
+    if role == 'dev':
+        try:
+            retired_preflight(read_only=True)
+        except ValueError as error:
+            refusals.append(str(error))
+        import om_hold
+        hold_active = False
+        try:
+            om_hold.assert_no_hold('release.apply')
+        except Exception as error:
+            hold_active = True
+            conflicts.append(f'A maintenance hold is active ({error}); clear the hold before installing.')
+        from om_orca_update import TERMINAL, incomplete, lifecycle_guard, public_state
+        try:
+            orca_incomplete = incomplete()
+        except PermissionError:
+            orca_incomplete = False
+            if os.geteuid() != 0:
+                try:
+                    st = public_state()
+                except (OSError, ValueError) as error:
+                    conflicts.append(f'Could not read public Orca update state ({error}); inspect Orca maintenance before installing.')
+                else:
+                    orca_incomplete = isinstance(st, dict) and st.get('phase') not in TERMINAL
+            else:
+                conflicts.append('Could not read Orca update state (permission denied); inspect Orca maintenance before installing.')
+        except Exception as error:
+            orca_incomplete = False
+            conflicts.append(f'Could not read Orca update state ({error}); inspect Orca maintenance before installing.')
+        if orca_incomplete:
+            try:
+                policy_touched = bool(scope) or any(c.cls == RUNTIME_POLICY for c in source_changes()) or inst.dropins_drifted(inst.dev_config_document())
+            except Exception as error:
+                policy_touched = False
+                conflicts.append(f'Could not inspect Orca policy changes ({error}); inspect Orca maintenance before installing.')
+            if policy_touched:
+                conflicts.append('An Orca update is incomplete and this release touches Orca policy; run sudo omctl host orca update-recover apply first.')
+        elif not hold_active:
+            try:
+                lifecycle_guard()
+            except PermissionError:
+                _note_permission_gap(
+                    'Orca maintenance',
+                    'Conflicting Orca maintenance is unreadable (permission denied); inspect Orca before installing.',
+                    conflicts, unverified,
+                )
+            except Exception as error:
+                conflicts.append(f'Conflicting Orca maintenance is active ({error}); wait for it to finish before installing.')
+        try:
+            import om_admin_store, om_orca_restart
+            seat_gap = om_orca_restart.recovery_status(om_admin_store.Store())
+        except Exception as error:
+            seat_gap = None
+            conflicts.append(f'Could not read Orca seat recovery state ({error}); inspect the administrator store before installing.')
+        if seat_gap:
+            conflicts.append(f'Orca seat recovery is not settled: {seat_gap}. If it is still running, wait; otherwise resolve it before installing.')
+        refusals.extend(conflicts)
+    report = {'ok': not refusals, 'refusals': refusals, 'space': space, 'hand_edits': hand_edits, 'conflicts': conflicts, 'unverified': unverified}
+    if check and refusals:
+        raise ValueError(refusals[0])
+    return report
 
 
 def read_release_receipt(path, *, expected_uid, limit):

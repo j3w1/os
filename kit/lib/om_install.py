@@ -374,10 +374,14 @@ def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path |
         cur = cur.parent
     if missing:
         backup.parent.mkdir(parents=True, exist_ok=True)
-        for d in reversed(missing):
-            fsync_directory(d.parent)
-    fsync_directory(backup.parent.parent)
-    fsync_directory(backup.parent)
+    dev = backup.parent.lstat().st_dev
+    cur = backup.parent
+    while True:
+        fsync_directory(cur)
+        parent = cur.parent
+        if parent == cur or parent.lstat().st_dev != dev:
+            break
+        cur = parent
     if retired.lstat().st_dev == backup.parent.lstat().st_dev:
         os.rename(retired, backup)
         fsync_directory(backup.parent)
@@ -385,7 +389,7 @@ def _retain_prior(retired: pathlib.Path, backup: pathlib.Path) -> pathlib.Path |
         return backup
     copy_stage = backup.parent / ('.kit-copy-' + backup.name)
     try:
-        shutil.copytree(retired, copy_stage, symlinks=True)
+        shutil.copytree(retired, copy_stage, symlinks=True, ignore=shutil.ignore_patterns('__pycache__'))
         fsync_tree(copy_stage)
         _verify_retained_copy(retired, copy_stage)
         os.rename(copy_stage, backup)
@@ -569,11 +573,12 @@ def sysctl_values(text):
     return {k.strip().lstrip('-'):v.strip() for k,v in pairs}
 
 
-def non_symlink_aliases() -> list[str]:
+def non_symlink_aliases(kit=None) -> list[str]:
     """Installed command paths that would trigger the non-symlink alias REPLACE prompt."""
     found=[]
+    source=DEST if kit is None else pathlib.Path(kit)
     for name_ in ALIASES:
-        dest=BINDIR/name_;target=DEST/'bin'/name_
+        dest=BINDIR/name_;target=source/'bin'/name_
         if not target.exists():continue
         try:
             info=os.lstat(dest)
