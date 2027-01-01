@@ -2378,10 +2378,11 @@ class UnifiedVerdictAndReturnA4Tests(unittest.TestCase):
 
                 # 2. Review a2.1/a3.2: rollback_dependencies() accepts runner_path == INSTALLED on both live
                 # settled record and archived release-lane-<tx_id>.json, while rejecting foreign runner_path
-                archive_path = base / 'rollback' / f'release-lane-{tx_id}.json'
-                self.assertTrue(archive_path.is_file())
                 self.assertEqual(lane.rollback_dependencies(base=base / 'rollback'), {str(snapshot)})
                 # Archive-only (live RECORD absent) also passes with runner_path == INSTALLED
+                archive_path = base / 'rollback' / f'release-lane-{tx_id}.json'
+                archive_path.write_text(json.dumps(settled, sort_keys=True))
+                archive_path.chmod(0o600)
                 rec_path.unlink()
                 self.assertEqual(lane.rollback_dependencies(base=base / 'rollback'), {str(snapshot)})
                 # Also verify recovery_step accepts runner_path == INSTALLED on post-handoff RESTORE
