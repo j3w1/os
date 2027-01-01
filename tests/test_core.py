@@ -328,6 +328,13 @@ class SharedHelpersTests(unittest.TestCase):
             finally:
                 os.close(dir_fd)
 
+    def test_one_unread_deadline_from_creation_including_milliseconds(self):
+        now = 1_790_000_000
+        self.assertEqual(c.unread_mail_age([{'created_at': now - 899}], now), (14, False))
+        self.assertEqual(c.unread_mail_age([{'at': 'bad'}, {'createdAt': (now - 900) * 1000}], now), (15, True))
+        self.assertEqual(c.unread_mail_age([{'created_at': now + 10}], now), (0, False))
+        self.assertEqual(c.unread_mail_age([{}], now), (None, False))
+
     def test_parse_mail_timestamp_handles_seconds_millis_iso_and_invalid(self):
         self.assertEqual(c.parse_mail_timestamp(1_700_000_000), 1_700_000_000.0)
         self.assertEqual(c.parse_mail_timestamp(1_700_000_000.5), 1_700_000_000.5)
