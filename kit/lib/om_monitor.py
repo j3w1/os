@@ -7594,8 +7594,10 @@ class Monitor:
             save('seen', first, now, mark=baseline)
             return
         pending = {k for k in watch['rows'] if k.startswith('unread-action:')}
-        keys = sorted(pending | groups.keys(), key=lambda k: (watch['rows'].get(k, {}).get('checked', 0), k))
-        for key in keys[:READY_WAKE_LIST]:
+        old_keys = sorted(pending, key=lambda k: (watch['rows'][k].get('checked', 0), k))
+        new_keys = sorted(groups.keys() - pending)
+        old_limit = min(len(old_keys), max(READY_WAKE_LIST - len(new_keys), READY_WAKE_LIST // 2))
+        for key in old_keys[:old_limit] + new_keys[:READY_WAKE_LIST - old_limit]:
             if deadline and deadline - time.monotonic() < 50:
                 break
             row = watch['rows'].get(key)
@@ -7618,7 +7620,13 @@ class Monitor:
                 body = f"{name} · {batch[0]['run_id']} · {len(batch)} unread · oldest {age}m · {batch[0]['id']}"
                 row = dict(letter(target, 'Unread request', body), mark=key, checked=now,
                            replaced_mail_marks=[m['mark'] for m in batch])
-                save('rows', key, row)
+                try:
+                    save('rows', key, row)
+                except st.StoreError as err:
+                    if 'Watch capacity' in str(err):
+                        done['unread_requests'] = 'unknown'
+                        continue
+                    raise
 
             def still_due():
                 fresh = self._unread_actions(native, watch, now, unclear, note_problem)
@@ -10514,11 +10522,19 @@ print(json.dumps(overlap_report(*roots(PROJECT), sys.argv[2])))
             # Keep frozen disposition on pending/unreadable/absent (absent can mean pruned; never replay blindly).
             return None
         # The intent is on disk. Do not reuse another message's snapshot while sending a batch.
-        if still_due is not None and (not still_due() or gone(row)):
-            if not existing:
-                row.pop('send', None)
-                save('rows', key, row)
-            return None
+        if still_due is not None:
+            try:
+                due = still_due() and not gone(row)
+            except Exception:
+                if not existing:
+                    row.pop('send', None)
+                    save('rows', key, row)
+                raise
+            if not due:
+                if not existing:
+                    row.pop('send', None)
+                    save('rows', key, row)
+                return None
         send_timeout = None
         send_deadline_ns = None
         had_reads = 'reads' in row

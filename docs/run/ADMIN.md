@@ -3370,7 +3370,9 @@ that pointer into a plain shell ([Orca #41840](https://github.com/stablyai/orca/
   Watch reserves the last 50 seconds of the sweep. If new unread records would take Watch state
   above 3 MiB, it reports a capacity problem and defers them. Existing records remain usable.
   A queued warning cannot cross an administration Stop. Only a verified receipt counts as delivery.
-  An absent receipt alone cannot move an attempted notice to a new recipient or a changed batch.
+  An absent receipt alone cannot move an attempted notice to a new recipient or a changed batch; unlike
+  ordinary Watch mail, an unread-request notice stays queued beyond three sweeps until its receipt is
+  resolved or the underlying mail is read or closed.
 - **Unread mail in a former mailbox.** When a Director, lead or Analyst got a new terminal or Run, or a coordinator
   a new terminal, Watch looks at the old one, reading only, and mails the running agent once how many messages wait
   there and the command to read them; it never quotes them. Former terminals of a running coordinator come from the launch
@@ -3486,9 +3488,9 @@ that lands during a sweep still counts. While administration is stopped Watch do
 
 Waiting wakes and unfinished mail live in one small record, `watch.json` in the administrator store.
 The send intent (including its stable `--retry-request` id and `service:ce-dev` sender) is saved before
-Watch calls `orca orchestration send`. An unproved mail retries under the same retry id so at most one
+Watch calls `orca orchestration send`. An unproved ordinary mail retries under the same retry id so at most one
 message lands; after three sweeps without proof the mail
-is dropped; every sweep counts, also one that fails before the send. A malformed row is dropped
+is dropped (unread-request notices keep their own reconciliation rule above); every sweep counts, also one that fails before the send. A malformed row is dropped
 when the record is read, the rows beside it are kept, and the record as found is copied to
 `watch.json.unreadable`. A record unreadable as a whole is set aside under that name and Watch starts
 fresh from that moment: waiting wakes are lost and nothing older is mailed. A sweep in which Watch

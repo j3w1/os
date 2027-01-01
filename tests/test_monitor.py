@@ -6832,6 +6832,87 @@ class WatchUnreadRequestsTests(WatchCase):
         self.assertIn('msg_dense_0', self.outcome.call_args.args[3])
         self.assertEqual(self.outcome.call_count, 2)
 
+    def test_final_pod_read_error_clears_unsent_intent_and_delivers_fallback_once(self):
+        self.put('msg_pod_timeout')
+        fail_next_pod = [False]
+        orig_rows = self.monitor._release_wait_rows
+        def pod_rows(native):
+            if fail_next_pod[0]:
+                fail_next_pod[0] = False
+                raise TimeoutError('pod status --all timed out')
+            return orig_rows(native)
+        self.during_final_inventory(lambda: fail_next_pod.__setitem__(0, True))
+        with patch.object(self.monitor, '_release_wait_rows', side_effect=pod_rows):
+            res = self.watch(0)
+        self.assertEqual(res['mailed'], 0)
+        self.assertEqual(res['unread_requests'], 'unknown')
+        self.assertIn('unread requests unknown', res['problem'])
+        self.outcome.assert_not_called()
+        queued, = self.record()['rows'].values()
+        self.assertNotIn('send', queued)
+        self.inventory.side_effect = None
+        self.roles[1]['state'] = 'parked'
+        self.assertEqual(self.watch(1)['mailed'], 0)
+        self.assertEqual(self.watch(1)['mailed'], 1)
+        self.assertEqual(self.outcome.call_count, 1)
+        self.assertEqual(self.outcome.call_args.args[1], 'run:run_director')
+        self.assertIn('msg_pod_timeout', self.outcome.call_args.args[3])
+        self.assertFalse(self.record()['rows'])
+        self.assertEqual(self.watch(1)['mailed'], 0)
+
+    def test_final_pod_read_error_keeps_prior_attempted_send_intent(self):
+        self.put('msg_prior_attempt')
+        self.outcome.return_value = {'state': 'failed', 'code': 'orca_unavailable'}
+        self.assertEqual(self.watch(0)['mailed'], 0)
+        queued, = self.record()['rows'].values()
+        request = queued['send']['retry_request']
+        fail_next_pod = [False]
+        orig_rows = self.monitor._release_wait_rows
+        def pod_rows(native):
+            if fail_next_pod[0]:
+                fail_next_pod[0] = False
+                raise TimeoutError('pod status --all timed out')
+            return orig_rows(native)
+        self.during_final_inventory(lambda: fail_next_pod.__setitem__(0, True))
+        with patch.object(self.monitor, '_release_wait_rows', side_effect=pod_rows):
+            res = self.watch(1)
+        self.assertEqual(res['mailed'], 0)
+        self.assertIn('unread requests unknown', res['problem'])
+        still, = self.record()['rows'].values()
+        self.assertEqual(still['send']['retry_request'], request)
+        self.inventory.side_effect = None
+        self.roles[1]['state'] = 'parked'
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_duplicate'}
+        self.watch(1)
+        self.watch(1)
+        self.assertEqual(self.outcome.call_count, 1)
+
+    def test_oversized_new_batch_does_not_starve_pending_receipt_or_other_new_notices(self):
+        self.put('msg_pending')
+        self.outcome.return_value = {'state': 'failed', 'code': 'operation_unknown'}
+        with patch.object(self.monitor, 'answer_alert_receipt', return_value=None):
+            self.assertEqual(self.watch(0)['mailed'], 0)
+        queued, = self.record()['rows'].values()
+        request = queued['send']['retry_request']
+        sent = dt.datetime.fromtimestamp(self.clock() - 900, dt.timezone.utc).isoformat()
+        self.db.executemany('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (
+            (f'msg_dense_{i}', 'run_vacant', 'run:run_vacant', 'term_lead', 'status', '', '', sent,
+             None, 0, 'current_delivery', None, None, i + 2) for i in range(42000)))
+        self.db.commit()
+        self.put('msg_normal')
+        message = dict(id='msg_landed', from_handle=fam.SERVICE_SENDER, to_handle=queued['to'],
+                       subject=queued['subject'], body=queued['body'], run_id='run_lead')
+        self.orca.requests = {request: dict(ok=True, result=dict(requestId=request, state='completed',
+            method='orchestration.send', receipt=dict(message=message)))}
+        self.outcome.return_value = {'state': 'verified', 'message': 'msg_normal_receipt'}
+        res = self.watch(1)
+        self.assertIn('capacity', res['problem'])
+        self.assertEqual(res['unread_requests'], 'unknown')
+        self.assertEqual(res['mailed'], 2)
+        self.assertIn('msg_normal', self.outcome.call_args.args[3])
+        self.assertFalse(self.record()['rows'])
+        self.assertEqual(self.outcome.call_count, 2)
+
     def test_an_uncertain_batch_does_not_block_later_mail_for_the_same_sender_and_run(self):
         self.put('msg_pending_first', 'run_vacant')
         self.outcome.side_effect = [{'state': 'failed', 'code': 'operation_unknown'},
