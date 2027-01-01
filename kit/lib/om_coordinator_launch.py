@@ -14390,31 +14390,6 @@ def _sealed_coordinator_sessions(worktree, *, objective_id, run_id, handle):
     }
 
 
-def _saved_codex_coordinator_sessions(worktree, route, tabs):
-    """Codex session UUIDs Orca saved for these exact panes, only when each has a retained rollout for this worktree."""
-    import om_orca_status_prune as saved
-    from om_roles_thin import _retained_session_file
-
-    if route.get('agent') != 'codex':
-        return set()
-    try:
-        conversations = saved.owner_saved_panes().get('conversations') or {}
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        return set()
-    found = set()
-    for tab in tabs:
-        if not isinstance(tab, dict):
-            continue
-        tab_id, leaf_id = tab.get('tabId'), tab.get('leafId')
-        if not (isinstance(tab_id, str) and tab_id and isinstance(leaf_id, str) and leaf_id):
-            continue
-        candidate = conversations.get(f'{tab_id}:{leaf_id}')
-        if (isinstance(candidate, str) and UUID.fullmatch(candidate)
-                and _retained_session_file(candidate, {'worktree': str(worktree)}, route)):
-            found.add(candidate)
-    return found
-
-
 def _live_coordinator_session(adapter, runtime, pane, route, *, proc):
     """The conversation the provider in this pane is on, from its own record, command line or footer, or a hold."""
     from om_orca_restart import _current_claude_session, _session
@@ -15273,17 +15248,14 @@ def _recover_coordinator(adapter, guard, row, view, item, *, placed, effect_chec
             proved = _sealed_coordinator_sessions(worktree, objective_id=row.objective, run_id=row.run, handle=own['handle'])
             for tab in filter(None, (own, pane)):
                 proved.add(_recorded_coordinator_session(worktree, tab, row.objective, row.run))
-            saved_tabs = [own] + ([pane] if pane is not None and (not live or pane['handle'] == own['handle']) else [])
-            proved.update(_saved_codex_coordinator_sessions(worktree, route, saved_tabs))
             proved.discard(None)
             if len(proved) == 1:
                 session = proved.pop()
-            elif not proved and live and own['handle'] == pane['handle']:
+            elif live and own['handle'] == pane['handle']:
                 session = _live_coordinator_session(adapter, view['runtime'], pane, route, proc=proc)
             else:
                 raise _hold_seat('coordinator_session_unproved', (
-                    'Multiple conversations found for this coordinator.' if len(proved) > 1
-                    else 'Neither the receipt, its live pane, one sealed capture nor an earlier recovery names the conversation.'))
+                    'Neither the receipt, its live pane, one sealed capture nor an earlier recovery names the conversation.'))
         panes = {tab['handle']: tab for tab in (*owned, own, *filter(None, (pane,)))}
         former = [{'terminal': handle, 'incarnation': tab['incarnationId'], 'pane_key': f"{tab['tabId']}:{tab['leafId']}"}
                   for handle, tab in panes.items()]

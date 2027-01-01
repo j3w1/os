@@ -1,4 +1,4 @@
-"""#421 Part 1: Hosted unit tests for post-restart seat recovery, closed plans, Codex proof, and update visibility."""
+"""#421 Part 1: Hosted unit tests for post-restart seat recovery, closed Analyst plans, manual tabs, and update visibility."""
 import support  # noqa: F401
 
 import os
@@ -19,13 +19,9 @@ import om_hermes_broker as broker  # noqa: E402
 import om_orca_maintenance as maint  # noqa: E402
 import om_orca_restart as restart  # noqa: E402
 import om_orca_resume as resume  # noqa: E402
-import om_orca_status_prune as saved_panes  # noqa: E402
 import om_orca_update as orca_update  # noqa: E402
 import om_roles_thin as roles  # noqa: E402
 from test_analysts_return_1304 import AnalystDesk  # noqa: E402
-from test_coordinator_recovery_1166 import (  # noqa: E402
-    CODEX, OLD, OTHER_SESSION, PANE, RUN, SESSION, CoordinatorDesk,
-)
 from test_seat_report import ANALYST_ROOT  # noqa: E402
 
 
@@ -163,111 +159,6 @@ class FinishedAnalystPlanDeadlineTests(AnalystDesk):
         self.assertFalse(res2['ok'])
         self.assertEqual(res2['items'][0]['status'], 'held')
         self.assertEqual(res2['items'][0]['code'], 'recovery_time_limit')
-
-
-class CodexCoordinatorSavedSessionTests(unittest.TestCase):
-    """c3: Codex coordinator session lookup uses Orca saved panes + retained session file, and holds on ambiguity."""
-
-    def test_saved_codex_sessions_requires_retained_file_and_detects_multiple(self):
-        s1 = '11111111-1111-7111-8111-111111111111'
-        s2 = '22222222-2222-7222-8222-222222222222'
-        route = {'agent': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'high'}
-        tab1 = {'tabId': 't1', 'leafId': 'l1'}
-        tab2 = {'tabId': 't2', 'leafId': 'l2'}
-        convs = {'t1:l1': s1, 't2:l2': s2}
-
-        with (patch.object(saved_panes, 'owner_saved_panes', return_value={'conversations': convs}),
-              patch.object(roles, '_retained_session_file', side_effect=lambda s, *_: f'/rollout/{s}.jsonl' if s == s1 else None)):
-            # Only s1 has a retained session file for this worktree.
-            found = coord._saved_codex_coordinator_sessions('/wt/os/issue-421', route, [tab1, tab2])
-            self.assertEqual(found, {s1})
-
-        with (patch.object(saved_panes, 'owner_saved_panes', return_value={'conversations': convs}),
-              patch.object(roles, '_retained_session_file', return_value='/rollout/ok.jsonl')):
-            # Two valid candidates are both returned so the caller holds as ambiguous.
-            found = coord._saved_codex_coordinator_sessions('/wt/os/issue-421', route, [tab1, tab2])
-            self.assertEqual(found, {s1, s2})
-
-        # Non-codex routes return empty set.
-        self.assertEqual(
-            coord._saved_codex_coordinator_sessions('/wt/os/issue-421', {'agent': 'claude'}, [tab1]),
-            set(),
-        )
-
-
-class CodexCoordinatorRecoveryIntegrationTests(CoordinatorDesk):
-    """a4.1 / c3: _recover_coordinator queries saved Codex sessions only for proved coordinator panes."""
-
-    def setUp(self):
-        super().setUp()
-        retained = patch.object(
-            roles, '_retained_session_file',
-            side_effect=lambda s, *_: f'/rollout/{s}.jsonl' if s in (SESSION, OTHER_SESSION) else None,
-        )
-        retained.start()
-        self.addCleanup(retained.stop)
-
-    def _codex_receipt(self):
-        self.desk.run(RUN, OLD, 4, 'tab-old:leaf-old')
-        self.receipt(OLD, CODEX, objective='issue-1166', run=RUN)
-
-    def test_foreign_live_codex_tab_conversation_is_not_taken(self):
-        self._codex_receipt()
-        self.desk.pane('term_foreign-1', str(self.worktree), tabId='tab-foreign', leafId='leaf-foreign',
-                       incarnationId='inc-foreign', ptyId='pty-foreign')
-        self.desk.provider('term_foreign-1', ['/usr/bin/codex', 'resume', OTHER_SESSION], scope=False)
-        self.desk.conversations = {'tab-foreign:leaf-foreign': OTHER_SESSION}
-
-        _, item = self.recover()
-        self.assertUntouched(item, 'coordinator_session_unproved')
-        self.assertIn('term_foreign-1', self.desk.panes)
-
-    def test_own_conversation_found_from_saved_pane_while_foreign_tab_present(self):
-        self._codex_receipt()
-        self.desk.pane('term_foreign-1', str(self.worktree), tabId='tab-foreign', leafId='leaf-foreign',
-                       incarnationId='inc-foreign', ptyId='pty-foreign')
-        self.desk.provider('term_foreign-1', ['/usr/bin/codex', 'resume', OTHER_SESSION], scope=False)
-        self.desk.conversations = {'tab-1:leaf-1': SESSION, 'tab-foreign:leaf-foreign': OTHER_SESSION}
-
-        _, item = self.recover()
-        self.assertUntouched(item, 'rebind_session_mismatch')
-        self.assertIn('term_foreign-1', self.desk.panes)
-
-    def test_coordinator_new_handle_same_tab_and_leaf_still_found_through_own(self):
-        self._codex_receipt()
-        self.desk.pane(PANE, str(self.worktree), tabId='tab-1', leafId='leaf-1',
-                       incarnationId='inc-reopened', ptyId='pty-reopened')
-        self.desk.provider(PANE, ['/usr/bin/codex', 'resume', SESSION], scope=False)
-        self.desk.conversations = {'tab-1:leaf-1': SESSION}
-
-        _, item = self.recover()
-        self.assertBack(item, 'fenced_in_place')
-        self.assertEqual(item['handle'], PANE)
-
-    def test_proved_shell_pane_without_live_tab_still_found(self):
-        self._codex_receipt()
-        shell = self.desk.pane(PANE, str(self.worktree), tabId='tab-adopted', leafId='leaf-adopted',
-                               incarnationId='inc-adopted', ptyId='pty-adopted', agentIdentity=None)
-        coord._record_coordinator_adoption(self.worktree, shell, 'issue-1166', CODEX)
-        self.desk.conversations = {'tab-adopted:leaf-adopted': SESSION}
-
-        _, item = self.recover()
-        self.assertBack(item, 'fenced_in_place')
-        self.assertEqual(item['handle'], PANE)
-
-    def test_two_different_conversations_hold_and_close_nothing(self):
-        self._codex_receipt()
-        self.desk.pane(OLD, str(self.worktree), connected=False, agentIdentity=None, incarnationId=None,
-                       ptyId=None, verdict='exited', orphaned=False, writable=False, tabId='tab-1', leafId='leaf-1')
-        shell = self.desk.pane(PANE, str(self.worktree), tabId='tab-adopted', leafId='leaf-adopted',
-                               incarnationId='inc-adopted', ptyId='pty-adopted', agentIdentity=None)
-        coord._record_coordinator_adoption(self.worktree, shell, 'issue-1166', CODEX)
-        self.desk.conversations = {'tab-1:leaf-1': SESSION, 'tab-adopted:leaf-adopted': OTHER_SESSION}
-
-        _, item = self.recover()
-        self.assertUntouched(item, 'coordinator_session_unproved')
-        self.assertIn('Multiple conversations', item['message'])
-        self.assertIn(OLD, self.desk.panes)
 
 
 class UpdateVisibilityAndStoppedRecoveryTests(unittest.TestCase):
