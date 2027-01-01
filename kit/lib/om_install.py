@@ -33,7 +33,7 @@ PROFILES=['.config/pod','.local/state/pod','.local/share/pod','.local/state/clau
 # so no worker needs to write there).
 RETIRED_PROFILE='.local/state/om/tasks'
 RETIRED_PROFILES=(RETIRED_PROFILE,'.local/share/claude','.local/share/junie','.copilot')
-RETIRED_PROFILES+=('.local/share/agy',)
+RETIRED_PROFILES+=('.local/share/agy','.local/state/ce-devbox/reports')
 # Withdraw old known entries from merged configuration without opening or deleting their contents.
 RETIRED_HOME_ENTRIES=('.copilot',)
 # .hermes held only the retired Hermes Director's profile (#403); the installer never opens or deletes it.

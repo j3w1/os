@@ -1242,6 +1242,11 @@ Use `--repo OWNER/REPO`, `--title` and `--body` or `--notes` as appropriate.
 keep the inspected bytes in memory until the CLI reads them. Public REST writes
 are limited to explicit issue, pull request, comment, review and release fields.
 `PATCH repos/OWNER/REPO` may change only `pull_request_creation_policy`, alone.
+`POST repos/j3w1/<name>/statuses/<40 hex>` is also permitted (on both public and
+private repositories) only via `-f`/`--raw-field` with `context` set to `Pod gate`,
+`state` set to `success` or `failure`, and `description` of at most 140 characters
+(checked by the word list on public repositories; `--field`, `--input`, `@file`
+and custom headers are refused).
 Repository protection `PUT` writes (`interaction-limits`, `actions/permissions`,
 `actions/permissions/workflow`, `actions/permissions/fork-pr-contributor-approval`)
 and `POST`/`PUT` `rulesets` writes with `--input` are also permitted with fixed
@@ -1874,7 +1879,6 @@ target’s `kit/lib/om_release.py`. The single line `INSTALL_LAYOUT = 'om'`
 identifies the expected OS folders, accounts and services. An absent, different,
 malformed or repeated declaration stops automatic handover. The previous updater
 reads a separate data declaration in the old location and refuses this layout.
-Use the [manual layout move](../run/MAINTAIN.md#move-the-installed-layout).
 
 The second declaration is `LOCKED_RELEASE_BASE = True`. A missing marker
 requires the [manual procedure](../run/MAINTAIN.md#first-switch-and-manual-upgrades)
