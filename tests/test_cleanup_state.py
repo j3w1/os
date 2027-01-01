@@ -1600,16 +1600,17 @@ class FinishedJobCleanupTests(unittest.TestCase):
     def test_a1_24_pod_repo_key_case_and_separator_matching(self):
         _tc_git(self.root, 'branch', 'om/pod-key', 'main')
         _tc_git(self.root, 'push', 'origin', 'om/pod-key')
-        self.pod_reply = _tc_pod_ok([{
-            'objective': 'case-job', 'repository': 'Alex--Demo', 'worktree': str(self.wt_parent / 'other-case-wt'),
-            'branch': 'om/pod-key', 'run': 'run_k', 'pr': None, 'target': 'main',
-            'opened': '2027-01-01T00:00:00Z', 'unaccepted': [],
-        }])
-        report = tc.run_cleanup(projects=['demo'], apply=True, runner=self.make_runner())
-        self.assertEqual(report['projects']['demo']['errors'], [])
-        self.assertIn('om/pod-key', self._local_branches())
-        kept = {row['item']: row['reason'] for row in report['projects']['demo']['kept']}
-        self.assertIn('open Pod objective case-job', kept['branch:om/pod-key'])
+        for repo_key in ('alex--demo', 'Alex/Demo'):
+            self.pod_reply = _tc_pod_ok([{
+                'objective': 'case-job', 'repository': repo_key, 'worktree': str(self.wt_parent / 'other-case-wt'),
+                'branch': 'om/pod-key', 'run': 'run_k', 'pr': None, 'target': 'main',
+                'opened': '2027-01-01T00:00:00Z', 'unaccepted': [],
+            }])
+            report = tc.run_cleanup(projects=['demo'], apply=True, runner=self.make_runner())
+            self.assertEqual(report['projects']['demo']['errors'], [], repo_key)
+            self.assertIn('om/pod-key', self._local_branches(), repo_key)
+            kept = {row['item']: row['reason'] for row in report['projects']['demo']['kept']}
+            self.assertIn('open Pod objective case-job', kept['branch:om/pod-key'], repo_key)
 
     def test_a1_25_hourly_round_preview_only_overrides_enabled_setting(self):
         dest, _ = self.add_task('task-dry', 'om/task-dry', 'dr.txt', 'ok\n')
