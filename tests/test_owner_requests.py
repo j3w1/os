@@ -4549,6 +4549,74 @@ class CoordinatorCardSuccessorTests(RoleAnswerCase):
         self.assertEqual(self.deliver()['state'], 'superseded')
         self.assertFalse(any(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls))
 
+    def test_broker_cleanup_failure_during_final_pod_read_allows_one_later_send(self):
+        from ce_hermes_broker import ReadCleanupUnknown
+
+        self._bind_and_answer(self.card)
+        self.native.terminals.pop('term_original')
+        self.assertTrue(q.is_orphaned_answer(self.deliver()))
+        self.switch()
+        def jobs(**kw):
+            if self.requests.get(self.card['id'])['delivery'].get('attempted_at'):
+                raise ReadCleanupUnknown('fixture.service')
+            return self.jobs
+        with patch.object(self.native, 'pod_objectives', side_effect=jobs):
+            result = self.deliver()
+        self.assertTrue(q.is_orphaned_answer(result))
+        for field in ('attempted_at', 'mail', 'successor'):
+            self.assertNotIn(field, result['delivery'])
+        self.assertFalse(any(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls))
+        self.assertEqual(self.deliver()['state'], 'delivered')
+        self.assertEqual(sum(args[:2] == ('orchestration', 'send') for args, _ in self.native.calls), 1)
+
+    def test_unconfirmed_cleanup_does_not_prove_terminal_absence(self):
+        from ce_hermes_broker import ReadCleanupUnknown
+
+        old = self.native.terminals.pop('term_original')
+        original = self.native.orca
+        for verb in ('show', 'list'):
+            def orca(*words, **kw):
+                if words[:2] == ('terminal', verb):
+                    raise ReadCleanupUnknown('fixture.service')
+                return original(*words, **kw)
+            with self.subTest(verb), patch.object(self.native, 'orca', side_effect=orca):
+                self.assertIsNone(q.prove_sender_terminal_gone(self.native, old))
+
+    def test_missing_run_after_successor_exit_keeps_original_exit_proof(self):
+        answered = self._bind_and_answer(self.card)
+        self.switch()
+        def refuse(*args, **kwargs):
+            self.native.terminals.pop('term_successor')
+            self.native.runs.pop('run_job')
+            return {'state': 'failed', 'code': 'run_not_found'}
+        with patch('ce_admin_fam_pod.send_to_run', side_effect=refuse) as send:
+            result = self.deliver()
+            self.assertTrue(q.is_orphaned_answer(result))
+            self.assertEqual(result['source'], answered['source'])
+            proof = result['delivery']['orphaned']
+            self.assertEqual((proof['terminal'], proof['incarnation']), ('term_original', 'inc-old'))
+            self.assertNotIn('successor', result['delivery'])
+            self.deliver()
+            send.assert_called_once()
+
+    def test_missing_run_while_successor_is_live_does_not_leave_an_ack_target(self):
+        self._bind_and_answer(self.card)
+        self.switch()
+        with patch('ce_admin_fam_pod.send_to_run', return_value={'state': 'failed', 'code': 'run_not_found'}):
+            result = self.deliver()
+        self.assertTrue(q.is_orphaned_answer(result))
+        self.assertNotIn('successor', result['delivery'])
+        with self.assertRaises(q.Refused):
+            self.service.internal(dict(v=1, op='owner.ack', id=self.card['id'],
+                retry_id=result['delivery']['retry_id'], sender=self._sender_attr('term_successor')), WHO, Peer())
+
+    def test_pre_epoch_orphan_does_not_schedule_successor_pickup(self):
+        self._bind_and_answer(self.card)
+        self.native.terminals.pop('term_original')
+        orphan = self.deliver()
+        self.assertTrue(q.is_orphaned_answer(orphan))
+        self.assertFalse(q.delivery_due(dict(orphan, epoch=None), self.now + 7200))
+
     def test_failed_last_job_read_releases_the_unsent_intent_for_the_next_pass(self):
         import subprocess
         import ce_coordinator_launch as launch

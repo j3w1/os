@@ -21833,7 +21833,7 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
     def _run_seat(self, *, whole_seat=True, write_fails=False, closed_objective=None, tiers=None,
                   worker_screen=None, recheck_closed=None, only_primary=False, opened_late=False,
                   launch_fails=False, prompt_fails=False, receipt_fails=False, send_prompt=True,
-                  create_error=None, text_jobs=(), reserved=None, cards=()):
+                  create_error=None, text_jobs=(), reserved=None, cards=(), issue_texts=None):
         import ce_core as c
         import ce_quota_handoff as qh
         import ce_roles_thin as roles_thin
@@ -21933,7 +21933,8 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
             original_tier = launch._coordinator_objective_tier_inputs
             def tier(path, status):
                 if status['objective'] not in text_jobs:
-                    return tier_of.get(status['objective'], 'standard' if tiers is None else None), ()
+                    texts = (issue_texts or {}).get(status['objective'], ())
+                    return tier_of.get(status['objective'], 'standard' if tiers is None else None), texts
                 log = dict(worktree=str(path), repository=f'{c.OWNER}/os', state='open', run='run_1095',
                            source=dict(kind='text', text='Check the reports'))
                 with patch.object(ce_pod_reads, 'read_objective_log', return_value=log):
@@ -22046,6 +22047,12 @@ class WholeSeatRouteSwitch1286Tests(unittest.TestCase):
         self.assertEqual(result['owner_waits'], ids)
         for ident in ids:
             self.assertIn(ident, next(text for _, text in sent if 'pod resume' in text))
+
+    def test_unlabelled_complex_sibling_holds_whole_seat_before_close(self):
+        refusal, _, closed, created, _, _ = self._run_seat(issue_texts={'issue-251': ('A sibling', 'Tier: Complex')})
+        self.assertIsInstance(refusal, launch.Refused)
+        self.assertEqual(refusal.code, 'coordinator_complex_label_required')
+        self.assertEqual((closed, created), ([], []))
 
     def test_unknown_tier_refusal_explains_how_to_restore_source(self):
         refusal, _, closed, created, _, _ = self._run_seat(tiers={'issue-1095': 'standard'})
