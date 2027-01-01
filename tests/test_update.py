@@ -2531,7 +2531,8 @@ class DetachedVerdictAndSweepReadyA4Tests(unittest.TestCase):
                   patch.object(lane, 'ROOT_UID', os.getuid()),
                   patch.object(lane, 'INSTALL_LANE_ENABLED', True),
                   patch.object(lane, 'evaluate_and_settle', return_value={'status': 'COMPLETE', 'reason': '', 'record': {}}),
-                  patch('om_release.read_release_receipt', side_effect=lambda p, **k: json.loads(pathlib.Path(p).read_text())),
+                  patch('om_release.read_release_receipt',
+                        side_effect=lambda p, **k: json.loads(pathlib.Path(p).read_text()) if pathlib.Path(p).is_file() else None),
                   contextlib.redirect_stdout(io.StringIO())):
                 lane.save(lane_rec)
                 self.assertEqual(jobs._check_capabilities(job), 0)
