@@ -3145,26 +3145,50 @@ class PipeCDPReadinessTests(unittest.TestCase):
         self.assertEqual(cdp.send('Target.getTargets', timeout=1.0), {'targetInfos': []})
 
     def test_wait_ready_timeout_includes_last_stderr_without_blocking(self):
+        ready_file = pathlib.Path(self.td.name) / 'stderr_ready'
         cdp = self._spawn('hung_startup.py', (
-            'import sys, time\n'
-            'sys.stderr.write("slow startup marker from chromium\\n")\n'
+            'import pathlib, sys, time\n'
+            'sys.stderr.write("x" * (80 * 1024) + "\\nslow startup marker from chromium\\n")\n'
             'sys.stderr.flush()\n'
+            f'pathlib.Path({str(ready_file)!r}).write_text("ok")\n'
             'time.sleep(30)\n'
         ))
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if ready_file.exists() and 'slow startup marker from chromium' in cdp._stderr_snippet():
+                break
+            time.sleep(0.02)
+        self.assertTrue(ready_file.exists(), 'stderr >64KB must drain without blocking child')
+        self.assertLessEqual(len(cdp._stderr_snippet()), self.trial._PipeCDP.STDERR_TAIL_BYTES)
         started = time.monotonic()
         with self.assertRaises(RuntimeError) as caught:
-            cdp.wait_ready(timeout=0.5)
+            cdp.wait_ready(timeout=0.3)
         elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 2.5)
+        self.assertLess(elapsed, 2.0)
         text = str(caught.exception)
         self.assertIn('CDP timeout waiting for Browser.getVersion', text)
         self.assertIn('rc=None', text)
         self.assertIn('slow startup marker from chromium', text)
 
-    def test_dead_browser_fails_fast_without_waiting_for_startup_limit(self):
+    def test_dead_browser_fails_fast_even_with_descendant_holding_pipes_and_closes_readers(self):
+        holder = pathlib.Path(self.td.name) / 'holder.py'
+        holder.write_text('import time\ntime.sleep(30)\n', encoding='utf-8')
+        pid_file = pathlib.Path(self.td.name) / 'holder.pid'
+
+        def cleanup_holder():
+            if pid_file.exists():
+                try:
+                    os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
+                except (OSError, ValueError):
+                    pass
+
+        self.addCleanup(cleanup_holder)
         cdp = self._spawn('dead_browser.py', (
-            'import sys\n'
-            'sys.stderr.write("fatal crash before cdp ready\\n")\n'
+            'import pathlib, subprocess, sys\n'
+            f'child = subprocess.Popen([sys.executable, "-I", {str(holder)!r}], '
+            'stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, pass_fds=(3, 4))\n'
+            f'pathlib.Path({str(pid_file)!r}).write_text(str(child.pid))\n'
+            'sys.stderr.write("fatal crash with descendant\\n")\n'
             'sys.stderr.flush()\n'
             'sys.exit(23)\n'
         ))
@@ -3174,8 +3198,31 @@ class PipeCDPReadinessTests(unittest.TestCase):
         elapsed = time.monotonic() - started
         self.assertLess(elapsed, 3.0)
         text = str(caught.exception)
+        self.assertIn('Chromium exited', text)
         self.assertIn('rc=23', text)
-        self.assertIn('fatal crash before cdp ready', text)
+        self.assertIn('fatal crash with descendant', text)
+        close_start = time.monotonic()
+        cdp.close()
+        self.assertLess(time.monotonic() - close_start, 2.0)
+        self.assertFalse(cdp._reader.is_alive())
+        self.assertFalse(cdp._stderr_reader.is_alive())
+        self.assertIsNone(cdp._rfd)
+        self.assertIsNone(cdp._wfd)
+
+    def test_fast_exit_after_reply_still_delivers_buffered_response(self):
+        cdp = self._spawn('fast_exit.py', (
+            'import json, os\n'
+            'buf = bytearray()\n'
+            'while (nul := buf.find(0)) < 0:\n'
+            '    chunk = os.read(3, 4096)\n'
+            '    if not chunk:\n'
+            '        break\n'
+            '    buf.extend(chunk)\n'
+            'msg = json.loads(bytes(buf[:nul]).decode("utf-8"))\n'
+            'os.write(4, json.dumps({"id": msg["id"], "result": {"product": "FastExitChrome"}}).encode("utf-8") + b"\\0")\n'
+            'os._exit(0)\n'
+        ))
+        self.assertEqual(cdp.wait_ready(timeout=2.0), {'product': 'FastExitChrome'})
 
     def test_later_command_timeout_keeps_stderr_and_fails(self):
         cdp = self._spawn('stall_after_ready.py', (

@@ -19,6 +19,7 @@ import http.server
 import json
 import os
 import pathlib
+import select
 import shutil
 import subprocess
 import sys
@@ -131,16 +132,51 @@ def _find_save_dialog(env) -> list[str]:
     return [line.strip() for line in res.stdout.splitlines() if line.strip()]
 
 
-def _wait_for_display(display: str, proc: subprocess.Popen, timeout: float = 10.0) -> None:
-    sock = pathlib.Path('/tmp/.X11-unix') / f'X{display.lstrip(":")}'
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError(f'Xvfb exited early (rc={proc.returncode})')
-        if sock.exists():
-            return
-        time.sleep(0.05)
-    raise RuntimeError(f'Timed out waiting for Xvfb display {display} socket {sock}')
+def _start_xvfb(timeout: float = 10.0) -> tuple[subprocess.Popen, str]:
+    r_fd, w_fd = os.pipe()
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            ['Xvfb', '-displayfd', str(w_fd), '-screen', '0', '1280x800x24'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            pass_fds=(w_fd,),
+        )
+        os.close(w_fd)
+        w_fd = -1
+        buf = bytearray()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rem = max(0.0, deadline - time.monotonic())
+            ready, _, _ = select.select([r_fd], [], [], min(rem, 0.25))
+            if ready:
+                chunk = os.read(r_fd, 64)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if b'\n' in buf:
+                    display_num = buf.split(b'\n', 1)[0].decode('ascii').strip()
+                    if display_num.isdigit():
+                        return proc, f':{display_num}'
+                    raise RuntimeError(f'Unexpected Xvfb -displayfd output: {display_num!r}')
+            if proc.poll() is not None:
+                raise RuntimeError(f'Xvfb exited early (rc={proc.returncode})')
+        raise RuntimeError(f'Timed out waiting for Xvfb -displayfd after {timeout:.1f}s')
+    except Exception:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        raise
+    finally:
+        for fd in (r_fd, w_fd):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
 
 class _PipeCDP:
@@ -166,15 +202,27 @@ class _PipeCDP:
             os.set_inheritable(4, True)
             os.closerange(5, max(1024, os.sysconf('SC_OPEN_MAX')))
 
-        self.proc = subprocess.Popen(
-            argv, env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            bufsize=0, close_fds=False, preexec_fn=_preexec,
-        )
+        try:
+            self.proc = subprocess.Popen(
+                argv, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                bufsize=0, close_fds=False, preexec_fn=_preexec,
+            )
+        except Exception:
+            for fd in (cmd_r, cmd_w, out_r, out_w):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            raise
         os.close(cmd_r)
         os.close(out_w)
-        self._wfd = cmd_w
-        self._rfd = out_r
+        self._wfd: int | None = cmd_w
+        self._rfd: int | None = out_r
+        stop_r, stop_w = os.pipe()
+        self._stop_r: int | None = stop_r
+        self._stop_w: int | None = stop_w
+        self._stop_event = threading.Event()
         self._next_id = 0
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
@@ -191,43 +239,59 @@ class _PipeCDP:
 
     def _drain_stderr(self):
         stream = self.proc.stderr
-        if stream is None:
+        if stream is None or self._stop_r is None:
             return
+        fd = stream.fileno()
+        stop_r = self._stop_r
         try:
-            while True:
-                chunk = stream.read(self.STDERR_TAIL_BYTES)
-                if not chunk:
+            while not self._stop_event.is_set():
+                ready, _, _ = select.select([fd, stop_r], [], [])
+                if self._stop_event.is_set() or stop_r in ready:
                     break
-                with self._stderr_lock:
-                    self._stderr_tail.extend(chunk)
-                    if len(self._stderr_tail) > self.STDERR_TAIL_BYTES:
-                        del self._stderr_tail[:-self.STDERR_TAIL_BYTES]
+                if fd in ready:
+                    chunk = os.read(fd, self.STDERR_TAIL_BYTES)
+                    if not chunk:
+                        break
+                    with self._stderr_lock:
+                        self._stderr_tail.extend(chunk)
+                        if len(self._stderr_tail) > self.STDERR_TAIL_BYTES:
+                            del self._stderr_tail[:-self.STDERR_TAIL_BYTES]
         except OSError:
             pass
 
     def _read_loop(self):
         buf = bytearray()
+        rfd = self._rfd
+        stop_r = self._stop_r
         try:
-            while True:
-                chunk = os.read(self._rfd, 65536)
-                if not chunk:
+            if rfd is None or stop_r is None:
+                return
+            while not self._stop_event.is_set():
+                ready, _, _ = select.select([rfd, stop_r], [], [])
+                if self._stop_event.is_set() or stop_r in ready:
                     break
-                buf.extend(chunk)
-                while True:
-                    nul = buf.find(0)
-                    if nul < 0:
+                if rfd in ready:
+                    chunk = os.read(rfd, 65536)
+                    if not chunk:
                         break
-                    raw = bytes(buf[:nul])
-                    del buf[:nul + 1]
-                    if not raw:
-                        continue
-                    msg = json.loads(raw.decode('utf-8'))
-                    with self._cond:
-                        if 'id' in msg:
-                            self._pending[msg['id']] = msg
-                        else:
-                            self.events.append(msg)
-                        self._cond.notify_all()
+                    buf.extend(chunk)
+                    while True:
+                        nul = buf.find(0)
+                        if nul < 0:
+                            break
+                        raw = bytes(buf[:nul])
+                        del buf[:nul + 1]
+                        if not raw:
+                            continue
+                        msg = json.loads(raw.decode('utf-8'))
+                        with self._cond:
+                            if 'id' in msg:
+                                self._pending[msg['id']] = msg
+                            else:
+                                self.events.append(msg)
+                            self._cond.notify_all()
+        except OSError:
+            pass
         finally:
             with self._cond:
                 self._closed = True
@@ -270,6 +334,8 @@ class _PipeCDP:
         if session_id:
             payload['sessionId'] = session_id
         data = json.dumps(payload).encode('utf-8') + b'\0'
+        if self._wfd is None:
+            raise RuntimeError(f'CDP pipe is closed for {method}')
         try:
             os.write(self._wfd, data)
         except OSError as exc:
@@ -340,19 +406,29 @@ class _PipeCDP:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait(timeout=5)
+        self._stop_event.set()
+        if self._stop_w is not None:
+            try:
+                os.write(self._stop_w, b'x')
+            except OSError:
+                pass
         for thread in (self._reader, self._stderr_reader):
             if thread.is_alive():
-                thread.join(timeout=1.0)
-        if self.proc.stderr is not None:
-            try:
-                self.proc.stderr.close()
-            except OSError:
-                pass
-        for fd in (self._wfd, self._rfd):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+                thread.join(timeout=2.0)
+        if not self._reader.is_alive() and not self._stderr_reader.is_alive():
+            if self.proc.stderr is not None:
+                try:
+                    self.proc.stderr.close()
+                except OSError:
+                    pass
+            for attr in ('_wfd', '_rfd', '_stop_r', '_stop_w'):
+                fd = getattr(self, attr)
+                if fd is not None:
+                    setattr(self, attr, None)
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
 
 
 def _prove_save_page_as() -> int:
@@ -414,12 +490,10 @@ def _prove_save_page_as() -> int:
 
         for p in policy_paths:
             subprocess.run(['sudo', 'install', '-D', '-m', '644', str(policy_src), str(p)], check=True)
-        xvfb = subprocess.Popen(['Xvfb', ':99', '-screen', '0', '1280x800x24'],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        xvfb, display = _start_xvfb()
         wm = None
         try:
-            _wait_for_display(':99', xvfb)
-            xenv = dict(os.environ, DISPLAY=':99')
+            xenv = dict(os.environ, DISPLAY=display)
             wm = subprocess.Popen(['openbox'], env=xenv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(0.5)
 
