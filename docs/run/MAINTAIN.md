@@ -219,20 +219,52 @@ resolve it.
   Compare `backing_file` with `image_path`. Missing proof blocks acceptance.
   A memory mount in rehearsal cannot prove the backing file or browser startup.
 - Planning and the checks before access and shutdown read the marked
-  Chromium profile’s `Default/Preferences`. A missing file is fine. An unsafe
-  or unreadable file, or a missing or invalid marker for that file, blocks
-  the move. With Chromium stopped, the mover updates the download and Save
-  As folders when they point to the old browser download root or below it.
-  Undo maps every current value at or below `Downloads/om-browser` back to
+  Chromium profile’s `Default/Preferences`. A missing file is fine when the
+  browser never ran (no `Preferences`, no `Last Version`, no marker and no
+  rollback copy). Forward checks refuse a `Preferences` file or written result
+  above 1 MiB, a download or Save As folder string that is not in plain normal
+  form, an unsafe or unreadable file, or a missing, invalid, oversized
+  (> 4096 characters) or `restore_generation`-bearing profile marker. With
+  Chromium stopped, the mover updates the download and Save As folders when
+  they point to the old browser download root or below it. Undo maps every
+  current normal-form value at or below `Downloads/om-browser` back to
   `Downloads/ce-browser`, including a newly selected subfolder or a field
   that already named the new location before the move. That field can differ
   from its original value because undo removes the new folder. Other choices
-  and unrelated browser changes stay intact. If the settings cannot be read
-  safely on return, the mover leaves them alone and names the file to check.
-  A changed data root or an open writer still blocks an unsafe return.
-  After the move and after undo, verify an ordinary download and a Save As
-  in the actual mounted directory. A successful save alone can hide a file
-  written outside the capped mount. Keep profile contents out of reports.
+  and unrelated browser changes stay intact. If an odd folder or unreadable
+  settings appear on return, the mover leaves them alone and names the file
+  (and odd field) to check. A changed data root or an open writer still blocks
+  an unsafe return. After the move and after undo, verify an ordinary download
+  and a Save As in the actual mounted directory. A successful save alone can
+  hide a file written outside the capped mount. Keep profile contents out of
+  reports.
+- **No package updates from start until acceptance.** Run no package update
+  (system, OS or manual) from before line 1 until the move is accepted.
+  Compare the installed Chromium version (`/usr/lib/chromium/chromium --version`)
+  against the profile’s `Last Version` before starting the move and again
+  before acceptance. Stop the browser (`sudo omctl host browser stop apply`)
+  and quiesce its session writers before the move, verify inactivity, and copy
+  the whole stopped browser folder (`~/.local/share/ce-browser`) with owners,
+  modes and timestamps preserved into a root-only mode `0700` sibling
+  `/var/lib/os-move/browser-before-<date and time of the copy>` beside
+  `/var/lib/os-move/tree`. Compare the copy’s directory tree, metadata and
+  regular-file SHA-256 digests against the stopped source before starting
+  line 1, and retain it until acceptance and recovery sign-off. Forward
+  refuses at planning, right before shutdown and right after shutdown (before
+  the first rename, triggering automatic undo) if installed Chromium differs
+  from `Last Version`, `Last Version` is missing or unreadable on a populated
+  profile, any `.partial` entry sits in `rollback/`, or the marker is invalid,
+  carries `restore_generation` or exceeds 4096 characters. A manual `--back`
+  after a completed forward move refuses before any change (leaving `move.json`
+  byte for byte unchanged) on a version mismatch, missing or unreadable
+  `Last Version`, or `.partial` entry in `rollback/`. Right before starting
+  services in either direction, any mismatch is reported plainly with
+  `/var/lib/os-move/browser-before-*` and one next step — leave the browser
+  off (`sudo omctl host browser stop apply`) and mail the lead — repeated in
+  the summary at the end. Because the browser is stopped before the move, the
+  first start afterwards is by hand (`sudo omctl host browser start apply`)
+  only after rechecking the Chromium version comparison, rollback folder,
+  marker, download mount and absence of pre-start warnings.
 - Leave `/etc/ssh/.os-move-sshd_config` free. The mover reserves it exclusively
   for each validation. An unrelated unit that the installer would retire
   blocks the move, including a disabled one. Check the operator's inventory

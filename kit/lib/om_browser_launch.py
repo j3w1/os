@@ -28,6 +28,7 @@ import errno
 import fcntl
 import json
 import os
+import posixpath
 import pwd
 import re
 import shutil
@@ -303,7 +304,10 @@ def read_marker(profile=None) -> dict | None:
     return None
 
 
-def download_preferences(raw: bytes, downloads: Path, *, undo=False) -> bytes:
+MAX_PREFERENCES_BYTES = 1024 * 1024
+
+
+def download_preferences(raw: bytes, downloads: Path, *, undo=False, odd=None) -> bytes:
     """Splice only the two Chromium folder strings under the departing download root.
 
     On return Chrome may have rewritten the file, moved a folder or dropped a key.
@@ -344,9 +348,11 @@ def download_preferences(raw: bytes, downloads: Path, *, undo=False) -> bytes:
             for key, value, left, right in members(start, obj):
                 if key != 'default_directory' or not isinstance(value, str):
                     continue
-                if value != old and not value.startswith(old + '/'):
+                if not value.startswith('/') or value.startswith('//') or '\0' in value or posixpath.normpath(value) != value:
+                    if odd is not None:
+                        odd.append(f'{group}.{key}')
                     continue
-                if '..' in Path(value).parts or '\0' in value:
+                if value != old and not value.startswith(old + '/'):
                     continue
                 target = new + value[len(old):]
                 edits.append((left, right, json.dumps(target)))

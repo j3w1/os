@@ -9936,6 +9936,10 @@ class MoveTests(unittest.TestCase):
         self.browser_paths.DOWNLOADS = pathlib.Path(self.download)
         with patch.object(browser, 'uidgid', return_value=(os.getuid(), os.getgid())):
             browser.seed_profile(profile)
+        lv = profile / 'Last Version'
+        lv.write_text('154.0.8037.97\n')
+        os.chmod(lv, 0o600)
+        self.chromium_version = self.enterContext(patch.object(browser.launch, 'chromium_version', return_value=(154, 0, 8037, 97)))
         old = profile / 'Default/Preferences'
         new = data.with_name('om-browser') / old.relative_to(data)
         state.update(boot=m.boot_id(), owner=browser.launch.OWNER, uid=os.getuid(), gid=os.getgid(),
@@ -10386,6 +10390,299 @@ class MoveTests(unittest.TestCase):
         self.assertTrue(m.JOURNAL.exists())
         self.assertTrue(old.read_bytes() == b'{')
         m.restore.assert_not_called()
+
+    def test_small_browser_never_ran_passes_with_one_line(self):
+        import io
+        import os
+        import om_browser_launch as browser
+        m, state = self.move, self._a8_state()
+        state.update(owner=browser.OWNER, uid=os.getuid(), gid=os.getgid(), moves=[])
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertIsNone(m.browser_rest(state, refuse=True))
+        self.assertEqual(out.getvalue().strip(), 'Browser check: no browser profile found (never ran).')
+        data = self.root / '.local/share/ce-browser'
+        data.mkdir(parents=True)
+        state['moves'] = [[str(data), str(data.with_name('om-browser'))]]
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertIsNone(m.browser_rest(state, refuse=True))
+        self.assertEqual(out.getvalue().strip(), 'Browser check: no browser profile found (never ran).')
+        # Any profile or rollback artifact present without readable Last Version must refuse.
+        profile = data / 'profiles' / browser.OWNER
+        pref = profile / 'Default/Preferences'
+        pref.parent.mkdir(parents=True)
+        pref.write_bytes(b'{}')
+        os.chmod(pref, 0o600)
+        with self.assertRaisesRegex(ValueError, 'Last Version is missing or unreadable'):
+            m.browser_rest(state, refuse=True)
+        pref.unlink()
+        rb = data / 'rollback/151.0.1.0-20260102T030405Z'
+        rb.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, 'Last Version is missing or unreadable'):
+            m.browser_rest(state, refuse=True)
+
+    def test_small_planning_browser_refusals_one_by_one(self):
+        import json
+        import os
+        import pwd
+        import om_browser_launch as browser
+        m = self.move
+        errors = self._a10_preflight_errors()
+        user = pwd.getpwuid(os.getuid()).pw_name
+        data = self.root / '.local/share/ce-browser'
+        m.paths.return_value = [(data, data.with_name('om-browser'))]
+        profile = data / 'profiles' / user
+        pref = profile / 'Default/Preferences'
+        pref.parent.mkdir(parents=True)
+        marker = profile / browser.MARKER
+        lv = profile / 'Last Version'
+        rb = data / 'rollback'
+
+        def reset():
+            marker.write_text(json.dumps(dict(schema=1, kind='ce-browser-profile', profile=user)))
+            os.chmod(marker, 0o600)
+            lv.write_text('154.0.8037.97\n')
+            os.chmod(lv, 0o600)
+            pref.write_bytes(json.dumps({'download': {'default_directory': str(self.root / 'Downloads/ce-browser')}}).encode())
+            os.chmod(pref, 0o600)
+            if rb.exists():
+                for child in list(rb.iterdir()):
+                    if child.is_dir() and not child.is_symlink():
+                        child.rmdir()
+                    else:
+                        child.unlink()
+
+        with patch.object(browser, 'chromium_version', return_value=(154, 0, 8037, 97)) as ver:
+            reset()
+            self.assertNotIn('Browser check refused', errors())
+            self.assertNotIn('Chromium Preferences', errors())
+
+            # 1. Wrong Chromium version (newer and older).
+            for installed in ((155, 0, 0, 1), (153, 0, 0, 1)):
+                with self.subTest(installed=installed):
+                    ver.return_value = installed
+                    self.assertIn('differs from Last Version', errors())
+            ver.return_value = (154, 0, 8037, 97)
+
+            # 2. Unreadable / corrupt Last Version.
+            for raw_lv in (b'', b'154.0', b'\xff', b'154.0.8037.97 extra'):
+                with self.subTest(raw_lv=raw_lv):
+                    lv.write_bytes(raw_lv)
+                    self.assertIn('Last Version is missing or unreadable', errors())
+            reset()
+
+            # 3. .partial in rollback folder.
+            (rb / '.partial-154.0.8037.97-20260101T000000Z').mkdir(parents=True)
+            self.assertIn('.partial', errors())
+            reset()
+
+            # 4. Bad marker: missing, restore_generation, and > 4096 chars.
+            marker.unlink()
+            self.assertIn('marker is missing or invalid', errors())
+            reset()
+            marker.write_text(json.dumps(dict(schema=1, kind='ce-browser-profile', profile=user, restore_generation='a' * 32)))
+            os.chmod(marker, 0o600)
+            self.assertIn('restore_generation', errors())
+            reset()
+            pad = ' ' * 4097
+            marker.write_text(json.dumps(dict(schema=1, kind='ce-browser-profile', profile=user)) + pad)
+            os.chmod(marker, 0o600)
+            self.assertIn('exceeds 4096 characters', errors())
+            reset()
+
+            # 5. Preferences > 1 MiB (input, and written result expanding past 1 MiB via UTF-8 escaping).
+            base = b'{"download":{"default_directory":' + json.dumps(str(self.root / 'Downloads/ce-browser')).encode() + b'},"pad":"'
+            pref.write_bytes(base + b'a' * (browser.MAX_PREFERENCES_BYTES - len(base) + 1) + b'"}')
+            os.chmod(pref, 0o600)
+            self.assertIn('1 MiB', errors())
+            sub = str(self.root / 'Downloads/ce-browser' / ('r' + '\u00e9'))
+            prefix = ('{"download":{"default_directory":"' + sub + '"},"pad":"').encode('utf-8')
+            suffix = b'"}'
+            pref.write_bytes(prefix + b'a' * (browser.MAX_PREFERENCES_BYTES - len(prefix) - len(suffix)) + suffix)
+            os.chmod(pref, 0o600)
+            self.assertEqual(len(pref.read_bytes()), browser.MAX_PREFERENCES_BYTES)
+            self.assertIn('written result exceeds 1 MiB', errors())
+            reset()
+
+            # 6. Odd download folders not in plain normal form.
+            root_s = str(self.root)
+            for odd_path in (
+                root_s + '/Downloads/./ce-browser/reports',
+                root_s + '/Downloads//ce-browser/reports',
+                root_s + '/Downloads/ce-browser/',
+                root_s + '/Downloads/x/../ce-browser',
+                '~/Downloads/ce-browser',
+                '//' + root_s.lstrip('/') + '/Downloads/ce-browser',
+            ):
+                with self.subTest(odd_path=odd_path):
+                    pref.write_bytes(json.dumps({'download': {'default_directory': odd_path}}).encode())
+                    os.chmod(pref, 0o600)
+                    msg = errors()
+                    self.assertIn('plain normal form', msg)
+                    self.assertIn('download.default_directory', msg)
+
+    def test_small_forward_refuses_before_stop(self):
+        m = self.move
+        state, old, new = self._a13_profile()
+        self.chromium_version.return_value = (155, 0, 0, 1)
+        with patch.object(m, 'quiesce', side_effect=AssertionError('should not stop')) as stop:
+            with self.assertRaisesRegex(ValueError, 'differs from Last Version'):
+                m.forward(state, {})
+            stop.assert_not_called()
+        self.assertFalse(new.exists())
+
+    def test_small_forward_post_stop_refuses_with_automatic_undo(self):
+        import io
+        m = self.move
+        state, old, new = self._a13_profile()
+        state['active'] = ['ce-browser.service']
+        state['units'] = [['ce-browser.service', 'om-browser.service']]
+        real_quiesce = m.quiesce
+
+        def stop_then_upgrade(st):
+            real_quiesce(st)
+            self.chromium_version.return_value = (155, 0, 0, 1)
+
+        with patch.object(m, 'quiesce', side_effect=stop_then_upgrade), \
+                patch('sys.stderr', new_callable=io.StringIO) as err, \
+                patch('sys.stdout', new_callable=io.StringIO) as out, \
+                self.assertRaisesRegex(ValueError, 'differs from Last Version'):
+            m.forward(state, {})
+        self.assertFalse(new.exists())
+        self.assertTrue(old.exists())
+        self.assertFalse(m.JOURNAL.exists(), 'automatic undo finished despite wrong version')
+        self.assertIn('Browser check warning before start', err.getvalue())
+        self.assertIn('/var/lib/os-move/browser-before-*', err.getvalue())
+        self.assertIn('sudo omctl host browser stop apply', err.getvalue())
+        self.assertIn('mail the lead', err.getvalue())
+        self.assertIn('Summary: Browser check warning before start', out.getvalue())
+
+    def test_small_back_preflight_refuses_twice_with_unchanged_journal_then_finishes(self):
+        import os
+        m = self.move
+        state, old, new = self._a13_profile()
+        m.forward(state, {})
+        journal_before = m.JOURNAL.read_bytes()
+        data_new = self.root / '.local/share/om-browser'
+
+        # First --back: wrong version refuses before any change and leaves journal byte-for-byte identical.
+        self.chromium_version.return_value = (155, 0, 0, 1)
+        with self.assertRaisesRegex(ValueError, 'Nothing was changed.*leave the browser off.*Chromium version.*\\.partial.*repeat the same --back'):
+            m.back(state)
+        self.assertEqual(m.JOURNAL.read_bytes(), journal_before)
+        self.assertTrue(new.exists())
+        m.restore.assert_not_called()
+
+        # Second --back: version fixed, but .partial exists -> still refuses and leaves journal byte-for-byte identical.
+        self.chromium_version.return_value = (154, 0, 8037, 97)
+        partial = data_new / 'rollback/.partial-154.0.8037.97-20260101T000000Z'
+        partial.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, '\\.partial.*Nothing was changed.*repeat the same --back'):
+            m.back(state)
+        self.assertEqual(m.JOURNAL.read_bytes(), journal_before)
+        self.assertTrue(new.exists())
+        m.restore.assert_not_called()
+
+        # Missing/unreadable Last Version also refuses before any change.
+        partial.rmdir()
+        lv = new.parent.parent / 'Last Version'
+        saved_lv = lv.read_bytes()
+        lv.write_bytes(b'broken')
+        os.chmod(lv, 0o600)
+        with self.assertRaisesRegex(ValueError, 'Last Version is missing or unreadable.*Nothing was changed'):
+            m.back(state)
+        self.assertEqual(m.JOURNAL.read_bytes(), journal_before)
+
+        # Put right: the same --back finishes cleanly.
+        lv.write_bytes(saved_lv)
+        os.chmod(lv, 0o600)
+        m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertTrue(old.exists())
+        m.restore.assert_called_once()
+
+    def test_small_back_never_refuses_on_interrupted_forward(self):
+        import io
+        import json
+        m = self.move
+        state, old, new = self._a13_profile()
+        with patch.object(m, 'install', side_effect=RuntimeError('boom')), self.assertRaises(RuntimeError):
+            m.forward(state, {})
+        interrupted = json.loads(m.JOURNAL.read_bytes())
+        self.chromium_version.return_value = (155, 0, 0, 1)
+        with patch('sys.stderr', new_callable=io.StringIO) as err, patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.back(interrupted)
+        self.assertEqual(interrupted['last'], ['back', 'done'])
+        self.assertIn('Browser check warning before start', err.getvalue())
+        self.assertIn('Summary: Browser check warning before start', out.getvalue())
+
+    def test_small_back_never_refuses_on_repeated_back(self):
+        import io
+        m = self.move
+        state, old, new = self._a13_profile()
+        m.forward(state, {})
+        state['reversing'] = list(state['attempted'])
+        state['last'] = ['back', 'reserved']
+        self.chromium_version.return_value = (155, 0, 0, 1)
+        with patch('sys.stderr', new_callable=io.StringIO) as err, patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        self.assertIn('Browser check warning before start', err.getvalue())
+        self.assertIn('Summary: Browser check warning before start', out.getvalue())
+
+    def test_small_forward_pre_start_reports_only_and_repeats_in_summary(self):
+        import io
+        m = self.move
+        state, old, new = self._a13_profile()
+
+        def upgrade_during_install(_proof):
+            self.chromium_version.return_value = (155, 0, 0, 1)
+
+        with patch.object(m, 'install', side_effect=upgrade_during_install), \
+                patch('sys.stderr', new_callable=io.StringIO) as err, \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            m.forward(state, {})
+        self.assertEqual(state['last'], ['forward', 'done'])
+        self.assertIn('Browser check warning before start', err.getvalue())
+        self.assertIn('differs from Last Version', err.getvalue())
+        self.assertIn('/var/lib/os-move/browser-before-*', err.getvalue())
+        self.assertIn('sudo omctl host browser stop apply', err.getvalue())
+        self.assertIn('mail the lead', err.getvalue())
+        self.assertIn('Summary: Browser check warning before start', out.getvalue())
+
+    def test_small_return_leaves_odd_download_folder_unchanged_and_names_it(self):
+        import io
+        import json
+        import os
+        m = self.move
+        state, old, new = self._a13_profile()
+        m.forward(state, {})
+        odd_save = self.destination.replace('/om-browser', '/./om-browser') + '/private-test-value'
+        doc = {'download': {'default_directory': self.destination + '/ok'},
+               'savefile': {'default_directory': odd_save}}
+        new.write_text(json.dumps(doc))
+        os.chmod(new, 0o600)
+        with patch('sys.stderr', new_callable=io.StringIO) as err:
+            m.back(state)
+        self.assertEqual(state['last'], ['back', 'done'])
+        after = json.loads(old.read_bytes())
+        self.assertEqual(after['download']['default_directory'], self.download + '/ok')
+        self.assertEqual(after['savefile']['default_directory'], odd_save)
+        self.assertIn('Left odd folder (savefile.default_directory) unchanged in ' + str(old), err.getvalue())
+        self.assertNotIn('private-test-value', err.getvalue())
+
+    def test_small_guide_documents_no_updates_version_check_copy_and_manual_start(self):
+        section = (ROOT / 'docs/run/MAINTAIN.md').read_text().split('### Move the installed layout', 1)[1]
+        section = ' '.join(section.split('### Install a verified release', 1)[0].split())
+        self.assertIn('No package updates from start until acceptance', section)
+        self.assertIn('before starting the move and again before acceptance', section)
+        self.assertIn('/var/lib/os-move/browser-before-', section)
+        self.assertIn('first start afterwards is by hand', section)
+
+    def test_small_mover_stays_within_3080_lines_and_keeps_rollback_exclusion(self):
+        lines = (ROOT / 'tools/move-layout.py').read_text(encoding='utf-8').splitlines()
+        self.assertLessEqual(len(lines), 3080)
+        self.assertIn(str(self.root / '.local/share/ce-browser/rollback'),
+                      self.move.backup_subtree_excludes(self.root))
 
 
 if __name__ == '__main__':
