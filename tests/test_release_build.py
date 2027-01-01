@@ -1270,6 +1270,7 @@ class PublishAndPromoteTests(unittest.TestCase):
                     if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/500'):
                         return 200, {
                             'id': 500, 'draft': not state['published'], 'prerelease': True, 'tag_name': 'v0.6.630',
+                            'body': 'Pre-release',
                             'assets': [{'id': 600, 'name': 'os-0.6.630.tar.gz', 'digest': draft_digest}],
                         }
                     if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/500'):
@@ -3765,6 +3766,7 @@ class LayoutTransitionTrialTests(unittest.TestCase):
                 if (method, endpoint) == ('GET', 'repos/j3w1/os/releases/501'):
                     return 200, {
                         'id': 501, 'draft': not state['published'], 'prerelease': True, 'tag_name': 'v0.6.635',
+                        'body': captured_body['text'],
                         'assets': [{'id': 601, 'name': 'os-0.6.635.tar.gz', 'digest': f'sha256:{digest}'}],
                     }
                 if (method, endpoint) == ('PATCH', 'repos/j3w1/os/releases/501'):

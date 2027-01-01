@@ -37,6 +37,11 @@ on:
         required: false
         type: boolean
         default: false
+      urgent_reason:
+        description: Urgent reason (public on the release page and stays across Ship; required only for a second release on the same China day)
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -111,7 +116,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
+          OS_URGENT_REASON: ${{ inputs.urgent_reason }}
         run: |
           set -euo pipefail
           extra=()
@@ -196,6 +203,7 @@ jobs:
           TRIAL_PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
           TRIAL_PREV_SHA: ${{ needs.resolve.outputs.prev_sha }}
           SHA: ${{ needs.resolve.outputs.sha }}
+          OS_URGENT_REASON: ${{ inputs.urgent_reason }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/notes"
@@ -353,7 +361,7 @@ jobs:
   gate:
     name: Verify container trials before publish
     needs: [resolve, build, trial_update, trial_recovery]
-    if: ${{ always() && needs.resolve.outputs.outcome != 'nothing_new' && needs.resolve.outputs.outcome != 'superseded' }}
+    if: ${{ always() && needs.resolve.outputs.outcome != 'nothing_new' && needs.resolve.outputs.outcome != 'superseded' && needs.resolve.outputs.outcome != 'already_released_today' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -457,6 +465,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          OS_URGENT_REASON: ${{ inputs.urgent_reason }}
           SHA: ${{ needs.resolve.outputs.sha }}
           VERSION: ${{ needs.resolve.outputs.version }}
           TAG: ${{ needs.resolve.outputs.tag }}
