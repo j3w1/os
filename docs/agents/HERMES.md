@@ -1202,7 +1202,8 @@ sudo omctl host hermes recover apply      # with the key: the transport key and 
    which can still write.
 2. Run `recover apply` again. It finds the latest version 3 preservation on `main`, prepares the transport key
    and prints the `Export-HermesRestore.ps1` command for that revision. Export on your workstation, copy the
-   folder here, preview (without `apply`, which keeps the key), and apply into live Hermes with
+   folder here, and [import it](#restore-decrypt-on-laptop-1-import-here): preview (without `apply`, which
+   keeps the key), then apply into live Hermes with
    `sudo omctl host hermes restore --import <folder> --target live apply` (or inspect in scratch first with
    `--target scratch apply`, then run `--import-prepare` and export again before `--target live apply`).
    Legacy version 2 backups are retired and refused.
